@@ -175,7 +175,8 @@ struct NanoTeamsApp: App {
                             store: store,
                             dictation: dictation,
                             quickCapture: .shared,
-                            statusMonitor: llmStatusMonitor
+                            statusMonitor: llmStatusMonitor,
+                            modelCatalog: modelCatalog
                         )
                     }
                     .task {

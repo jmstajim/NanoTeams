@@ -114,6 +114,10 @@ extension LLMExecutionService {
         executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?.lastContextFill ?? nil
     }
 
+    func _testLastCompactionServerPromptTokens(stepID: String, taskID: Int) -> Int? {
+        executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?.lastCompactionServerPromptTokens
+    }
+
     func _testAutoCompactExhausted(stepID: String, taskID: Int) -> Bool? {
         executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?.autoCompactExhausted
     }

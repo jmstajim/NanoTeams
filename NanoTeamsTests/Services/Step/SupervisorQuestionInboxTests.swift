@@ -53,11 +53,15 @@ final class SupervisorQuestionInboxTests: XCTestCase {
         StepToolCall(createdAt: timestamp, name: name, argumentsJSON: argumentsJSON)
     }
 
+    /// `status` defaults to the waiting state the inbox exists for. It defaulted to `.done` until
+    /// 2026-11-30, when a step that is OVER stopped owing anything (`StepStatus.isTerminal`, CLAUDE.md
+    /// #421) — the default had been a status no waiting step can have, and every test that relied
+    /// on it described a shape production does not produce.
     private func makeStep(
         role: Role = .softwareEngineer,
         messages: [LLMMessage] = [],
         toolCalls: [StepToolCall] = [],
-        status: StepStatus = .done,
+        status: StepStatus = .needsSupervisorInput,
         needsSupervisorInput: Bool = false,
         supervisorQuestion: String? = nil,
         supervisorAnswer: String? = nil,

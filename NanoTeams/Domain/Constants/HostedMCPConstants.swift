@@ -77,7 +77,11 @@ nonisolated enum HostedMCPConstants {
     /// Cache TTL advertised on modern `server/discover` and `tools/list` (`1 hour`).
     static let discoveryCacheTTLMs = 3_600_000
     static let catalogueCacheScope = "private"
-    static let defaultServerVersion = "2.0.0"
+    /// The version the hosted server states — `serverInfo.version` and `/identify` — which is the
+    /// running app's, read off the bundle (`AppVersion.current`). A literal stood here until
+    /// 2026-11-30, a second copy of `MARKETING_VERSION` no bump touched: it would have told every
+    /// agent it was talking to 2.0.0 after the 2.1.0 bump.
+    static var defaultServerVersion: String { AppVersion.current }
 
     /// `_meta["anthropic/maxResultSizeChars"]` value attached exclusively to `read_artifact` (§8.1).
     static let readArtifactMaxResultSizeChars = 500_000

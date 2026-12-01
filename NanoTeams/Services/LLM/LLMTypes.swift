@@ -5,6 +5,10 @@ import Foundation
 nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifiable {
     case lmStudio
     case ollama
+    /// Splash (https://github.com/incoai/splash) — a local inference engine for Apple silicon
+    /// with an HTTP server of its own, speaking the OpenAI chat-completions shape. One model
+    /// per server process, chosen where the server is started (`modelChosenByServer`).
+    case splash
 
     var id: String { rawValue }
 
@@ -12,6 +16,7 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
         switch self {
         case .lmStudio: "LM Studio"
         case .ollama: "Ollama"
+        case .splash: "Splash"
         }
     }
 
@@ -24,6 +29,7 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
         switch self {
         case .lmStudio: "http://127.0.0.1:1234"
         case .ollama: "http://127.0.0.1:11434"
+        case .splash: "http://127.0.0.1:8000"
         }
     }
 
@@ -31,11 +37,26 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
         switch self {
         case .lmStudio: "openai/gpt-oss-20b"
         case .ollama: "gpt-oss:20b"
+        // No name is a default here: the server serves whatever it was started with, and a
+        // name it does not serve is refused. Blank is "nothing selected yet" — the request is
+        // refused before it is sent (`ModelNotServed`) and Settings offers the served model.
+        case .splash: ""
         }
     }
 
-    var supportsModelFetching: Bool {
-        true
+    /// Whether the SERVER, not this app, decides which model answers — one model per process,
+    /// changed by restarting the server with another. Splash; never LM Studio or Ollama, where
+    /// the request's `model` names one of many and the server loads it.
+    ///
+    /// It makes a stale model name the ROUTINE state rather than a misconfiguration: the person
+    /// switches models in the server, and every slot here still names the old one. Read by the
+    /// benchmark's residency preparation (`BenchmarkResidencyPreparer`: a one-model server has
+    /// no "other models" to clear from itself, and its one eviction would release the target).
+    var modelChosenByServer: Bool {
+        switch self {
+        case .lmStudio, .ollama: false
+        case .splash: true
+        }
     }
 
     /// Whether the app manages model residency (explicit load/unload, the
@@ -48,7 +69,26 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
     var managesModelResidency: Bool {
         switch self {
         case .lmStudio: true
-        case .ollama: false
+        // Ollama and Splash keep their own residency. Splash offers a release
+        // (`POST /v1/memory/release`, which `unloadModel` uses for the benchmark) and no load:
+        // the next request restores the weights.
+        case .ollama, .splash: false
+        }
+    }
+
+    /// Whether this provider's server REFUSES a prompt longer than its context — always, by
+    /// its documented contract — instead of dropping the head and answering anyway.
+    ///
+    /// True for Splash (`400 context_length_exceeded`; "Overflow is refused, never truncated").
+    /// False for the other two, where it depends on the runner: Ollama's GGUF runner truncates
+    /// from the start with HTTP 200, and that silent case is what the after-the-fact truncation
+    /// detector exists for. A provider that never truncates must never be told it did: a prompt
+    /// count that fails to grow there has another cause, and the banner names a failure the
+    /// server cannot have.
+    var refusesOversizedPrompt: Bool {
+        switch self {
+        case .lmStudio, .ollama: false
+        case .splash: true
         }
     }
 
@@ -59,7 +99,69 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
         switch self {
         case .lmStudio: "api/v1/models"
         case .ollama: "api/tags"
+        // The OpenAI-shaped listing — a path LM Studio and Ollama also answer, which is why
+        // a 2xx alone proves nothing and the BODY is judged (`isOwnReachabilityAnswer`).
+        case .splash: "v1/models"
         }
+    }
+
+    /// Whether a 2xx body on `reachabilityProbePath` came from THIS provider's server — the
+    /// judgement every reachability seam makes after the status (`LLMConnectionChecker`, the
+    /// role-override preflight).
+    ///
+    /// Splash's path is the OpenAI listing route LM Studio and Ollama answer too, and a 200 there
+    /// from LM Studio on the wrong port would read as "connected to Splash" while every request
+    /// then went to LM Studio under Splash's name. So Splash's answer counts only when it is
+    /// Splash's own listing (`SplashClient.splashListing` — every entry `owned_by: splash`),
+    /// judged against bodies recorded from a live Splash 1.7.4.
+    ///
+    /// LM Studio's and Ollama's 2xx is accepted whatever its body — on evidence, not by omission.
+    /// A body judgement needs real bodies to be judged against, and this repository holds no
+    /// recorded LM Studio `api/v1/models` or Ollama `api/tags` answer while neither server was
+    /// running when this was decided (2026-11-30); a judgement written against a guessed shape
+    /// that misread a real one would turn away every existing user's server. What a real Splash
+    /// sends on THOSE paths is recorded: `404 not_found`, so the cross case never reaches this
+    /// predicate (`LLMConnectionCheckerTests`). DEBTS.md D-B40 holds the rest.
+    func isOwnReachabilityAnswer(_ body: Data) -> Bool {
+        switch self {
+        case .lmStudio, .ollama: true
+        case .splash: SplashClient.splashListing(from: body) != nil
+        }
+    }
+
+    /// What a person reads when a server answered at `baseURL` and is not this provider's.
+    func notThisServerMessage(baseURL: String) -> String {
+        "A server answered at \(baseURL), but not as \(displayName). Check the address and the provider."
+    }
+
+    /// What a non-2xx answer on `reachabilityProbePath` MEANS, read by this provider's own rules
+    /// — the second judgement every reachability seam makes (Test Connection, the role-override
+    /// preflight), beside `isOwnReachabilityAnswer`.
+    ///
+    /// LM Studio's and Ollama's is the status: a 401 or 403 is a credential, anything else an
+    /// HTTP failure. Splash's is its typed refusal (`SplashErrorMapper`), read the way its chat
+    /// stream and its model surface read the same answer — and there a 403 is a Host or Origin
+    /// the server was not started to accept, whose sentence names the flag that fixes it. Until
+    /// 2026-11-30 both seams classified by status alone, so Test Connection asked for an API
+    /// token a server with authentication off had never wanted, while Fetch Models, one tab
+    /// over, named `--allowed-host`.
+    func probeFailure(status: Int, body: String?) -> LLMClientError {
+        switch self {
+        case .lmStudio, .ollama:
+            .badHTTPStatus(status, body)
+        case .splash:
+            SplashErrorMapper.error(status: status, body: body, retryAfterSeconds: nil)
+        }
+    }
+
+    /// Every provider's name as one English list in declaration order — "LM Studio, Ollama or
+    /// Splash" — for copy that tells a person which servers the app connects to. Read off
+    /// `allCases`, so a provider added later cannot be left out of that sentence.
+    static var displayNameList: String {
+        let names = allCases.map(\.displayName)
+        guard let last = names.last else { return "" }
+        let rest = names.dropLast()
+        return rest.isEmpty ? last : rest.joined(separator: ", ") + " or " + last
     }
 }
 
@@ -79,10 +181,14 @@ nonisolated struct LLMConfig: Hashable {
     /// for every role step: an agent turn cut off mid-thought produces a truncated tool call and a
     /// step that can never complete.
     ///
-    /// The ONLY production writer is the generation benchmark (`BenchmarkPrompt.outputCeiling`)
+    /// The ONLY production writer is the generation benchmark — its measured samples
+    /// (`BenchmarkPrompt.outputCeiling`) and its warm-up (`BenchmarkWarmUpPolicy.outputCeiling`)
     /// — same shape as `temperature`, and for the same reason: a measurement is allowed to demand
     /// determinism that real work is not. There it replaces an UNCONTROLLED variable with a
-    /// controlled one. Measured on LM Studio 0.4.21 / qwen3.5-9b: one uncapped sample of this
+    /// controlled one. No other request sends one, the one-shot calls included (DEBTS Q-21: a
+    /// cut reply is refused as no answer instead, `ModelReplyEnding`; until 2026-11-30 this
+    /// comment named a Supervisor auto-answer ceiling that was never built). Measured on LM
+    /// Studio 0.4.21 / qwen3.5-9b: one uncapped sample of this
     /// benchmark's prompt produced 12 040 tokens, 96 % of them reasoning, over 233 s — while
     /// another model on another day might answer the same prompt in 400. Comparing two rates
     /// measured over sequences that differ by an order of magnitude compares two different things,
@@ -179,7 +285,9 @@ nonisolated struct StreamEvent: Hashable {
     /// number with one meaning does not earn a struct.
     var serverGenerationNs: Double?
     /// Tokens per second the server measured over its decode window — LM Studio
-    /// `stats.tokens_per_second`, verbatim. Stays nil on Ollama, which reports the window.
+    /// `stats.tokens_per_second`, Splash `timings.predicted_per_second`, verbatim. Stays nil on
+    /// Ollama, which reports the window. Splash reports its window too (`predicted_ms`), and it is
+    /// deliberately not read: the stated rate is the fact, a division of our own is not.
     ///
     /// Kept as a RATE rather than converted into `serverGenerationNs`, and the reason is #80: a
     /// duration derived as `tokens / rate` fabricates a window whose endpoints the server never
@@ -310,6 +418,25 @@ nonisolated struct ClientResidencyFacts: Hashable, Sendable {
 
 // MARK: - ServerPrefillReport
 
+/// What a server SAYS about its prompt cache on one request beyond the cached count, verbatim —
+/// Splash's `usage.prompt_tokens_details` (`docs/api.md` in its repository).
+///
+/// - `lostState`: "true when a matched block past that state once held a state that is gone, or
+///   when the request matched a state whose prefix memory could not hold and started without
+///   it" — the server's own statement that it LOST reuse it had, which no count can say: a low
+///   count alone cannot tell a prefix the server dropped from one it never held. `false` says
+///   only that no state was lost; it is not a statement that the prefix was reused (KV the
+///   server evicted ends the match as `prefix_end`, with `lostState` false).
+/// - `reuseEnd`: why the reuse stopped where it did — `nothing_matched`, `prefix_end`,
+///   `kv_without_state`, `disk_read_failed`. Recorded, not judged (`NetworkLogger`): on
+///   2026-11-30 a warm continuation on Splash 1.7.4 ended `prefix_end` at 1,024 of a previous
+///   1,037-token prompt, the block boundary below the point where the template's generation
+///   prompt stops matching.
+nonisolated struct ServerCacheStatement: Hashable, Sendable {
+    var lostState: Bool?
+    var reuseEnd: String?
+}
+
 /// The server's own account of how it processed a request's prompt.
 ///
 /// Every field is optional because neither provider promises any of them, and absence is never
@@ -328,20 +455,41 @@ nonisolated struct ServerPrefillReport: Hashable {
     /// Tokens the server says it prefilled. Ollama `prompt_eval_count`, LM Studio `input_tokens`.
     var promptTokens: Int?
     /// Of those, the tokens the server served from its KV cache — Ollama `prompt_eval_cached_count`
-    /// (≥ 0.12). The DIRECT cache signal: `prefillNs` says how long the prefill took and has to
-    /// be compared against a learned floor, this one says how much of the prompt was never
-    /// re-processed. Nil on LM Studio and on older Ollama builds. Verbatim, like every field
-    /// here; `PrefixCachePolicy.cachedFractionForReuse` owns the threshold.
+    /// (≥ 0.12), Splash `usage.prompt_tokens_details.cached_tokens`. The DIRECT cache signal:
+    /// `prefillNs` says how long the prefill took and has to be compared against a learned floor,
+    /// this one says how much of the prompt was never re-processed. Nil on LM Studio and on older
+    /// Ollama builds. Verbatim, like every field here; `PrefixCachePolicy` owns both thresholds
+    /// (`cachedFractionForReuse`, and `cachedShareOfPreviousPromptForReuse` for a complete account).
     var cachedPromptTokens: Int?
+    /// Whether `cachedPromptTokens` is the server's COMPLETE account of its cache for this
+    /// request — reported on every request, with an explicit zero when nothing was reused — so
+    /// that a low count is itself a statement that the prefix was not found.
+    ///
+    /// False for Ollama, whose count is one signal among several and is judged together with
+    /// its prefill window (`docs/architecture/prefix-cache.md`: "a low count alone is never a
+    /// miss" — it is absent on older builds, and present without a duration on some chunks).
+    /// True only where the server's client vouches for it: Splash, whose API documents the
+    /// field as "what the request resumed from and did not read again" and which reports no
+    /// prefill window to judge by instead. `PrefixCachePolicy`'s direct-miss branch reads this
+    /// and nothing else decides it — never the shape of the wire, on which a server that omits
+    /// the accounting and one that reports no reuse look alike.
+    var cacheAccountingIsComplete: Bool
+    /// What the server SAYS about its cache beyond the count, verbatim — Splash's
+    /// `prompt_tokens_details.lost_state` / `.reuse_end`. Nil where the server says nothing of
+    /// the kind. `PrefixCachePolicy.statedReuse` reads `lostState`; `NetworkLogger` records both.
+    var cacheStatement: ServerCacheStatement?
 
     init(
         modelLoadMs: Double? = nil, prefillNs: Double? = nil, promptTokens: Int? = nil,
-        cachedPromptTokens: Int? = nil
+        cachedPromptTokens: Int? = nil, cacheAccountingIsComplete: Bool = false,
+        cacheStatement: ServerCacheStatement? = nil
     ) {
         self.modelLoadMs = modelLoadMs
         self.prefillNs = prefillNs
         self.promptTokens = promptTokens
         self.cachedPromptTokens = cachedPromptTokens
+        self.cacheAccountingIsComplete = cacheAccountingIsComplete
+        self.cacheStatement = cacheStatement
     }
 
     /// `cachedPromptTokens / promptTokens`, or `nil` unless both are present and the prompt
@@ -397,6 +545,93 @@ nonisolated enum LLMClientError: LocalizedError, Equatable {
     /// `LLMRetryPolicy` does not retry it and the step treats it as a malformed-call turn
     /// (`NativeToolCallRejectionClassifier`).
     case nativeToolCallRejected(String)
+    /// The server answered with a typed refusal. Everything the step loop needs to know about
+    /// it — whether a resend can help, whether it is the prompt not fitting — was decided where
+    /// the envelope was decoded and rides the payload (`LLMServerRefusal`).
+    case serverRefused(LLMServerRefusal)
+    /// The server does not serve the model the request names — or none was selected — and the
+    /// payload says what it serves instead (`ModelNotServed`).
+    case modelNotServed(ModelNotServed)
+
+    /// The status, when this is an AUTHENTICATION failure — a 401 or 403 in the shape every
+    /// provider's auth failure has. The one predicate the person-facing text, the model-facing
+    /// text, Test Connection and the role-override preflight all read, so a status cannot mean
+    /// "missing token" to one of them and something else to another. A provider whose 403 is
+    /// not a credential (Splash: a refused Host) never builds this shape for it
+    /// (`LLMProvider.probeFailure`, `SplashErrorMapper`).
+    var authFailureStatus: Int? {
+        guard case .badHTTPStatus(let code, _) = self, LLMAuthErrorClassifier.isAuthFailure(status: code)
+        else { return nil }
+        return code
+    }
+
+    /// Whether this refuses the CONFIGURATION a request was sent on rather than the request
+    /// itself — a model the server does not serve, a credential, an address — so every later
+    /// request on the same server, model and credentials meets it too. A prompt that did not fit
+    /// is the request's own and is not one.
+    ///
+    /// Read by `SupervisorAutoAnswerService`: the auto-answer runs on its step's own config, and
+    /// answering such a failure with a canned decision recorded one nobody made.
+    var refusesTheConfiguration: Bool {
+        switch self {
+        case .modelNotServed, .invalidBaseURL: true
+        default: authFailureStatus != nil
+        }
+    }
+
+    /// What a MODEL reads when this error lands in its conversation — a consultation that
+    /// failed, a judge that could not be reached, `analyze_image` (`ToolErrorHandler.classify`).
+    ///
+    /// A second renderer on the type that owns the question, like
+    /// `LLMAuthErrorClassifier.modelFacingMessage`: the model cannot open a Settings pane or
+    /// restart a server, so what it needs is the fact and whether trying again is worth a turn.
+    /// Only this app's sentences: a server's body is written for its operator («try pulling it
+    /// first», «restart the server with --allowed-host …») and is the person's to read.
+    ///
+    /// Every arm answers, and the switch has no `default`: an arm added later is asked by the
+    /// compiler what a model reads. Until 2026-11-30 three arms answered `nil` and handed the
+    /// model their person-facing `errorDescription` instead — which is how "Rate limited. Please
+    /// retry later" came to be the one "Please" a model read. `.nativeToolCallRejected` is the
+    /// one place a server's words reach a model, on purpose: its parse complaint is what the
+    /// model needs to repair its own call, so the app's frame quotes it. `.providerError`
+    /// answers with this app's sentence: its message is the server's whenever a stream ends on
+    /// an `error` frame (LM Studio's native and OpenAI-compatible routes, Ollama), and until
+    /// 2026-11-30 that sentence reached the model behind "LLM provider error:".
+    /// runtime-prompt
+    var modelFacingDescription: String {
+        switch self {
+        case .serverRefused(let refusal):
+            return refusal.modelFacingDescription
+        case .modelNotServed(let mismatch):
+            return mismatch.modelFacingDescription
+        case .invalidBaseURL(let s):
+            return s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "The LLM server address is not configured. "
+                + "Only the supervisor can set it; this will not succeed on retry."
+                : "The LLM server address is not a valid URL. "
+                + "Only the supervisor can correct it; this will not succeed on retry."
+        case .badHTTPStatus(let code, let body):
+            if authFailureStatus == nil, let body, ModelLoadFailureClassifier.matches(body) {
+                return "The LLM server could not load the model: it does not have enough free memory. "
+                    + "Only the supervisor can free it; this will not succeed on retry."
+            }
+            return LLMAuthErrorClassifier.modelFacingMessage(forStatus: code)
+        case .providerError(let message):
+            if ModelLoadFailureClassifier.matches(message) {
+                return "The LLM server could not load the model: it does not have enough free memory. "
+                    + "Only the supervisor can free it; this will not succeed on retry."
+            }
+            return "The LLM server reported an error while answering. This may succeed on retry."
+        case .missingResponse:
+            return "The LLM server sent no response. This may succeed on retry."
+        case .rateLimited:
+            // The pause the server asked for is not stated: a model cannot choose when its next
+            // turn runs, so a figure of seconds is nothing it can act on.
+            return "The LLM server is limiting how many requests it accepts. A later attempt may succeed."
+        case .nativeToolCallRejected(let message):
+            return "The LLM server could not parse the model's tool call: \(message)"
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -415,7 +650,7 @@ nonisolated enum LLMClientError: LocalizedError, Equatable {
             // surfaces this error (settings cards, role editor, status banners)
             // shows the actionable "add your API token" message instead of
             // dumping the raw LM Studio JSON envelope.
-            if LLMAuthErrorClassifier.isAuthFailure(status: code) {
+            if authFailureStatus != nil {
                 LLMAuthErrorClassifier.message(forStatus: code, body: body)
             } else if let body, ModelLoadFailureClassifier.matches(body) {
                 // Same one-place-every-surface routing as the auth classifier:
@@ -448,6 +683,10 @@ nonisolated enum LLMClientError: LocalizedError, Equatable {
             "LLM provider error: \(message)"
         case .nativeToolCallRejected(let message):
             "The server could not parse the model's tool call: \(message)"
+        case .serverRefused(let refusal):
+            refusal.userDescription
+        case .modelNotServed(let mismatch):
+            mismatch.userDescription
         }
     }
 }

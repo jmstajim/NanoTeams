@@ -24,6 +24,10 @@ nonisolated enum UserDefaultsKeys {
     /// not unload my Ollama" — and a safety statement that evaporates on relaunch silently re-arms
     /// the thing it was made about.
     static let benchmarkExcludedProviders = "NanoTeams.benchmark.excludedProviders.v1"
+    /// The address the person accepted for each provider's row on the benchmark sweep ("Use this
+    /// address"), as `[provider raw value: URL]` — the sweep's own memory, apart from Settings →
+    /// LLM's per-provider endpoint memory.
+    static let benchmarkSweepEndpoints = "NanoTeams.benchmark.sweepEndpoints.v1"
     static let llmRequestTimeoutSeconds = "NanoTeams.llm.requestTimeoutSeconds.v1"
     /// Auto / Native / Prompt-taught — how tools reach the model (`ToolCallingPreference`).
     static let toolCallingPreference = "NanoTeams.llm.toolCallingPreference.v1"
@@ -45,6 +49,19 @@ nonisolated enum UserDefaultsKeys {
     static let visionBaseURL = "NanoTeams.vision.baseURL.v1"
     static let visionProvider = "NanoTeams.vision.provider.v1"
     static let llmProviderEndpoints = "NanoTeams.llm.providerEndpoints.v1"
+    /// The side keys of the settings that name an LLM provider: where a value naming a provider
+    /// NanoTeams 2.0.0 does not know is stored, beside the key 2.0.0 reads, which keeps 2.0.0's own
+    /// value (`OlderReleaseSlotStorage`, DEBTS Q-20). One per slot; each holds what its slot's
+    /// shared key would — the global and Vision slots as one JSON object, the overrides and the
+    /// benchmark target as their own JSON, the sweep exclusions as provider raw values.
+    static let llmNewerProviderSlot = "NanoTeams.llm.newerProviderSlot.v1"
+    static let visionNewerProviderSlot = "NanoTeams.vision.newerProviderSlot.v1"
+    static let benchmarkTargetNewerProvider = "NanoTeams.benchmark.target.newerProvider.v1"
+    static let benchmarkExcludedNewerProviders = "NanoTeams.benchmark.excludedNewerProviders.v1"
+    static let teamGenLLMOverrideNewerProvider = "NanoTeams.teamgen.llmOverride.newerProvider.v1"
+    static let bashJudgeLLMOverrideNewerProvider = "NanoTeams.bash.judgeLLMOverride.newerProvider.v1"
+    static let computerUseJudgeLLMOverrideNewerProvider = "NanoTeams.computerUse.judgeLLMOverride.newerProvider.v1"
+    static let mcpJudgeLLMOverrideNewerProvider = "NanoTeams.mcp.judgeLLMOverride.newerProvider.v1"
     static let quickCapturePanelFrame = "NanoTeams.QuickCapturePanel"
     /// Persisted Watchtower inbox dismissals, as `"<workFolderUUID>:<WatchtowerDismissKey.storageKey>"`.
     /// Namespaced by work folder for the same reason as `seenSupervisorInputKeys`:

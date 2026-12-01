@@ -141,7 +141,7 @@ final class ChangeRequestChairTests: XCTestCase {
 
     /// Two definitions sharing a `systemRoleID` — an editor duplicate — collapse to ONE
     /// `Role` in `Role.fromDefinition`, and `findRole(byIdentifier:)` answers with the first
-    /// of them. Until the evening of 2026-09-11 both the requester and the coordinator were
+    /// of them. Until 2026-09-11 both the requester and the coordinator were
     /// round-tripped through that pair, so with the requester's twin stored first the
     /// uninvolved coordinator was disqualified through it and a stand-in took a chair that
     /// was rightfully the coordinator's.

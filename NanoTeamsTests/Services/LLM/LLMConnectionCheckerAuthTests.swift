@@ -206,7 +206,7 @@ final class LLMConnectionCheckerAuthTests: XCTestCase {
         let outcome = await LLMConnectionChecker.probeOutcome(
             baseURL: baseURL, session: session, resolver: StubLLMTokenResolver([:])
         )
-        if case .http(let status) = outcome { XCTAssertEqual(status, 200) }
+        if case .http(let status, _) = outcome { XCTAssertEqual(status, 200) }
         else { XCTFail("Expected .http(200), got \(outcome)") }
     }
 

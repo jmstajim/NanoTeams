@@ -107,21 +107,65 @@ final class BenchmarkSweepRunner {
         self.settings = settings
         let excluded = settings.benchmarkExcludedProviders
         self.servers = LLMProvider.allCases.map { provider in
-            // What the app knows, or — failing that — the provider's documented default. The
-            // default is proposed only because this value lands in an editable, labelled field the
-            // user reads before pressing anything; that visibility is the entire licence for it.
-            let known = settings.knownLLMEndpoints(for: provider).first
+            let seed = Self.seed(for: provider, settings: settings)
             return BenchmarkSweepServer(
                 provider: provider,
-                baseURLString: known ?? provider.defaultBaseURL,
+                baseURLString: seed.address,
                 isIncluded: !excluded.contains(provider),
-                isProposedAddress: known == nil)
+                standing: seed.standing)
         }
+    }
+
+    /// Where a row points when the person has not typed into it: what the app knows, or —
+    /// failing that — the provider's documented default, as a PROPOSAL: on screen, editable, and
+    /// asked nothing until the person confirms it.
+    private static func seed(
+        for provider: LLMProvider, settings: any BenchmarkSweepSettings
+    ) -> (address: String, standing: BenchmarkSweepServer.AddressStanding) {
+        guard let known = settings.knownLLMEndpoints(for: provider).first else {
+            return (provider.defaultBaseURL, .proposed)
+        }
+        return (known, .named)
+    }
+
+    /// Re-reads, for every row the person has not typed into, what the settings name NOW.
+    ///
+    /// This object lives for the whole app session and the settings do not stand still: a
+    /// provider configured after launch must stop being a proposal, and an address the person
+    /// moved Settings → LLM off must stop being asked — until 2026-11-30 `standing` was fixed at
+    /// launch, so a rescan dialled an address no setting named any more (reserving its port, and
+    /// clearing models there if it answered). A row still on an address the settings know stays
+    /// where it is — re-reading is about naming, not about moving rows; one that is not is
+    /// re-seeded and forgets what its old address answered. A typed row is the person's draft and
+    /// is left alone. Called before every scan — the screen's appearance included, which scans
+    /// (`scanIfNeeded`).
+    func refreshStandings() {
+        guard !isMeasuring else { return }
+        var changed = false
+        for index in servers.indices where servers[index].standing != .typed {
+            let row = servers[index]
+            let known = Set(settings.knownLLMEndpoints(for: row.provider).map(\.normalizedBaseURL))
+            if known.contains(row.baseURLString.normalizedBaseURL) {
+                if row.standing != .named {
+                    servers[index].standing = .named
+                    changed = true
+                }
+                continue
+            }
+            let seed = Self.seed(for: row.provider, settings: settings)
+            guard seed.address != row.baseURLString || seed.standing != row.standing else { continue }
+            servers[index].baseURLString = seed.address
+            servers[index].standing = seed.standing
+            servers[index].outcome = nil
+            changed = true
+        }
+        if changed { rebuildPlan() }
     }
 
     // MARK: - Scan
 
-    /// Asks every included provider what it offers, then rebuilds the plan.
+    /// Asks every included provider whose address is named what it offers, then rebuilds the
+    /// plan. A proposed or typed address is asked nothing (rule #411).
     ///
     /// Sequential, and guarded against itself: `ModelCatalog.refresh` returns false without
     /// waiting when a fetch for the same key is already in flight, so two overlapping scans would
@@ -154,14 +198,30 @@ final class BenchmarkSweepRunner {
         guard !isMeasuring else { return }
         if isScanning {
             await scanTask?.value
+            // The scan just awaited may have passed a row that became askable while it ran — "Use
+            // this address" pressed mid-scan. Ask exactly those; nothing when there are none.
+            // Until 2026-11-30 this returned, and the confirmed row stayed "not scanned".
+            guard !isScanning, !isMeasuring, servers.contains(where: Self.awaitsAnAnswer) else { return }
+            await beginScan(onlyUnanswered: true)
             return
         }
+        refreshStandings()
         isScanning = true
         let task = Task { [weak self] () -> Void in
             await self?.performScan(onlyUnanswered: onlyUnanswered)
         }
         scanTask = task
         await task.value
+    }
+
+    /// The row may be asked and has no answer yet — never asked, or `.undetermined`, which is not
+    /// an answer. What a needs-only scan asks.
+    private static func awaitsAnAnswer(_ row: BenchmarkSweepServer) -> Bool {
+        isAskable(row) && (row.outcome == nil || row.outcome == .undetermined)
+    }
+
+    private static func isAskable(_ row: BenchmarkSweepServer) -> Bool {
+        row.takesPart && !row.baseURLString.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private func performScan(onlyUnanswered: Bool) async {
@@ -171,14 +231,13 @@ final class BenchmarkSweepRunner {
         }
         for index in servers.indices {
             let row = servers[index]
-            guard row.isIncluded, !row.baseURLString.trimmingCharacters(in: .whitespaces).isEmpty
-            else {
+            guard Self.isAskable(row) else {
                 servers[index].outcome = nil
                 continue
             }
             // `.undetermined` is not an answer, so a needs-only scan retries it. That is the
             // whole reason it is a case of its own rather than folded into `.noAnswer`.
-            if onlyUnanswered, let outcome = row.outcome, outcome != .undetermined { continue }
+            if onlyUnanswered, !Self.awaitsAnAnswer(row) { continue }
             let outcome = await discovery.chatModels(on: row.server)
             // Re-read the index after the suspension: the row may have been edited or switched
             // off while the server was being asked, and writing the answer back by position would
@@ -205,13 +264,44 @@ final class BenchmarkSweepRunner {
 
     /// A retyped address invalidates what the old one answered. Keeping the outcome would let a
     /// row read "12 models" about a server it no longer points at.
+    ///
+    /// The new address is named only if a setting already names it — typing back the address
+    /// the app knows is not a new one. Anything else is `.typed`, a draft the person confirms.
     func setEndpoint(_ url: String, for provider: LLMProvider) {
         guard let index = servers.firstIndex(where: { $0.provider == provider }) else { return }
         guard servers[index].baseURLString != url else { return }
         servers[index].baseURLString = url
         servers[index].outcome = nil
-        // Typed by the user, so it is no longer a proposal — whatever it now says.
-        servers[index].isProposedAddress = false
+        let normalized = url.normalizedBaseURL
+        let isKnown = settings.knownLLMEndpoints(for: provider).contains { $0.normalizedBaseURL == normalized }
+        servers[index].standing = isKnown ? .named : .typed
+        // Typed back onto a known address while the sweep remembers ANOTHER one for this row: the
+        // row's own memory follows, or the next launch would seed it from the address the person
+        // just typed away from — with no pill to take it back, since a named row offers none.
+        // One write, on the keystroke that lands on a known address; none for a draft.
+        if isKnown, let remembered = settings.sweepConfirmedEndpoint(for: provider),
+           remembered.normalizedBaseURL != normalized
+        {
+            settings.confirmLLMEndpoint(url, for: provider)
+        }
+        rebuildPlan()
+    }
+
+    /// "Use this address": the person read the row's address and accepted it. Persisted into
+    /// the provider memory (`BenchmarkSweepSettings.confirmLLMEndpoint`), so the address is named
+    /// from now on — its port reserved from every role's `bash`, the row seeded from it on the
+    /// next launch — and only then may a scan ask it. The caller scans next
+    /// (`scanIfNeeded`, which asks exactly the rows that have not answered).
+    func confirmEndpoint(for provider: LLMProvider) {
+        guard !isMeasuring, let index = servers.firstIndex(where: { $0.provider == provider }),
+              servers[index].standing != .named
+        else { return }
+        let url = servers[index].baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return }
+        settings.confirmLLMEndpoint(url, for: provider)
+        servers[index].baseURLString = url
+        servers[index].standing = .named
+        servers[index].outcome = nil
         rebuildPlan()
     }
 

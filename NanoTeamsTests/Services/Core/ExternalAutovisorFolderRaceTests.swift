@@ -137,7 +137,7 @@ final class ExternalAutovisorFolderRaceTests: WorkFolderLifecycleTestCase {
 
     /// The calendar path writes through `setTaskRecurrence` and asks its lifecycle after the write.
     func testAScheduleWhoseRecurrenceWriteStraddlesAnOpen_answersFolderChanged() async throws {
-        let answer = try await scheduleStraddlingAnOpen(["repeat_daily_at": "09:00"])
+        let answer = try await scheduleStraddlingAnOpen(["repeat_daily_at": "22:00"])
 
         XCTAssertTrue(answer.isError)
         XCTAssertEqual(answer.message, DeferredCallReplies.folderChanged)

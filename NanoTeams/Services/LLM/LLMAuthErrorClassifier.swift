@@ -55,12 +55,14 @@ nonisolated enum LLMAuthErrorClassifier {
     }
 
     /// MODEL-facing rendering of the same condition, for callers whose text lands in the
-    /// conversation (today: `preflightDecision`'s `appendSystemMessage`, which persists as a
-    /// `.system` turn the degraded replay path keeps).
+    /// conversation (today: `preflightDecision`'s `.forTheModel` note, which persists as an
+    /// untagged `.system` turn the degraded replay path keeps, and `LLMClientError`'s
+    /// `modelFacingDescription`).
     ///
     /// A second RENDERER rather than a second copy of the string: both live on the type that
     /// owns the question, so they cannot drift. The model cannot open a Settings pane, and
     /// retrying will not help — say so and name who can fix it.
+    /// runtime-prompt
     static func modelFacingMessage(forStatus status: Int) -> String {
         guard isAuthFailure(status: status) else {
             return "The LLM server rejected this request (HTTP \(status))."

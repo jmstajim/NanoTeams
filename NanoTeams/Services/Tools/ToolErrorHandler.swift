@@ -188,6 +188,11 @@ nonisolated enum ToolErrorHandler {
         if let decoding = error as? DecodingError {
             return (.commandFailed, describe(decoding))
         }
+        // An LLM-server failure has a rendering of its own for this reader, on every arm: the
+        // person-facing text may name what only a person can do, or carry the server's words.
+        if let llmError = error as? LLMClientError {
+            return (.commandFailed, llmError.modelFacingDescription)
+        }
         if let localized = error as? LocalizedError,
            let text = localized.errorDescription, !text.isEmpty {
             return (.commandFailed, text)

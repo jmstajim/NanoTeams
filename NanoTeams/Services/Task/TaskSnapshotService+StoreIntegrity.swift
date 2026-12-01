@@ -169,8 +169,8 @@ extension TaskSnapshotService {
         defer { try? fileManager.removeItem(at: scratch) }
         guard (try? json.write(to: scratch, options: .atomic)) != nil,
               let hashRes = try? await runPrivateGit(
-                ["--git-dir=\(gitDir.path)", "hash-object", "-w", "--no-filters", scratch.path],
-                in: workFolder, gitDir: gitDir),
+                  ["--git-dir=\(gitDir.path)", "hash-object", "-w", "--no-filters", scratch.path],
+                  in: workFolder, gitDir: gitDir),
               hashRes.exitCode == 0
         else { return }
         let sha = hashRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -190,9 +190,9 @@ extension TaskSnapshotService {
     /// and every repair recorded from its start to its end — to now, for a round still open.
     func storeRepairs(startRef: String, endRef: String?, workFolder: URL, gitDir: URL) async -> [String] {
         guard let listRes = try? await runPrivateGit(
-            ["--git-dir=\(gitDir.path)", "for-each-ref", "--format=%(refname)", Self.repairRefPrefix],
-            in: workFolder, gitDir: gitDir),
-              listRes.exitCode == 0
+                  ["--git-dir=\(gitDir.path)", "for-each-ref", "--format=%(refname)", Self.repairRefPrefix],
+                  in: workFolder, gitDir: gitDir),
+            listRes.exitCode == 0
         else { return [] }
         let refs = listRes.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         guard !refs.isEmpty else { return [] }
@@ -213,7 +213,7 @@ extension TaskSnapshotService {
                       case let moment = Self.momentMilliseconds(fromRefMoment: raw),
                       startTime < moment, moment <= endTime,
                       let blobRes = try? await runPrivateGit(
-                        ["--git-dir=\(gitDir.path)", "cat-file", "blob", ref], in: workFolder, gitDir: gitDir),
+                          ["--git-dir=\(gitDir.path)", "cat-file", "blob", ref], in: workFolder, gitDir: gitDir),
                       blobRes.exitCode == 0,
                       let recorded = try? JSONDecoder().decode([String].self, from: blobRes.stdoutData)
                 else { continue }
@@ -227,8 +227,8 @@ extension TaskSnapshotService {
     /// commit written before 2026-11-12) git's committer seconds — and the repairs its line names.
     func commitRecord(_ ref: String, workFolder: URL, gitDir: URL) async -> (time: Int64?, repairs: [String]) {
         guard let res = try? await runPrivateGit(
-            ["--git-dir=\(gitDir.path)", "cat-file", "commit", ref], in: workFolder, gitDir: gitDir),
-              res.exitCode == 0
+                  ["--git-dir=\(gitDir.path)", "cat-file", "commit", ref], in: workFolder, gitDir: gitDir),
+            res.exitCode == 0
         else { return (nil, []) }
         var committerTime: Int64?
         var stampedTime: Int64?

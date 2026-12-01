@@ -181,7 +181,9 @@ enum DelegatedSupervisorAnswerService {
                 roleName: roleDef?.name ?? step.role.displayName
             )
             var reasoning = ""
+            var ending = ModelReplyEnding()
             for try await event in stream {
+                guard ending.note(event) else { break }
                 captured.content += event.contentDelta
                 reasoning += event.thinkingDelta
                 if !event.toolCallDeltas.isEmpty {
@@ -199,6 +201,7 @@ enum DelegatedSupervisorAnswerService {
             captured.content = ModelReplyChannels.answer(
                 content: captured.content,
                 reasoning: reasoning,
+                ending: ending,
                 prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
             captured.toolCalls = accumulator.finalize()
             // Harmony fallback (CLAUDE.md 3-fallback rule for direct LLM
@@ -345,6 +348,9 @@ enum DelegatedSupervisorAnswerService {
         let seed: [ChatMessage] = step.llmConversation.compactMap { llm in
             guard let role = MessageRole(rawValue: llm.role.rawValue) else { return nil }
             if role == .tool { return nil }
+            // The app's text for the person — a retry notice, the compaction record, a
+            // pre-flight note naming an address — is no part of what this model reads.
+            if llm.isForThePersonOnly { return nil }
             return ChatMessage(role: role, content: llm.content)
         }
         return seed + [questionTurn]

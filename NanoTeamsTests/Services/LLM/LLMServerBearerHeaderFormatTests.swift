@@ -6,11 +6,11 @@ import XCTest
 /// (and every OAuth-style server) parses the header strictly; an extra space,
 /// missing capital, or stray `\n` is a hard 401. These tests freeze the
 /// format so a future refactor can't accidentally change it.
-final class LMStudioBearerHeaderFormatTests: XCTestCase {
+final class LLMServerBearerHeaderFormatTests: XCTestCase {
 
     private func header(for token: String) -> String? {
         var req = URLRequest(url: URL(string: "http://x:1")!)
-        req.applyLMStudioBearer(literal: token)
+        req.applyLLMServerBearer(literal: token)
         return req.value(forHTTPHeaderField: "Authorization")
     }
 
@@ -61,7 +61,7 @@ final class LMStudioBearerHeaderFormatTests: XCTestCase {
         // check that no future change starts setting "authorization" lowercase
         // and breaks "Authorization" lookups in test assertions.
         var req = URLRequest(url: URL(string: "http://x:1")!)
-        req.applyLMStudioBearer(literal: "tok")
+        req.applyLLMServerBearer(literal: "tok")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
         XCTAssertEqual(req.value(forHTTPHeaderField: "authorization"), "Bearer tok")
         XCTAssertEqual(req.value(forHTTPHeaderField: "AUTHORIZATION"), "Bearer tok")

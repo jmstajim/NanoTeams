@@ -527,7 +527,7 @@ final class ExternalAutovisorReadSurfaceTests: NTMSOrchestratorTestBase, @unchec
         XCTAssertNil(NTMSOrchestrator.llmRetryNotice(of: step([notice, LLMMessage(createdAt: at(12), role: .assistant, content: "Done")])))
         XCTAssertNil(NTMSOrchestrator.llmRetryNotice(
             of: step([notice, LLMMessage(createdAt: at(12), role: .assistant, content: "", thinking: "reasoning")])),
-            "a turn that only thought is a reply")
+        "a turn that only thought is a reply")
         XCTAssertNil(NTMSOrchestrator.llmRetryNotice(of: step([notice, placeholder], toolAt: 12)), "a tool call is a reply")
         XCTAssertNil(NTMSOrchestrator.llmRetryNotice(of: step([notice], status: .paused)))
         XCTAssertNil(NTMSOrchestrator.llmRetryNotice(of: step([])))
@@ -2602,7 +2602,7 @@ final class ExternalAutovisorReadSurfaceTests: NTMSOrchestratorTestBase, @unchec
         try await openExternalFolder()
         let fireDate = at(100)
         let taskID = try await task { task in
-            var rec = TaskRecurrence(rule: .dailyAt(hour: 10, minute: 0, weekdays: [1, 2, 3, 4, 5]))
+            var rec = TaskRecurrence(rule: .dailyAt(hour: 22, minute: 0, weekdays: [1, 2, 3, 4, 5]))
             rec.lastFiredAt = fireDate
             task.recurrence = rec
         }

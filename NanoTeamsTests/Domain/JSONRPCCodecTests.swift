@@ -92,7 +92,7 @@ final class JSONRPCCodecTests: XCTestCase {
 
     func testDecodesErrorResponseWithData() throws {
         guard case .response(let response) =
-                try decode(#"{"jsonrpc":"2.0","id":"x","error":{"code":-32022,"message":"no","data":{"v":"2026-07-28"}}}"#)
+            try decode(#"{"jsonrpc":"2.0","id":"x","error":{"code":-32022,"message":"no","data":{"v":"2026-07-28"}}}"#)
         else { return XCTFail("expected a response") }
         XCTAssertEqual(response.id, .string("x"))
         XCTAssertEqual(response.error?.code, MCPErrorCode.unsupportedProtocolVersion)
@@ -103,7 +103,7 @@ final class JSONRPCCodecTests: XCTestCase {
 
     func testDecodesNotification() throws {
         guard case .notification(let notification) =
-                try decode(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
+            try decode(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
         else { return XCTFail("expected a notification") }
         XCTAssertEqual(notification.method, "notifications/tools/list_changed")
         XCTAssertNil(notification.params)

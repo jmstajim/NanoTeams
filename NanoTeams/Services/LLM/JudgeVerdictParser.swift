@@ -80,10 +80,15 @@ nonisolated enum JudgeReplyChannelPolicy {
     static let retryInstruction =
         "Reply now with the JSON object only, in your visible reply — a decision written inside reasoning does not count."
 
-    static func resolve(content: String, reasoning: String, prepare: (String) -> String) -> Resolution {
+    /// A CUT reply's reasoning (`ModelReplyEnding.wasCut`) is no source at all — neither an
+    /// allow nor a deny, the deliberation the model never finished — so an empty visible reply
+    /// beside it is a reply with no verdict, which denies (`ModelReplyChannels.fallback`).
+    static func resolve(
+        content: String, reasoning: String, ending: ModelReplyEnding, prepare: (String) -> String
+    ) -> Resolution {
         let visible = prepare(content)
         if !visible.isEmpty { return .verdict(visible) }
-        let hidden = prepare(reasoning)
+        let hidden = prepare(ModelReplyChannels.fallback(reasoning: reasoning, ending: ending))
         guard !hidden.isEmpty else { return .verdict("") }
         if case .allow = JudgeVerdictParser.evaluate(hidden) { return .reasoningOnlyAllow }
         return .verdict(hidden)

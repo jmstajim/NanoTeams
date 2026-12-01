@@ -159,8 +159,8 @@ final class XcodeBuildGateTests: XCTestCase {
     }
 
     /// The wait survives the throw. A cancelled waiter's envelope carries `queuedMS`, so an
-    /// audit reading `durationMS` beside it sees that the WHOLE duration was queue. Until the
-    /// evening of 2026-09-11 `withExclusiveAccess` returned the duration only on success —
+    /// audit reading `durationMS` beside it sees that the WHOLE duration was queue. Until
+    /// 2026-09-11 `withExclusiveAccess` returned the duration only on success —
     /// every failure envelope (cancelled wait, cancelled or timed-out build) was logged
     /// wait-inclusive with no `queuedMS`, the exact misreading the field was added to prevent.
     ///

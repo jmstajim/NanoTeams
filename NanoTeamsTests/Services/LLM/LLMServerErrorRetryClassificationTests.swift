@@ -219,6 +219,67 @@ final class LLMServerErrorRetryClassificationTests: XCTestCase {
         await service.cancelStepExecution(stepID: stepID, taskID: 2)
     }
 
+    // MARK: - The server's own wait
+
+    /// A refusal that names its wait (`Retry-After` on a 503, Splash sends 1…59 s) is retried
+    /// after THAT wait, rounded up, and the notice says so. `retryDelaySeconds` is 1 here, so a
+    /// loop that slept its own default would have made the second call well inside the window
+    /// this test holds open.
+    /// RED: `let retryDelay = retryDelaySeconds` → the notice reads "Retrying in 1s…" and the
+    /// second call arrives after one second.
+    func testServerNamedWait_isTheDelayTheLoopSleeps_andTheNoticeStates() async throws {
+        makeService(script: [LLMClientError.serverRefused(LLMServerRefusal(
+            status: 503, message: "engine is restarting", type: "server_error", code: "engine_recovering",
+            disposition: .retry(afterSeconds: 2.2)))])
+        let stepID = "swe_retry_after"
+        let task = makeRunningTask(taskID: 6, stepID: stepID)
+        mockDelegate.taskToMutate = task
+
+        service.startStepExecution(
+            stepID: stepID, taskID: 6, task: task, runIndex: 0, stepIndex: 0)
+        try await waitUntil { !self.retryNotes(taskID: 6, stepID: stepID).isEmpty }
+
+        let note = try XCTUnwrap(retryNotes(taskID: 6, stepID: stepID).first)
+        XCTAssertTrue(note.hasSuffix("Retrying in 3s…"), "2.2 s rounds UP to the notice's whole seconds: \(note)")
+        try await Task.sleep(for: .milliseconds(1600))
+        XCTAssertEqual(stubClient.callCount, 1, "the loop slept the server's wait, not its own 1 s")
+        await service.cancelStepExecution(stepID: stepID, taskID: 6)
+    }
+
+    /// `.rateLimited(retryAfter:)` carried its figure to the loop for releases and nothing read
+    /// it; it is the same rule.
+    func testRateLimitedRetryAfter_isTheDelayTheNoticeStates() async throws {
+        makeService(script: [LLMClientError.rateLimited(retryAfter: 4)])
+        let stepID = "swe_rate_limited"
+        let task = makeRunningTask(taskID: 7, stepID: stepID)
+        mockDelegate.taskToMutate = task
+
+        service.startStepExecution(
+            stepID: stepID, taskID: 7, task: task, runIndex: 0, stepIndex: 0)
+        try await waitUntil { !self.retryNotes(taskID: 7, stepID: stepID).isEmpty }
+
+        let note = try XCTUnwrap(retryNotes(taskID: 7, stepID: stepID).first)
+        XCTAssertTrue(note.hasSuffix("Retrying in 4s…"), note)
+        await service.cancelStepExecution(stepID: stepID, taskID: 7)
+    }
+
+    /// A failure that names no wait keeps the loop's own.
+    func testFailureWithoutANamedWait_keepsTheLoopsOwnDelay() async throws {
+        makeService(script: [LLMClientError.serverRefused(LLMServerRefusal(
+            status: 503, message: "busy", disposition: .retry(afterSeconds: nil)))])
+        let stepID = "swe_no_named_wait"
+        let task = makeRunningTask(taskID: 8, stepID: stepID)
+        mockDelegate.taskToMutate = task
+
+        service.startStepExecution(
+            stepID: stepID, taskID: 8, task: task, runIndex: 0, stepIndex: 0)
+        try await waitUntil { !self.retryNotes(taskID: 8, stepID: stepID).isEmpty }
+
+        let note = try XCTUnwrap(retryNotes(taskID: 8, stepID: stepID).first)
+        XCTAssertTrue(note.hasSuffix("Retrying in 1s…"), note)
+        await service.cancelStepExecution(stepID: stepID, taskID: 8)
+    }
+
     // MARK: - Retry notes collapse into a single bubble
 
     func testRetryNotes_collapseIntoSingleBubble_acrossAttempts() async throws {

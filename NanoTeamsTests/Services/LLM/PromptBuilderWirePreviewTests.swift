@@ -48,7 +48,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
         // body production never sends.
         globalContext: String = AppDefaults.globalContext,
         isCoordinator: Bool = false,
-        agentInstructions: AgentInstructionsSnapshot? = nil
+        agentInstructions: AgentInstructionsSnapshot? = nil,
+        attachedSkills: [ResolvedRoleSkill] = []
     ) -> PromptBuilder.WirePreviewInputs {
         // Translate the (URL?, Bool) tuple test helpers use into the typed
         // `WorkFolderState` enum the production API now requires. Tests with
@@ -70,7 +71,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
             approval: approval,
             globalContext: globalContext,
             isCoordinator: isCoordinator,
-            agentInstructions: agentInstructions
+            agentInstructions: agentInstructions,
+            attachedSkills: attachedSkills
         )
     }
 
@@ -114,7 +116,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
             activeTeam: team,
             roleDefinition: roleDefinition,
             globalContext: inputs.globalContext,
-            agentInstructions: inputs.agentInstructions
+            agentInstructions: inputs.agentInstructions,
+            attachedSkills: inputs.attachedSkills
         )
         let messages = PromptBuilder.buildChatMessages(context: context, tools: tools)
         let llmConfig = LLMConfig(
@@ -1228,5 +1231,83 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
         let firstLine = try XCTUnwrap(bundled.split(separator: "\n").first.map(String.init))
         XCTAssertTrue(preview.contains(firstLine),
                       "an orphaned role must fall back to its bundled guidance: \(preview)")
+    }
+
+    // MARK: - The tool block lands where the wire puts it (2026-11-30)
+
+    /// A chip-less template that ENDS in `## Final reminder` — every custom team written before
+    /// the `{toolCalling}` chip, and every one `Team.duplicate` produced since (it clears
+    /// `templateID`, so reconcile never adds the chip). The wire splices the tool block BEFORE
+    /// the reminder (`TemplateResolver.appendingToolCallingSection`, via
+    /// `ChatWireProjection.systemPrompt`); the preview carried its own copy that appended it
+    /// AFTER, so Settings showed the reminder buried mid-prompt while the model received it last.
+    ///
+    /// RED: restore the preview's own `appendingToolBlock` → the preview ends with the tool
+    /// catalog and differs from the wire.
+    func testChipLessTemplateWithFinalReminder_previewSplicesTheToolBlockWhereTheWireDoes() throws {
+        var team = TeamTemplateFactory.faang()
+        team.systemPromptTemplate =
+            "You are {roleName}.\n\n## Guidance\n{roleGuidance}\n\n## Final reminder\nEnd with your deliverable."
+        let role = try XCTUnwrap(team.roles.first { $0.name == "Product Manager" })
+        let inputs = makeInputs(role: role, team: team, globalContext: "")
+
+        let preview = try PromptBuilder.buildWirePromptPreview(kind: .stepExecution, inputs: inputs)
+        let wire = buildProductionWireSystemPrompt(team: team, roleDefinition: role, inputs: inputs)
+
+        XCTAssertTrue(preview.contains(NativeLMStudioClient.toolBlockMarker), "premise: the block is spliced in")
+        XCTAssertTrue(preview.hasSuffix("## Final reminder\nEnd with your deliverable."),
+                      "the reminder keeps the tail slot: \(preview.suffix(200))")
+        XCTAssertEqual(preview, wire, "the preview a person reads and the prompt the model receives are one string")
+    }
+
+    /// The attributed preview — what the Settings sheet actually draws — takes the same cut for
+    /// every block it adds: the chip-less `## Skills` and `## Global guidance` fallbacks, then
+    /// the tool block. It appended global guidance after the reminder and dropped the skills
+    /// fallback entirely.
+    ///
+    /// RED: append the attributed blocks at the end again → `attributed.string != plain`.
+    func testChipLessTemplateWithFinalReminder_attributedMatchesPlainAndWire_withEveryFallback() throws {
+        var team = TeamTemplateFactory.faang()
+        team.systemPromptTemplate =
+            "You are {roleName}.\n\n## Guidance\n{roleGuidance}\n\n## Final reminder\nEnd with your deliverable."
+        let role = try XCTUnwrap(team.roles.first { $0.name == "Product Manager" })
+        let skill = ResolvedRoleSkill(id: "claude-skill|project|lint/SKILL.md", name: "lint", body: "Run the linter first.")
+        let inputs = makeInputs(
+            role: role, team: team, globalContext: "Never batch tool calls.", attachedSkills: [skill])
+
+        let plain = try PromptBuilder.buildWirePromptPreview(kind: .stepExecution, inputs: inputs)
+        let attributed = try PromptBuilder.buildWirePromptPreviewAttributed(kind: .stepExecution, inputs: inputs)
+        let wire = buildProductionWireSystemPrompt(team: team, roleDefinition: role, inputs: inputs)
+
+        let skills = try XCTUnwrap(plain.range(of: "## Skills"), plain)
+        let guidance = try XCTUnwrap(plain.range(of: "## Global guidance\n\nNever batch tool calls."), plain)
+        let tools = try XCTUnwrap(plain.range(of: NativeLMStudioClient.toolBlockMarker), plain)
+        let reminder = try XCTUnwrap(plain.range(of: "## Final reminder", options: .backwards), plain)
+        XCTAssertLessThan(skills.lowerBound, guidance.lowerBound, "the fallbacks stack in template order")
+        XCTAssertLessThan(guidance.lowerBound, tools.lowerBound)
+        XCTAssertLessThan(tools.lowerBound, reminder.lowerBound, "nothing lands after the reminder")
+        XCTAssertEqual(plain, wire)
+        XCTAssertEqual(attributed.string, plain)
+    }
+
+    /// A reminder at the very start (nothing before it but whitespace) and a template with no
+    /// reminder at all — the two edges of the cut.
+    func testFinalReminderCut_edges_attributedMatchesPlainAndWire() throws {
+        let role = try XCTUnwrap(TeamTemplateFactory.faang().roles.first { $0.name == "Product Manager" })
+        for template in [
+            "## Final reminder\nYou are {roleName}.",
+            "  \n\n## Final reminder\nYou are {roleName}.",
+            "You are {roleName}. No reminder here.",
+            "Mentions ## Final reminder mid-line, which is not a heading.",
+        ] {
+            var team = TeamTemplateFactory.faang()
+            team.systemPromptTemplate = template
+            let inputs = makeInputs(role: role, team: team, globalContext: "Be brief.")
+            let plain = try PromptBuilder.buildWirePromptPreview(kind: .stepExecution, inputs: inputs)
+            let attributed = try PromptBuilder.buildWirePromptPreviewAttributed(kind: .stepExecution, inputs: inputs)
+            let wire = buildProductionWireSystemPrompt(team: team, roleDefinition: role, inputs: inputs)
+            XCTAssertEqual(plain, wire, template)
+            XCTAssertEqual(attributed.string, plain, template)
+        }
     }
 }

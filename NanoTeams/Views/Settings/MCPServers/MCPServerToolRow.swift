@@ -50,8 +50,8 @@ struct MCPServerToolControls: View {
                 Toggle("Always allow", isOn: Binding(
                     get: { alwaysAllowed },
                     set: { onAlwaysAllow($0) }))
-                .toggleStyle(.terminalChip)
-                .layoutProbe("always-allow")
+                    .toggleStyle(.terminalChip)
+                    .layoutProbe("always-allow")
             }
             SettingsPillButton(title: isApproved ? "View" : "Review", icon: "doc.text.magnifyingglass") {
                 onReview()

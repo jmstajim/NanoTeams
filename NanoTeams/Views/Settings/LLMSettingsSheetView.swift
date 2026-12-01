@@ -109,6 +109,8 @@ struct LLMSettingsView: View {
         switch config.llmProvider {
         case .lmStudio: "Requires LM Studio 0.4.0 or later."
         case .ollama: "Requires Ollama 0.9 or later."
+        // The one release this was read and measured against.
+        case .splash: "Requires Splash 1.7.4 or later."
         }
     }
 
@@ -132,6 +134,9 @@ struct LLMSettingsView: View {
         // evidence, not a verdict.
         await statusMonitor?.noteProbeOutcome(reachable: result.isReachable)
         if result.isReachable {
+            // The model the server just said it serves, so the "Splash serves 'Y' now" row
+            // follows a restart the person tested instead of waiting out the poll interval.
+            statusMonitor?.noteServed(result.served, baseURL: config.llmBaseURLString, provider: config.llmProvider)
             await modelCatalog.refresh(url: config.llmBaseURLString, provider: config.llmProvider)
         }
     }
@@ -144,4 +149,24 @@ struct LLMSettingsView: View {
         .environment(store)
         .environment(store.configuration)
         .environment(catalog)
+}
+
+/// Settings → LLM on Splash after a restart with another model: the requirement note, the
+/// three-segment provider picker, the served-model row under the field, Model Details and
+/// Downloaded Models in their Splash states. 669 pt: the Settings detail at the window's minimum.
+/// No server is reached — the settings are in memory, the catalog answers a fixed served model.
+#Preview("LLM — Splash serves another model") {
+    @Previewable @State var store = PreviewStore.make(downloadedModelStore: SplashDownloadedModelStore())
+    @Previewable @State var config = PreviewStore.configuration([
+        StoreConfiguration.Keys.llmProvider: LLMProvider.splash.rawValue,
+        StoreConfiguration.Keys.llmBaseURL: "http://127.0.0.1:8000",
+        StoreConfiguration.Keys.llmModel: "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0",
+    ])
+    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
+    LLMSettingsView()
+        .environment(store)
+        .environment(config)
+        .environment(catalog)
+        .task { await catalog.loadServedModel(url: config.llmBaseURLString, provider: .splash) }
+        .frame(width: 669, height: 1100)
 }

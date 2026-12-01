@@ -7,7 +7,7 @@ enum MeetingToolExecutor {
     /// The context for ONE speaker's turn: the meeting's base context (its `stepID` is the
     /// initiator's step, where the runtime state and the build-gate caption belong) with
     /// `roleID` rewritten to the speaker's DEFINITION id, so `tool_calls.jsonl` and the
-    /// network log attribute the call to whoever made it. Until the evening of 2026-09-11
+    /// network log attribute the call to whoever made it. Until 2026-09-11
     /// every speaker's call carried the initiator's id — a Diff Reviewer building during a
     /// verifier-convened vote was logged as the verifier building, `queuedMS` included.
     /// Falls back to `speaker.baseID` for a fixture with no team.
@@ -58,6 +58,8 @@ enum MeetingToolExecutor {
         recordPrefixChain: (([ChatMessage]) async -> Void)? = nil
     ) async throws -> (
         content: String, thinking: String,
+        /// How the LAST stream of the turn ended — the one whose `content` is returned.
+        ending: ModelReplyEnding,
         toolSummaries: [MeetingToolSummary],
         conclusion: TeamMeetingService.MeetingConclusion?
     ) {
@@ -81,7 +83,7 @@ enum MeetingToolExecutor {
             // the executor's name-shaped split (`nameShapedReason`): a name that is not a
             // tool at all (`unknown_tool` — `submit_vote`, `cast_vote`) and a real tool this
             // speaker does not hold (`tool_not_authorized`) have different remedies, and
-            // until the evening of 2026-09-11 both read "did not run and returned nothing;
+            // until 2026-09-11 both read "did not run and returned nothing;
             // name the fact as unverified", which is meaningless for a name that names
             // nothing. Meeting turns append no `ToolErrorNotePolicy` direction, so the
             // envelope is the whole of what a speaker learns.
@@ -161,7 +163,7 @@ enum MeetingToolExecutor {
                 }
             }
             if let conclusion {
-                return (currentResult.content, allThinking, collectedToolSummaries, conclusion)
+                return (currentResult.content, allThinking, currentResult.ending, collectedToolSummaries, conclusion)
             }
 
             // Feed back every call the model made — both executed and rejected
@@ -213,6 +215,6 @@ enum MeetingToolExecutor {
             }
         }
 
-        return (currentResult.content, allThinking, collectedToolSummaries, nil)
+        return (currentResult.content, allThinking, currentResult.ending, collectedToolSummaries, nil)
     }
 }

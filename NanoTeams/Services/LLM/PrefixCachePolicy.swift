@@ -287,21 +287,56 @@ nonisolated enum PrefixCachePolicy {
         /// Tokens the server says it prefilled — the DENOMINATOR of `prefillNsPerToken`, and the
         /// reason that rate is only comparable against a floor sampled at a similar depth.
         var promptTokens: Int?
-        /// Ollama only (≥ 0.12): `prompt_eval_cached_count / prompt_eval_count`. The DIRECT
-        /// statement of reuse — the server counting what it did not re-process — where the
-        /// rate branch below has to infer it against a learned floor. Nil where not reported.
+        /// `prompt_eval_cached_count / prompt_eval_count` (Ollama ≥ 0.12), `cached_tokens /
+        /// prompt_tokens` (Splash). The DIRECT statement of reuse — the server counting what it
+        /// did not re-process — where the rate branch below has to infer it against a learned
+        /// floor. Nil where not reported.
         var cachedFraction: Double?
+        /// The numerator of `cachedFraction`, as a COUNT: what the direct-miss rule compares
+        /// against the previous request's prompt (`statedReuse`). A share of THIS prompt cannot
+        /// answer that question — the tail a request appends is honestly uncached, however long.
+        var cachedPromptTokens: Int?
+        /// Whether the cached count is the server's COMPLETE account of its cache — reported on
+        /// every request, an explicit zero when nothing was reused — so that a low count is a
+        /// statement rather than an absence (`ServerPrefillReport.cacheAccountingIsComplete`;
+        /// Splash). It is what lets `resolve` read the count as a verdict (`statedReuse`) on a
+        /// server that reports no prefill window for the rate branch to infer one from.
+        var cacheAccountingIsComplete: Bool
+        /// The server's own statement that it lost reuse it had (`ServerCacheStatement
+        /// .lostState`, Splash's `lost_state`). `true` outranks the share threshold
+        /// (`statedReuse`); `false` or `nil` leaves the threshold to decide.
+        var cacheLostState: Bool?
 
         init(
             modelLoadMs: Double? = nil,
             prefillNsPerToken: Double? = nil,
             promptTokens: Int? = nil,
-            cachedFraction: Double? = nil
+            cachedFraction: Double? = nil,
+            cachedPromptTokens: Int? = nil,
+            cacheAccountingIsComplete: Bool = false,
+            cacheLostState: Bool? = nil
         ) {
             self.modelLoadMs = modelLoadMs
             self.prefillNsPerToken = prefillNsPerToken
             self.promptTokens = promptTokens
             self.cachedFraction = cachedFraction
+            self.cachedPromptTokens = cachedPromptTokens
+            self.cacheAccountingIsComplete = cacheAccountingIsComplete
+            self.cacheLostState = cacheLostState
+        }
+
+        /// Every signal a server's report carries, as the step loop hands it over. `nil` — the
+        /// server reported nothing — is no signal at all. The one constructor production uses,
+        /// so the count and the share derived from it can never disagree there.
+        init(report: ServerPrefillReport?) {
+            self.init(
+                modelLoadMs: report?.modelLoadMs,
+                prefillNsPerToken: report?.nsPerToken,
+                promptTokens: report?.promptTokens,
+                cachedFraction: report?.cachedFraction,
+                cachedPromptTokens: report?.cachedPromptTokens,
+                cacheAccountingIsComplete: report?.cacheAccountingIsComplete ?? false,
+                cacheLostState: report?.cacheStatement?.lostState)
         }
     }
 
@@ -317,6 +352,100 @@ nonisolated enum PrefixCachePolicy {
     /// count outranks the inference. Below it the rate branch decides as before — a low count
     /// alone is not a miss either (the tail of a long append is honestly uncached).
     static let cachedFractionForReuse = 0.5
+
+    /// The share of what the PREVIOUS request left in the cache that a server with a COMPLETE
+    /// account (`ServerSignals.cacheAccountingIsComplete`) must report as cached for a request to
+    /// count as a reuse — see `statedReuse`.
+    ///
+    /// The denominator is the previous request's prompt, not this one's: a request can only
+    /// resume from what was there, and the tail it appends is honestly uncached however long it
+    /// is. Measured against the whole prompt, a perfect hit after a large `read_file` result
+    /// reads as a near-total miss.
+    ///
+    /// Measured on Splash 1.7.4 (2026-11-30, `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M`, synthetic
+    /// conversations): warm continuations reported 320, 352, 5312 and 5312 cached against
+    /// previous prompts of 343, 360, 5323 and 5340 tokens — 0.93 to 0.998, the short ones pulled
+    /// down because the server keeps its cache in 32-token blocks (`/status`
+    /// `identity.cache.block_tokens`) — and a recorded tool-loop continuation 640 against 344
+    /// (1.86: the generated reply is cached too). A conversation the server did not hold
+    /// reported 0, or only the leading blocks it shared with another conversation still held
+    /// (320 tokens). One half sits between the bands with room on either side, errs toward
+    /// silence like `cachedFractionForReuse` (the same number, on Ollama's count), and what a
+    /// continuation loses to the blocks — one block plus the template's generation prompt, 33–36
+    /// tokens in the 2026-11-30 headless runs — never reaches `materialTokenThreshold`.
+    ///
+    /// PROVISIONAL. Those miss bands are a conversation the server never held, not one it held
+    /// and lost. The ways Splash loses a prefix it held — a restart (its only way to change
+    /// model) and the idle release of its weights (`/status` `weights.released`) — are
+    /// unmeasured: whether either reports 0, or resumes from a persisted cache, is not known.
+    /// Re-derive this from the first such measurement (DEBTS.md D-B39).
+    ///
+    /// A FALLBACK since 2026-11-30: where the server states the loss itself (`lost_state`,
+    /// `ServerSignals.cacheLostState`), `statedReuse` takes the statement and this share decides
+    /// only for a count that comes without one.
+    static let cachedShareOfPreviousPromptForReuse = 0.5
+
+    /// A COMPLETE account's verdict on one request (`statedReuse`).
+    enum StatedReuse: Hashable {
+        /// The server resumed from at least `cachedShareOfPreviousPromptForReuse` of what the
+        /// previous request left.
+        case held
+        /// It did not. `rereadTokens` is the server's own count of what it read again out of
+        /// what it should have resumed from — not an estimate, and not the appended tail.
+        case dropped(rereadTokens: Int)
+
+        /// The verdict on an intact prefix of `segments` segments: a hold leaves it a reuse, a
+        /// drop is the server's — `suspect` named as a lead, as on the rate branch.
+        func verdict(reusing segments: Int, suspect: String?) -> Verdict {
+            switch self {
+            case .held:
+                return .reused(segments: segments)
+            case .dropped(let rereadTokens):
+                return .missed(Diagnosis(
+                    cause: .serverDroppedCache(suspect: suspect),
+                    commonSegments: 0,
+                    previousSegments: segments,
+                    discardedTokens: rereadTokens))
+            }
+        }
+    }
+
+    /// What a server with a COMPLETE cache account says about this request, judged against the
+    /// server's own prompt count on the PREVIOUS request of the same conversation.
+    ///
+    /// `nil` — no statement — unless every count is present and well-formed: a previous count
+    /// (there is none on a conversation's first request, nor after a deliberate reset — see
+    /// `PromptPrefixLedger.Observation.previousServerPromptTokens`) and a positive one, a
+    /// positive prompt, and a cached count no larger than that prompt (a server claiming to have
+    /// resumed from more than it was sent is not giving an account).
+    ///
+    /// What could be resumed is the SMALLER of the two prompts: a request that is a strict
+    /// prefix of the previous one is a full hit (`compare`), and nothing beyond its own prompt
+    /// was there to resume from.
+    ///
+    /// The inequality is strict — exactly the share is a reuse, as with `cachedFractionForReuse`.
+    ///
+    /// **The server's own statement comes first.** `lostState == true` — the server saying it
+    /// lost reuse it had — is a drop whatever share was resumed, costing what it re-read of what
+    /// it could have resumed; the share is the inference for a count that carries no statement.
+    /// `false` is not the opposite statement (a prefix whose KV the server evicted reports it), so
+    /// it, like `nil`, leaves the share to decide. A statement of loss that re-read nothing is
+    /// not a drop.
+    static func statedReuse(
+        cachedTokens: Int?, promptTokens: Int?, previousPromptTokens: Int?, lostState: Bool?
+    ) -> StatedReuse? {
+        guard let cachedTokens, let promptTokens, let previousPromptTokens,
+              cachedTokens >= 0, promptTokens > 0, previousPromptTokens > 0,
+              cachedTokens <= promptTokens
+        else { return nil }
+        let resumable = min(previousPromptTokens, promptTokens)
+        if lostState == true, cachedTokens < resumable {
+            return .dropped(rereadTokens: resumable - cachedTokens)
+        }
+        guard Double(cachedTokens) < Double(resumable) * cachedShareOfPreviousPromptForReuse
+        else { return .held }
+        return .dropped(rereadTokens: resumable - cachedTokens)
+    }
 
     /// How long a reported model load has to be before it counts as a RELOAD.
     ///
@@ -398,9 +527,15 @@ nonisolated enum PrefixCachePolicy {
     /// residency is managed by this app. Categorical rather than measured — "we loaded it" needs
     /// no threshold, unlike the server figure beside it — and checked in the same slot, so the
     /// two channels can never produce two reports for one reload.
+    ///
+    /// `previousServerPromptTokens` is the server's own prompt count on this owner's previous
+    /// request (`PromptPrefixLedger.Observation`), read when the request was RECORDED — before
+    /// the send, so nothing this request causes can have replaced it. Required: a forgotten
+    /// argument would silently retire the direct-miss rule rather than fail to compile.
     static func resolve(
         structural: Verdict,
         server: ServerSignals,
+        previousServerPromptTokens: Int?,
         locallyReloaded: Bool = false,
         warmFloorNsPerToken: Double?,
         warmFloorPromptTokens: Int?,
@@ -424,6 +559,24 @@ nonisolated enum PrefixCachePolicy {
 
         if let load = server.modelLoadMs, load > minimumLoadMsForReload {
             return miss(.modelReloaded)
+        }
+
+        // A server whose account is COMPLETE states the verdict itself (`statedReuse`), and the
+        // statement outranks both inferences below — the share of THIS prompt, and the prefill
+        // rate. Below the reload checks because a reload is the more specific cause of the same
+        // empty cache. Its cost is the server's own count of what it re-read, not the estimate
+        // of the whole request: the appended tail was never cached and is not the miss. An
+        // incomplete account (Ollama) never reaches this — there a low count alone is not a
+        // miss — and neither does a request it cannot judge (no previous count): those fall
+        // through to the branches below unchanged.
+        if server.cacheAccountingIsComplete,
+           let stated = statedReuse(
+               cachedTokens: server.cachedPromptTokens,
+               promptTokens: server.promptTokens,
+               previousPromptTokens: previousServerPromptTokens,
+               lostState: server.cacheLostState)
+        {
+            return stated.verdict(reusing: segments, suspect: suspect)
         }
 
         // The server said how much it reused. A count above the floor is a reuse, whatever

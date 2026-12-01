@@ -92,6 +92,36 @@ enum RuntimePromptRegistry {
             SupervisorInquiryQuestion(
                 id: "notes", prompt: "Anything else I should know?", kind: .freeText),
         ])
+    /// The auto-answerer's user turn for one step on a fixed sample: a brief, one message the
+    /// person typed to the role, one earlier message of the role's that was answered, one
+    /// successful and one failed tool call, the role's message. Every block the turn can carry
+    /// renders, so a heading, a fact line or the record's fence moves the value.
+    private static func sampleAutoAnswerTurn(deliverables: [String]) -> String {
+        var step = StepExecution(
+            id: "sample", role: .assistant, title: "Assistant", expectedArtifacts: deliverables, status: .running)
+        step.toolCalls = [
+            StepToolCall(name: ToolNames.writeFile, argumentsJSON: #"{"content":"alpha\n","path":"notes.txt"}"#,
+                         resultJSON: #"{"ok":true}"#, isError: false),
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"missing.txt"}"#,
+                         resultJSON: #"{"ok":false}"#, isError: true),
+            StepToolCall(name: ToolNames.askSupervisor, argumentsJSON: #"{"question":"notes.txt is written."}"#,
+                         resultJSON: #"{"ok":true}"#, isError: false),
+        ]
+        // Created after the calls, so the answer resolves the ask above (the order law of
+        // `SupervisorAutoAnswerService.roleEarlierMessages`).
+        step.llmConversation = [
+            LLMMessage(role: .user, content: "Also keep a copy in backup.txt.",
+                       sourceRole: .supervisor, sourceContext: .supervisorMessage),
+            LLMMessage(role: .user, content: "\(MessageSourceContext.supervisorAnswerPrefix)Noted.",
+                       sourceRole: .supervisor, sourceContext: .supervisorAnswer, authorLabel: nil,
+                       isFromAutomatedSupervisor: true),
+        ]
+        let task = NTMSTask(id: 0, title: "Sample task", supervisorTask: "Write notes.txt.",
+                            runs: [Run(id: 0, steps: [step])])
+        return SupervisorAutoAnswerService.userTurn(
+            task: task, runIndex: 0, stepIndex: 0, question: "Done: notes.txt is written.",
+            inquiry: nil, artifactReader: { _ in nil })
+    }
     private static let sampleSchema = ToolSchema(
         name: "sample_tool",
         description: "A sample tool.",
@@ -103,6 +133,55 @@ enum RuntimePromptRegistry {
         name: "mcp__design__get_metadata",
         description: "Reads a node's metadata.",
         parameters: JSONSchema(type: "object", properties: ["node": JSONSchema.string("A node id.")], required: ["node"]))
+    /// One refusal per verdict `LLMServerRefusal.modelFacingDescription` renders: both overflow
+    /// kinds, then each disposition with and without a quotable code. The server's sentence is
+    /// a sample on purpose — the text must come out the same whatever the server said.
+    static let sampleServerRefusals: [(name: String, refusal: LLMServerRefusal)] = {
+        let said = "Host example.invalid is not allowed; restart the server with --allowed-host example.invalid"
+        var rows: [(name: String, refusal: LLMServerRefusal)] = []
+        rows.append(("contextWindow", LLMServerRefusal(
+            status: 400, message: said, code: "context_length_exceeded",
+            disposition: .permanent, overflow: .contextWindow)))
+        rows.append(("serverMemory", LLMServerRefusal(
+            status: 507, message: said, code: "insufficient_memory",
+            disposition: .retry(afterSeconds: nil), overflow: .serverMemory)))
+        rows.append(("permanent", LLMServerRefusal(status: 403, message: said, disposition: .permanent)))
+        rows.append(("permanent/code", LLMServerRefusal(
+            status: 403, message: said, code: "forbidden", disposition: .permanent)))
+        rows.append(("retry", LLMServerRefusal(status: nil, message: said, disposition: .retry(afterSeconds: 2))))
+        rows.append(("retry/code", LLMServerRefusal(
+            status: 503, message: said, code: "engine_failed", disposition: .retry(afterSeconds: nil))))
+        return rows
+    }()
+    private static let sampleModelNotServed = ModelNotServed(
+        provider: .splash, baseURLString: "http://127.0.0.1:8000", requested: "org/a", served: ["org/b"])
+    /// Every `LLMClientError` arm, rendered as a model reads it (`ToolErrorHandler.classify`,
+    /// which hands it `modelFacingDescription` on every arm). `badHTTPStatus` and
+    /// `providerError` render a text of their own for a model that could not load; the two
+    /// delegating arms are sampled so a delegation that stopped delegating moves the value, and
+    /// `rateLimited` is sampled with and without a pause so a figure leaking into the text does.
+    static let sampleClientErrors: [(name: String, error: LLMClientError)] = {
+        var rows: [(name: String, error: LLMClientError)] = []
+        rows.append(("invalidBaseURL/blank", .invalidBaseURL("  ")))
+        rows.append(("invalidBaseURL/invalid", .invalidBaseURL("not a url")))
+        rows.append(("badHTTPStatus/modelLoadFailed", .badHTTPStatus(
+            500, #"{"error":{"type":"model_load_failed","message":"insufficient system resources"}}"#)))
+        rows.append(("badHTTPStatus/401", .badHTTPStatus(401, "Unauthorized")))
+        rows.append(("badHTTPStatus/500", .badHTTPStatus(500, "internal error")))
+        rows.append(("serverRefused", .serverRefused(LLMServerRefusal(
+            status: 400, message: "bad request", disposition: .permanent))))
+        rows.append(("modelNotServed", .modelNotServed(sampleModelNotServed)))
+        rows.append(("providerError", .providerError("the server's own sentence")))
+        rows.append(("providerError/modelLoadFailed", .providerError(
+            #"{"error":{"type":"model_load_failed","message":"insufficient system resources"}}"#)))
+        rows.append(("missingResponse", .missingResponse))
+        rows.append(("rateLimited/retryAfter", .rateLimited(retryAfter: 2)))
+        rows.append(("rateLimited", .rateLimited(retryAfter: nil)))
+        // The server's parse complaint is quoted on purpose — the model repairs its own call from
+        // it — so the row records the app's frame around a sample complaint.
+        rows.append(("nativeToolCallRejected", .nativeToolCallRejected("expected ',' at line 1")))
+        return rows
+    }()
     private static let sampleRole = TeamRoleDefinition(
         id: "swe", name: "Software Engineer", prompt: "", toolIDs: [], usePlanningPhase: false,
         dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: sampleArtifacts))
@@ -207,6 +286,11 @@ enum RuntimePromptRegistry {
         })
         rows.append(OneShotPrompt(file: "SupervisorAutoAnswerService.swift", label: "SupervisorAutoAnswerService.systemPrompt") {
             SupervisorAutoAnswerService.systemPrompt
+        })
+        rows.append(OneShotPrompt(
+            file: "SupervisorAutoAnswerService.swift", label: "SupervisorAutoAnswerService.questionnaireSystemPrompt"
+        ) {
+            SupervisorAutoAnswerService.questionnaireSystemPrompt
         })
         rows.append(OneShotPrompt(file: "BashJudgeService.swift", label: "BashJudgeService.judgeSystemPrompt") {
             BashJudgeService.judgeSystemPrompt(policy: BashPolicy())
@@ -324,6 +408,23 @@ enum RuntimePromptRegistry {
         add("SupervisorAutoAnswerService.answerTail") { SupervisorAutoAnswerService.answerTail }
         add("SupervisorAutoAnswerService.questionnaireTail") {
             SupervisorAutoAnswerService.questionnaireTail
+        }
+        // What a plain ask's role reads, as the Supervisor's words, when no answer could be
+        // produced. Model-facing since it was written, unregistered until 2026-11-30 — when its
+        // rewording ("document the decision" had been read as an order) would otherwise have
+        // shipped under an unchanged value.
+        add("SupervisorAutoAnswerService.fallbackAnswer") { SupervisorAutoAnswerService.fallbackAnswer }
+        // The facts the answerer reads about the asking role, and the whole turn they ride in —
+        // rendered for both role kinds, so a heading or a fact line cannot move unversioned.
+        add("SupervisorAutoAnswerService.producingRoleFact") {
+            SupervisorAutoAnswerService.producingRoleFact(deliverables: ["Engineering Notes"])
+        }
+        add("SupervisorAutoAnswerService.advisoryRoleFact") { SupervisorAutoAnswerService.advisoryRoleFact }
+        add("SupervisorAutoAnswerService.userTurn/advisory") {
+            Self.sampleAutoAnswerTurn(deliverables: [])
+        }
+        add("SupervisorAutoAnswerService.userTurn/producing") {
+            Self.sampleAutoAnswerTurn(deliverables: ["Engineering Notes"])
         }
         // The questionnaire as an AUTOMATED answerer sees it, contract included. It reaches
         // three different seams — a tool result, a question turn and a user turn — and is one
@@ -715,7 +816,7 @@ enum RuntimePromptRegistry {
         }
         // The executor's own envelopes, per reason — and the direction each one's code
         // draws. These codes are not `ToolErrorCode` cases (the loop above never reaches
-        // them), and until the evening of 2026-09-11 neither the four envelopes this wave
+        // them), and until 2026-09-11 neither the four envelopes this wave
         // rewrote nor the `tool_not_authorized` remedy it changed moved the fingerprint.
         let sampleCall = StepToolCall(name: ToolNames.runXcodebuild, argumentsJSON: "{}")
         for reason in LLMExecutionService.ToolUnavailabilityReason.allCases {
@@ -945,6 +1046,30 @@ enum RuntimePromptRegistry {
         add("DeferredCallReplies.notRun") { DeferredCallReplies.notRun }
         add("DeferredCallReplies.voteInterrupted") { DeferredCallReplies.voteInterrupted }
         add("DeferredCallReplies.folderChanged") { DeferredCallReplies.folderChanged }
+        // What a model reads when an LLM request it depends on failed — a consultation, a judge,
+        // `analyze_image`. Every one is this app's own sentence but one: a native call the server
+        // could not parse quotes the server's complaint, which is what the model repairs its call
+        // from. Until 2026-11-30 none was a row, so the rewrite that took the servers' words out
+        // shipped under an unchanged value. One row per arm, rendered by the handler that hands
+        // the model the text, so an arm that stops answering for itself moves the value too. The
+        // role-override pre-flight's two notes were rows here until the same day's D-B42: they
+        // name an address, and they are the person's now (`.personNotice`) — no reader hands them
+        // to a model.
+        for (name, refusal) in sampleServerRefusals {
+            add("LLMServerRefusal.modelFacingDescription/\(name)") { refusal.modelFacingDescription }
+        }
+        add("ModelNotServed.modelFacingDescription") { sampleModelNotServed.modelFacingDescription }
+        for (name, error) in sampleClientErrors {
+            // Named after the marked builder (the census matches rows to `/// runtime-prompt`
+            // builders by name) and rendered as the handler hands it to a model, so a handler
+            // that stopped reading the builder moves the value too.
+            add("LLMClientError.modelFacingDescription/\(name)") { ToolErrorHandler.classify(error).message }
+        }
+        for status in [401, 403, 500] {
+            add("LLMAuthErrorClassifier.modelFacingMessage/\(status)") {
+                LLMAuthErrorClassifier.modelFacingMessage(forStatus: status)
+            }
+        }
         // The Autovisor's manager: the reply to each of its actions and the mid-review event
         // notice, one row per case of the builder.
         for (name, reply) in autovisorReplySamples {

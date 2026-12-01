@@ -77,21 +77,39 @@ extension LLMExecutionService {
             // chain live under the other. Owner-scoped makes that trap unrepresentable.
             await self.forgetPrefixChainForFreshConversation(stepID: stepID, taskID: taskID)
 
-            // Resolve effective config with provider-aware pre-flight check
+            // Resolve effective config with provider-aware pre-flight check. The slot travels
+            // with whichever config won, so a refusal names the place the person fixes it.
             var config: LLMConfig
+            let slot: ModelNotServed.Slot
             if effectiveConfig.provider != globalConfig.provider
                 || effectiveConfig.baseURLString != globalConfig.baseURLString
             {
                 // Different provider or server — pre-flight check needed
-                config = await Self.preflightCheck(
+                let preflight = await Self.preflightCheck(
                     effectiveConfig: effectiveConfig,
                     globalConfig: globalConfig,
                     stepID: stepID,
                     taskID: taskID,
                     service: self
                 )
+                config = preflight.config
+                slot = preflight.slot
             } else {
                 config = effectiveConfig
+                slot = stepRuntime.effectiveSlot
+            }
+
+            // The served model, AFTER the config is final and BEFORE the mode is resolved and
+            // pinned. On a server that chooses its model, a name it does not list makes the
+            // tool-calling probe answer `nil`, the resolver fall closed to prompt-taught, and the
+            // pin below would keep that wrong mode for the life of the step — so a routine model
+            // switch on the server must fail here, with the one error that names the fix. So must
+            // another server answering on the address: the request would run on it under this
+            // provider's name. Re-entries are checked too, before their pin replays a transcript.
+            if let refusal = await self.servedModelRefusal(config: config, client: client) {
+                await self.completeStepFailure(
+                    stepID: stepID, taskID: taskID, errorMessage: refusal.userDescription(slot: slot))
+                return
             }
 
             // The tool-calling mode, AFTER the config is final: the probe is keyed by
@@ -99,8 +117,10 @@ extension LLMExecutionService {
             // the global's. A re-entry continues under the mode its transcript was written in
             // (`replayToolCallingMode`); only a genuinely fresh step asks the provider, and
             // pins the answer on the step so every later entry of this conversation agrees.
+            // "Re-entry" is the replay's own answer (`resumeConversation`), not the record's
+            // emptiness: a record holding only notes to the person replays nothing, and is fresh.
             let toolCallingMode: ToolCallingMode
-            if let pinned = step.replayToolCallingMode {
+            if resumeConversation != nil, let pinned = step.replayToolCallingMode {
                 toolCallingMode = pinned
             } else {
                 toolCallingMode = await self.resolveToolCallingMode(config: config, stepKey: stepKey)
@@ -130,7 +150,9 @@ extension LLMExecutionService {
             do {
                 // LLM run with tool loop, capped to prevent infinite cycling.
                 var safetyIterations = 0
-                let tracker = ToolCallTracker()
+                // The write guard names files as the file tools resolve them, so two spellings
+                // of one path are one file (`ToolCallTracker.fileKey`).
+                let tracker = ToolCallTracker(fileResolver: .fileTools(workFolderRoot: workFolderRoot))
                 let memoryStore = MemoryTagStore(workFolderRoot: workFolderRoot)
                 var llmErrorCount = 0
 
@@ -353,7 +375,9 @@ extension LLMExecutionService {
                         let maxRetries = delegate.maxLLMRetries
                         if maxRetries > 0, llmErrorCount > maxRetries { throw error }
                         let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        let retryDelay = retryDelaySeconds
+                        // The server's own wait when it named one (`Retry-After`), else ours.
+                        let retryDelay = LLMRetryPolicy.delaySeconds(
+                            after: error, default: retryDelaySeconds)
                         let retryNote = LLMRetryNotice.text(
                             attempt: llmErrorCount, maxRetries: maxRetries,
                             errorDescription: msg, delaySeconds: retryDelay)
@@ -435,20 +459,43 @@ extension LLMExecutionService {
                 // the conversation, so a change request against a step that died on a
                 // permanent error re-runs it. Without this the re-run falls back to
                 // `ConversationReplay`'s lossy display-record rebuild for no reason.
-                await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
+                //
+                // Except where nothing happened: a FRESH entry whose wire is still exactly the
+                // prompt it built — no answer appended, no epoch, no repair, no queued message
+                // moved in — holds no conversation, only a mode resolved before any response
+                // vouched for it. On a server that chooses its model that mode is the fail-closed
+                // one whenever the listing could not be read, and persisting it with the prompt
+                // pinned prompt-taught for the life of the step after the person fixed the name.
+                // So the step is left fresh: the pin taken back, and no transcript (an empty one is
+                // not persisted) — the next entry renders and resolves both again, and its replay
+                // reads the display record, which holds no model turn (`ConversationReplay.resume`).
+                let leftFresh = resumeConversation == nil && conversation == fullConversation
+                if leftFresh { await self.pinToolCallingMode(stepID: stepID, taskID: taskID, mode: nil) }
+                await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: leftFresh ? [] : conversation)
                 await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
                 let serverMessage =
                     (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                // The one permanent error whose cause the user can act on: name the
-                // provider's remedy beside the server's sentence (R2.7.4).
-                let message = ContextOverflowClassifier.isContextOverflow(error)
-                    ? ContextBudgetPolicy.overflowFailureMessage(
+                // The two permanent errors whose cause the user can act on name the remedy
+                // beside the server's sentence: the prompt that did not fit (R2.7.4), and a model
+                // the server stopped serving mid-step — the server's own 404, read by its client
+                // as `ModelNotServed` — which names the slot this step's config came from.
+                let message: String
+                if case .modelNotServed(let mismatch)? = error as? LLMClientError {
+                    message = mismatch.userDescription(slot: slot)
+                } else if ContextOverflowClassifier.isContextOverflow(error) {
+                    message = ContextBudgetPolicy.overflowFailureMessage(
                         modelName: effectiveConfig.modelName,
                         serverMessage: serverMessage,
                         provider: effectiveConfig.provider,
                         compaction: self.compactionOutcomeForFailure(
-                            stepID: stepID, taskID: taskID))
-                    : serverMessage
+                            stepID: stepID, taskID: taskID),
+                        shortening: .of(
+                            messages: conversation,
+                            workFolderContext: delegate.snapshot?.workFolder.settings.context ?? ""),
+                        overflow: ContextOverflowClassifier.typedOverflow(of: error))
+                } else {
+                    message = serverMessage
+                }
                 await self.completeStepFailure(stepID: stepID, taskID: taskID, errorMessage: message)
             }
         }
@@ -474,6 +521,9 @@ extension LLMExecutionService {
         /// mode onto it — the one field of a config that is decided per step rather than per
         /// role, and the resolver here is deliberately synchronous (see `buildEffectiveConfig`).
         var effectiveConfig: LLMConfig
+        /// Where `effectiveConfig` was configured — the role's override, or Settings → LLM
+        /// (`resolveEffectiveConfig`). The pre-flight can replace both with the global's.
+        let effectiveSlot: ModelNotServed.Slot
         let client: any LLMClient
         let tools: [ToolSchema]
         let runtime: ToolRuntime
@@ -505,10 +555,11 @@ extension LLMExecutionService {
         let roleOverride = roleDefinition?.llmOverride
 
         // Build effective config applying per-role override
-        let effectiveConfig = Self.buildEffectiveConfig(
+        let resolvedConfig = Self.resolveEffectiveConfig(
             globalConfig: globalConfig,
             roleOverride: roleOverride
         )
+        let effectiveConfig = resolvedConfig.config
 
         let client = clientFactory()
         let supervisorMode = resolvedTeam?.settings.supervisorMode ?? .manual
@@ -573,6 +624,7 @@ extension LLMExecutionService {
         return StepRuntime(
             globalConfig: globalConfig,
             effectiveConfig: effectiveConfig,
+            effectiveSlot: resolvedConfig.slot,
             client: client,
             tools: tools,
             runtime: runtime,

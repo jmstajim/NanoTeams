@@ -16,17 +16,22 @@ struct HeadlessConfig: Codable {
 
     // MARK: - LLM
 
-    /// LLM provider: `"lmStudio"` or `"ollama"`. Omitted ⇒ `.lmStudio`.
+    /// LLM provider, by `LLMProvider` raw value: `"lmStudio"`, `"ollama"` or `"splash"`.
+    /// Omitted ⇒ `.lmStudio`.
     ///
     /// Typed rather than a raw `String?` so a typo fails at config load instead
     /// of silently degrading to LM Studio and pointing a 10-minute Ollama run at
     /// the wrong server (same reasoning as `CreateTeamTrainerConfig.provider`).
     var provider: LLMProvider?
 
-    /// Base URL override (e.g. "http://127.0.0.1:1234").
+    /// Base URL override. Omitted ⇒ the provider's default (`http://127.0.0.1:1234` for LM
+    /// Studio, `:11434` for Ollama, `:8000` for Splash).
     var baseURL: String?
 
-    /// Model name override (e.g. "openai/gpt-oss-20b").
+    /// Model name override (e.g. "openai/gpt-oss-20b"). Omitted ⇒ the provider's default
+    /// model — and on Splash there is none: the server serves the one model it was started
+    /// with, a blank name is refused before anything is sent, and the refusal names what the
+    /// server serves. So a Splash config names its model, the served name verbatim.
     var model: String?
 
     // MARK: - Execution

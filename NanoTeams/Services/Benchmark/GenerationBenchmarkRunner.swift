@@ -138,6 +138,16 @@ final class GenerationBenchmarkRunner {
             otherServers: otherServers,
             client: client)
 
+        // The target's server serves another model, and said so — or another server answered on
+        // its address: every sample would be refused or measure that server, so nothing was
+        // cleared and nothing is measured or recorded. A FAILURE, never an empty success — the
+        // sweep marks the entry failed with this sentence, and the screen shows it.
+        if let refusal = residency.targetRefusal {
+            let failure = refusal.userDescription
+            phase = .failed(failure)
+            return BenchmarkRunOutcome(run: nil, summary: nil, failure: failure)
+        }
+
         // Ask the server about itself BEFORE anything is measured, so the row can name what
         // produced it even if the measurement later fails.
         let provenance = await probe.serverProvenance(config: config)

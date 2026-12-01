@@ -16,16 +16,6 @@ nonisolated enum LLMRetryNotice {
     static func text(attempt: Int, maxRetries: Int, errorDescription: String, delaySeconds: UInt64) -> String {
         let bound = maxRetries > 0 ? "/\(maxRetries)" : ""
         return "\(LLMConstants.llmServerErrorRetryNotePrefix) \(attempt)\(bound)): "
-            + "\(sentence(errorDescription)) Retrying in \(delaySeconds)s…"
+            + "\(errorDescription.endedAsSentence) Retrying in \(delaySeconds)s…"
     }
-
-    /// `text` ended as a sentence: its own closing mark kept, a period added only where it has
-    /// none, surrounding whitespace dropped.
-    static func sentence(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let last = trimmed.last else { return "" }
-        return Self.sentenceEnds.contains(last) ? trimmed : trimmed + "."
-    }
-
-    private static let sentenceEnds: Set<Character> = [".", "!", "?", "…"]
 }

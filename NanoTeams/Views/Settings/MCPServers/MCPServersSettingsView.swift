@@ -270,6 +270,7 @@ struct MCPAutoJudgeModelCard: View {
             LLMOverrideEditor(
                 config: config,
                 keyPath: \.mcpJudgeLLMOverride,
+                inheritance: .callingRole,
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError)
         }

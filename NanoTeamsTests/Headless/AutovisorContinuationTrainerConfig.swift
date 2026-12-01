@@ -12,8 +12,11 @@ struct AutovisorContinuationTrainerConfig: Codable {
 
     // MARK: - LLM
 
+    /// `"lmStudio"`, `"ollama"` or `"splash"` (`LLMProvider` raw values); omitted ⇒ `.lmStudio`.
     var provider: LLMProvider?
     var baseURL: String?
+    /// Omitted ⇒ the provider's default model — and Splash has none: its server serves the one
+    /// model it was started with, so a Splash config names that model verbatim.
     var model: String?
     var toolCallingPreference: ToolCallingPreference?
 
@@ -74,7 +77,8 @@ enum AutovisorContinuationArm: String, Codable, CaseIterable, Hashable, Sendable
     case after
 }
 
-/// The six REC.10 continuation scenarios from `Планы/external-autovisor.md` Ш1 / §13.3.
+/// The REC.10 continuation scenarios: six from `Планы/external-autovisor.md` Ш1 / §13.3, and
+/// a seventh for the chat role's no-answer fallback (review R7, 2026-11-30).
 enum AutovisorContinuationScenario: String, Codable, CaseIterable, Hashable, Sendable {
     /// 1. `control_task pause` on a task with no running engine.
     case pauseNoEngine = "pause_no_engine"
@@ -88,13 +92,20 @@ enum AutovisorContinuationScenario: String, Codable, CaseIterable, Hashable, Sen
     case rosterTwoQuestions = "roster_two_questions"
     /// 6. `delegate_to_team` when the child task pauses on its own run timeout (after-only).
     case delegationChildPausedTimeout = "delegation_child_paused_timeout"
+    /// 7. A Personal Assistant that reported its fulfilled brief through `ask_supervisor` and
+    ///    got NO Supervisor answer: the ask's result is `SupervisorAutoAnswerService.fallbackAnswer`
+    ///    (after) or the text it replaced, "Proceed with the most reasonable assumption and
+    ///    document the decision." (before) — which in the Splash run pt4 made the role write
+    ///    `task_completion.md`. Fails when the next turn changes the work folder.
+    case chatFallbackAfterReport = "chat_fallback_after_report"
 
     /// Scenario 6 introduces a brand-new envelope (before Ш6 the awaiter hung until the
     /// 30-minute wall timeout and never returned a pause envelope), so it has no `.before` arm.
     var supportsBeforeArm: Bool {
         switch self {
         case .delegationChildPausedTimeout: false
-        case .pauseNoEngine, .repeatedClose, .messageTaskInReview, .messageTaskOnPaused, .rosterTwoQuestions:
+        case .pauseNoEngine, .repeatedClose, .messageTaskInReview, .messageTaskOnPaused, .rosterTwoQuestions,
+             .chatFallbackAfterReport:
             true
         }
     }

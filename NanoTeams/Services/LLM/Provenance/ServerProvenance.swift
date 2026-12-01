@@ -28,8 +28,16 @@ nonisolated struct ServerProvenance: Sendable, Equatable {
     /// "installed" for that reason. For the engine that actually served a request, see
     /// `ServerProvenanceProbe.probeServingEngine`.
     var installedEngines: [Engine] = []
+    /// Further things the server states about itself that are neither a version nor a build
+    /// in the sense the two fields above carry, each under a label that names WHAT it is.
+    /// Splash reports no version at all; what it reports is the build its cache identity is
+    /// keyed on and the id of the running process — recorded as those, never promoted into
+    /// `build` (an undocumented cache key is not "the server's build").
+    var details: [String: String] = [:]
 
-    var isEmpty: Bool { version == nil && build == nil && installedEngines.isEmpty }
+    var isEmpty: Bool {
+        version == nil && build == nil && installedEngines.isEmpty && details.isEmpty
+    }
 
     nonisolated struct Engine: Sendable, Equatable {
         /// Family name as the server spells it: `llama.cpp`, `mlx-llm`.

@@ -25,7 +25,9 @@ nonisolated enum BenchmarkSweepPlan {
     static func entries(from servers: [BenchmarkSweepServer]) -> [BenchmarkSweepEntry] {
         var seen: Set<String> = []
         return servers
-            .filter(\.isIncluded)
+            // A row whose address nothing names is not asked, so it has no models — filtered here
+            // too, so a stale outcome on such a row can never become a measurement (rule #411).
+            .filter(\.takesPart)
             .sorted(by: serverOrder)
             .flatMap { row -> [BenchmarkSweepEntry] in
                 row.models

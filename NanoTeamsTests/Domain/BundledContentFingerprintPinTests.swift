@@ -328,6 +328,14 @@ final class BundledContentFingerprintPinTests: XCTestCase {
     //   Проверка: `git diff a2cad350 -- NanoTeams/Services/Tools/Handlers/AutovisorHandlers.swift`
     //   shows the `role_id` property; `compute` below matches.
     private static let expectedFingerprint = "6427949dce43f1c7"
+    // 2.1.0, 2026-11-30 — bumped WITHOUT moving this value (noted BELOW it: the playbook cites
+    // its line, `:330`). Over `52e4397a..HEAD` the input set changed in `FileReadHandlers.swift`
+    // alone, in handler BODIES (`TextLines`, an empty file), never a schema or its description.
+    // Проверка, the input set spelled from the root:
+    //   git diff --stat 52e4397a..HEAD -- 'NanoTeams/Domain/SystemTemplates*.swift' NanoTeams/Domain/Team.swift \
+    //     NanoTeams/Domain/TeamRoleDefinition.swift NanoTeams/Domain/TeamTemplateFactory.swift \
+    //     NanoTeams/Domain/ToolDefinitionRecord.swift NanoTeams/Services/Tools/Handlers → that one file;
+    //   its hunks: `| grep -E '^[-+]' | grep -v '^+++\|^---' | grep -ciE 'schema|description|JS\.'` → 0.
 
     func testBundledContent_hasNotChangedWithoutAVersionBump() {
         let actual = BundledContentFingerprint.current

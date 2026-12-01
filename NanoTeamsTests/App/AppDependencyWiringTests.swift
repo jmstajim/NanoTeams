@@ -34,10 +34,12 @@ final class AppDependencyWiringTests: XCTestCase {
     private var dictation: DictationService!
     private var monitor: LLMStatusMonitor!
     private var quickCapture: QuickCaptureController!
+    private var catalog: ModelCatalog!
 
     override func tearDown() async throws {
         monitor?.stopMonitoring()
         monitor = nil
+        catalog = nil
         dictation = nil
         quickCapture = nil
         store = nil
@@ -48,6 +50,7 @@ final class AppDependencyWiringTests: XCTestCase {
         store = TestOrchestrator.make()
         dictation = DictationService()
         monitor = LLMStatusMonitor()
+        catalog = ModelCatalog(clientFactory: { InertLLMClient() })
         quickCapture = QuickCaptureController(
             hotkeyManager: NoOpHotkeyManager(),
             formState: QuickCaptureFormState(),
@@ -233,7 +236,8 @@ final class AppDependencyWiringTests: XCTestCase {
         XCTAssertNil(initial.reachable, "nothing is wired yet")
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
-                                 quickCapture: quickCapture, statusMonitor: monitor)
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
         monitor.stopMonitoring()
         monitor.noteReachable()
 
@@ -248,7 +252,8 @@ final class AppDependencyWiringTests: XCTestCase {
         XCTAssertNil(store.quickCaptureFormState, "nothing is wired yet")
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
-                                 quickCapture: quickCapture, statusMonitor: monitor)
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
         monitor.stopMonitoring()
 
         XCTAssertTrue(store.quickCaptureFormState === quickCapture.formState,
@@ -264,7 +269,8 @@ final class AppDependencyWiringTests: XCTestCase {
         XCTAssertNil(dictation.userSelectedLocalesProvider)
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
-                                 quickCapture: quickCapture, statusMonitor: monitor)
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
         monitor.stopMonitoring()
 
         XCTAssertEqual(dictation.userSelectedLocalesProvider?().map(\.identifier), ["de-DE"])
@@ -279,7 +285,8 @@ final class AppDependencyWiringTests: XCTestCase {
         XCTAssertFalse(quickCapture.didSetupHotkeys)
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
-                                 quickCapture: quickCapture, statusMonitor: monitor)
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
         monitor.stopMonitoring()
 
         XCTAssertTrue(quickCapture.didSetupHotkeys, "the global shortcuts must be claimed")
@@ -299,7 +306,8 @@ final class AppDependencyWiringTests: XCTestCase {
         store.configuration.dictationLocaleIdentifiers = ["fr-FR"]
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
-                                 quickCapture: quickCapture, statusMonitor: monitor)
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
         monitor.stopMonitoring()
 
         XCTAssertTrue(quickCapture.didSetupHotkeys)
@@ -334,5 +342,80 @@ final class AppDependencyWiringTests: XCTestCase {
         let deadResult = await weakProvider()
         XCTAssertNil(deadResult.reachable)
         XCTAssertNil(deadResult.checkedAt)
+    }
+
+    // MARK: - A change of served model
+
+    private static let splash = LLMStatusMonitor.Endpoint((baseURL: "http://127.0.0.1:8000", provider: .splash))
+
+    /// The first reading reaches the service — the memos of that server are replaced by what the
+    /// listing states — and re-fetches no picker list: it confirms what was fetched.
+    /// RED: refresh the catalogue on every reading → each launch re-fetches every model list.
+    func testServedModelChange_firstReading_reachesTheService_andLeavesTheCatalogue() async {
+        await makeSubjects()
+        let lists = CountingCatalogClient()
+        catalog = ModelCatalog(clientFactory: { lists })
+        await catalog.loadIfNeeded(url: Self.splash.baseURL, provider: .splash)
+        store.llmExecutionService.probedContextLengths = ["http://127.0.0.1:8000|org/old:Q4": 131_072]
+        let handler = AppDependencyWiring.servedModelChangeHandler(store: store, catalog: catalog)
+
+        handler(.init(endpoint: Self.splash, previous: nil,
+                      current: ServedModel(names: ["org/a:Q4"], contextLength: 65_536)!))
+        // A refresh would run on a task the handler spawns; give one the chance to. The wait
+        // only weakens this "nothing happened" assertion in the safe direction.
+        try? await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(store.llmExecutionService.probedContextLengths, ["http://127.0.0.1:8000|org/a:Q4": 65_536])
+        XCTAssertEqual(lists.fetches, 1, "only the initial load")
+    }
+
+    /// A real change re-fetches the picker lists that server had loaded — and only those.
+    /// RED: skip the refresh → the picker goes on offering the model the server stopped serving.
+    func testServedModelChange_realChange_refreshesTheLoadedListsOfThatServer() async {
+        await makeSubjects()
+        let lists = CountingCatalogClient()
+        catalog = ModelCatalog(clientFactory: { lists })
+        await catalog.loadIfNeeded(url: Self.splash.baseURL, provider: .splash)
+        await catalog.loadIfNeeded(url: "http://127.0.0.1:1234", provider: .lmStudio)
+        let handler = AppDependencyWiring.servedModelChangeHandler(store: store, catalog: catalog)
+
+        handler(.init(endpoint: Self.splash,
+                      previous: ServedModel(names: ["org/a:Q4"], contextLength: nil)!,
+                      current: ServedModel(names: ["org/b:Q4"], contextLength: nil)!))
+        await waitUntil("the Splash list is re-fetched") { lists.fetches == 3 }
+
+        XCTAssertEqual(lists.fetchedURLs, ["http://127.0.0.1:8000", "http://127.0.0.1:1234", "http://127.0.0.1:8000"])
+        XCTAssertFalse(catalog.hasLoaded(Self.splash.baseURL, provider: .splash, visionOnly: true),
+                       "a list nobody loaded is not fetched on its behalf")
+    }
+
+    /// `wire` installs the handler before the first poll.
+    func testWire_installsTheServedModelChangeHandler() async {
+        await makeSubjects()
+        AppDependencyWiring.wire(store: store, dictation: dictation,
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
+        monitor.stopMonitoring()
+        XCTAssertNotNil(monitor.onServedModelChange)
+    }
+}
+
+/// Counts the model-list fetches a `ModelCatalog` makes, and on which servers.
+private final class CountingCatalogClient: LLMClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [String] = []
+    var fetches: Int { lock.withLock { urls.count } }
+    var fetchedURLs: [String] { lock.withLock { urls } }
+
+    func fetchModels(config: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] {
+        lock.withLock { urls.append(config.baseURLString) }
+        return [LLMModelInfo(name: "m")]
+    }
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
     }
 }

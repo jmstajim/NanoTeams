@@ -1206,7 +1206,7 @@ final class LLMExecutionServiceTaskStateMutationTests: XCTestCase {
         let client = DENoopLLMClient()
         service.delegate = nil
 
-        let answer = await service.generateAutoSupervisorAnswer(
+        let answer = try? await service.generateAutoSupervisorAnswer(
             question: "Shall I proceed?",
             task: task,
             runIndex: 0,
@@ -1214,7 +1214,7 @@ final class LLMExecutionServiceTaskStateMutationTests: XCTestCase {
             client: client,
             config: deStubConfig())
 
-        XCTAssertEqual(answer, "Approved.",
+        XCTAssertEqual(answer, .answered("Approved."),
                        "A detached service must fall back to the canned approval rather than block the run")
         XCTAssertEqual(client.callCount, 0,
                        "The short-circuit must happen before any streaming call is issued")

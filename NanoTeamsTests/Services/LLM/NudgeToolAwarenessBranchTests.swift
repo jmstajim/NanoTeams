@@ -127,6 +127,35 @@ final class NudgeToolAwarenessBranchTests: XCTestCase {
                       "the repeat count is the evidence; got: \(msg)")
     }
 
+    /// The ask arm of both no-tool nudges names no referent the model can re-apply later. A
+    /// nudge is never retired, and "Reply by calling ask_supervisor with that text…" was read,
+    /// turns after it was appended, as "send back the latest text you see" — the Supervisor's
+    /// answer. On Splash (run pt5, 2026-11-30, prompt-taught) the role's reasoning cited this
+    /// nudge three times while deciding to echo the auto-answer as its own message: 37,040,
+    /// 26,138 and 59,228 characters of reasoning, 67 s, 43 s and 90 s. The arm now says what
+    /// the step's `## Final reminder` says (`SystemTemplates.advisoryStepEnding`) — KNOWN_ISSUES
+    /// A27's recorded candidate for exactly this recurrence.
+    ///
+    /// RED on the text of d1bb2277: both arms said "with that text".
+    func testAskArm_namesNoReferent_andSaysWhatTheReminderSays() {
+        let allowed: Set<String> = [ToolNames.askSupervisor, ToolNames.readFile]
+        let arm = "Reply by calling ask_supervisor with your full response in its `question` field."
+        for nudge in [
+            Svc.noToolCallNudge(allowedToolNames: allowed, questionnaire: false),
+            Svc.repetitiveNonToolNudge(count: 3, allowedToolNames: allowed, questionnaire: false),
+        ] {
+            // No "that text" anywhere in either nudge — the tail of the repetitive one said "Do
+            // not repeat that text outside a tool call." until review R6 (2026-11-30), after the
+            // arm above had stopped saying it.
+            XCTAssertFalse(nudge.contains("that text"), nudge)
+            XCTAssertTrue(nudge.contains(arm), nudge)
+        }
+        XCTAssertTrue(
+            SystemTemplates.advisoryStepEnding.hasPrefix(
+                "Reply by calling `ask_supervisor` with your full response in its `question` field."),
+            "the arm restates the reminder's own words — if the reminder moved, move the arm with it")
+    }
+
     /// The ask rung splits on the repeated text's SHAPE: several questions go to the form
     /// when the role holds it, which is the channel the gate accepts.
     func testRepetitiveNonTool_questionnaire_withTheFormHeld_steersToTheForm() {
@@ -139,7 +168,7 @@ final class NudgeToolAwarenessBranchTests: XCTestCase {
         XCTAssertTrue(msg.contains("one `questions` entry per question"), "got: \(msg)")
         XCTAssertFalse(msg.contains("in its `question` field"),
                        "the plain ask's field, on a text the gate would refuse; got: \(msg)")
-        XCTAssertTrue(msg.contains("Do not repeat that text outside a tool call."),
+        XCTAssertTrue(msg.contains("Do not repeat the text of those turns outside a tool call."),
                       "the shared tail stays; got: \(msg)")
     }
 

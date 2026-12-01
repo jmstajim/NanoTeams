@@ -14,6 +14,16 @@ import Foundation
 /// - `noteProbeOutcome(reachable:)` — both directions of a foreign probe's verdict
 ///   (Test Connection): positive is accepted directly, negative triggers a
 ///   self-probe so the pill can turn red without waiting out the poll interval.
+/// - `noteServed(_:baseURL:provider:)` — the served model that probe read, for the polled
+///   endpoint only.
+///
+/// The probe's 2xx body is read once more, for a server that CHOOSES its model (Splash): what it
+/// serves — every name, and its context — is published as `servedReport`, the single in-memory
+/// statement of it. It drives the mismatch row in Settings → LLM and the role editor
+/// (`ServedModelMismatch`), and a CHANGE of it between two polls is handed to
+/// `onServedModelChange`, which the app wires to the caches keyed by a model on that server
+/// (`AppDependencyWiring.servedModelChangeHandler`). Published only when it changes, like every
+/// other property here that a view reads.
 @Observable @MainActor
 final class LLMStatusMonitor {
     /// How long a server may take to answer and still count as reachable. Named
@@ -23,7 +33,7 @@ final class LLMStatusMonitor {
     /// a slower answer can only turn the pill green, never red.
     nonisolated static let probeTimeout: TimeInterval = 2.0
 
-    nonisolated struct Endpoint: Equatable {
+    nonisolated struct Endpoint: Hashable {
         let baseURL: String
         let provider: LLMProvider
 
@@ -31,6 +41,29 @@ final class LLMStatusMonitor {
             self.baseURL = pair.baseURL
             self.provider = pair.provider
         }
+
+        /// Whether this is the server `baseURL` names under `provider` — the URL compared in
+        /// its normalized form, so a trailing slash or a host's casing is one server.
+        func names(baseURL other: String, provider otherProvider: LLMProvider) -> Bool {
+            provider == otherProvider && baseURL.normalizedBaseURL == other.normalizedBaseURL
+        }
+
+        /// The identity a server's served model is remembered under between polls.
+        fileprivate var serverKey: String { "\(provider.rawValue)|\(baseURL.normalizedBaseURL)" }
+    }
+
+    /// What the polled server says it serves, and which server said it.
+    nonisolated struct ServedModelReport: Equatable {
+        let endpoint: Endpoint
+        let model: ServedModel
+    }
+
+    /// A served model that differs from what the same server said before — or the first thing it
+    /// said (`previous == nil`).
+    nonisolated struct ServedModelChange: Equatable {
+        let endpoint: Endpoint
+        let previous: ServedModel?
+        let current: ServedModel
     }
 
     private(set) var isReachable: Bool = false
@@ -39,6 +72,19 @@ final class LLMStatusMonitor {
     /// (the model picker's popover) — never on the pill, which would otherwise
     /// blink for up to 2 s every `interval` for a check nobody requested.
     private(set) var isChecking: Bool = false
+    /// What the polled server serves, when it CHOOSES its model and its last probe answered with
+    /// its own listing. `nil` — never a guess — for a provider whose request names the model, a
+    /// server that did not answer, and before the first probe: no surface may conclude anything
+    /// from its absence. Assigned only when it changes.
+    private(set) var servedReport: ServedModelReport?
+
+    /// Receives every change of a server's served model (see `ServedModelChange`). Wired once by
+    /// the app; never called with an unchanged model, and never for a probe that did not answer.
+    @ObservationIgnored var onServedModelChange: (@MainActor (ServedModelChange) -> Void)?
+    /// The last model each server was read to serve, kept across polls of OTHER servers so that
+    /// switching the global address away and back still compares like with like. Keyed by
+    /// `Endpoint.serverKey`.
+    @ObservationIgnored private var lastServedByServer: [String: ServedModel] = [:]
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var probeTask: Task<Bool, Never>?
@@ -117,12 +163,21 @@ final class LLMStatusMonitor {
         isChecking = true
 
         let task = Task { @MainActor [weak self] () -> Bool in
-            let reachable = await LLMConnectionChecker.check(
+            let outcome = await LLMConnectionChecker.probeOutcome(
                 baseURL: endpoint.baseURL,
                 provider: endpoint.provider,
                 timeout: Self.probeTimeout,
                 session: session
             )
+            let served: ServedModel?
+            let reachable: Bool
+            if case .http(_, let model) = outcome {
+                reachable = true
+                served = model
+            } else {
+                reachable = false
+                served = nil
+            }
             guard let self else { return reachable }
 
             // IDENTITY GUARD. A probe cancelled by `stopMonitoring` / `startMonitoring`
@@ -138,6 +193,7 @@ final class LLMStatusMonitor {
             // Honour a stop that landed mid-probe: never publish after teardown.
             guard !Task.isCancelled else { return reachable }
             self.publish(reachable)
+            self.publishServed(served, by: endpoint)
             return reachable
         }
         // Safe: we are on MainActor and the body is @MainActor, so the body cannot
@@ -170,6 +226,20 @@ final class LLMStatusMonitor {
         }
     }
 
+    /// What a foreign probe of the POLLED endpoint read about the model its server chose (Test
+    /// Connection's `ConnectionResult.served`), published as the monitor's own probe would publish
+    /// it — so the mismatch row and the change hook follow a restart the person just tested,
+    /// rather than offering the model the server served before it for up to a poll interval.
+    /// Ignored for any other endpoint: the monitor states what ITS server serves. A 2xx body is
+    /// the server's own statement whichever bearer fetched it, so, unlike reachability, a reading
+    /// needs no self-probe to be trusted.
+    func noteServed(_ served: ServedModel?, baseURL: String, provider: LLMProvider) {
+        guard let endpointProvider else { return }
+        let endpoint = Endpoint(endpointProvider())
+        guard endpoint.names(baseURL: baseURL, provider: provider) else { return }
+        publishServed(served, by: endpoint)
+    }
+
     func stopMonitoring() {
         pollTask?.cancel()
         pollTask = nil
@@ -184,6 +254,40 @@ final class LLMStatusMonitor {
         // and the picker shows "Checking server…" forever.
         isChecking = false
         endpointProvider = nil
+        // Nothing is being polled, so nothing is known to be served. The memory of what each
+        // server served is kept: it is what a later change is compared against.
+        if servedReport != nil { servedReport = nil }
+    }
+
+    /// Whether the monitor polls this server — the one endpoint it holds readings about. A row
+    /// for this server takes the monitor's reading or nothing (`ServedModelMismatch.reading`).
+    func polls(baseURL: String, provider: LLMProvider) -> Bool {
+        guard let endpointProvider else { return false }
+        return Endpoint(endpointProvider()).names(baseURL: baseURL, provider: provider)
+    }
+
+    /// What `endpoint`'s server serves, when the monitor's last probe was of that server and it
+    /// said — the reading the mismatch rows take. `nil` for any other server: the monitor polls
+    /// one endpoint, and absence of data about another is not a statement about it.
+    func servedModel(baseURL: String, provider: LLMProvider) -> ServedModel? {
+        guard let servedReport, servedReport.endpoint.names(baseURL: baseURL, provider: provider)
+        else { return nil }
+        return servedReport.model
+    }
+
+    /// Publishes what the probe read, only when it differs, and hands a CHANGE of a server's
+    /// model to `onServedModelChange`. A probe that read nothing clears the published value (a
+    /// silent server says nothing about what it serves) but not the memory a later change is
+    /// compared against — a restart with another model is exactly a poll that read nothing
+    /// between two that read different things.
+    private func publishServed(_ served: ServedModel?, by endpoint: Endpoint) {
+        let report = served.map { ServedModelReport(endpoint: endpoint, model: $0) }
+        if report != servedReport { servedReport = report }
+        guard let served else { return }
+        let previous = lastServedByServer[endpoint.serverKey]
+        guard previous != served else { return }
+        lastServedByServer[endpoint.serverKey] = served
+        onServedModelChange?(ServedModelChange(endpoint: endpoint, previous: previous, current: served))
     }
 
     private func publish(_ reachable: Bool) {

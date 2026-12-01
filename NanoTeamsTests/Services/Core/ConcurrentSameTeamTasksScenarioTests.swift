@@ -6,14 +6,14 @@ import XCTest
 /// by the user and confirmed by the diagnostic trace (`/tmp/nanoteams_status_trace.log`):
 ///
 /// Two tasks on the SAME Startup team — "Phase 39" actively streaming (Thinking /
-/// Processing visible), then the user starts "Phase 40". Trace timeline:
+/// Processing visible), then the user starts "Phase 40". Trace timeline, as offsets from its first line:
 ///
-///     21:20:09.557  ENGINE task=39 state=running
-///     21:20:09.717  EXEC   start step=startup_software_engineer task=39
-///     21:20:12.883  ORCH   commit-stream task=39 step=startup_software_engineer
-///     21:20:13.167  EXEC   end   step=startup_software_engineer task=39 via=cancelStep  ← THE KILL
-///     21:20:13.216  ENGINE task=40 state=running
-///     21:20:13.658  EXEC   start step=startup_software_engineer task=40
+///     t+0.000 s     ENGINE task=39 state=running
+///     t+0.160 s     EXEC   start step=startup_software_engineer task=39
+///     t+3.326 s     ORCH   commit-stream task=39 step=startup_software_engineer
+///     t+3.610 s     EXEC   end   step=startup_software_engineer task=39 via=cancelStep  ← THE KILL
+///     t+3.659 s     ENGINE task=40 state=running
+///     t+4.101 s     EXEC   start step=startup_software_engineer task=40
 ///
 /// Starting task 40 cancelled task 39's live execution through the SHARED stepID
 /// (`StepExecution.id` = Startup SWE role id) — task 39 became a zombie: sidebar

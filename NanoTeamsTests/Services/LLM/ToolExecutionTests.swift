@@ -875,7 +875,7 @@ final class ToolExecutionTests: XCTestCase {
         var messages: [ChatMessage] = []
         let task = makeTask()
 
-        let result = await service.handleSupervisorAutoAnswer(
+        let result = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome,
             stepID: stepID,
             supervisorMode: .manual,
@@ -917,7 +917,7 @@ final class ToolExecutionTests: XCTestCase {
         var messages: [ChatMessage] = []
         let task = makeTask()  // id 0, top-level — not the manager (99)
 
-        let result = await service.handleSupervisorAutoAnswer(
+        let result = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome,
             stepID: "test_step",
             supervisorMode: .autonomous,
@@ -943,7 +943,7 @@ final class ToolExecutionTests: XCTestCase {
         var messages: [ChatMessage] = []
         let task = makeTask()
 
-        let result = await service.handleSupervisorAutoAnswer(
+        let result = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome,
             stepID: stepID,
             supervisorMode: .autonomous,

@@ -474,8 +474,22 @@ final class OpenAICompatStreamChatTests: XCTestCase {
 
     // MARK: - coalesce
 
+    /// The shared parser reads `cached_tokens`, `timings` and `metrics` off any server's terminal
+    /// chunks; LM Studio's client vouches for NONE of them, so a cached count this route may
+    /// carry never reaches the cache verdict as a complete account, nor a rate the benchmark.
+    /// A policy pin only — it claims nothing about the bytes this route sends; no usage chunk
+    /// carrying those members has been recorded from it. RED: hand this client Splash's
+    /// `telemetry` → LM Studio's count starts deciding cache misses on an unmeasured meaning.
+    func testTelemetry_vouchesForNothing_whateverTheTerminalFactsCarry() {
+        let client = makeClient(RoutingSession())
+        let everything = OpenAIChatTerminalFacts(
+            promptTokens: 2552, cachedPromptTokens: 2048, predictedPerSecond: 70.9, serverWallMs: 900)
+        XCTAssertEqual(client.telemetry(from: everything), .none)
+        XCTAssertEqual(client.telemetry(from: OpenAIChatTerminalFacts()), .none)
+    }
+
     func testCoalesce_foldsPiecesIntoWholeCalls_inOrder() {
-        let folded = OpenAICompatLMStudioClient.coalesce([
+        let folded = OpenAIChatStreamRunner.coalesce([
             StreamEvent.ToolCallDelta(index: 0, id: "a", name: "read_file", argumentsDelta: "{\"pa"),
             StreamEvent.ToolCallDelta(index: 1, id: "b", name: "git_status", argumentsDelta: "{}"),
             StreamEvent.ToolCallDelta(index: 0, id: nil, name: nil, argumentsDelta: "th\":\"x\"}"),
@@ -484,7 +498,7 @@ final class OpenAICompatStreamChatTests: XCTestCase {
         XCTAssertEqual(folded.map(\.argumentsDelta), ["{\"path\":\"x\"}", "{}"])
         XCTAssertEqual(folded.map(\.id), ["a", "b"])
         XCTAssertEqual(folded.map(\.index), [0, 1])
-        XCTAssertTrue(OpenAICompatLMStudioClient.coalesce([]).isEmpty)
+        XCTAssertTrue(OpenAIChatStreamRunner.coalesce([]).isEmpty)
     }
 
     // MARK: - Delegation

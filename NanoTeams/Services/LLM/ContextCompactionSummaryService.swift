@@ -67,6 +67,7 @@ nonisolated enum ContextCompactionSummaryService {
 
         var collected = ""
         var reasoning = ""
+        var ending = ModelReplyEnding()
         // A native-mode provider answers a call as structured deltas rather than text; the
         // resolver reads them first, and `summaryText` digs the prose out of the arguments.
         var nativeCalls = ToolCallAccumulator()
@@ -79,6 +80,7 @@ nonisolated enum ContextCompactionSummaryService {
                 config: config, messages: messages, tools: tools,
                 logger: logger, stepID: stepID, roleName: roleName)
             {
+                guard ending.note(event) else { break }
                 var disclosure = event.thinkingDelta
                 if !event.contentDelta.isEmpty {
                     // One blank line at the channel flip, and only there. The detail window
@@ -117,6 +119,7 @@ nonisolated enum ContextCompactionSummaryService {
         let reply = ModelReplyChannels.answer(
             content: collected,
             reasoning: reasoning,
+            ending: ending,
             prepare: { ConversationRepairService.cleanHarmonyTokens(ModelTokenCleaner.clean($0)) })
 
         // A model told "write prose, do not call a tool" still sometimes calls one — its

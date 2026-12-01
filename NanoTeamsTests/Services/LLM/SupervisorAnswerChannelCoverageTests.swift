@@ -20,12 +20,14 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
         var content: [String] = []
         var thinking: [String] = []
         var error: Error?
+        /// The stop reason the server states on the last event, when it states one.
+        var doneReason: String?
 
         func streamChat(
             config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema],
             logger: NetworkLogger?, stepID: String?, roleName: String?
         ) -> AsyncThrowingStream<StreamEvent, Error> {
-            let (content, thinking, error) = (self.content, self.thinking, self.error)
+            let (content, thinking, error, doneReason) = (self.content, self.thinking, self.error, self.doneReason)
             return AsyncThrowingStream { continuation in
                 if let error {
                     continuation.finish(throwing: error)
@@ -33,6 +35,7 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
                 }
                 for chunk in thinking { continuation.yield(StreamEvent(thinkingDelta: chunk)) }
                 for chunk in content { continuation.yield(StreamEvent(contentDelta: chunk)) }
+                if let doneReason { continuation.yield(StreamEvent(serverDoneReason: doneReason)) }
                 continuation.finish()
             }
         }
@@ -60,8 +63,8 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
         super.tearDown()
     }
 
-    private func generate() async -> String? {
-        await SupervisorAutoAnswerService.generateAnswer(
+    private func generate() async -> SupervisorAutoAnswerService.Reply? {
+        try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Postgres or SQLite?",
             task: task, runIndex: 0, stepIndex: 0,
             client: client,
@@ -85,8 +88,8 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
 
         let answer = await generate()
 
-        XCTAssertEqual(answer, "Use Postgres — the app needs transactions.")
-        XCTAssertNotEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .answered("Use Postgres — the app needs transactions."))
+        XCTAssertNotEqual(answer, .unavailable)
     }
 
     /// Content wins when both channels speak — the reasoning channel is a fallback, not a
@@ -98,14 +101,14 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
 
         let answer = await generate()
 
-        XCTAssertEqual(answer, "Use Postgres.")
+        XCTAssertEqual(answer, .answered("Use Postgres."))
     }
 
     /// Both channels empty is a genuinely absent answer, and the canned fallback is the
     /// right outcome there. Without this the fix above could be "always prefer thinking".
     func testBothChannelsEmpty_stillFallsBack() async {
         let answer = await generate()
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - Model tokens
@@ -122,8 +125,8 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
 
         let answer = await generate()
 
-        XCTAssertEqual(answer, "Use Postgres.")
-        XCTAssertFalse(answer?.contains("<|") ?? true, "raw model tokens reached the answer")
+        XCTAssertEqual(answer, .answered("Use Postgres."))
+        XCTAssertFalse(answer?.replyText(for: nil).contains("<|") ?? true, "raw model tokens reached the answer")
     }
 
     /// The reasoning fallback is cleaned too — a reasoning channel is MORE likely to carry
@@ -133,7 +136,7 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
 
         let answer = await generate()
 
-        XCTAssertEqual(answer, "Use SQLite.")
+        XCTAssertEqual(answer, .answered("Use SQLite."))
     }
 
     /// An UNRECOGNISED channel keyword (`analysis` is not in `cleanHarmonyTokens`' list)
@@ -145,8 +148,8 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
 
         let answer = await generate()
 
-        XCTAssertFalse(answer?.contains("<|") ?? true, "no model tokens may survive: \(answer ?? "nil")")
-        XCTAssertTrue(answer?.contains("Use SQLite.") ?? false, answer ?? "nil")
+        XCTAssertFalse(answer?.replyText(for: nil).contains("<|") ?? true, "no model tokens may survive: \(String(describing: answer))")
+        XCTAssertTrue(answer?.replyText(for: nil).contains("Use SQLite.") ?? false, String(describing: answer))
     }
 
     // MARK: - Cancellation is not an answer
@@ -156,8 +159,8 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
     ///
     /// Pause cancels the step task and `streamChat` throws. `cancelStepExecution` AWAITS the
     /// running task before clearing the execution state, so `isExecutionLive` is still true
-    /// in the catch — `recordAutoSupervisorAnswer` would stamp "Proceed with the most
-    /// reasonable assumption and document the decision." onto the step as an auto answer,
+    /// in the catch — `recordAutoSupervisorAnswer` would stamp `fallbackAnswer` onto the step
+    /// as an auto answer,
     /// clear `needsSupervisorInput`, and resolve the question the user paused to consider.
     func testCancellation_yieldsNoAnswerAtAll() async {
         client.error = CancellationError()
@@ -180,7 +183,7 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
     func testTransportFailure_stillFallsBack() async {
         client.error = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)
         let answer = await generate()
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - The classifier itself
@@ -213,5 +216,90 @@ final class SupervisorAnswerChannelCoverageTests: XCTestCase {
         XCTAssertFalse(
             CancellationClassifier.isCancellation(
                 NSError(domain: "com.example", code: NSURLErrorCancelled)))
+    }
+
+    // MARK: - A cut reply is no decision
+
+    /// The 2026-11-30 Splash run (pt1): the answerer looped in its reasoning until the server
+    /// stopped it at the window (`finish_reason: length`, empty content), and the 506 KB of
+    /// reasoning was delivered as the Supervisor's decision.
+    ///
+    /// RED: drop `guard !ending.wasCut else { return fallbackAnswer }` AND the seam's cut rule →
+    /// the deliberation is returned and this fails.
+    func testACutReasoningOnlyReply_isAnsweredWithTheFallback() async {
+        client.thinking = ["Final Answer: proceed. ", "Wait, I'll check if"]
+        client.doneReason = StreamEvent.lengthDoneReason
+
+        let answer = await generate()
+
+        XCTAssertEqual(answer, .unavailable)
+    }
+
+    /// A reply cut while still writing its VISIBLE answer is no decision either: a content loop
+    /// stopped by the server's limit carries the same size into the role's wire.
+    ///
+    /// RED: drop `guard !ending.wasCut else { return fallbackAnswer }` → the cut content is
+    /// returned.
+    func testACutReplyWithContent_isAnsweredWithTheFallback() async {
+        client.content = ["Proceed with REST. ", "Proceed with REST. ", "Proceed with"]
+        client.doneReason = StreamEvent.lengthDoneReason
+
+        let answer = await generate()
+
+        XCTAssertEqual(answer, .unavailable)
+    }
+
+    /// A reply the model finished stays the decision, whichever channel carried it.
+    func testAFinishedReply_isTheDecision() async {
+        client.thinking = ["Use Postgres."]
+        client.doneReason = "stop"
+
+        let answer = await generate()
+
+        XCTAssertEqual(answer, .answered("Use Postgres."))
+    }
+
+    /// The measured shape, short of the window: the reasoning repeats itself and the read ends
+    /// there — the request is abandoned instead of read to its end.
+    ///
+    /// RED: replace `guard ending.note(event) else { break }` with `_ = ending.note(event)` → all
+    /// 300 events are pulled and the first assertion fails.
+    func testALoopingReasoning_endsTheReadAndIsAnsweredWithTheFallback() async {
+        let lazy = PullCountingClient(
+            events: Array(
+                repeating: StreamEvent(thinkingDelta: "Wait, I'll check if the count is right. Final Answer: done. "),
+                count: 300) + [StreamEvent(contentDelta: "LATE ANSWER")])
+
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
+            question: "Postgres or SQLite?",
+            task: task, runIndex: 0, stepIndex: 0,
+            client: lazy,
+            config: LLMConfig(provider: .lmStudio, baseURLString: "http://x", modelName: "m"),
+            artifactReader: { _ in nil })
+
+        XCTAssertLessThan(lazy.pulled, 100, "the read stops at the loop, not at the stream's end")
+        XCTAssertEqual(answer, .unavailable)
+    }
+
+    /// Produces its events on demand, counting how many the reader asked for — a reader that
+    /// stops early leaves the rest unproduced, as an abandoned request leaves the server's.
+    private final class PullCountingClient: LLMClient, @unchecked Sendable {
+        let events: [StreamEvent]
+        private(set) var pulled = 0
+
+        init(events: [StreamEvent]) { self.events = events }
+
+        func streamChat(
+            config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema],
+            logger: NetworkLogger?, stepID: String?, roleName: String?
+        ) -> AsyncThrowingStream<StreamEvent, Error> {
+            AsyncThrowingStream(unfolding: { [self] in
+                guard pulled < events.count else { return nil }
+                defer { pulled += 1 }
+                return events[pulled]
+            })
+        }
+
+        func fetchModels(config: LLMConfig, visionOnly: Bool) async throws -> [LLMModelInfo] { [] }
     }
 }

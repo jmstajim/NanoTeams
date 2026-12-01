@@ -11,11 +11,14 @@ import Foundation
 struct OneShotPromptTrainerConfig: Codable {
     // MARK: - LLM
 
+    /// `"lmStudio"`, `"ollama"` or `"splash"` (`LLMProvider` raw values); omitted ⇒ `.lmStudio`.
     /// Decoded directly so typos like `"ollma"` fail at config load instead of
     /// silently running against the default provider.
     var provider: LLMProvider?
     /// e.g. `"http://127.0.0.1:11434"`.
     var baseURL: String?
+    /// Omitted ⇒ the provider's default model — and Splash has none: its server serves the one
+    /// model it was started with, so a Splash config names that model verbatim.
     var model: String?
     /// The model the vision case sends the image to. `nil` → `model` (the chat model must
     /// then be multimodal; Ollama reports `vision` under `capabilities`).

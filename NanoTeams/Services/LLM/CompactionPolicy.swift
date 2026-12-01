@@ -491,6 +491,29 @@ nonisolated enum CompactionPolicy {
 
     // MARK: - Feed notice
 
+    /// The server's count of the prompt an epoch folds — the notice's "before" figure, and the
+    /// baseline the next measurement is held against to ask whether the epoch freed room
+    /// (`evaluateCompactionTrigger`).
+    ///
+    /// `nil` for a REFUSED prompt: the server measured it only to refuse it, and the last count
+    /// the step holds belongs to an earlier, smaller request. Until 2026-11-30 that count stood
+    /// in — on Splash (run pt1) a 524 KB tool result was refused at 138,702 tokens and the notice
+    /// read "3.0k → ~147.0k tokens", the 2,979 of the request BEFORE the result arrived; held as
+    /// the baseline, the same figure would latch the next epoch as "did not free enough room".
+    /// Every other reason is triggered by, or follows, the last count itself.
+    static func measuredPromptBeforeEpoch(
+        reason: CompactionReason,
+        lastServerPromptTokens: Int?,
+        lastFillPromptTokens: Int?
+    ) -> Int? {
+        switch reason {
+        case .serverRefusedOverflow:
+            return nil
+        case .manual, .budgetExceeded, .serverTruncation:
+            return lastServerPromptTokens ?? lastFillPromptTokens
+        }
+    }
+
     /// The activity-feed row's content: a headline the row collapses to, then the seed the
     /// detail window opens.
     ///

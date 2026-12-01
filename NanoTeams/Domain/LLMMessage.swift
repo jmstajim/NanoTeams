@@ -183,6 +183,49 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
     /// `$ ask_supervisor` row plus a `# system: form request` row is the whole record, and
     /// the second is the one that says what happened.
     case questionnaireRequest
+    /// The app's own notice to the PERSON about how a step is running — today the role-override
+    /// pre-flight's two notes: the override's server did not answer as itself and the step runs
+    /// on the global config (`LLMExecutionService.preflightFallbackNote`), or the override's
+    /// address is not a URL (`preflightInvalidURLNote`). Both name the address, which is exactly
+    /// what the person needs to see and what a model must never read.
+    ///
+    /// **Never sent, and dropped wherever a model's conversation is rebuilt from the display
+    /// record** (`isForThePersonOnly`). Until 2026-11-30 the notes were untagged `.system` turns:
+    /// the activity feed shows no `.system` turn, so the person saw them only in
+    /// `conversation_log.md`, while the degraded replay (`ConversationReplay`) and the delegated
+    /// Supervisor exchange's seed (`DelegatedSupervisorAnswerService.buildSeed`) handed them —
+    /// address included — to a model (DEBTS D-B42).
+    ///
+    /// Rendered as a collapsed one-line system notice (`SystemNoticePresentation`), the row the
+    /// feed draws for every other app-authored bookkeeping turn.
+    case personNotice
+
+    /// Is a turn carrying this context text the app wrote for the PERSON and for no model — never
+    /// sent, and dropped by every reader that hands a model the display record (the degraded
+    /// replay, `ConversationReplay.rebuildFromDisplayRecord`; the delegated Supervisor exchange's
+    /// seed, `DelegatedSupervisorAnswerService.buildSeed`)? One answer both readers take, so a
+    /// person-only context added later cannot reach a model through the one that forgot it.
+    ///
+    /// `true` for the retry-status note (`.serverError`, display-only by its own contract), the
+    /// compaction record (its wire counterpart is the seed the policy wrote INTO the transcript),
+    /// the `update_scratchpad` acknowledgement (display-only since it stopped shipping), and the
+    /// app's notices to the person (`.personNotice`). Not the delegation Q/A pairs: they are an
+    /// exchange a model took part in, which the delegated exchange's seed keeps on purpose — the
+    /// degraded replay drops them for a reason of its own.
+    ///
+    /// Exhaustive on purpose — no `default`: a missed member hands a model the person's text; a
+    /// spurious one takes from a model a turn it was sent.
+    var isForThePersonOnly: Bool {
+        switch self {
+        case .serverError, .compaction, .toolAcknowledgement, .personNotice:
+            return true
+        case .consultation, .meeting, .changeRequest, .supervisorAnswer, .supervisorMessage,
+             .supervisorFeedback, .delegatedQuestion, .delegationEscalation,
+             .loopCorrection, .retryNudge, .runtimeWarning, .autovisorEvent,
+             .screenDescription, .questionnaireRequest:
+            return false
+        }
+    }
 
     /// Did this turn PUSH information at the model that no tool call of its own asked for?
     ///
@@ -267,7 +310,7 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
              .delegatedQuestion, .delegationEscalation,
              .serverError, .loopCorrection, .retryNudge,
              .toolAcknowledgement, .runtimeWarning, .screenDescription,
-             .compaction, .questionnaireRequest:
+             .compaction, .questionnaireRequest, .personNotice:
             return false
         }
     }
@@ -294,7 +337,7 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
              .delegatedQuestion, .delegationEscalation,
              .serverError, .loopCorrection, .retryNudge,
              .toolAcknowledgement, .runtimeWarning, .autovisorEvent,
-             .screenDescription, .compaction:
+             .screenDescription, .compaction, .personNotice:
             return false
         }
     }
@@ -321,6 +364,7 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
         .screenDescription: "screen description",
         .compaction: "compaction",
         .questionnaireRequest: "form request",
+        .personNotice: "notice",
     ]
 
     var displayLabel: String { Self.displayLabelMap[self] ?? rawValue }

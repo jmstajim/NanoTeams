@@ -118,32 +118,41 @@ final class MCPConfigSecretLeakGuardTests: XCTestCase {
     /// `UserDefaults` is a plist anyone with the container can read. The MCP server catalogue
     /// lives in `servers.json` and every MCP secret in the Keychain; the only MCP setting in
     /// `UserDefaults` is `mcpJudgeLLMOverride` (model name and endpoint URL for the Auto judge,
-    /// whose bearer token is Keychain-keyed by URL).
+    /// whose bearer token is Keychain-keyed by URL) — in its two places since DEBTS Q-20: the key
+    /// NanoTeams 2.0.0 reads, and the side key beside it for an override naming a provider 2.0.0
+    /// does not decode (`OlderReleaseSlotStorage`). Same value, same three non-secret fields.
     ///
     /// Scanned from the SOURCE of `UserDefaultsKeys` rather than from a hand-kept list: any
-    /// second MCP key fails this pin immediately.
+    /// third MCP key fails this pin immediately.
     func testOnlyTheNonSecretJudgeOverrideKeyBelongsToMCPInUserDefaults() throws {
         XCTAssertEqual(
             UserDefaultsKeys.mcpJudgeLLMOverride,
             "NanoTeams.mcp.judgeLLMOverride.v1")
+        XCTAssertEqual(
+            UserDefaultsKeys.mcpJudgeLLMOverrideNewerProvider,
+            "NanoTeams.mcp.judgeLLMOverride.newerProvider.v1")
 
         let path = "NanoTeams/Domain/Constants/UserDefaultsKeys.swift"
         let source = try String(
             contentsOf: RatchetSourceScan.repoRoot.appendingPathComponent(path), encoding: .utf8)
         XCTAssertTrue(source.contains("static let"), "anti-vacuum: \(path) did not read as constants")
 
-        let allowedLine = #"static let mcpJudgeLLMOverride = "NanoTeams.mcp.judgeLLMOverride.v1""#
+        let allowedLines: Set<String> = [
+            #"static let mcpJudgeLLMOverride = "NanoTeams.mcp.judgeLLMOverride.v1""#,
+            #"static let mcpJudgeLLMOverrideNewerProvider = "NanoTeams.mcp.judgeLLMOverride.newerProvider.v1""#,
+        ]
         let body = RatchetSourceScan.strippingLineComments(source)
-        var matchedAllowed = 0
+        var matchedAllowed: Set<String> = []
         for (index, line) in body.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
             where line.lowercased().contains("mcp") {
-            if line.trimmingCharacters(in: .whitespaces) == allowedLine {
-                matchedAllowed += 1
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if allowedLines.contains(trimmed) {
+                XCTAssertTrue(matchedAllowed.insert(trimmed).inserted, "\(path):\(index + 1) declares it twice")
                 continue
             }
             XCTFail("\(path):\(index + 1) declares unexpected MCP state in UserDefaults — the catalogue "
                 + "belongs in servers.json and its secrets in the Keychain")
         }
-        XCTAssertEqual(matchedAllowed, 1, "expected exactly one mcpJudgeLLMOverride declaration")
+        XCTAssertEqual(matchedAllowed, allowedLines, "expected each place of mcpJudgeLLMOverride declared once")
     }
 }

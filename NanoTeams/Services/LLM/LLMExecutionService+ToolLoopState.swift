@@ -323,9 +323,13 @@ extension LLMExecutionService {
                 + "ask_supervisor_form: one `questions` entry per question, a choice as "
                 + "single_choice with its options."
         }
+        // "your full response", never "that text": the note outlives its turn, and on Splash
+        // (pt5, 2026-11-30) the role read "that text" turns later as the Supervisor's latest
+        // answer and echoed it back as its own message, deliberating 26–59k characters each time.
+        // These are the words of the step's own `## Final reminder` (`advisoryStepEnding`).
         if allowedToolNames.contains(ToolNames.askSupervisor) {
             return "The turn immediately before this note was text and did not call any tools. "
-                + "Reply by calling ask_supervisor with that text in its `question` field."
+                + "Reply by calling ask_supervisor with your full response in its `question` field."
         }
         return "The turn immediately before this note was text and did not call any tools. "
             + "Call the next tool you need to continue."
@@ -360,14 +364,17 @@ extension LLMExecutionService {
             action = "Send those questions as ask_supervisor_form: one `questions` entry per "
                 + "question, a choice as single_choice with its options."
         } else if allowedToolNames.contains(ToolNames.askSupervisor) {
-            action = "Reply by calling ask_supervisor with that text in its `question` field."
+            action = "Reply by calling ask_supervisor with your full response in its `question` field."
         } else {
             action = "Call the tool that advances your next step."
         }
         // Anchored to this note's own position (playbook R3.8.4): the note is never retired,
-        // and "your last N responses" stops being true one turn later.
+        // and "your last N responses" stops being true one turn later. The tail names its
+        // referent the same way — "the text of those turns", the N turns this note opens with —
+        // never "that text", which a model re-binds turns later to the last text it sees
+        // (rule #419; it said "that text" until 2026-11-30).
         return "The \(count) turns immediately before this note were near-identical and "
-            + "contained no tool calls. \(action) Do not repeat that text outside a tool call."
+            + "contained no tool calls. \(action) Do not repeat the text of those turns outside a tool call."
     }
 
     /// Illustrative tool ids for the "missing top-level `name`" explainer, filtered to
@@ -440,7 +447,7 @@ extension LLMExecutionService {
         config: LLMConfig,
         networkLogger: NetworkLogger? = nil,
         conversationMessages: inout [ChatMessage]
-    ) async -> LLMStepStop? {
+    ) async throws -> LLMStepStop? {
         // Autovisor as the folder's Supervisor: suppress the generic auto-answer
         // so the step parks at `.needsSupervisorInput`. The engine pauses on any
         // parked step (TeamEngine+RunLoop — mode-independent), which is what the
@@ -456,7 +463,9 @@ extension LLMExecutionService {
         // standing and lets the caller park the step at `.needsSupervisorInput`, which is
         // what a Pause should look like — the alternative was persisting a canned decision
         // and reporting `.continueLoop` on a task the user had just stopped.
-        guard let reply = await generateAutoSupervisorAnswer(
+        // A refusal of the step's own configuration is thrown through (`refusesTheConfiguration`):
+        // the step fails with its remedy instead of continuing on a decision nobody made.
+        guard let reply = try await generateAutoSupervisorAnswer(
             question: q,
             inquiry: inquiry,
             task: task,
@@ -474,8 +483,10 @@ extension LLMExecutionService {
         // answerer, human included: the asking role must not have to know which kind of
         // Supervisor it got in order to read the answer. What keeps an autonomous run moving
         // is the instruction to answer every question (`replyContract`, `questionnaireTail`),
-        // not a substitution this seam makes on the answerer's behalf.
-        let composed = SupervisorInquiryReply.compose(inquiry: inquiry, reply: reply)
+        // not a substitution this seam makes on the answerer's behalf. No answer at all reaches a
+        // form the same way — every question unanswered, under the form's own direction — and a
+        // plain ask as `SupervisorAutoAnswerService.fallbackAnswer` (`Reply.replyText(for:)`).
+        let composed = SupervisorInquiryReply.compose(inquiry: inquiry, reply: reply.replyText(for: inquiry))
         let answer = composed.text
         await recordAutoSupervisorAnswer(
             stepID: stepID, taskID: task.id, question: q, answer: answer,

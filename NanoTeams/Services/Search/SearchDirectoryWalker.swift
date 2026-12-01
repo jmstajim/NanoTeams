@@ -309,7 +309,7 @@ nonisolated struct SearchDirectoryWalker {
         for itemURL in urls {
             // A nil `isDirectory` means the entry vanished or is unreadable.
             guard let rv = try? itemURL.resourceValues(
-                forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                 let isDir = rv.isDirectory
             else { continue }
 

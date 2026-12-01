@@ -265,11 +265,11 @@ final class RuntimePromptFingerprintPinTests: XCTestCase {
     // questions behind their 3- and 2-strike caps. REC.10: the wave's own headless N=2 on
     // both providers, Auto vs Prompt-taught, recorded in the engineering-lessons entry.
     //
-    // 2026-09-13, evening — `2c8dbdfd84afa18b`: ONE new row, `leadingEmptyObjectsNote` — the line
+    // 2026-09-13, later — `2c8dbdfd84afa18b`: ONE new row, `leadingEmptyObjectsNote` — the line
     // the model reads on the result of a call it opened with a run of empty `{}` objects
     // (MeditationApp task 94, sixteen times in one step, each answered until then by a
     // missing-name nudge about a name that stood one object later). No prompt-taught byte
-    // rewritten. REC.10: the shape appeared in 1 of the 12 A/B runs of that evening; the note's
+    // rewritten. REC.10: the shape appeared in 1 of the 12 A/B runs of that session; the note's
     // own effect is unmeasured until the shape recurs in a run log (KNOWN_ISSUES, Resolved).
     //
     // 2026-09-13, night — `7d26d97335ae62ff`: the producing `## Final reminder` sentence
@@ -631,7 +631,93 @@ final class RuntimePromptFingerprintPinTests: XCTestCase {
     // (`MCPTextSanitizer.sanitizeDisplayedData`) and its headings demoted after any line break: the
     // person's text, not a registered one. NOT measured live (REC.10, §7.1): an empty-text refusal
     // the manager meets only by sending nothing.
-    private static let expectedFingerprint = "a62009905ccdd016"
+    // 2026-11-30 (Splash, the third provider) — `a62009905ccdd016` → `b3d85ae16df65748`. Seventeen
+    // rows join, no existing row moved: the texts a model reads when an LLM request it depends on
+    // fails — `LLMServerRefusal.modelFacingDescription` (both overflow kinds, each disposition with
+    // and without a quotable code), `ModelNotServed.modelFacingDescription`, every
+    // `LLMClientError.modelFacingDescription` arm that answers (the two that delegate included),
+    // and `LLMAuthErrorClassifier.modelFacingMessage` for 401, 403 and 500. They reach a
+    // consultation, a judge, `analyze_image` and the role-override preflight, and since `1843bccb`
+    // they are this app's sentences only — the server's never reaches a model — yet none was a
+    // row, so that rewrite shipped under `a62009905ccdd016` unchanged. NOT measured live (REC.10,
+    // §7.1): the rows record texts already shipping, and a failed LLM request is not a state a
+    // trainer reaches on purpose.
+    // 2026-11-30 (the Splash wave's review, findings G12 and G9/G13) — `b3d85ae16df65748` →
+    // `35f5f011e067dc0e`. Eight rows join, no existing row moved (a temporary test computed the
+    // registry without them: `b3d85ae16df65748`). The `LLMClientError.modelFacingDescription/*`
+    // rows now render what `ToolErrorHandler.classify` hands a model, so every arm is a row: six
+    // join — `providerError` (this app's sentence where the model used to read "LLM provider
+    // error: <the server's words>", and its could-not-load sentence), `missingResponse`,
+    // `rateLimited` both ways, and `nativeToolCallRejected` (the app's frame around the server's
+    // parse complaint, quoted on purpose). Two rows join for the role-override pre-flight's notes
+    // (`LLMExecutionService.preflightFallbackNote` / `preflightInvalidURLNote`), which the
+    // degraded replay reads (they still name an address: DEBTS.md D-B42). NOT measured live
+    // (REC.10, §7.1): a failed LLM request is not a state a trainer reaches on purpose.
+    // 2026-11-30 (D-B41…D-B43 closed) — `35f5f011e067dc0e` → `6128a2edadb73b4b`. Four rows moved
+    // and two left; a temporary test restoring exactly those six to their old texts computed
+    // `35f5f011e067dc0e`, so nothing else moved. `LLMClientError.modelFacingDescription` answers on
+    // every arm now, and `ToolErrorHandler.classify` hands a model that text on every arm:
+    // `missingResponse` ("The LLM server sent no response. This may succeed on retry."), both
+    // `rateLimited` rows ("The LLM server is limiting how many requests it accepts. A later attempt
+    // may succeed." — the model read the person's "Rate limited. Please retry later", the one
+    // "Please" any model read), and `nativeToolCallRejected` (the same quoted parse complaint, in
+    // "The LLM server could not parse the model's tool call: …"). The two pre-flight rows
+    // (`preflightFallbackNote`, `preflightInvalidURLNote`) left the registry: the notes are
+    // `.personNotice` now, which no reader hands a model (D-B42). NOT measured live (REC.10,
+    // §7.1): a failed LLM request is not a state a trainer reaches on purpose.
+    // 2026-11-30 (the autonomous Supervisor answers the MESSAGE; D1–D3 of the Splash re-check) —
+    // `6128a2edadb73b4b` → `57414d951e888be1`. Four rows moved and six joined.
+    // Moved: `SupervisorAutoAnswerService.systemPrompt` (the responsibility is to answer the role's
+    // message, not to give "the blocked role one actionable decision so work continues"; the
+    // output contract allows an acknowledgement; "Agree to or direct only work that the task brief
+    // or the person's own messages state." is the last line, R1.4.1) and `.answerTail` (the same
+    // contract, no "one concise, actionable decision"); `LLMExecutionService.noToolCallNudge` and
+    // `repetitiveNonToolNudge/askSupervisor` ("with your full response", never "with that text" —
+    // read turns later as the Supervisor's answer and echoed back, KNOWN_ISSUES A27's recorded
+    // candidate). Joined: `.questionnaireSystemPrompt` (one prompt per reply shape — the plain
+    // contract's "1-3 sentences" beat the form's `Q1:` lines once in the trainer), `.fallbackAnswer`
+    // (model-facing since it was written and unregistered: "No Supervisor answer is available for
+    // this message, and nothing in it was decided. …" replaced "Proceed with the most reasonable
+    // assumption and document the decision.", which the role in pt4 read as an order and answered
+    // with a file), `.producingRoleFact`, `.advisoryRoleFact` and `.userTurn/advisory|producing`
+    // (the facts the answerer lacked: the role's deliverables or its channel, the person's own
+    // messages, the role's tool calls ALREADY RUN, each with its outcome and a failure's own
+    // sentence — a bare list read as a plan, "execute the four tool calls", and the role ran them
+    // again). Two intermediate values ran live and are recorded so the runs can be told apart:
+    // `d372a3fde1bbed29` (scope line above the approval line, the old nudge arm) and
+    // `fc7d08807cb5556d` (the record without outcomes). Measured live (REC.10): the one-shot
+    // trainer's seven auto-answer cases N=2 before / after on Splash, and headless runs against
+    // pt3, pt4, native3 — numbers in `.claude/skills/train-app/RUN_HISTORY.md`, Run 31 onward.
+    // 2026-11-30 (review of the same change, R1/R2/R3/R5/R6/R8) — `57414d951e888be1` →
+    // `d5a481788f546471`. Three rows moved, none joined.
+    // `SupervisorAutoAnswerService.systemPrompt` / `.questionnaireSystemPrompt`: the Inputs line
+    // names "the role's earlier messages in this step"; the boundary sentence names tool-call text
+    // ("Quoted file, artifact and tool-call text …" — the record now carries a tool's own error
+    // sentence, git's stderr among it); the plain Output line answers "each step it proposes" too;
+    // both standing constraints on ONE inline `Constraints:` line (R5.1.6 with R1.5.1); the scope
+    // sentence names every source of a role's work — "the task brief, the prior steps' artifacts,
+    // the role's deliverables or the person's own messages call for" (the brief-only scope put a
+    // pipeline Engineer's plan item out of scope). `.userTurn/advisory|producing`: the role's
+    // earlier messages on this channel as their own block (the answerer, blind to them, ordered a
+    // reported line 2 reported again: pt8, pt9, native5 ×2), and the tool-call record fenced
+    // (R1.3.3). `LLMExecutionService.repetitiveNonToolNudge/*`: "Do not repeat the text of those
+    // turns outside a tool call." — never "that text" (rule #419). Measured live (REC.10) on
+    // Splash: the one-shot trainer's nine auto-answer cases N=2 before / N=2 after, the
+    // continuation trainer's `chat_fallback_after_report` both arms N=3 per tool-calling mode, and
+    // headless runs pt10, pt11 and native6 — `.claude/skills/train-app/RUN_HISTORY.md` Run 41–43.
+    // Two more wordings of the Output and scope lines were measured and rejected ("each action it
+    // proposes" with "only actions that …", and "accept or decline each action it proposes"):
+    // neither held the echoed proposal (DEBTS D-B47) and the second decided to delete a file once.
+    //
+    // 2.1.0, 2026-11-30 — released with `d5a481788f546471`. Compared to 2.0.0 (`a62009905ccdd016`
+    // at `52e4397a`), the span is the five 2026-11-30 movements above — Splash's refusal texts
+    // (two), D-B41…D-B43, the auto-answer that answers the message, and its review — and nothing
+    // else: the storage split for going back to 2.0.0 (Q-20) and the hosted server's version read
+    // off the bundle register no text. `expectedExternalAgentFingerprint` did not move.
+    //   Проверка: `git show 52e4397a:NanoTeamsTests/Services/LLM/RuntimePromptFingerprintPinTests.swift
+    //   | grep 'expectedFingerprint ='` → `a62009905ccdd016`; `grep -c '^    // 2026-11-30'` on this
+    //   file → 5; the value below matches on the release tree.
+    private static let expectedFingerprint = "d5a481788f546471"
 
     // 2026-11-04 (External Autovisor Ш2) — `Entry.audience` introduced; no `.externalAgent`
     // entries registered yet, so the external fingerprint starts at the FNV-1a offset basis.

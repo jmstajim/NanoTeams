@@ -48,6 +48,11 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
         // once — unless the composition is already at its irreducible floor
         // (halving can't shrink a mandatory 50-line excerpt), in which case the
         // window is genuinely too small and we surface an actionable error.
+        //
+        // Which limit the server named decides that error. A smaller prompt needs less memory
+        // too, so the trimmed retry is made for either; but a refusal that named the server's
+        // per-request MEMORY is not a window that is too small, and the context remedy is the
+        // one the server's own source says does not help.
         let maxAttempts = 2
         for attempt in 1...maxAttempts {
             let composition = WorkFolderContextPromptPlanner.compose(input: input, tokenBudget: budget)
@@ -59,9 +64,14 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
                     budget = max(1, budget / 2)
                     continue
                 }
+                if case LLMClientError.serverRefused(let refusal) = error, refusal.overflow == .serverMemory {
+                    throw WorkFolderContextError.serverMemoryTooSmall(
+                        modelName: config.modelName, serverMessage: refusal.userDescription)
+                }
                 throw WorkFolderContextError.contextWindowTooSmall(
                     modelName: config.modelName,
-                    contextTokens: contextTokens
+                    contextTokens: contextTokens,
+                    provider: config.provider
                 )
             }
         }
@@ -78,6 +88,7 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
 
         var collected = ""
         var reasoning = ""
+        var ending = ModelReplyEnding()
         // prefix-cache-owner: registered by the caller —
         // `NTMSOrchestrator+WorkFolderManagement` notes `.oneShot("work folder context")`.
         for try await event in client.streamChat(
@@ -87,6 +98,7 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
             logger: nil,
             stepID: nil
         ) {
+            guard ending.note(event) else { break }
             if !event.contentDelta.isEmpty {
                 collected += event.contentDelta
             }
@@ -110,6 +122,7 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
         let answer = ModelReplyChannels.answer(
             content: collected,
             reasoning: reasoning,
+            ending: ending,
             prepare: {
                 ConversationRepairService.cleanHarmonyTokens($0)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,15 +137,23 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
 nonisolated enum WorkFolderContextError: LocalizedError {
     /// Even the minimally-trimmed prompt (header + a 50-line-floor excerpt)
     /// did not fit the model's context window across the bounded retries.
-    case contextWindowTooSmall(modelName: String, contextTokens: Int?)
+    case contextWindowTooSmall(modelName: String, contextTokens: Int?, provider: LLMProvider)
+    /// The trimmed prompt still did not fit the MEMORY the server holds for one request — a
+    /// typed refusal that said so (`LLMServerRefusal.Overflow.serverMemory`). `serverMessage` is
+    /// the refusal as the person reads it: the server's sentence names that limit and what
+    /// changes it, which this app cannot (a bigger context is not it).
+    case serverMemoryTooSmall(modelName: String, serverMessage: String)
 
     var errorDescription: String? {
         switch self {
-        case let .contextWindowTooSmall(modelName, contextTokens):
+        case let .contextWindowTooSmall(modelName, contextTokens, provider):
             let ctx = contextTokens.map { " (\($0) tokens)" } ?? ""
             return "The model’s context window\(ctx) is too small to summarize this folder, even after trimming. "
-                + "Increase the context length in LM Studio (model load settings) or load a larger-context model. "
+                + "\(ContextBudgetPolicy.remedy(for: provider)), or use a larger-context model. "
                 + "Model: \(modelName)."
+        case let .serverMemoryTooSmall(modelName, serverMessage):
+            return "The server does not have the memory to summarize this folder in one request, "
+                + "even after trimming. \(serverMessage.endedAsSentence) Model: \(modelName)."
         }
     }
 }

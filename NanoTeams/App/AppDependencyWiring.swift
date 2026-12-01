@@ -75,6 +75,35 @@ enum AppDependencyWiring {
         }
     }
 
+    /// What a change of the polled server's served model invalidates — handed to
+    /// `LLMStatusMonitor.onServedModelChange`.
+    ///
+    /// Every change reaches the execution service, which forgets what it memoized about models
+    /// on that server and records the window the listing states (`noteServedModel`) — the first
+    /// reading included, so the budget surfaces take the monitor's figure from the start. Only a
+    /// REAL change (`previous` known and different) re-fetches the model pickers' catalogue for
+    /// that server, through its own refresh: a server restarted with another model must not go
+    /// on offering the old one, while a first reading confirms what was fetched.
+    ///
+    /// Weak on both: the App owns them.
+    static func servedModelChangeHandler(
+        store: NTMSOrchestrator, catalog: ModelCatalog
+    ) -> @MainActor (LLMStatusMonitor.ServedModelChange) -> Void {
+        { [weak store, weak catalog] change in
+            store?.llmExecutionService.noteServedModel(
+                change.current, baseURLString: change.endpoint.baseURL)
+            guard change.previous != nil, let catalog else { return }
+            let url = change.endpoint.baseURL
+            let provider = change.endpoint.provider
+            Task { @MainActor in
+                for visionOnly in [false, true]
+                    where catalog.hasLoaded(url, provider: provider, visionOnly: visionOnly) {
+                    await catalog.refresh(url: url, provider: provider, visionOnly: visionOnly)
+                }
+            }
+        }
+    }
+
     /// Installs every hand-off the main window used to perform inline.
     ///
     /// `quickCapture` is a parameter rather than `QuickCaptureController.shared` so a
@@ -85,12 +114,15 @@ enum AppDependencyWiring {
         store: NTMSOrchestrator,
         dictation: DictationService,
         quickCapture: QuickCaptureController,
-        statusMonitor: LLMStatusMonitor
+        statusMonitor: LLMStatusMonitor,
+        modelCatalog: ModelCatalog
     ) {
         quickCapture.setup(store: store, dictation: dictation)
         // Weak on the store's side — QuickCaptureController owns the strong reference.
         store.quickCaptureFormState = quickCapture.formState
         dictation.userSelectedLocalesProvider = dictationLocaleProvider(store: store)
+        // Before the first poll, so its reading is not missed.
+        statusMonitor.onServedModelChange = servedModelChangeHandler(store: store, catalog: modelCatalog)
         statusMonitor.startMonitoring(endpointProvider: llmEndpointProvider(store: store))
         store.llmReachability = llmReachabilityProvider(monitor: statusMonitor)
     }

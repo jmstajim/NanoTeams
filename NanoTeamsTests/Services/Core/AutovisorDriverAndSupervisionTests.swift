@@ -201,7 +201,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         outcome.shouldStopForSupervisor = true
         let stubClient = StubAutoAnswerClient()
         let config = LLMConfig()
-        let agentAutoAnswer = await sut.llmExecutionService.handleSupervisorAutoAnswer(
+        let agentAutoAnswer = try? await sut.llmExecutionService.handleSupervisorAutoAnswer(
             outcome: outcome,
             stepID: "swe",
             supervisorMode: .autonomous,
@@ -277,7 +277,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         var outcome = LLMExecutionService.ToolResultsOutcome()
         outcome.supervisorQuestion = "Which database?"
         outcome.shouldStopForSupervisor = true
-        let stop = await sut.llmExecutionService.handleSupervisorAutoAnswer(
+        let stop = try? await sut.llmExecutionService.handleSupervisorAutoAnswer(
             outcome: outcome, stepID: "swe", supervisorMode: mode, task: task,
             runIndex: 0, stepIndex: 0, client: StubAutoAnswerClient(), config: LLMConfig(),
             conversationMessages: &wire)

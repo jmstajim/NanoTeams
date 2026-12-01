@@ -89,7 +89,7 @@ nonisolated struct MCPToolReviewChrome: Hashable, Sendable {
         actions = isStale ? [close] : offered
         staleNote = isStale
             ? "Nothing was recorded. Close this sheet and open the tool again to read the text the "
-                + "server offers now."
+            + "server offers now."
             : nil
     }
 
@@ -177,15 +177,15 @@ nonisolated struct MCPToolReviewText: Hashable, Sendable {
 
     static let hiddenCharactersBanner =
         "The server sent invisible or direction-changing characters in this tool. None of them "
-        + "reaches the model, and this sheet shows them only where it prints the server's own text — "
-        + "its name for the tool and the raw schema — spelled out as \\u{…}."
+            + "reaches the model, and this sheet shows them only where it prints the server's own text — "
+            + "its name for the tool and the raw schema — spelled out as \\u{…}."
 
     /// The comparison's note when a rewrite changed only hidden characters. The old text's are
     /// not kept anywhere a person can read them; the new text's are, in the raw schema.
     static let invisibleOnlyChangeNote =
         "The approved text and this one read the same once invisible characters are removed — the "
-        + "server changed only characters no one can see. The raw schema below spells out the ones "
-        + "it sends now as \\u{…}."
+            + "server changed only characters no one can see. The raw schema below spells out the ones "
+            + "it sends now as \\u{…}."
 }
 
 /// What the review sheet's Annotations card says about a tool's header parameters

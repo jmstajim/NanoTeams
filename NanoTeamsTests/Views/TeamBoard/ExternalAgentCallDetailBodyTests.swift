@@ -52,7 +52,7 @@ final class ExternalAgentCallDetailBodyTests: XCTestCase {
         let body = ExternalAgentCallDetailBody(
             toolName: ExternalAutovisorToolNames.folderStatus,
             isError: false,
-            createdAt: Date(timeIntervalSince1970: 1_794_200_000),
+            createdAt: Date(timeIntervalSince1970: 1_794_189_200),
             load: { [self] in
                 loads += 1
                 return nil

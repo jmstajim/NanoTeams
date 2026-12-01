@@ -34,10 +34,11 @@ nonisolated extension NTMSRepository {
             at: paths.settingsJSON,
             default: ProjectSettings.defaults
         )
-        var teamsFile: TeamsFile = try loadOrRecoverFile(
-            at: paths.teamsJSON,
-            default: TeamsFile(schemaVersion: 1, teams: Team.defaultTeams)
-        )
+        var teamsFile: TeamsFile = applyingNewerProviderOverrides(
+            to: try loadOrRecoverFile(
+                at: paths.teamsJSON,
+                default: TeamsFile(schemaVersion: 1, teams: Team.defaultTeams)),
+            paths: paths)
 
         // Empty teams array (from a corrupt-then-defaulted teams.json whose
         // defaults were themselves empty, or a future migration bug) is a
@@ -45,7 +46,7 @@ nonisolated extension NTMSRepository {
         // to work with.
         if teamsFile.teams.isEmpty {
             teamsFile.teams = Team.defaultTeams
-            try store.write(teamsFile, to: paths.teamsJSON)
+            try writeTeams(teamsFile, paths: paths)
         }
 
         // Cross-file consistency: activeTeamID must always resolve to a real
@@ -263,7 +264,7 @@ nonisolated extension NTMSRepository {
         }
 
         if teamsNeedsWrite {
-            try store.write(teamsFile, to: paths.teamsJSON)
+            try writeTeams(teamsFile, paths: paths)
         }
         if stateNeedsWrite {
             try store.write(state, to: paths.workFolderJSON)

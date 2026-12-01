@@ -453,8 +453,8 @@ nonisolated extension NTMSRepository {
                 //     the BUNDLE retired.
                 if chairWasRetired,
                    let bundledChairSystemID = bundledTeam.settings.meetingCoordinatorRoleID
-                   .flatMap({ id in bundledTeam.roles.first { $0.id == id } })
-                   .flatMap(\.systemRoleID),
+                       .flatMap({ id in bundledTeam.roles.first { $0.id == id } })
+                       .flatMap(\.systemRoleID),
                    let stored = teams[i].roles.first(where: { $0.systemRoleID == bundledChairSystemID }),
                    teams[i].settings.meetingCoordinatorRoleID != stored.id
                 {

@@ -640,24 +640,56 @@ extension MessageBubbleView: Equatable {
 /// agent's signed revision feedback, an unsigned automated turn, a signed answer whose context
 /// word stays in parentheses. At the feed's narrowest content column too, where the fixed-size
 /// mark and the time compete for one line.
+/// The pre-flight's note to the person in the feed, as the builder hands it over: a `.system` turn
+/// tagged `.personNotice`, under the role whose override was skipped — header with avatar, then the
+/// same turn without one (a notice between two turns of the same role).
+#Preview("Person notice — pre-flight fallback") {
+    let note = LLMExecutionService.preflightFallbackNote(baseURL: "http://127.0.0.1:8000")
+    VStack(alignment: .leading, spacing: 16) {
+        MessageBubbleView(
+            message: LLMMessage(role: .system, content: note, sourceContext: .personNotice),
+            role: .softwareEngineer,
+            roleDefinition: nil,
+            content: note,
+            thinking: nil,
+            processingStatus: nil,
+            isStreaming: false,
+            showHeader: true
+        )
+        MessageBubbleView(
+            message: LLMMessage(role: .assistant, content: "Reading the project layout first."),
+            role: .softwareEngineer,
+            roleDefinition: nil,
+            content: "Reading the project layout first.",
+            thinking: nil,
+            processingStatus: nil,
+            isStreaming: false,
+            showHeader: false
+        )
+    }
+    .padding()
+    .frame(width: 620)
+    .background(Colors.surfaceCard)
+}
+
 #Preview("Supervisor authorship") {
     let samples: [(LLMMessage, String)] = [
         (LLMMessage(
             role: .user, content: "Three changes, then update Engineering Notes.",
             sourceRole: .supervisor, sourceContext: .supervisorFeedback,
             authorLabel: "Claude Code", isFromAutomatedSupervisor: true),
-         "Three changes, then update Engineering Notes."),
+        "Three changes, then update Engineering Notes."),
         (LLMMessage(
             role: .user, content: "Continue with the plan.",
             sourceRole: .supervisor, sourceContext: .supervisorMessage,
             authorLabel: nil, isFromAutomatedSupervisor: true),
-         "Continue with the plan."),
+        "Continue with the plan."),
         (LLMMessage(
             role: .user, content: "Use the smaller model.",
             sourceRole: .supervisor, sourceContext: .supervisorAnswer,
             authorLabel: "An agent whose label runs far longer than any header has room for",
             isFromAutomatedSupervisor: true),
-         "Use the smaller model."),
+        "Use the smaller model."),
     ]
     HStack(alignment: .top, spacing: 24) {
         ForEach([420.0, 260.0, 172.0], id: \.self) { width in

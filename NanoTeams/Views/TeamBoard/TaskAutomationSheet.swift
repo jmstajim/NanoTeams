@@ -350,7 +350,7 @@ struct AutomationDraft {
 #Preview {
     @Previewable @State var isPresented = true
     TaskAutomationSheet(
-        currentRecurrence: TaskRecurrence(rule: .dailyAt(hour: 9, minute: 0, weekdays: [2, 3, 4, 5, 6])),
+        currentRecurrence: TaskRecurrence(rule: .dailyAt(hour: 22, minute: 0, weekdays: [2, 3, 4, 5, 6])),
         currentTimeoutSeconds: 1_800,
         isPresented: $isPresented,
         onSave: { _, _ in }

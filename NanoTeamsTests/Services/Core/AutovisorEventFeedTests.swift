@@ -1150,7 +1150,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
             ]
             task.runs[0].roleStatuses = ["architect": .done, "engineer": .working]
         }
-        let tStuck1 = Date(timeIntervalSince1970: 1_700_100_000)
+        let tStuck1 = Date(timeIntervalSince1970: 1_700_096_400)
         sut.autovisorEventFeed.recordStuckTasks([taskID], now: tStuck1)
 
         let pollStuck1 = await sut.autovisorEventFeed.waitForEvents(
@@ -1894,7 +1894,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
         }
         let stuckTaskID = try await createOwnTask("Stuck")
         await giveRunningStep(stuckTaskID)
-        sut.autovisorEventFeed.recordStuckTasks([stuckTaskID], now: Date(timeIntervalSince1970: 1_700_256_800))
+        sut.autovisorEventFeed.recordStuckTasks([stuckTaskID], now: Date(timeIntervalSince1970: 1_700_260_400))
 
         // The row levels the snapshot reads: on the gate's row, the gate is the only one that holds.
         let gateRow = try XCTUnwrap(sut.snapshot?.tasksIndex.tasks.first { $0.id == gateTaskID })
@@ -1929,7 +1929,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
                     role: .techLead,
                     title: "Architect",
                     status: .done,
-                    completedAt: Date(timeIntervalSince1970: 1_700_016_800)
+                    completedAt: Date(timeIntervalSince1970: 1_700_013_200)
                 )],
                 roleStatuses: ["architect": .needsAcceptance, "engineer": .idle]
             )]

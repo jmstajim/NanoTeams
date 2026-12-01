@@ -17,7 +17,7 @@ nonisolated extension NTMSRepository {
         let paths = try preparePaths(at: workFolderRoot)
 
         var state = try store.read(WorkFolderState.self, from: paths.workFolderJSON)
-        let teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
+        let teamsFile = try readTeams(paths: paths)
 
         // Resolve team to set isChatMode at creation. Seeded from
         // `seedChatModeForNewTask`, never bare `isChatMode` — see that predicate for why

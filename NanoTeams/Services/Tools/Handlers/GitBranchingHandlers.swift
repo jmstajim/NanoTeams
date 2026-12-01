@@ -420,7 +420,7 @@ nonisolated struct GitBranchTool: ToolHandler {
                 if force {
                     gitArgs.append("--force")
                 }
-                    gitArgs.append(checkedName.value)
+                gitArgs.append(checkedName.value)
                 if let from = checkedFrom?.value {
                     gitArgs.append(from)
                 }
@@ -433,7 +433,7 @@ nonisolated struct GitBranchTool: ToolHandler {
                     return rejection
                 }
                 gitArgs.append(force ? "-D" : "-d")
-                    gitArgs.append(checkedName.value)
+                gitArgs.append(checkedName.value)
 
             case .rename:
                 if let rejection = rejectInapplicable("from", supplied: from != nil, appliesTo: ["create"], toolName: Self.name, args: args) {
@@ -446,7 +446,7 @@ nonisolated struct GitBranchTool: ToolHandler {
                     )
                 }
                 gitArgs.append(force ? "-M" : "-m")
-                    gitArgs.append(checkedName.value)
+                gitArgs.append(checkedName.value)
                 gitArgs.append(checkedNewName?.value ?? newName)
             }
 

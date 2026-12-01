@@ -347,7 +347,7 @@ extension NTMSOrchestrator {
         if previous.autovisorEnabled != current.autovisorEnabled
             || previous.autovisorDriver != current.autovisorDriver
             || previous.autovisorActivation.effectiveAutoDisableAfterSeconds
-                != current.autovisorActivation.effectiveAutoDisableAfterSeconds {
+            != current.autovisorActivation.effectiveAutoDisableAfterSeconds {
             rearmAutovisorAutoDisable()
         }
     }

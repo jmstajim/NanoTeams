@@ -26,8 +26,8 @@ final class JSONCoderFactoryCoverageTests: XCTestCase {
     func testDateDecoder_acceptsBothStoredShapes() throws {
         let decoder = JSONCoderFactory.makeDateDecoder()
 
-        let fractional = try decoder.decode(Stamped.self, from: Data(#"{"at":"2026-08-08T21:36:21.123Z"}"#.utf8))
-        let plain = try decoder.decode(Stamped.self, from: Data(#"{"at":"2026-08-08T21:36:21Z"}"#.utf8))
+        let fractional = try decoder.decode(Stamped.self, from: Data(#"{"at":"2026-08-08T22:36:21.123Z"}"#.utf8))
+        let plain = try decoder.decode(Stamped.self, from: Data(#"{"at":"2026-08-08T22:36:21Z"}"#.utf8))
 
         XCTAssertEqual(plain.at.timeIntervalSince1970,
                        fractional.at.timeIntervalSince1970, accuracy: 1.0,

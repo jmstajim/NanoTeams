@@ -90,6 +90,15 @@ nonisolated struct SandboxPathResolver {
     /// another directory, and writing THAT redirects the repository just as well.
     private let foldedRepositoryControl: Set<String>
 
+    /// The resolver the file tools run on for `workFolderRoot` — the internal directory hidden —
+    /// spelled once for every seam that must name a file exactly as they do
+    /// (`ToolHandlerRegistry.buildHandlers`, the step's write guard in `ToolCallTracker`).
+    static func fileTools(workFolderRoot: URL, home: URL? = nil) -> SandboxPathResolver {
+        SandboxPathResolver(
+            workFolderRoot: workFolderRoot, internalDir: NTMSPaths(workFolderRoot: workFolderRoot).internalDir,
+            home: home)
+    }
+
     // No stored FileManager: this is a Sendable value type embedded in SearchExecutor.Input
     // and passed across concurrency domains. FileManager is non-Sendable, so the read-only
     // existence probe in `resolveFileURL` uses the thread-safe `FileManager.default` singleton.

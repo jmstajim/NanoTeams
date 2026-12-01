@@ -107,10 +107,11 @@ nonisolated extension MemoryTagStore {
 
         let path = canonicalizePath(rawPath)
         let newContent = args["content"] as? String ?? ""
-        // Byte scan, not components(separatedBy:) — a split allocates one String
-        // per line just to produce this integer.
-        var lines = 1
-        for byte in newContent.utf8 where byte == 0x0A { lines += 1 }
+        // The line model the read tools number by (`TextLines`): a final newline ends the last
+        // line. Counted, not split — a split allocates one String per line just to produce this
+        // integer. Until 2026-11-30 this was "LF bytes plus one", which answered `"lines":4`
+        // for a three-line file and sent a model to "fix" a file that was right.
+        let lines = TextLines.count(newContent)
 
         let tag = nextTag(.write)
         let taggedContent = "{\"tag\":\"\(tag)\",\"status\":\"success\",\"path\":\(jsonEscape(path)),\"lines\":\(lines)"

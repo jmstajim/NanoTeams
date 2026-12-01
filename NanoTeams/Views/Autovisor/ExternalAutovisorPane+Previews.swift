@@ -13,7 +13,7 @@ enum ExternalAutovisorPanePreview {
 
     static let agentID = UUID(uuidString: "A4C36525-0000-4000-8000-000000000001")!
     static let secondAgentID = UUID(uuidString: "B7D10000-0000-4000-8000-000000000002")!
-    static let now = Date(timeIntervalSince1970: 1_794_200_000)
+    static let now = Date(timeIntervalSince1970: 1_794_189_200)
 
     static func agent(
         id: UUID = agentID, label: String = "Claude Code live", shortID: String = "a4c36525",
@@ -77,7 +77,7 @@ enum ExternalAutovisorPanePreview {
         step(5)
         log.append(record(ago: ago, tool: ExternalAutovisorToolNames.controlTask, taskID: 0, action: "close", args: "task=#0 action=close", outcome: "ok (64 B)"))
         step(20)
-        log.append(record(ago: ago, tool: ExternalAutovisorToolNames.scheduleTask, taskID: 0, args: "task=#0 repeat_daily_at=09:30", outcome: "ok (40 B)"))
+        log.append(record(ago: ago, tool: ExternalAutovisorToolNames.scheduleTask, taskID: 0, args: "task=#0 repeat_daily_at=22:30", outcome: "ok (40 B)"))
         step(120 * 60)
         log.append(record(
             ago: ago, tool: ExternalAutovisorToolNames.createManagedTask, taskID: 1, teamName: "Startup",

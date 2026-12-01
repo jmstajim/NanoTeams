@@ -296,8 +296,8 @@ struct MCPToolReviewSheet: View {
     private var descriptionCard: some View {
         SettingsCard(header: "Description the model reads") {
             Text(descriptor.displayDescription.isEmpty
-                 ? "The server sent no description."
-                 : descriptor.displayDescription)
+                ? "The server sent no description."
+                : descriptor.displayDescription)
                 .font(Typography.monoCaption)
                 .foregroundStyle(Colors.textPrimary)
                 .textSelection(.enabled)

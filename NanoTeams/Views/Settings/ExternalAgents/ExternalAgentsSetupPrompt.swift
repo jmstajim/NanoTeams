@@ -39,16 +39,16 @@ nonisolated enum ExternalAgentsSetupPrompt {
         let tokenFile = Facts.tokenFilePath(shortID: agentShortID, home: home)
         return """
         \(opening)
-
+        
         ## The server
         \(server(port: port, executablePath: executablePath, tokenFile: tokenFile))
-
+        
         ## The token
         \(token(tokenFile: tokenFile))
-
+        
         ## Where the token may and may not go
         \(rules)
-
+        
         ## What I want back
         \(request)
         """
@@ -58,12 +58,12 @@ nonisolated enum ExternalAgentsSetupPrompt {
 
     private static let opening = """
     Set up NanoTeams' MCP server in my MCP client, on this Mac.
-
+    
     NanoTeams is a macOS app that runs teams of LLM roles on a work folder. It hosts an MCP \
     server, and an agent connected to it creates tasks, starts and stops them, answers their \
     questions and reads their results — and, if I allow it, replaces the folder's Work Folder \
     Context. The app is already running.
-
+    
     Work out what I have to do and tell me — or do it yourself, if you are running on this Mac.
     """
 

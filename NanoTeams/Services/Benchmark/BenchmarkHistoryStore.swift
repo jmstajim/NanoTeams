@@ -1,6 +1,7 @@
 import Foundation
 
-/// Append-only history of benchmark runs, in two JSONL files.
+/// Append-only history of benchmark runs, in two JSONL files — and two more beside them for the
+/// runs on providers NanoTeams 2.0.0 does not know (`newerProviderRunsURL`, DEBTS Q-20).
 ///
 /// **Why JSONL.** The shape `NetworkLogger` carried until 2026-08-21 decoded the whole array,
 /// appended, and re-encoded it on every write — O(n²) — and its `try? decode ?? []` silently
@@ -39,6 +40,28 @@ nonisolated final class BenchmarkHistoryStore: @unchecked Sendable {
     var samplesURL: URL { directory.appendingPathComponent("results.jsonl", isDirectory: false) }
     var runsURL: URL { directory.appendingPathComponent("provenance.jsonl", isDirectory: false) }
 
+    /// Where a run on a provider NanoTeams 2.0.0 does not know is recorded, with its samples —
+    /// two files 2.0.0 never opens (`OlderReleaseProviders`, DEBTS Q-20). 2.0.0 prunes its own
+    /// files after every measurement and keeps only the runs it can decode, so a Splash run in
+    /// `provenance.jsonl` lost itself and every sample on the first measurement there.
+    var newerProviderSamplesURL: URL {
+        directory.appendingPathComponent("results.newer-providers.jsonl", isDirectory: false)
+    }
+    var newerProviderRunsURL: URL {
+        directory.appendingPathComponent("provenance.newer-providers.jsonl", isDirectory: false)
+    }
+
+    /// One place of the history: a runs file and its samples file. Every run and its samples are
+    /// in the same place.
+    private struct Place {
+        let runs: URL
+        let samples: URL
+    }
+
+    private var sharedPlace: Place { Place(runs: runsURL, samples: samplesURL) }
+    private var newerProviderPlace: Place { Place(runs: newerProviderRunsURL, samples: newerProviderSamplesURL) }
+    private var places: [Place] { [sharedPlace, newerProviderPlace] }
+
     init(directory: URL = BenchmarkHistoryStore.defaultDirectory, fileManager: FileManager = .default) {
         self.directory = directory
         self.fileManager = fileManager
@@ -48,52 +71,83 @@ nonisolated final class BenchmarkHistoryStore: @unchecked Sendable {
 
     // MARK: - Append
 
+    /// Records `run` in the place its provider decides: 2.0.0's files for a provider 2.0.0
+    /// decodes, the newer-provider files otherwise.
     func append(run: GenerationBenchmarkRun) {
-        queue.sync { appendLine(for: run, to: runsURL) }
+        let place = OlderReleaseProviders.decodes(providerRawValue: run.provider.rawValue)
+            ? sharedPlace : newerProviderPlace
+        queue.sync { appendLine(for: run, to: place.runs) }
     }
 
+    /// Records samples beside their run: a sample whose run is in the newer-provider file goes
+    /// there; any other — its run in 2.0.0's file, or not recorded at all — goes to 2.0.0's.
     func append(samples: [GenerationBenchmarkSample]) {
         guard !samples.isEmpty else { return }
         queue.sync {
-            for sample in samples { appendLine(for: sample, to: samplesURL) }
+            let newerProviderRuns: Set<UUID> = runIDs(at: newerProviderRunsURL)
+            for sample in samples {
+                let place = newerProviderRuns.contains(sample.runID) ? newerProviderPlace : sharedPlace
+                appendLine(for: sample, to: place.samples)
+            }
         }
     }
 
     // MARK: - Load
 
-    /// Rows in file order (oldest first). A line that fails to decode is skipped and costs only
+    /// Rows from both places, oldest first. A line that fails to decode is skipped and costs only
     /// itself — never the file.
     func loadRuns() -> [GenerationBenchmarkRun] {
-        queue.sync { decodeLines(at: runsURL) }
+        queue.sync {
+            places.flatMap { decodeLines(at: $0.runs) as [GenerationBenchmarkRun] }
+                .enumerated()
+                .sorted { ($0.element.startedAt, $0.offset) < ($1.element.startedAt, $1.offset) }
+                .map(\.element)
+        }
     }
 
     func loadSamples() -> [GenerationBenchmarkSample] {
-        queue.sync { decodeLines(at: samplesURL) }
+        queue.sync { places.flatMap { decodeLines(at: $0.samples) as [GenerationBenchmarkSample] } }
     }
 
     // MARK: - Prune
 
-    /// Keeps the newest `limit` runs and the samples belonging to them.
+    /// Evicts the oldest runs this build can read beyond `limit` — ranked across both places —
+    /// and the samples belonging to THEM, and nothing else.
+    ///
+    /// Filters LINES, exactly as `delete` does: a line this build cannot decode — a run a newer
+    /// build recorded against a provider this one does not know, a line torn by a crash — stays
+    /// where it is, byte for byte, and is not counted against the limit (it cannot be dated, so it
+    /// cannot be ranked). The samples pass removes the evicted runs' samples rather than keeping
+    /// only the survivors', because a run this build cannot read still owns samples it CAN read:
+    /// keeping the survivors' would delete a newer build's measurements on the first prune here
+    /// (until 2026-11-30 this decoded both files, kept the newest rows and re-encoded them).
     ///
     /// Rewrites through a temp file plus `replaceItemAt`, NOT through the append handle: a
     /// truncate-and-rewrite in place leaves the history empty if the process dies mid-write, and
-    /// the whole point of this file is that it survives.
+    /// the whole point of these files is that they survive. Each place's runs file is rewritten
+    /// first, and its samples pass is skipped if that failed — the same torn-state order as
+    /// `delete`.
     func prune(limit: Int = BenchmarkMetricsPolicy.historyRowLimit) {
         queue.sync {
-            let runs = decodeLines(at: runsURL) as [GenerationBenchmarkRun]
+            let runs = places.flatMap { decodeLines(at: $0.runs) as [GenerationBenchmarkRun] }
             guard runs.count > limit else { return }
-            let keep = runs.sorted { $0.startedAt < $1.startedAt }.suffix(limit)
-            let keepIDs = Set(keep.map(\.id))
-            let samples = (decodeLines(at: samplesURL) as [GenerationBenchmarkSample])
-                .filter { keepIDs.contains($0.runID) }
-            atomicRewrite(Array(keep), to: runsURL)
-            atomicRewrite(samples, to: samplesURL)
+            let evicted = Set(
+                runs.sorted { $0.startedAt < $1.startedAt }.dropLast(max(limit, 0)).map(\.id))
+            for place in places {
+                let pass = removeLines(at: place.runs) { (run: GenerationBenchmarkRun) in
+                    evicted.contains(run.id)
+                }
+                guard pass.failure == nil else { continue }
+                _ = removeLines(at: place.samples) { (sample: GenerationBenchmarkSample) in
+                    evicted.contains(sample.runID)
+                }
+            }
         }
     }
 
     // MARK: - Delete
 
-    /// What a delete did, in the only three shapes a caller renders differently.
+    /// What a delete did, in the only four shapes a caller renders differently.
     ///
     /// Not `Void`. Appending is best-effort by design — a measurement must never fail because its
     /// record could not be written — but a DELETE is the user's own instruction, confirmed against
@@ -103,55 +157,70 @@ nonisolated final class BenchmarkHistoryStore: @unchecked Sendable {
         /// Everything asked for is gone. Also the answer when nothing matched: both leave the
         /// history in the state the caller asked for.
         case removed
-        /// The runs file could not be rewritten, so nothing was — the samples pass never ran.
+        /// No runs file could be rewritten, so nothing was — no samples pass ran.
         case nothingWritten(reason: String)
+        /// Some of the runs are gone and some are not: the runs are in two places (`places`),
+        /// and the second could not be rewritten after the first was.
+        case runsLeftBehind(reason: String)
         /// The runs are gone; `rows` sample lines are not. Still CONSISTENT rather than corrupt:
         /// every reader joins from runs to samples, so those rows are invisible, not wrong.
         case samplesLeftBehind(rows: Int, reason: String)
     }
 
-    /// Removes the named runs and every sample belonging to them.
+    /// Removes the named runs and every sample belonging to them, from both places.
     ///
-    /// Both files are rewritten inside ONE queue hop, so no reader can catch the history
+    /// Every file is rewritten inside ONE queue hop, so no reader can catch the history
     /// half-deleted — a run whose samples are already gone would summarise as a failure and read
     /// as a measurement that went wrong rather than as one the user removed.
     ///
-    /// Unlike `prune`, this filters LINES rather than decoded rows: a line this build cannot
-    /// decode is a line it cannot identify either, so it is kept. Deleting one model's runs must
-    /// not silently purge a corrupt neighbour — the whole reason this file is JSONL is that one
-    /// bad line costs one row.
+    /// Filters LINES rather than decoded rows, as `prune` does: a line this build cannot decode
+    /// is a line it cannot identify either, so it is kept. Deleting one model's runs must not
+    /// silently purge a corrupt neighbour — the whole reason these files are JSONL is that one bad
+    /// line costs one row.
     ///
     /// A file nothing matched is not rewritten at all, so an unrelated delete never touches its
     /// mtime and never risks its contents.
-    /// Runs are rewritten FIRST, and the samples pass does not run if that failed. The order
-    /// decides which torn state a failure can leave, and only one of the two is survivable: every
-    /// reader joins runs → samples, so a sample whose run is gone is invisible, while a run whose
-    /// samples are gone still renders — as a measurement that produced nothing, which is a lie
-    /// about a run the user asked to remove.
+    /// Runs are rewritten FIRST, and a place's samples pass does not run if its runs pass failed.
+    /// The order decides which torn state a failure can leave, and only one of the two is
+    /// survivable: every reader joins runs → samples, so a sample whose run is gone is invisible,
+    /// while a run whose samples are gone still renders — as a measurement that produced nothing,
+    /// which is a lie about a run the user asked to remove.
     @discardableResult
     func delete(runIDs: Set<UUID>) -> DeleteOutcome {
         guard !runIDs.isEmpty else { return .removed }
         return queue.sync {
-            let runs = removeLines(at: runsURL) { (run: GenerationBenchmarkRun) in
-                runIDs.contains(run.id)
+            var runsWritten = false
+            var runsFailure: String?
+            var samplesLeft = 0
+            var samplesFailure: String?
+            for place in places {
+                let runs = removeLines(at: place.runs) { (run: GenerationBenchmarkRun) in
+                    runIDs.contains(run.id)
+                }
+                if let reason = runs.failure {
+                    runsFailure = runsFailure ?? reason
+                    continue
+                }
+                runsWritten = runsWritten || runs.matched > 0
+                let samples = removeLines(at: place.samples) { (sample: GenerationBenchmarkSample) in
+                    runIDs.contains(sample.runID)
+                }
+                if let reason = samples.failure {
+                    samplesLeft += samples.matched
+                    samplesFailure = samplesFailure ?? reason
+                }
             }
-            if let reason = runs.failure { return .nothingWritten(reason: reason) }
-
-            let samples = removeLines(at: samplesURL) { (sample: GenerationBenchmarkSample) in
-                runIDs.contains(sample.runID)
-            }
-            if let reason = samples.failure {
-                return .samplesLeftBehind(rows: samples.matched, reason: reason)
-            }
-            return .removed
+            return Self.outcome(
+                runsWritten: runsWritten, runsFailure: runsFailure,
+                samplesLeft: samplesLeft, samplesFailure: samplesFailure)
         }
     }
 
-    /// Removes the entire history — both files, corrupt lines and all.
+    /// Removes the entire history — every file of both places, corrupt lines and all.
     ///
     /// Deletes rather than truncates: an absent file is the state a fresh install is in, and it is
     /// the one state every path here already handles (`loadRuns` returns `[]`, `append` recreates).
-    /// Leaving two empty files behind would invent a fourth state nothing else in this type knows.
+    /// Leaving empty files behind would invent a state nothing else in this type knows.
     /// The directory stays: it carries owner-only permissions this app set, and re-creating it is
     /// the one part of the layout that can fail.
     @discardableResult
@@ -159,23 +228,52 @@ nonisolated final class BenchmarkHistoryStore: @unchecked Sendable {
         queue.sync {
             // Same order and the same reason as `delete`: runs first, so a failure between the two
             // leaves samples nothing joins to rather than runs that render as empty measurements.
-            do {
-                if fileManager.fileExists(atPath: runsURL.path) {
-                    try fileManager.removeItem(at: runsURL)
+            var runsWritten = false
+            var runsFailure: String?
+            var samplesLeft = 0
+            var samplesFailure: String?
+            for place in places {
+                do {
+                    if fileManager.fileExists(atPath: place.runs.path) {
+                        try fileManager.removeItem(at: place.runs)
+                        runsWritten = true
+                    }
+                } catch {
+                    runsFailure = runsFailure ?? error.localizedDescription
+                    continue
                 }
-            } catch {
-                return .nothingWritten(reason: error.localizedDescription)
-            }
-            do {
-                if fileManager.fileExists(atPath: samplesURL.path) {
-                    try fileManager.removeItem(at: samplesURL)
+                do {
+                    if fileManager.fileExists(atPath: place.samples.path) {
+                        try fileManager.removeItem(at: place.samples)
+                    }
+                } catch {
+                    samplesLeft += lineCount(at: place.samples)
+                    samplesFailure = samplesFailure ?? error.localizedDescription
                 }
-            } catch {
-                return .samplesLeftBehind(
-                    rows: lineCount(at: samplesURL), reason: error.localizedDescription)
             }
-            return .removed
+            return Self.outcome(
+                runsWritten: runsWritten, runsFailure: runsFailure,
+                samplesLeft: samplesLeft, samplesFailure: samplesFailure)
         }
+    }
+
+    /// The one outcome of a pass over both places: a runs file that could not be rewritten
+    /// outranks samples left behind, and is `nothingWritten` only when no runs file was.
+    private static func outcome(
+        runsWritten: Bool, runsFailure: String?, samplesLeft: Int, samplesFailure: String?
+    ) -> DeleteOutcome {
+        if let runsFailure {
+            return runsWritten ? .runsLeftBehind(reason: runsFailure) : .nothingWritten(reason: runsFailure)
+        }
+        if let samplesFailure { return .samplesLeftBehind(rows: samplesLeft, reason: samplesFailure) }
+        return .removed
+    }
+
+    /// The run ids a runs file holds — read on their own, so a line on a provider this build
+    /// does not know still counts as the place of its samples.
+    private func runIDs(at url: URL) -> Set<UUID> {
+        struct RunID: Decodable { let id: UUID }
+        return Set((decodeLines(at: url) as [RunID]).map(\.id))
     }
 
     // MARK: - Internals
@@ -194,32 +292,17 @@ nonisolated final class BenchmarkHistoryStore: @unchecked Sendable {
         JSONLFileLog.decodeLines(T.self, from: url, decoder: decoder, fileManager: fileManager)
     }
 
-    private func atomicRewrite<T: Encodable>(_ values: [T], to url: URL) {
-        do {
-            var body = Data()
-            for value in values {
-                body.append(try encoder.encode(value))
-                body.append(0x0A)
-            }
-            try atomicWrite(body, to: url)
-        } catch {
-            #if DEBUG
-            print("[BenchmarkHistoryStore] rewrite failed: \(error)")
-            #endif
-        }
-    }
-
-    /// Drops the lines whose decoded value matches, keeping every line that does NOT decode.
-    ///
-    /// The undecodable branch is the point: `decodeLines` (and therefore `prune`) treats a line it
-    /// cannot read as absent, which is right for an eviction policy ranked by date and wrong for a
-    /// delete by identity — a row this build cannot parse is not the row the user asked to remove.
     /// How one file's pass went: how many lines matched, and why the rewrite failed if it did.
     private struct LinePass {
         var matched = 0
         var failure: String?
     }
 
+    /// Drops the lines whose decoded value matches, keeping every line that does NOT decode —
+    /// byte for byte, in place. The undecodable branch is the point: `decodeLines` treats a line
+    /// it cannot read as absent, which is right for a reader and wrong for any rewrite — a row this
+    /// build cannot parse is neither the row the person asked to remove nor one an eviction may
+    /// rank. The one rewrite of either file, so every pass keeps what it cannot read.
     private func removeLines<T: Decodable>(
         at url: URL, matching shouldRemove: (T) -> Bool
     ) -> LinePass {

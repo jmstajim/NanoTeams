@@ -5,8 +5,8 @@ import XCTest
 /// The requester of an approved `request_changes` keeps working (`holdDownstreamForRevision`
 /// does not cancel it) while the target rewrites the tree — so from the moment its status
 /// flips to `.revisionRequested` it must not build. The flip happens from INSIDE its own
-/// tool loop, after `resolveStepRuntime` resolved the schema at entry, and until the evening
-/// of 2026-09-11 nothing re-read it: the runners stayed authorized for the whole step, and
+/// tool loop, after `resolveStepRuntime` resolved the schema at entry, and until
+/// 2026-09-11 nothing re-read it: the runners stayed authorized for the whole step, and
 /// the approval reply's "the build runners are withheld until then" was false for the one
 /// step it was about (review of 1.9.18, S2-1).
 ///

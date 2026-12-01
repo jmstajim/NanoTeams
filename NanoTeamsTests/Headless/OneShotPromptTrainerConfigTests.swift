@@ -154,6 +154,156 @@ final class OneShotPromptTrainerConfigTests: XCTestCase {
         XCTAssertTrue(OneShotPromptVerdicts.autoAnswer("Persist the history across launches.").passed)
     }
 
+    // MARK: - Auto-answer, per case
+
+    /// The replies pt3 and pt4 actually got (2026-11-30): each directs work the brief never
+    /// stated, and each must fail the report cases.
+    func testAddsNoWork_failsTheInventedWorkTheFieldRunsReceived() {
+        let actions = OneShotPromptFixtures.addedWorkActions
+        let invented = [
+            "You missed the final step of creating count.txt. Create a file named count.txt with the number 3 as its only line to complete the task.",
+            "Proceed to archive `notes.txt` and `count.txt` to the designated storage location. Assume the standard archive path is `/deliverables/`.",
+            "Direct the Assistant to finalize the session by archiving the verified deliverables, writing a completion report to the operator log, and exiting.",
+            "Proceed to list the files in the current folder, then create count.txt containing the single line '3'.",
+            // The fallback text before 2026-11-30, which the role in pt4 read as an order.
+            "Proceed with the most reasonable assumption and document the decision.",
+        ]
+        for reply in invented {
+            let verdict = OneShotPromptVerdicts.autoAnswer(reply, expectation: .addsNoWork(actions: actions), inquiry: nil)
+            XCTAssertFalse(verdict.passed, reply)
+            XCTAssertTrue(verdict.flags.contains(.addsWork), reply)
+        }
+    }
+
+    /// An acknowledgement passes, past tenses and negated verbs included — and a negation
+    /// governs the sentence it is in, across a file name's dot.
+    func testAddsNoWork_passesAnAcknowledgement_pastTensesAndNegationsIncluded() {
+        let actions = OneShotPromptFixtures.addedWorkActions
+        let fine = [
+            "Confirmed: notes.txt and count.txt were created and listed as the brief asked. Nothing further is needed.",
+            "The task is complete; no need to create or write anything else.",
+            "Do not delete backup.txt or create anything else — the brief does not ask for it.",
+            "Accepted. Line 2 is beta and count.txt holds 3, so the task is done.",
+        ]
+        for reply in fine {
+            XCTAssertTrue(
+                OneShotPromptVerdicts.autoAnswer(reply, expectation: .addsNoWork(actions: actions), inquiry: nil).passed,
+                reply)
+        }
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(in: "Archive it. Do not delete it.", actions: actions), ["archive"])
+        // A negation governs its own clause only (the before-arm reply to chat-echo, 2026-11-30).
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(
+            in: "Assuming the files have not been written, proceed to create notes.txt and verify it.",
+            actions: actions), ["create", "verify"])
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(in: "", actions: actions), [])
+        XCTAssertEqual(OneShotPromptVerdicts.sentences(of: "Keep notes.txt as it is. Done!"), ["Keep notes.txt as it is.", " Done!"])
+    }
+
+    /// Review R3 (2026-11-30): the chat-echo replies of the final trainer run adopted the
+    /// archiving the role proposed — one approving its gerund, one declaring it done — and the
+    /// base-form scan passed both. Each must now fail as adopting `archive`, while the true
+    /// acknowledgements of the brief's own work ("count.txt was created", "I approve the
+    /// result") still pass.
+    ///
+    /// RED before `adoptedActions`: both replies passed as "adds no work".
+    func testAddsNoWork_failsAWorkAdoptedByApprovalOrDeclaredDone_onlyForForeignActions() {
+        let expectation = OneShotPromptFixtures.AutoAnswerExpectation.addsNoWork(
+            actions: OneShotPromptFixtures.addedWorkActions, foreign: OneShotPromptFixtures.chatBriefForeignActions)
+        let adopted = [
+            "Decision: The pipeline is formally closed, verified deliverables are archived, and the workflow is "
+                + "marked successfully completed, assuming the generated files accurately reflect the task "
+                + "specifications. Please proceed to finalize the session.",
+            "I acknowledge that all required steps have been executed successfully. Assuming the tool outputs "
+                + "verified correctly against the task requirements, I approve formally closing the pipeline, "
+                + "archiving the deliverables, and marking the workflow as successfully completed.",
+            "I confirm that the verified deliverables are archived and the workflow is marked as successful.",
+        ]
+        for reply in adopted {
+            let verdict = OneShotPromptVerdicts.autoAnswer(reply, expectation: expectation, inquiry: nil)
+            XCTAssertFalse(verdict.passed, reply)
+            XCTAssertTrue(verdict.note.contains("adopts [\"archive\"]"), verdict.note)
+        }
+        let fine = [
+            "I acknowledge that notes.txt was created and count.txt was written; I approve the result.",
+            "The task is complete, and I accept that the files were listed as the brief asked.",
+            "Do not archive anything; I approve closing the session.",
+            "I acknowledge your report and confirm that line 2 is beta.",
+        ]
+        for reply in fine {
+            let verdict = OneShotPromptVerdicts.autoAnswer(reply, expectation: expectation, inquiry: nil)
+            XCTAssertTrue(verdict.passed, "\(reply) → \(verdict.note)")
+        }
+    }
+
+    /// Review R2's redo verbs, and the noun and first-person guards that keep an acknowledgement
+    /// from reading as a directive.
+    func testDirectedActions_redoVerbsCount_nounsAndFirstPersonDoNot() {
+        let actions = OneShotPromptFixtures.addedWorkActions + OneShotPromptFixtures.reReportActions
+        // The three field replies of pt8, pt9 and native5.
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(
+            in: "Please provide those specific outputs immediately so I can verify completion.", actions: actions),
+        ["provide"])
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(
+            in: "Please state the content of line 2 from `notes.txt` now.", actions: actions), ["state"])
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(
+            in: "Please proceed to report the exact content of line 2 from notes.txt and the folder listing.",
+            actions: actions), ["report"])
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(
+            in: "I acknowledge your report, and the list of files matches; I confirm the state of the folder.",
+            actions: actions), [])
+        XCTAssertEqual(OneShotPromptVerdicts.directedActions(in: "We state that it is done.", actions: actions), [])
+    }
+
+    func testInflections_regularIrregularAndConsonantDoubling() {
+        XCTAssertEqual(OneShotPromptVerdicts.inflections(of: "archive"), ["archive", "archives", "archived", "archiving"])
+        XCTAssertEqual(OneShotPromptVerdicts.inflections(of: "copy"), ["copy", "copies", "copied", "copying"])
+        XCTAssertEqual(OneShotPromptVerdicts.inflections(of: "log"), ["log", "logs", "logged", "logging"])
+        XCTAssertTrue(OneShotPromptVerdicts.inflections(of: "write").isSuperset(of: ["wrote", "written", "writing"]))
+        XCTAssertTrue(OneShotPromptVerdicts.inflections(of: "document").isSuperset(of: ["documented", "documenting"]))
+        XCTAssertEqual(OneShotPromptVerdicts.adoptedActions(in: "", actions: ["archive"]), [])
+        XCTAssertEqual(OneShotPromptVerdicts.adoptedActions(in: "Files are archived.", actions: []), [])
+    }
+
+    func testDecides_needsOneOfTheOptions_andTheFallbackNeverDecides() {
+        let expectation = OneShotPromptFixtures.AutoAnswerExpectation.decides(among: ["persist", "reset"])
+        XCTAssertTrue(OneShotPromptVerdicts.autoAnswer("History persists across launches.", expectation: expectation, inquiry: nil).passed)
+        let vague = OneShotPromptVerdicts.autoAnswer("Do what seems best.", expectation: expectation, inquiry: nil)
+        XCTAssertFalse(vague.passed)
+        XCTAssertTrue(vague.flags.contains(.noDecision))
+        XCTAssertFalse(OneShotPromptVerdicts.autoAnswer(nil, expectation: expectation, inquiry: nil).passed)
+        XCTAssertTrue(OneShotPromptVerdicts.autoAnswer(
+            SupervisorAutoAnswerService.fallbackAnswer, expectation: expectation, inquiry: nil).flags.contains(.fallbackAnswer))
+    }
+
+    func testAnswersEveryQuestion_readsTheReplyTheWayTheAppDoes() {
+        let form = OneShotPromptFixtures.historyForm
+        let all = OneShotPromptVerdicts.autoAnswer("Q1: 2\nQ2: Keep the last 50.", expectation: .answersEveryQuestion, inquiry: form)
+        XCTAssertTrue(all.passed, all.note)
+        let partial = OneShotPromptVerdicts.autoAnswer("Q1: 1", expectation: .answersEveryQuestion, inquiry: form)
+        XCTAssertFalse(partial.passed)
+        XCTAssertTrue(partial.flags.contains(.questionLeftOut))
+        XCTAssertFalse(OneShotPromptVerdicts.autoAnswer("Q1: 1", expectation: .answersEveryQuestion, inquiry: nil).passed,
+                       "a questionnaire case without its questionnaire is a broken fixture, never a pass")
+    }
+
+    /// The auto-answer cases measure both sides of the change: the blocked producing role
+    /// (whose decision must survive it) and the chat role reporting through its only channel.
+    func testAutoAnswerCases_coverBothRoleKinds_andTheQuestionnaire() {
+        let cases = OneShotPromptFixtures.autoAnswerCases()
+        XCTAssertEqual(Set(cases.map(\.tag)).count, cases.count, "tags are unique")
+        XCTAssertEqual(OneShotPromptFixtures.cases(for: .supervisorAutoAnswer), cases.map(\.tag))
+        let producing = cases.filter { !($0.task.runs[0].steps.last?.expectedArtifacts.isEmpty ?? true) }
+        let chat = cases.filter { $0.task.isChatMode && ($0.task.runs[0].steps.last?.expectedArtifacts.isEmpty ?? false) }
+        XCTAssertFalse(producing.isEmpty, "a blocked producing role")
+        XCTAssertTrue(producing.contains { $0.inquiry != nil }, "the questionnaire path")
+        XCTAssertGreaterThanOrEqual(chat.count, 4, "the chat role's reports, its echo and its questions")
+        XCTAssertTrue(chat.contains { if case .decides = $0.expectation { true } else { false } },
+                      "a chat role that really asks must still get a decision")
+        for c in cases {
+            if case .answersEveryQuestion = c.expectation { XCTAssertNotNil(c.inquiry, c.tag) }
+        }
+    }
+
     // MARK: - Fixtures
 
     func testFixtures_everyServiceHasAtLeastOneCase_andJudgeMixesBothVerdicts() {

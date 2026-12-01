@@ -101,7 +101,7 @@ enum ExternalAgentsSettingsPreview {
             opening: stage, existingAgents: listeningWithOfflineAgent().agentRows,
             port: 47321, executablePath: executablePath, clientHome: home, issuers: .inert, message: message,
             factsUnfolded: factsUnfolded)
-        .frame(width: 620, height: factsUnfolded ? 1100 : 760)
+            .frame(width: 620, height: factsUnfolded ? 1100 : 760)
     }
 
     /// A reissue of every token that left one agent out — the note as the sheet words it.
@@ -131,8 +131,8 @@ private struct ExternalAgentsPreviewHost: View {
             storedPort: 47321,
             agentSheet: $agentSheet,
             actions: .inert)
-        .frame(width: 760, height: 600)
-        .background(Colors.surfacePrimary)
+            .frame(width: 760, height: 600)
+            .background(Colors.surfacePrimary)
     }
 }
 

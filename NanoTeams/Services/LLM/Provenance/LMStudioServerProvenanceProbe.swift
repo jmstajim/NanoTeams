@@ -59,7 +59,7 @@ nonisolated struct LMStudioServerProvenanceProbe: ServerProvenanceProbe {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 30
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
         guard let body = try? JSONCoderFactory.makeWireEncoder().encode(ProbeRequest(model: model))
         else { return nil }
         request.httpBody = body
@@ -68,7 +68,7 @@ nonisolated struct LMStudioServerProvenanceProbe: ServerProvenanceProbe {
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let decoded = try? JSONCoderFactory.makeWireDecoder()
-              .decode(ProbeResponse.self, from: data),
+                  .decode(ProbeResponse.self, from: data),
               let runtime = decoded.runtime
         else { return nil }
         return runtime.asEngine

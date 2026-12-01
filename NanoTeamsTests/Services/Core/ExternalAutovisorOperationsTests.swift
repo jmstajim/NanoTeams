@@ -1121,9 +1121,9 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // Valid schedule modes: daily, weekly, monthly, once (ISO8601), clear
         let validSchedules: [[String: Any]] = [
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "09:30"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "14:15", "repeat_weekdays": [1, 3, 5]],
-            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "08:00"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:30"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "23:15", "repeat_weekdays": [1, 3, 5]],
+            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "01:00"],
             ["folder_id": folderID, "task_id": taskID, "run_once_at": "2030-01-15T01:00:00Z"],
             ["folder_id": folderID, "task_id": taskID, "clear": true],
         ]
@@ -1155,9 +1155,9 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": -5],
             ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "25:99"],
             ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "bad"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "09:00", "repeat_weekdays": "not-array"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "09:00", "repeat_weekdays": ["funday"]],
-            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 0, "repeat_daily_at": "09:00"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:00", "repeat_weekdays": "not-array"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:00", "repeat_weekdays": ["funday"]],
+            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 0, "repeat_daily_at": "22:00"],
             ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "bad"],
             ["folder_id": folderID, "task_id": taskID, "run_once_at": "not-a-date"],
         ]
@@ -1516,7 +1516,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertEqual(NTMSOrchestrator.scheduleApplication(for: every30), .setInterval(minutes: 30))
 
         guard case .success(let daily) = NTMSOrchestrator.parseFlatSchedule(
-            from: ["repeat_daily_at": "09:30"], allowClearFlag: true
+            from: ["repeat_daily_at": "01:30"], allowClearFlag: true
         ), case .set(let recurrence) = daily else { return XCTFail("premise: repeat_daily_at parses") }
         XCTAssertEqual(NTMSOrchestrator.scheduleApplication(for: daily), .setRecurrence(recurrence))
     }
@@ -1558,11 +1558,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         let daily = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
-            args: ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "09:30"],
+            args: ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "01:30"],
             agent: agentA
         )
         XCTAssertFalse(daily.isError, daily.outputJSON)
-        XCTAssertEqual(sut.loadedTask(taskID)?.recurrence?.rule, .dailyAt(hour: 9, minute: 30, weekdays: []))
+        XCTAssertEqual(sut.loadedTask(taskID)?.recurrence?.rule, .dailyAt(hour: 1, minute: 30, weekdays: []))
 
         let clear = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
@@ -1707,7 +1707,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 args: [
                     "folder_id": folderID,
                     "task_id": taskID,
-                    "repeat_daily_at": "11:30",
+                    "repeat_daily_at": "23:30",
                     "repeat_weekdays": [mapping.iso]
                 ],
                 agent: agentA
@@ -1722,7 +1722,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 XCTFail("Expected .dailyAt rule, got \(recurrence.rule)")
                 continue
             }
-            XCTAssertEqual(hour, 11)
+            XCTAssertEqual(hour, 23)
             XCTAssertEqual(minute, 30)
             XCTAssertEqual(weekdays, [mapping.expectedCalendarWeekday],
                            "ISO weekday \(mapping.iso) (\(mapping.dayName)) should map to Calendar weekday \(mapping.expectedCalendarWeekday)")
@@ -1745,12 +1745,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let taskID = try XCTUnwrap(created)
 
         let conflictingArgSets: [[String: Any]] = [
-            ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "repeat_daily_at": "10:00"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "repeat_daily_at": "22:00"],
             ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "repeat_monthly_day": 5],
             ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "run_once_at": "2030-01-01T01:00:00Z"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "10:00", "run_once_at": "2030-01-01T01:00:00Z"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:00", "run_once_at": "2030-01-01T01:00:00Z"],
             ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "run_once_at": "2030-01-01T01:00:00Z"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "10:00", "repeat_weekdays": [1, 2]],
+            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "22:00", "repeat_weekdays": [1, 2]],
             ["folder_id": folderID, "task_id": taskID, "clear": true, "repeat_every_minutes": 10],
             ["folder_id": folderID, "task_id": taskID, "clear": true, "run_once_at": "2030-01-01T01:00:00Z"]
         ]
@@ -2205,7 +2205,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
     func testWave5_folderContext_persistenceFreshnessAndIncludeContextToggle() async throws {
         _ = try await openReadyExternalFolder()
 
-        let updateTimestamp = Date(timeIntervalSince1970: 1730000000)
+        let updateTimestamp = Date(timeIntervalSince1970: 1729992800)
         await sut.mutateWorkFolder { projection in
             projection.settings.context = "Strict guidelines for tests."
             projection.settings.contextUpdatedAt = updateTimestamp
@@ -2905,7 +2905,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         // 5. schedule_task repeat_every_minutes: 0 combined with other schedule rejected
         let comboRes = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
-            args: ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 0, "repeat_daily_at": "09:00"],
+            args: ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 0, "repeat_daily_at": "22:00"],
             agent: agentA
         )
         XCTAssertTrue(comboRes.isError, "repeat_every_minutes: 0 combined with daily must be rejected")
@@ -3108,7 +3108,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             args: [
                 "folder_id": folderID,
                 "task_id": taskID,
-                "repeat_daily_at": "12:00",
+                "repeat_daily_at": "23:00",
                 "repeat_weekdays": []
             ],
             agent: agentA
@@ -3123,7 +3123,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
-                "repeat_daily_at": "12:00"
+                "repeat_daily_at": "23:00"
             ],
             agent: agentA
         )
@@ -3201,7 +3201,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 "folder_id": folderID,
                 "task_id": taskID,
                 "repeat_monthly_day": 15,
-                "repeat_daily_at": "14:30"
+                "repeat_daily_at": "23:30"
             ],
             agent: agentA
         )
@@ -3373,7 +3373,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 "folder_id": folderID,
                 "task_id": taskID,
                 "repeat_every_minutes": 10,
-                "repeat_daily_at": "09:00"
+                "repeat_daily_at": "22:00"
             ],
             agent: agentA
         )
@@ -3444,7 +3444,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             args: [
                 "folder_id": folderID,
                 "task_id": taskID,
-                "repeat_daily_at": "09:00",
+                "repeat_daily_at": "22:00",
                 "repeat_weekdays": "Monday"
             ],
             agent: agentA
@@ -3458,7 +3458,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             args: [
                 "folder_id": folderID,
                 "task_id": taskID,
-                "repeat_daily_at": "09:00",
+                "repeat_daily_at": "22:00",
                 "repeat_weekdays": [9]
             ],
             agent: agentA
@@ -3586,7 +3586,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             args: [
                 "folder_id": folderID,
                 "task_id": taskID,
-                "repeat_daily_at": "14:30"
+                "repeat_daily_at": "23:30"
             ],
             agent: agentA
         )
@@ -4202,7 +4202,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         }
         XCTAssertTrue(reason.contains("No schedule specified"))
 
-        let dailyRecurrence = TaskRecurrence(rule: .dailyAt(hour: 12, minute: 0, weekdays: []))
+        let dailyRecurrence = TaskRecurrence(rule: .dailyAt(hour: 23, minute: 0, weekdays: []))
         let appDaily = NTMSOrchestrator.scheduleApplication(for: .set(dailyRecurrence))
         guard case .setRecurrence(let rec) = appDaily else {
             return XCTFail("Expected .setRecurrence, got \(appDaily)")

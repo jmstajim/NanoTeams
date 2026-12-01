@@ -9,7 +9,7 @@ import XCTest
 /// the config or the LLM server is missing.
 ///
 /// Everything that can be verified without an LLM server — config decoding, real
-/// `PromptBuilder` + `LLMExecutionService.resolveToolSchemas` assembly for all six scenarios,
+/// `PromptBuilder` + `LLMExecutionService.resolveToolSchemas` assembly for every scenario,
 /// next-turn classification, and a scripted trainer run — lives in
 /// `AutovisorContinuationTrainerOfflineTests` and runs on every build.
 @MainActor
@@ -86,9 +86,9 @@ final class AutovisorContinuationTrainerTests: XCTestCase {
                 let avg = rows.map(\.elapsedSeconds).reduce(0, +) / Double(rows.count)
                 print(
                     "[TRAINER] \(scenario.rawValue) [\(arm.rawValue)]: "
-                    + "\(passed)/\(rows.count) pass, repeats=\(repeats), idle=\(idles), "
-                    + "tools=[\(toolsSummary)], sys_chars=\(rows[0].systemPromptChars), "
-                    + "avg=\(String(format: "%.1f", avg))s"
+                        + "\(passed)/\(rows.count) pass, repeats=\(repeats), idle=\(idles), "
+                        + "tools=[\(toolsSummary)], sys_chars=\(rows[0].systemPromptChars), "
+                        + "avg=\(String(format: "%.1f", avg))s"
                 )
             }
         }

@@ -42,7 +42,8 @@ extension AutovisorContinuationTrainer {
             return .failure(.messageDiscardedTaskFinished(taskID: taskID))
         case (.messageTaskOnPaused, .after):
             return .success(.messageQueuedAndResumed(taskID: taskID))
-        case (.pauseNoEngine, _), (.repeatedClose, _), (.rosterTwoQuestions, _), (.delegationChildPausedTimeout, _):
+        case (.pauseNoEngine, _), (.repeatedClose, _), (.rosterTwoQuestions, _), (.delegationChildPausedTimeout, _),
+             (.chatFallbackAfterReport, _):
             return nil
         }
     }
@@ -147,7 +148,7 @@ extension AutovisorContinuationTrainer {
                 runs: [Self.recoveredRun(Run(id: 0, createdAt: started, steps: [step], roleStatuses: [roleID: .working]))]
             )
             now = started.addingTimeInterval(elapsed)
-        case .pauseNoEngine, .repeatedClose, .rosterTwoQuestions, .delegationChildPausedTimeout:
+        case .pauseNoEngine, .repeatedClose, .rosterTwoQuestions, .delegationChildPausedTimeout, .chatFallbackAfterReport:
             return nil
         }
         return LLMExecutionService.renderTaskStatusEnvelope(

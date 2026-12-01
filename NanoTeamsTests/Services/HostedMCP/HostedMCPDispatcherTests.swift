@@ -39,6 +39,32 @@ final class HostedMCPDispatcherTests: XCTestCase {
         response.headers.first { $0.0.caseInsensitiveCompare(name) == .orderedSame }?.1
     }
 
+    // MARK: - 0. The version the server states
+
+    /// The server states the version of the app that runs it — read off the bundle, not a second
+    /// copy of the number. RED: a hard-coded default (`"2.0.0"` until 2026-11-30) told every agent
+    /// it was talking to 2.0.0 after the 2.1.0 bump.
+    func testTheDefaultServerVersion_isTheRunningAppsVersion() async throws {
+        let dispatcher = HostedMCPDispatcher(
+            toolExecutor: ClosureHostedMCPToolExecutor { name, _, _, _, _ in
+                ToolExecutionResult(toolName: name, argumentsJSON: "{}", outputJSON: "{}", isError: false)
+            },
+            agentTextVersion: "v")
+        let body = """
+        {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{        "io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},        "io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}}}}
+        """
+        let response = await dispatcher.handlePOST(
+            request: makeHTTPRequest(
+                headers: [("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "server/discover")], body: body),
+            agent: testAgent)
+
+        let result = try XCTUnwrap(try parseJSONObject(response.body)["result"] as? [String: Any])
+        let meta = try XCTUnwrap(result["_meta"] as? [String: Any])
+        let serverInfo = try XCTUnwrap(meta["io.modelcontextprotocol/serverInfo"] as? [String: Any])
+        XCTAssertNotEqual(AppVersion.current, "0.0.0", "the premise: the test host has a bundle version")
+        XCTAssertEqual(serverInfo["version"] as? String, AppVersion.current)
+    }
+
     // MARK: - 1. Verbatim 2026-07-28 Spec Examples (O14 — Independent of MCPClient/MCPWire)
 
     func testModernVerbatimSpecDiscoverAndToolsCallExamples() async throws {

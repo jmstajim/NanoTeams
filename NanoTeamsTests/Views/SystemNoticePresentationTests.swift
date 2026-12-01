@@ -42,7 +42,7 @@ final class SystemNoticePresentationTests: XCTestCase {
     /// "The question was not answered" at the role that had just asked.
     private static let expectedNoticeContexts: Set<MessageSourceContext> = [
         .retryNudge, .loopCorrection, .serverError, .toolAcknowledgement, .runtimeWarning,
-        .autovisorEvent, .compaction, .questionnaireRequest,
+        .autovisorEvent, .compaction, .questionnaireRequest, .personNotice,
     ]
 
     /// The notice kinds that render RED. `.serverError` is a failed LLM call; `.runtimeWarning`

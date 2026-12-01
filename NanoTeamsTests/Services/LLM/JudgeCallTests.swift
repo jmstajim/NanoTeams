@@ -286,7 +286,7 @@ final class JudgeCallTests: XCTestCase {
         XCTAssertEqual(sent, JudgeConfig.forVerdict(
             LLMConfig(baseURLString: "http://role:1", modelName: "role-model", temperature: 0.9),
             override: LLMOverride(baseURLString: "  http://judge:2  ", modelName: " judge-model ")),
-            "one definition of the verdict config")
+        "one definition of the verdict config")
     }
 
     func testRetry_goesOutWithTheSameVerdictConfig() async {

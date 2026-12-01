@@ -321,7 +321,7 @@ final class GenerationSampleRecorderTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(m.totalMs), 7500, accuracy: 1)
     }
 
-    // MARK: - Server-stated generation rate (LM Studio)
+    // MARK: - Server-stated generation rate (LM Studio, Splash)
 
     /// The rate arrives on the terminal frame and is folded in unchanged. It is NOT turned into a
     /// window here: `tokens / rate` would invent endpoints the server never disclosed (#80).

@@ -4,7 +4,7 @@ import XCTest
 /// Corner cases for the pure span computation behind `edit_file`'s reported line numbers.
 ///
 /// The number's whole purpose is to be usable in `read_lines`, so the decisive tests here
-/// are the ones about the LINE MODEL (`.newlines`, seven separators) rather than about
+/// are the ones about the LINE MODEL (`TextLines`: every newline character, CR-LF as one) rather than about
 /// arithmetic — see `EditFileLineRangeTests` for the round trip that proves usability
 /// end-to-end.
 nonisolated final class EditedLineRangeTests: XCTestCase {
@@ -90,25 +90,22 @@ nonisolated final class EditedLineRangeTests: XCTestCase {
 
     // MARK: - The line model — this is the point of the type
 
-    /// RED: swap `CharacterSet.newlines` for a `scalar == "\n"` test → this fires.
+    /// RED: count terminators per unicode SCALAR (CR and LF as two, the
+    /// `components(separatedBy: .newlines)` model this replaced) → the change lands on line 3.
     ///
-    /// Measured on macOS 26: `"a\r\nb\r\nc".components(separatedBy: .newlines)` yields FIVE
-    /// components (CR and LF are separate separators, so an empty line sits between each
-    /// pair), while splitting on `"\n"` yields three. `read_lines` uses the former, and
-    /// `FileWriteHandlers`' own internal line arrays use the latter — so counting in the
-    /// handler's model would print a number that lands on the wrong line in the tool the
+    /// `read_lines` numbers by `TextLines`, where CR-LF is one terminator — so `"a\r\nB\r\nc"`
+    /// has `B` on line 2, and the span must say 2 or it lands on the wrong line in the tool the
     /// reader would use next.
     func testCRLF_countsInTheReadLinesModel_notTheHandlersOwn() {
         let before = "a\r\nb\r\nc"
         let after = "a\r\nB\r\nc"
-        // `.newlines` numbering: a=1, ""=2, b=3, ""=4, c=5 → the change is on line 3.
-        XCTAssertEqual(span(before, after), .init(startLine: 3, endLine: 3))
+        XCTAssertEqual(span(before, after), .init(startLine: 2, endLine: 2))
 
-        // Cross-check against the very expression `read_lines` evaluates, so this test
-        // cannot drift from the tool it exists to agree with.
-        let lines = after.components(separatedBy: .newlines)
-        XCTAssertEqual(lines.count, 5)
-        XCTAssertEqual(lines[2], "B")
+        // Cross-check against the very model `read_lines` evaluates, so this test cannot drift
+        // from the tool it exists to agree with.
+        let lines = TextLines.split(after)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines[1], "B")
     }
 
     func testBareCR_isASeparator() {
@@ -140,7 +137,7 @@ nonisolated final class EditedLineRangeTests: XCTestCase {
             }
             // Independently: the 1-based index of the line holding the first difference.
             let prefix = String(zip(before, after).prefix { $0 == $1 }.map(\.0))
-            let expected = prefix.components(separatedBy: .newlines).count
+            let expected = TextLines.terminators(in: prefix[...]).count + 1
             XCTAssertEqual(
                 s.startLine, expected,
                 "disagreed with read_lines' line model on \(before.debugDescription)")

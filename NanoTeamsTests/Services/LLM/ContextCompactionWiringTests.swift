@@ -468,6 +468,27 @@ final class ContextCompactionWiringTests: XCTestCase {
         XCTAssertTrue(conversation.last?.content?.contains("Findings: X") == true)
     }
 
+    /// The refused prompt was measured only to be refused; the last count the step holds is an
+    /// earlier request's. The 2026-11-30 Splash run (pt1) printed "3.0k → ~147.0k tokens" for an
+    /// epoch that folded a 138,702-token prompt.
+    ///
+    /// RED: take `before` from `lastServerPromptTokens` for every reason → the notice reads
+    /// "3.0k → …" and the stale count becomes the next epoch's baseline.
+    func testServerRefusalCompaction_reportsNoStaleBeforeFigure_andHoldsNoStaleBaseline() async {
+        sut._testSetCompactionState(stepID: stepID, taskID: taskID, lastServerPromptTokens: 2_979)
+        var conversation = wire()
+        _ = await sut._testCompactAfterServerRefusal(
+            stepID: stepID, taskID: taskID, step: step(scratchpad: "Findings: X"),
+            conversationMessages: &conversation)
+
+        let notice = delegate.taskToMutate?.runs[0].steps[0].llmConversation
+            .last { $0.sourceContext == .compaction }
+        XCTAssertNotNil(notice)
+        XCTAssertFalse(notice?.content.contains("→") ?? true, notice?.content ?? "")
+        XCTAssertFalse(notice?.content.contains("3.0k") ?? true, notice?.content ?? "")
+        XCTAssertNil(sut._testLastCompactionServerPromptTokens(stepID: stepID, taskID: taskID))
+    }
+
     /// Bounded to one attempt per response: a second refusal means the pinned head does not
     /// fit on its own, which no epoch can fix.
     func testServerRefusalCompaction_refusesASecondAttemptForTheSameResponse() async {

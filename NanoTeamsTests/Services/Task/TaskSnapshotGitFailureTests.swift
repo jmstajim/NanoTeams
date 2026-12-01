@@ -274,7 +274,7 @@ enum FailingGit {
           *'\(quoted)'*) echo '\(stderrLine)' >&2; exit 128 ;;
         esac
         exec /usr/bin/git "$@"
-
+        
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)

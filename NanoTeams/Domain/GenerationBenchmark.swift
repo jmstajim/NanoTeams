@@ -40,10 +40,19 @@ nonisolated enum PrefillSource: String, Codable, Hashable, Sendable, CaseIterabl
 /// lengths — decode only, numerator NOT fence-post corrected, i.e. exactly the convention
 /// `BenchmarkMetricsPolicy.serverRate` applies to Ollama's window. That measurement is what makes
 /// one shared column legitimate; this label is what keeps it honest if a build changes its mind.
+///
+/// Splash states a rate too (`timings.predicted_per_second`), and its convention is the OTHER
+/// one: measured 2026-11-30 on Splash 1.7.4, it is `(predicted_n − 1) / predicted_ms` exactly at
+/// 8, 40, 160 and 200 completion tokens — fence-post corrected, like `clientRate`. So a Splash row
+/// reads `(n − 1) / n` of what the shared convention would: 0.04 % low at the benchmark's
+/// ~2 600-token answer, below anything a run can resolve. Recorded as sent, never rescaled —
+/// and never re-derived from `predicted_ms`, which would be a third number neither convention
+/// produced (#80).
 nonisolated enum GenerationRateSource: String, Codable, Hashable, Sendable, CaseIterable {
     /// Ollama `eval_duration`: tokens ÷ the server's decode window, divided here.
     case serverDecodeWindow
-    /// LM Studio `tokens_per_second`: the server's own rate, verbatim.
+    /// LM Studio `tokens_per_second`, Splash `timings.predicted_per_second`: the server's own
+    /// rate, verbatim.
     case serverReportedRate
     /// No server figure — the app's own first-delta → last-delta window. APPROXIMATE: it also
     /// carries transport jitter and per-chunk scheduling, which the server's windows do not.

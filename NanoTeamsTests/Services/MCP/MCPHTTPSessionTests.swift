@@ -150,7 +150,7 @@ final class MCPHTTPSessionTests: XCTestCase {
 
         // A `data:` URL exercises both entry points without a socket.
         let dataURL = try XCTUnwrap(URL(string: "data:application/json;base64,"
-            + Data("{}".utf8).base64EncodedString()))
+                + Data("{}".utf8).base64EncodedString()))
         let (data, _) = try await session.sessionData(for: URLRequest(url: dataURL))
         XCTAssertEqual(String(data: data, encoding: .utf8), "{}")
         let (bytes, _) = try await session.sessionBytes(for: URLRequest(url: dataURL))

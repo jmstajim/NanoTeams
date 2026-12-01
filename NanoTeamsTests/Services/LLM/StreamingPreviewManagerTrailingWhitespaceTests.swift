@@ -19,12 +19,12 @@ import XCTest
 /// rewind had fixed the same band on the prompt-taught route alone (a marker-bound rewind
 /// cannot see the native route, and the `\n`s keep arriving between calls).
 ///
-/// The equality holds on ANY stream, token-dense garbage included (evening of 2026-09-14): the
+/// The equality holds on ANY stream, token-dense garbage included (2026-09-14): the
 /// manager keeps the RAW stream (`ModelTokenCleaner.IncrementalStrip`) and re-strips IT when a
 /// delta may have completed a token — never its own previous output, which is what a single
 /// forward pass makes different from `clean` on two shapes: a deletion pulling `<` and `|y|>`
 /// together (`<<|x|>` + `|y|>`), and a kept opener whose next closer a deletion brings within a
-/// span. Both are pinned below as equalities with `clean`; until that evening they were the
+/// span. Both are pinned below as equalities with `clean`; until later that day they were the
 /// invariant's documented exception.
 ///
 /// Sibling of `StreamingPreviewManagerReplaceContentTests`; the token-strip half of the
@@ -333,7 +333,7 @@ final class StreamingPreviewManagerTrailingWhitespaceTests: XCTestCase {
     }
 
     /// The two streams on which re-stripping the buffer diverged from `clean` — the invariant's
-    /// documented exception until the evening of 2026-09-14, equalities since: the manager strips
+    /// documented exception until later on 2026-09-14, equalities since: the manager strips
     /// the RAW stream, as commit does.
     ///
     /// RED: in `append`, strip `preview.content` again instead of taking `stripTokens(raw)` from
@@ -630,7 +630,7 @@ final class StreamingPreviewManagerTrailingWhitespaceTests: XCTestCase {
     private static let whitespaceScalars = ["\n", " ", "\u{00A0}", "\u{3000}", "\r\n", "\u{2028}"]
 
     /// Token-dense garbage — the alphabet of `ModelTokenCleaner` tail tests plus the whitespace
-    /// scalars `clean` trims. Until the evening of 2026-09-14 the re-stripping manager had no
+    /// scalars `clean` trims. Until later on 2026-09-14 the re-stripping manager had no
     /// byte-level oracle here (one pass pulled a `<` and a `|` together into a token a later pass
     /// removed; a mangled opener reached a farther closer once a deletion shortened the span) and
     /// this test claimed only `clean`-normal edges. The manager now strips the RAW stream, so the

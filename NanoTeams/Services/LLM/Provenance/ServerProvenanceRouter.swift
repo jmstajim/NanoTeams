@@ -10,19 +10,31 @@ nonisolated struct ServerProvenanceRouter: ServerProvenanceProbe {
 
     private let lmStudioProbe: any ServerProvenanceProbe
     private let ollamaProbe: any ServerProvenanceProbe
+    private let splashProbe: any ServerProvenanceProbe
 
+    /// The production router: every provider's real probe.
+    init() {
+        self.init(
+            lmStudioProbe: LMStudioServerProvenanceProbe(), ollamaProbe: OllamaServerProvenanceProbe(),
+            splashProbe: SplashServerProvenanceProbe())
+    }
+
+    /// A router over GIVEN probes — every slot named, none defaulted (CLAUDE.md #49).
     init(
-        lmStudioProbe: any ServerProvenanceProbe = LMStudioServerProvenanceProbe(),
-        ollamaProbe: any ServerProvenanceProbe = OllamaServerProvenanceProbe()
+        lmStudioProbe: any ServerProvenanceProbe,
+        ollamaProbe: any ServerProvenanceProbe,
+        splashProbe: any ServerProvenanceProbe
     ) {
         self.lmStudioProbe = lmStudioProbe
         self.ollamaProbe = ollamaProbe
+        self.splashProbe = splashProbe
     }
 
     private func probe(for provider: LLMProvider) -> any ServerProvenanceProbe {
         switch provider {
         case .lmStudio: lmStudioProbe
         case .ollama: ollamaProbe
+        case .splash: splashProbe
         }
     }
 

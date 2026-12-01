@@ -286,6 +286,41 @@ extension LLMExecutionService {
         return outcome
     }
 
+    /// Concludes calls a terminal stopped before they ran: each gets the unified `CANCELLED`
+    /// envelope with `DeferredCallReplies.notRun` on its step record and a `tool` turn answering
+    /// its id on the wire. Not logged to `tool_calls.jsonl` — a cancellation never is
+    /// (`ToolRuntime.executeAll`, the gate seam) — so the row count and the calls that ran agree.
+    ///
+    /// The one caller is the `ask_supervisor`-only turn that reaches `maxNonProductiveTurns`
+    /// (`runOneLLMToolIteration`, step 5): its terminal — the chat role's auto-finish, the
+    /// manager's park, or the escalation — is taken ABOVE execution, so the turn's asks never
+    /// run. Left with no result they read as owed: `hasActiveSupervisorInput` walks to the
+    /// trailing ask and finds no answer after it, so a `.done` chat step kept a pending question
+    /// in `conversation_log.md` and the inbox, and `headless_result.json` counted a call that
+    /// never ran (Splash runs native1 and native3, 2026-11-30). With an error result the ask is a
+    /// refused one (`StepToolCall.isRefusedAsk`), which asked nobody anything.
+    func recordCallsNotRun(
+        _ calls: [StepToolCall],
+        stepID: String,
+        taskID: Int,
+        conversationMessages: inout [ChatMessage]
+    ) async {
+        for call in calls {
+            let result = ToolExecutionResult.synthetic(
+                for: call,
+                outputJSON: makeErrorEnvelope(code: .cancelled, message: DeferredCallReplies.notRun),
+                isError: true)
+            conversationMessages.append(
+                ChatMessage(role: .tool, content: result.outputJSON, toolCallID: result.providerID))
+            await updateToolCallResult(stepID: stepID, taskID: taskID, toolCallID: call.id, result: result)
+            await appendLLMMessage(
+                stepID: stepID, taskID: taskID, role: .tool,
+                content: TaskMutationService.toolResultComposite(
+                    toolName: result.toolName, argumentsJSON: result.argumentsJSON,
+                    resultJSON: result.outputJSON))
+        }
+    }
+
 }
 
 /// What a step's deferred tool calls are answered when they do not finish: the dispatcher's

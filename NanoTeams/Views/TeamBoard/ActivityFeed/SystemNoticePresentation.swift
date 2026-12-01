@@ -3,7 +3,7 @@ import Foundation
 /// Classifies a conversation turn as a SYSTEM-AUTHORED notice and derives the
 /// one-line form the activity feed collapses it into.
 ///
-/// Eight `MessageSourceContext` cases are written by the runtime itself rather
+/// Nine `MessageSourceContext` cases are written by the runtime itself rather
 /// than by a human or a model: the retry nudges (every `handleNoToolCalls`
 /// site and the repetition warning), the correction appended after a thinking
 /// loop was discarded, the transient server-error retry note, the
@@ -20,7 +20,11 @@ import Foundation
 /// channel because a parked step has no other, and wearing `.supervisorAnswer`
 /// it rendered as the human checkmarking "The question was not answered" to the
 /// role that had just asked. The asked card yields to this row entirely —
-/// `ActivityFeedBuilder` emits none for a park the directive resolved.
+/// `ActivityFeedBuilder` emits none for a park the directive resolved. The ninth is
+/// the app's notice to the PERSON (`.personNotice`, the role-override pre-flight's
+/// "LLM server (…) unavailable" and invalid-URL notes): until it had a context those
+/// were untagged `.system` turns, which the feed does not draw, so the server a step
+/// skipped was on screen nowhere.
 /// The steering appended after a failed TOOL call used to be a sixth and is not:
 /// it comments on one event the feed already draws as a card, so it is persisted
 /// unattributed and never reaches this table — see `ToolErrorNotePolicy`.
@@ -93,6 +97,7 @@ nonisolated enum SystemNoticePresentation {
         .autovisorEvent: ("event", false),
         .compaction: ("compaction", false),
         .questionnaireRequest: ("form request", false),
+        .personNotice: ("notice", false),
     ]
 
     /// Leading lines a kind's PREVIEW skips — self-describing banners that the row

@@ -137,6 +137,16 @@ private let systemNoticeRowPreviewAutovisorEvent: String =
             fullText: systemNoticeRowPreviewAutovisorEvent
         )
 
+        systemNoticeRowPreviewLabel("notice — the pre-flight's note to the person, address included")
+        SystemNoticeRow(
+            notice: SystemNoticePresentation.resolve(
+                context: .personNotice,
+                content: LLMExecutionService.preflightFallbackNote(baseURL: "http://127.0.0.1:8000")
+            )!,
+            messageID: UUID(),
+            fullText: LLMExecutionService.preflightFallbackNote(baseURL: "http://127.0.0.1:8000")
+        )
+
         systemNoticeRowPreviewLabel("server error — red label")
         SystemNoticeRow(
             notice: SystemNoticePresentation.resolve(

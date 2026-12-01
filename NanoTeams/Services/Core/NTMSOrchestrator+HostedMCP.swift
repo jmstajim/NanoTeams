@@ -95,16 +95,19 @@ extension NTMSOrchestrator {
     }
 
     /// The ports of the LLM servers on this machine NanoTeams may send a prompt to
-    /// (`SeatbeltSandbox.llmServerPorts(of:)`): every base URL a setting names, switched on or not
-    /// (`StoreConfiguration.llmServerBaseURLStrings`), and every role's own override — in the open
-    /// folder's teams and in the generated rosters of the tasks in memory, which a delegated child
-    /// or a generated team runs on (the same rosters `referencedModelSites(base:)` walks).
+    /// (`SeatbeltSandbox.llmServerPorts(of:)`): every base URL a setting NAMES, switched on or not
+    /// (`StoreConfiguration.llmServerBaseURLStrings` — the global slot's effective address, the
+    /// provider memory, the benchmark target, the Vision, judge, team-generation and named
+    /// embedding servers), and every role's own override — in the open folder's teams and in the
+    /// generated rosters of the tasks in memory, which a delegated child or a generated team runs
+    /// on (the same rosters `referencedModelSites(base:)` walks). A provider's default that
+    /// nothing names is not here (rule #411).
     var seatbeltLLMServerPorts: [UInt16] {
         var urls = configuration.llmServerBaseURLStrings
         let generated = [activeTask?.generatedTeam] + (snapshot?.loadedTasks.values.map(\.generatedTeam) ?? [])
         let roles = (snapshot?.projection.teams.flatMap(\.roles) ?? [])
             + generated.flatMap { $0?.roles ?? [] }
-        urls += roles.compactMap { $0.llmOverride?.baseURLString }
+        urls += roles.compactMap { $0.llmOverride?.namedBaseURLString }
         return SeatbeltSandbox.llmServerPorts(of: urls)
     }
 

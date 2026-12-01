@@ -35,6 +35,7 @@ nonisolated enum VisionAnalysisService {
 
         var result = ""
         var reasoning = ""
+        var ending = ModelReplyEnding()
         // prefix-cache-owner: registered by the caller — `LLMExecutionService+Vision` and
         // `+ComputerUse` note `.oneShot("vision")`. The most consequential interleaver on a
         // default setup: a blank vision slot inherits the GLOBAL chat model.
@@ -48,6 +49,7 @@ nonisolated enum VisionAnalysisService {
         for try await event in stream {
             result += event.contentDelta
             reasoning += event.thinkingDelta
+            guard ending.note(event) else { break }
         }
 
         // A vision model asked to describe a screenshot is a prime candidate for
@@ -64,6 +66,7 @@ nonisolated enum VisionAnalysisService {
         return ModelReplyChannels.answer(
             content: result,
             reasoning: reasoning,
+            ending: ending,
             prepare: {
                 ConversationRepairService.cleanHarmonyTokens(
                     $0.trimmingCharacters(in: .whitespacesAndNewlines))

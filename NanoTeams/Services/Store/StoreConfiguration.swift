@@ -70,7 +70,11 @@ final class StoreConfiguration {
 
     var llmProvider: LLMProvider {
         didSet {
-            storage.set(llmProvider.rawValue, forKey: Keys.llmProvider)
+            commitUnreadableGlobalSlot()
+            // Persisted LAST, after the restore below: the restore reads 2.0.0's own slot
+            // (`olderReleaseGlobalSlot`), which the first persist of a split-ending flip folds
+            // away (`persistGlobalSlot`).
+            defer { persistGlobalSlot() }
             if oldValue != llmProvider {
                 // Remember the OLD provider's endpoint before switching, then
                 // restore the NEW provider's remembered endpoint (or its
@@ -119,18 +123,172 @@ final class StoreConfiguration {
         var model: String
     }
 
+    /// Keyed by the provider's RAW value, so an entry a newer build wrote for a provider this
+    /// one does not know is kept, and written back whole with the next entry.
     @ObservationIgnored
     private var providerEndpointMemory: [String: ProviderEndpoint] = [:]
 
     private func rememberEndpoint(for provider: LLMProvider, url: String, model: String) {
-        providerEndpointMemory[provider.rawValue] = ProviderEndpoint(url: url, model: model)
+        rememberEndpoint(forRawValue: provider.rawValue, url: url, model: model)
+    }
+
+    private func rememberEndpoint(forRawValue rawValue: String, url: String, model: String) {
+        providerEndpointMemory[rawValue] = ProviderEndpoint(url: url, model: model)
         if let data = try? JSONEncoder().encode(providerEndpointMemory) {
             storage.set(data, forKey: Keys.llmProviderEndpoints)
         }
     }
 
+    /// What a flip to `provider` restores. 2.0.0's own slot leads for ITS provider: while this
+    /// build's slot is in the side key, the shared keys are where 2.0.0 last ran that provider —
+    /// a model picked there after this build's flip away is newer than the memory's entry.
     private func rememberedEndpoint(for provider: LLMProvider) -> ProviderEndpoint? {
-        providerEndpointMemory[provider.rawValue]
+        if let older = olderReleaseGlobalSlot, older.provider == provider.rawValue {
+            return ProviderEndpoint(url: older.baseURLString ?? "", model: older.modelName ?? "")
+        }
+        return providerEndpointMemory[provider.rawValue]
+    }
+
+    /// 2.0.0's own global slot — the provider, address and model in the keys it reads, the
+    /// provider as 2.0.0 runs it (`olderReleaseGlobalSlot(asStored:)`) — while this build's slot
+    /// names a provider 2.0.0 does not know and so lives in the side key
+    /// (`OlderReleaseSlotStorage`, DEBTS Q-20). `nil` while the two builds share one slot.
+    /// Read at launch and kept current by `persistGlobalSlot`, the one writer of either place.
+    @ObservationIgnored
+    private var olderReleaseGlobalSlot: OlderReleaseSlotStorage.ProviderSlot?
+
+    /// Writes the global slot to its place (`OlderReleaseSlotStorage`). Called by each of the
+    /// three `didSet`s, so the slot is written whole: never a provider beside an address typed
+    /// for another.
+    ///
+    /// When the slot comes back to a provider 2.0.0 decodes, the shared keys are overwritten —
+    /// so 2.0.0's own slot there is kept first as what a flip to its provider restores, unless it
+    /// is the provider the person now runs on. A shared slot the side write CLEARS (a value 2.0.0
+    /// cannot decode, left by a build from before the split) is kept the same way.
+    private func persistGlobalSlot() {
+        let slot = OlderReleaseSlotStorage.ProviderSlot(
+            provider: llmProvider.rawValue, baseURLString: llmBaseURLString, modelName: llmModelName)
+        let shared = OlderReleaseProviders.decodes(providerRawValue: slot.provider)
+        if shared, let older = olderReleaseGlobalSlot {
+            keepInMemory(older, unlessItIs: slot.provider)
+        }
+        if let cleared = OlderReleaseSlotStorage.write(slot, Slots.global, to: storage) {
+            keepInMemory(cleared, unlessItIs: slot.provider)
+        }
+        olderReleaseGlobalSlot = shared
+            ? nil : Self.olderReleaseGlobalSlot(asStored: OlderReleaseSlotStorage.read(Slots.global, from: storage).shared)
+    }
+
+    /// The addresses 2.0.0's own values hold in the keys it reads, for every slot whose value in
+    /// this build is in the side key — 2.0.0 sends its prompts there, so they are named like any
+    /// other (`llmServerBaseURLStrings`, rule #411). Read from storage, the one truth of both
+    /// places.
+    var olderReleaseBaseURLStrings: [String] {
+        Slots.providerSlots.compactMap { OlderReleaseSlotStorage.sharedBaseURLBesideASideValue($0, in: storage) }
+            + Slots.blobSlots.compactMap { OlderReleaseSlotStorage.sharedBaseURLBesideASideValue($0, in: storage) }
+    }
+
+    private func keepInMemory(_ slot: OlderReleaseSlotStorage.ProviderSlot, unlessItIs provider: String?) {
+        guard let raw = slot.provider, raw != provider else { return }
+        rememberEndpoint(forRawValue: raw, url: slot.baseURLString ?? "", model: slot.modelName ?? "")
+    }
+
+    /// Every address the provider memory and the sweep's own memory hold, for every provider they
+    /// were written for — one this build does not know included, since the build that does will
+    /// send prompts there. Sorted: both are dictionaries, and a list read per tool batch should
+    /// not reorder itself.
+    var rememberedLLMEndpointURLs: [String] {
+        (providerEndpointMemory.values.map(\.url) + sweepEndpoints.values).sorted()
+    }
+
+    /// The address the person accepted for each provider's row on the benchmark sweep, keyed by
+    /// the provider's RAW value (so a newer build's entry survives a write from this one). The
+    /// sweep's OWN memory, apart from `providerEndpointMemory`: that one is Settings → LLM's —
+    /// written by every provider flip with the live address — so a confirmation kept there was
+    /// overwritten by the next flip away for the active provider, and for every other one changed
+    /// what a later flip in Settings → LLM restored (until 2026-11-30).
+    @ObservationIgnored
+    private var sweepEndpoints: [String: String] = [:]
+
+    /// The address accepted on the sweep for `provider`'s row, or `nil` — never confirmed there,
+    /// or confirmed back to the live address Settings → LLM runs on.
+    func sweepConfirmedEndpoint(for provider: LLMProvider) -> String? {
+        sweepEndpoints[provider.rawValue]
+    }
+
+    /// Records `url` as where `provider`'s sweep row points — what "Use this address" does with an
+    /// address the person read and accepted. The sweep seeds that row from it on the next launch
+    /// (`knownLLMEndpoints` puts it first), and the address is NAMED from then on
+    /// (`llmServerBaseURLStrings`, rule #411). Settings → LLM is not touched: neither the live
+    /// slot nor its per-provider memory.
+    ///
+    /// For the ACTIVE provider, the live address takes the row back: the entry is removed and the
+    /// row follows Settings → LLM again. A blank address is not an address.
+    func confirmLLMEndpoint(_ url: String, for provider: LLMProvider) {
+        guard let trimmed = Self.nonBlank(url)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        if provider == llmProvider, trimmed.normalizedBaseURL == llmBaseURLString.normalizedBaseURL {
+            sweepEndpoints[provider.rawValue] = nil
+        } else {
+            sweepEndpoints[provider.rawValue] = trimmed
+        }
+        persistSweepEndpoints()
+    }
+
+    private func persistSweepEndpoints() {
+        guard !sweepEndpoints.isEmpty else {
+            storage.removeObject(forKey: Keys.benchmarkSweepEndpoints)
+            return
+        }
+        if let data = try? JSONEncoder().encode(sweepEndpoints) {
+            storage.set(data, forKey: Keys.benchmarkSweepEndpoints)
+        }
+    }
+
+    // MARK: - Provider values this build does not know
+
+    /// A provider slot as stored by a build that knows a provider this one does not — in the
+    /// side key, where a newer build keeps every provider 2.0.0 does not know
+    /// (`OlderReleaseSlotStorage`), or in the shared keys, written there by a hand or by a build
+    /// from before the split. Kept so that loading never overwrites it: the slot runs on the
+    /// fallback in memory, the person's setup stays on disk, and going back to the newer build
+    /// restores it.
+    nonisolated struct UnreadableProviderSlot: Equatable {
+        let providerRawValue: String
+        let baseURLString: String?
+        let modelName: String?
+    }
+
+    /// The global slot when its stored provider — in either place — is one this build does not
+    /// know, until the person changes any of its three settings (`commitUnreadableGlobalSlot`).
+    @ObservationIgnored
+    private(set) var unreadableGlobalSlot: UnreadableProviderSlot?
+
+    /// The Vision slot's twin of `unreadableGlobalSlot`.
+    @ObservationIgnored
+    private(set) var unreadableVisionSlot: UnreadableProviderSlot?
+
+    /// The person changed the global provider, URL or model while the stored provider was one
+    /// this build does not know. The newer build's address and model go into the provider memory
+    /// under its own provider's name, so a flip back there restores them; the `didSet` that
+    /// called this then writes the slot whole from what this build runs on (`persistGlobalSlot`),
+    /// so the newer build never reads its own provider beside an address typed for the fallback.
+    /// Called first by each of the three `didSet`s; a no-op once committed.
+    private func commitUnreadableGlobalSlot() {
+        guard let slot = unreadableGlobalSlot else { return }
+        unreadableGlobalSlot = nil
+        rememberEndpoint(
+            forRawValue: slot.providerRawValue, url: slot.baseURLString ?? "", model: slot.modelName ?? "")
+    }
+
+    /// The Vision slot whole, to its place (`OlderReleaseSlotStorage`) — the Vision twin of
+    /// `persistGlobalSlot`, called by each of its three `didSet`s. A setting the newer build kept
+    /// here (`unreadableVisionSlot`) is replaced by the person's change, as any change to a
+    /// setting replaces it: there is no Vision memory to keep it in.
+    private func persistVisionSlot() {
+        unreadableVisionSlot = nil
+        OlderReleaseSlotStorage.write(
+            .init(provider: visionProvider?.rawValue, baseURLString: visionBaseURLString, modelName: visionModelName),
+            Slots.vision, to: storage)
     }
 
     /// Every endpoint this app KNOWS for `provider` — most-recently-intended first, blanks
@@ -147,8 +305,12 @@ final class StoreConfiguration {
     /// do it on screen, where the user can see the address and change it before anything is sent
     /// there; merging it in here would make a guess indistinguishable from a fact at every call
     /// site, which is the shape `DEBTS.md` D-B1 §2 refused.
+    ///
+    /// The sweep's own confirmation leads: the sweep row is the one reader that takes `.first`,
+    /// and an address the person accepted on that row is what the row was last pointed at.
     func knownLLMEndpoints(for provider: LLMProvider) -> [String] {
         let candidates = [
+            sweepConfirmedEndpoint(for: provider),
             provider == llmProvider ? llmBaseURLString : nil,
             rememberedEndpoint(for: provider)?.url,
             benchmarkTarget?.provider == provider ? benchmarkTarget?.baseURLString : nil,
@@ -161,18 +323,24 @@ final class StoreConfiguration {
 
     /// `nil` for nil/empty/whitespace-only — restore-time filter so a blank
     /// remembered field falls through to the provider default.
-    private static func nonBlank(_ value: String?) -> String? {
+    static func nonBlank(_ value: String?) -> String? {
         guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return value
     }
 
     var llmBaseURLString: String {
-        didSet { storage.set(llmBaseURLString, forKey: Keys.llmBaseURL) }
+        didSet {
+            commitUnreadableGlobalSlot()
+            persistGlobalSlot()
+        }
     }
 
     var llmModelName: String {
-        didSet { storage.set(llmModelName, forKey: Keys.llmModel) }
+        didSet {
+            commitUnreadableGlobalSlot()
+            persistGlobalSlot()
+        }
     }
 
     var enterSendsMessage: Bool {
@@ -358,11 +526,11 @@ final class StoreConfiguration {
     }
 
     var visionModelName: String {
-        didSet { storage.set(visionModelName, forKey: Keys.visionModelName) }
+        didSet { persistVisionSlot() }
     }
 
     var visionBaseURLString: String {
-        didSet { storage.set(visionBaseURLString, forKey: Keys.visionBaseURL) }
+        didSet { persistVisionSlot() }
     }
 
     /// Which API family the Vision server speaks. `nil` = inherit the global
@@ -371,13 +539,7 @@ final class StoreConfiguration {
     /// explicit LM Studio vision server must not be spoken to in Ollama wire
     /// format (and vice versa). Resolution lives in `resolvedVisionProvider`.
     var visionProvider: LLMProvider? {
-        didSet {
-            if let visionProvider {
-                storage.set(visionProvider.rawValue, forKey: Keys.visionProvider)
-            } else {
-                storage.removeObject(forKey: Keys.visionProvider)
-            }
-        }
+        didSet { persistVisionSlot() }
     }
 
     var isVisionConfigured: Bool {
@@ -412,19 +574,80 @@ final class StoreConfiguration {
         )
     }
 
+    /// A stored benchmark target this build could not decode — a newer build's, on a provider
+    /// this one does not know. Kept on disk until the person picks a target, so opening the
+    /// benchmark screen (which seeds a missing target) does not overwrite it.
+    @ObservationIgnored
+    private var unreadableStoredBenchmarkTarget: Data?
+
+    /// That undecodable target as a newer build stored it — its provider, which this build does
+    /// not know, and what can be read beside it. What the benchmark screen's notice names
+    /// (`UnreadableSettingNotice`). `nil` when no such target is kept, or when it carries no
+    /// provider at all: a target without one is damage, not a newer build's setting.
+    var unreadableBenchmarkTarget: UnreadableProviderSlot? {
+        guard let fields = unreadableBenchmarkTargetFields, let provider = fields.provider else { return nil }
+        return UnreadableProviderSlot(
+            providerRawValue: provider, baseURLString: fields.baseURLString, modelName: fields.modelName)
+    }
+
+    /// The address of that undecodable target — the build that wrote it sends the benchmark's
+    /// prompts there, so it is NAMED (`llmServerBaseURLStrings`, rule #411) like every other slot
+    /// a newer build stored with a provider this one does not know. `nil` when no such target is
+    /// kept, or when not even its address can be read.
+    var unreadableBenchmarkTargetBaseURLString: String? {
+        unreadableBenchmarkTargetFields?.baseURLString
+    }
+
+    /// The kept target read field by field, each on its own, so one of the wrong type does not
+    /// cost the others — the address above all, which reserves a port.
+    private struct UnreadableBenchmarkTargetFields: Decodable {
+        let provider: String?
+        let baseURLString: String?
+        let modelName: String?
+        enum CodingKeys: String, CodingKey { case provider, baseURLString, modelName }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = (try? c.decodeIfPresent(String.self, forKey: .provider)) ?? nil
+            baseURLString = (try? c.decodeIfPresent(String.self, forKey: .baseURLString)) ?? nil
+            modelName = (try? c.decodeIfPresent(String.self, forKey: .modelName)) ?? nil
+        }
+    }
+
+    private var unreadableBenchmarkTargetFields: UnreadableBenchmarkTargetFields? {
+        unreadableStoredBenchmarkTarget.flatMap {
+            try? JSONCoderFactory.makeDateDecoder().decode(UnreadableBenchmarkTargetFields.self, from: $0)
+        }
+    }
+    @ObservationIgnored
+    private var isSeedingBenchmarkTargetInMemory = false
+
+    /// Gives the benchmark screen a target when it has none, from the active settings. Persisted
+    /// like any choice — except over a stored target this build could not read: the seed is then
+    /// held in memory only, so the newer build's target is there when the person goes back to it.
+    /// Picking a target here (or "Use app settings") replaces it, as a choice does.
+    func seedBenchmarkTargetIfNeeded() {
+        guard benchmarkTarget == nil else { return }
+        let seed = BenchmarkTarget(seededFrom: globalLLMConfig)
+        guard unreadableStoredBenchmarkTarget != nil else {
+            benchmarkTarget = seed
+            return
+        }
+        isSeedingBenchmarkTargetInMemory = true
+        benchmarkTarget = seed
+        isSeedingBenchmarkTargetInMemory = false
+    }
+
     /// Maximum consecutive LLM server error retries before failing the step. 0 = unlimited.
     /// The benchmark screen's own target. `nil` until the user first opens the screen, which
     /// seeds it from the active LLM settings; from then on the two are independent, so measuring
     /// a model never switches the app onto it.
     var benchmarkTarget: BenchmarkTarget? {
         didSet {
-            guard let benchmarkTarget,
-                  let data = try? JSONCoderFactory.makePersistenceEncoder().encode(benchmarkTarget)
-            else {
-                storage.removeObject(forKey: Keys.benchmarkTarget)
-                return
-            }
-            storage.set(data, forKey: Keys.benchmarkTarget)
+            guard !isSeedingBenchmarkTargetInMemory else { return }
+            unreadableStoredBenchmarkTarget = nil
+            OlderReleaseSlotStorage.write(
+                benchmarkTarget.flatMap { try? JSONCoderFactory.makePersistenceEncoder().encode($0) },
+                Slots.benchmarkTarget, to: storage)
         }
     }
 
@@ -442,11 +665,18 @@ final class StoreConfiguration {
     var benchmarkExcludedProviders: Set<LLMProvider> {
         didSet {
             guard benchmarkExcludedProviders != oldValue else { return }
-            storage.set(
-                benchmarkExcludedProviders.map(\.rawValue).sorted(),
-                forKey: Keys.benchmarkExcludedProviders)
+            OlderReleaseSlotStorage.writeSet(
+                benchmarkExcludedProviders.map(\.rawValue) + unreadableExcludedProviders,
+                Slots.benchmarkExclusions, to: storage)
         }
     }
+
+    /// Excluded providers this build does not know — a newer build's — written back with the
+    /// known ones, each to its place (`OlderReleaseSlotStorage.writeSet`). Toggling a provider
+    /// here must not re-arm, on the newer build, the unloads its person switched off; until
+    /// 2026-11-30 the write kept only the providers this build knew.
+    @ObservationIgnored
+    private var unreadableExcludedProviders: [String] = []
 
     var benchmarkRepeats: Int {
         didSet {
@@ -538,17 +768,20 @@ final class StoreConfiguration {
         }
     }
 
+    /// A settings override to its place (`OlderReleaseSlotStorage`): one naming a provider
+    /// NanoTeams 2.0.0 does not know goes to the side key, beside 2.0.0's own; an empty one clears
+    /// the slot.
+    private func persistOverride(_ override: LLMOverride?, _ keys: OlderReleaseSlotStorage.BlobSlotKeys) {
+        let data = override.flatMap { $0.isEmpty ? nil : try? JSONCoderFactory.makePersistenceEncoder().encode($0) }
+        OlderReleaseSlotStorage.write(data, keys, to: storage)
+    }
+
     // MARK: - Team Generation
 
     /// Per-team-generation LLM override. nil = use global config.
     var teamGenLLMOverride: LLMOverride? {
         didSet {
-            if let o = teamGenLLMOverride, !o.isEmpty,
-               let data = try? JSONCoderFactory.makePersistenceEncoder().encode(o) {
-                storage.set(data, forKey: Keys.teamGenLLMOverride)
-            } else {
-                storage.removeObject(forKey: Keys.teamGenLLMOverride)
-            }
+            persistOverride(teamGenLLMOverride, Slots.teamGenOverride)
         }
     }
 
@@ -704,12 +937,7 @@ final class StoreConfiguration {
     /// JSON, mirroring `teamGenLLMOverride`.
     var bashJudgeLLMOverride: LLMOverride? {
         didSet {
-            if let o = bashJudgeLLMOverride, !o.isEmpty,
-               let data = try? JSONCoderFactory.makePersistenceEncoder().encode(o) {
-                storage.set(data, forKey: Keys.bashJudgeLLMOverride)
-            } else {
-                storage.removeObject(forKey: Keys.bashJudgeLLMOverride)
-            }
+            persistOverride(bashJudgeLLMOverride, Slots.bashJudgeOverride)
         }
     }
 
@@ -762,12 +990,7 @@ final class StoreConfiguration {
     /// Optional dedicated LLM override for the Auto judge (token via Keychain by URL).
     var computerUseJudgeLLMOverride: LLMOverride? {
         didSet {
-            if let o = computerUseJudgeLLMOverride, !o.isEmpty,
-               let data = try? JSONCoderFactory.makePersistenceEncoder().encode(o) {
-                storage.set(data, forKey: Keys.computerUseJudgeLLMOverride)
-            } else {
-                storage.removeObject(forKey: Keys.computerUseJudgeLLMOverride)
-            }
+            persistOverride(computerUseJudgeLLMOverride, Slots.computerUseJudgeOverride)
         }
     }
 
@@ -791,12 +1014,7 @@ final class StoreConfiguration {
     /// "Ask AI" advisory (token via Keychain by URL). `nil` = use the role's / global config.
     var mcpJudgeLLMOverride: LLMOverride? {
         didSet {
-            if let o = mcpJudgeLLMOverride, !o.isEmpty,
-               let data = try? JSONCoderFactory.makePersistenceEncoder().encode(o) {
-                storage.set(data, forKey: Keys.mcpJudgeLLMOverride)
-            } else {
-                storage.removeObject(forKey: Keys.mcpJudgeLLMOverride)
-            }
+            persistOverride(mcpJudgeLLMOverride, Slots.mcpJudgeOverride)
         }
     }
 
@@ -1059,6 +1277,10 @@ final class StoreConfiguration {
         }
     }
 
+    /// The provider of a fresh install, of a reset, and of a stored provider this build does not
+    /// know.
+    static let defaultLLMProvider = LLMProvider.lmStudio
+
     private static var defaultLoggingEnabled: Bool {
         #if DEBUG
         return true
@@ -1077,14 +1299,22 @@ final class StoreConfiguration {
     init(storage: any ConfigurationStorage = UserDefaults.standard) {
         self.storage = storage
         Self.purgeStaleDefaultGlobalContext(storage)
-        self.providerEndpointMemory = storage.data(forKey: Keys.llmProviderEndpoints)
+        let endpointMemory = storage.data(forKey: Keys.llmProviderEndpoints)
             .flatMap { try? JSONDecoder().decode([String: ProviderEndpoint].self, from: $0) }
             ?? [:]
-        let providerRaw = storage.string(forKey: Keys.llmProvider)
-        let provider = providerRaw.flatMap(LLMProvider.init(rawValue:)) ?? .lmStudio
-        self.llmProvider = provider
-        self.llmBaseURLString = storage.string(forKey: Keys.llmBaseURL) ?? provider.defaultBaseURL
-        self.llmModelName = storage.string(forKey: Keys.llmModel) ?? provider.defaultModel
+        self.providerEndpointMemory = endpointMemory
+        self.sweepEndpoints = storage.data(forKey: Keys.benchmarkSweepEndpoints)
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+            ?? [:]
+        // Loading writes nothing: a slot this build cannot read stays the person's setup on the
+        // build that can (`loadGlobalSlot`), and 2.0.0's own slot stays 2.0.0's.
+        let global = Self.loadGlobalSlot(
+            OlderReleaseSlotStorage.read(Slots.global, from: storage), memory: endpointMemory)
+        self.unreadableGlobalSlot = global.unreadable
+        self.olderReleaseGlobalSlot = global.olderRelease
+        self.llmProvider = global.provider
+        self.llmBaseURLString = global.baseURLString
+        self.llmModelName = global.modelName
         self.enterSendsMessage = (storage.object(forKey: Keys.enterSendsMessage) as? Bool) ?? true
         self.embedFilesInPrompt = storage.bool(forKey: Keys.embedFilesInPrompt)
         self.debugModeEnabled = storage.bool(forKey: Keys.debugModeEnabled)
@@ -1093,11 +1323,12 @@ final class StoreConfiguration {
             .flatMap(TaskFilter.init(rawValue:)) ?? .all
         self.benchmarkRepeats = (storage.object(forKey: Keys.benchmarkRepeats) as? Int)
             ?? AppDefaults.benchmarkRepeats
-        self.benchmarkTarget = storage.data(forKey: Keys.benchmarkTarget)
-            .flatMap { try? JSONCoderFactory.makeDateDecoder().decode(BenchmarkTarget.self, from: $0) }
-        self.benchmarkExcludedProviders = Set(
-            (storage.object(forKey: Keys.benchmarkExcludedProviders) as? [String] ?? [])
-                .compactMap(LLMProvider.init(rawValue:)))
+        let loadedTarget = Self.loadBenchmarkTarget(OlderReleaseSlotStorage.read(Slots.benchmarkTarget, from: storage))
+        self.benchmarkTarget = loadedTarget.target
+        self.unreadableStoredBenchmarkTarget = loadedTarget.unreadable
+        let storedExclusions = OlderReleaseSlotStorage.readSet(Slots.benchmarkExclusions, from: storage)
+        self.benchmarkExcludedProviders = Set(storedExclusions.compactMap(LLMProvider.init(rawValue:)))
+        self.unreadableExcludedProviders = storedExclusions.filter { LLMProvider(rawValue: $0) == nil }
         self.maxLLMRetries = (storage.object(forKey: Keys.maxLLMRetries) as? Int) ?? LLMConstants.defaultMaxLLMRetries
         self.autoCompactEnabled = (storage.object(forKey: Keys.autoCompactEnabled) as? Bool) ?? true
         // Fail toward `.auto` on an unreadable value: an unknown rawValue must not pin an
@@ -1114,10 +1345,11 @@ final class StoreConfiguration {
         self.llmRequestTimeoutSeconds = (storage.object(forKey: Keys.llmRequestTimeoutSeconds) as? Int) ?? LLMConstants.defaultLLMRequestTimeoutSeconds
         self.ollamaKeepAliveSeconds = (storage.object(forKey: Keys.ollamaKeepAliveSeconds) as? Int) ?? LLMConstants.defaultOllamaKeepAliveSeconds
         self.timelineClearedUpToDate = storage.object(forKey: Keys.timelineClearedUpToDate) as? Date
-        self.visionModelName = storage.string(forKey: Keys.visionModelName) ?? ""
-        self.visionBaseURLString = storage.string(forKey: Keys.visionBaseURL) ?? ""
-        self.visionProvider = storage.string(forKey: Keys.visionProvider)
-            .flatMap(LLMProvider.init(rawValue:))
+        let vision = Self.loadVisionSlot(OlderReleaseSlotStorage.read(Slots.vision, from: storage))
+        self.unreadableVisionSlot = vision.unreadable
+        self.visionModelName = vision.modelName
+        self.visionBaseURLString = vision.baseURLString
+        self.visionProvider = vision.provider
         // An explicitly stored toggle value (user touched the setting) always
         // wins; while the key is absent — fresh installs and upgrades that
         // never opened Vision settings — Vision defaults to ON. This subsumes
@@ -1140,13 +1372,7 @@ final class StoreConfiguration {
         self.chatModelLedger = storage.data(forKey: Keys.chatModelLedger)
             .flatMap { try? JSONCoderFactory.makeDateDecoder().decode([OwnedChatModel].self, from: $0) }
             ?? []
-        if let data = storage.data(forKey: Keys.teamGenLLMOverride),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(LLMOverride.self, from: data),
-           !decoded.isEmpty {
-            self.teamGenLLMOverride = decoded
-        } else {
-            self.teamGenLLMOverride = nil
-        }
+        self.teamGenLLMOverride = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.teamGenOverride, from: storage))
         self.teamGenSystemPrompt = storage.string(forKey: Keys.teamGenSystemPrompt) ?? ""
         self.teamGenForcedSupervisorMode = storage.string(forKey: Keys.teamGenForcedSupervisorMode)
             .flatMap(SupervisorMode.init(rawValue:))
@@ -1241,9 +1467,7 @@ final class StoreConfiguration {
         // override struct. Shipped 2026-06-27; carried no date until 2026-09-05, which
         // is why the scan that guards dated obligations could not see it (DEBTS.md D-32).
         // TODO(2026-Q4): remove once all live installs have migrated.
-        if let data = storage.data(forKey: Keys.bashJudgeLLMOverride),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(LLMOverride.self, from: data),
-           !decoded.isEmpty {
+        if let decoded = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.bashJudgeOverride, from: storage)) {
             self.bashJudgeLLMOverride = decoded
         } else if let legacyModel = storage.string(forKey: Keys.bashJudgeModel),
                   !legacyModel.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1268,18 +1492,9 @@ final class StoreConfiguration {
         self.computerUseBlockedKeyCombos = (storage.object(forKey: Keys.computerUseBlockedKeyCombos) as? [String]) ?? []
         self.computerUseRaiseTargetWindowBeforeClick = (storage.object(forKey: Keys.computerUseRaiseTargetWindowBeforeClick) as? Bool) ?? true
         self.computerUseGateFirstCaptureOnly = (storage.object(forKey: Keys.computerUseGateFirstCaptureOnly) as? Bool) ?? true
-        if let data = storage.data(forKey: Keys.computerUseJudgeLLMOverride),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(LLMOverride.self, from: data), !decoded.isEmpty {
-            self.computerUseJudgeLLMOverride = decoded
-        } else {
-            self.computerUseJudgeLLMOverride = nil
-        }
-        if let data = storage.data(forKey: Keys.mcpJudgeLLMOverride),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(LLMOverride.self, from: data), !decoded.isEmpty {
-            self.mcpJudgeLLMOverride = decoded
-        } else {
-            self.mcpJudgeLLMOverride = nil
-        }
+        self.computerUseJudgeLLMOverride = Self.loadOverride(
+            OlderReleaseSlotStorage.read(Slots.computerUseJudgeOverride, from: storage))
+        self.mcpJudgeLLMOverride = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.mcpJudgeOverride, from: storage))
         self.acknowledgedBetaFeatures = Set(
             (storage.object(forKey: Keys.acknowledgedBetaFeatures) as? [String]) ?? [])
         self.externalAgentsEnabled = (storage.object(forKey: Keys.externalAgentsEnabled) as? Bool)
@@ -1341,6 +1556,14 @@ final class StoreConfiguration {
     // MARK: - Reset
 
     func resetToDefaults() {
+        // A reset discards everything, a newer build's slots and 2.0.0's own included: nothing
+        // is committed, nothing is folded into the provider memory, and every side key goes.
+        unreadableGlobalSlot = nil
+        unreadableVisionSlot = nil
+        unreadableExcludedProviders = []
+        unreadableStoredBenchmarkTarget = nil
+        olderReleaseGlobalSlot = nil
+        for key in Slots.sideKeys { storage.removeObject(forKey: key) }
         storage.removeObject(forKey: Keys.llmProvider)
         storage.removeObject(forKey: Keys.llmProviderEndpoints)
         storage.removeObject(forKey: Keys.llmBaseURL)
@@ -1352,6 +1575,8 @@ final class StoreConfiguration {
         storage.removeObject(forKey: Keys.benchmarkRepeats)
         storage.removeObject(forKey: Keys.benchmarkTarget)
         storage.removeObject(forKey: Keys.benchmarkExcludedProviders)
+        storage.removeObject(forKey: Keys.benchmarkSweepEndpoints)
+        sweepEndpoints = [:]
         storage.removeObject(forKey: Keys.maxLLMRetries)
         storage.removeObject(forKey: Keys.autoCompactEnabled)
         storage.removeObject(forKey: Keys.toolCallingPreference)
@@ -1411,7 +1636,7 @@ final class StoreConfiguration {
         storage.removeObject(forKey: Keys.acknowledgedBetaFeatures)
         storage.removeObject(forKey: Keys.externalAgentsPort)
 
-        let provider = LLMProvider.lmStudio
+        let provider = Self.defaultLLMProvider
         // Wipe BEFORE the provider assignment (whose didSet would re-remember
         // the outgoing endpoint) AND re-remove the key after it, so a reset
         // from a non-default provider leaves no endpoint memory behind.

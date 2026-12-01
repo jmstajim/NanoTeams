@@ -153,6 +153,18 @@ final class ContextTruncationObservationTests: XCTestCase {
             "the reported count is about HALF the window — the banner must not claim otherwise")
     }
 
+    /// A server that refuses rather than truncates (Splash) is never told it truncated: a count
+    /// that stopped growing has another cause there, and the banner would name a failure the
+    /// server cannot have. RED: drop the `refusesOversizedPrompt` guard → this warns.
+    func testARefusingServer_aStalledCount_isNeverReportedAsTruncation() async {
+        config = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "m")
+        await confirm(appended: 3000, server: 1026)
+        await confirm(appended: 3000, server: 1026)
+        await confirm(appended: 4000, server: 900)
+        XCTAssertFalse(didWarn())
+        XCTAssertNil(warning)
+    }
+
     func testAHealthyConversation_isNeverReported() async {
         await confirm(appended: 3000, server: 4000)
         await confirm(appended: 3000, server: 7100)

@@ -146,7 +146,8 @@ final class HeadlessRunnerTests: XCTestCase {
         print("[HEADLESS] Roles:")
         for role in result.roleResults.sorted(by: { $0.roleName < $1.roleName }) {
             let step = role.stepStatus.map { " step:\($0.rawValue)" } ?? ""
-            print("[HEADLESS]   \(role.roleName): \(role.status.rawValue)\(step) | msgs:\(role.messageCount) tools:\(role.toolCallCount)")
+            let notRun = role.toolCallsNotRun > 0 ? " (+\(role.toolCallsNotRun) not run)" : ""
+            print("[HEADLESS]   \(role.roleName): \(role.status.rawValue)\(step) | msgs:\(role.messageCount) tools:\(role.toolCallCount)\(notRun)")
         }
 
         if !result.artifacts.isEmpty {
@@ -180,12 +181,21 @@ final class HeadlessRunnerTests: XCTestCase {
             var roles: [RoleJSON]
             var artifacts: [String]
             var errors: [String]
+            var prefixCacheMisses: PrefixCacheJSON?
+
+            struct PrefixCacheJSON: Codable {
+                var missCount: Int
+                var discardedTokens: Int
+                var byCause: [String: Int]
+                var byOwner: [String: Int]
+            }
 
             struct RoleJSON: Codable {
                 var name: String
                 var status: String
                 var messageCount: Int
                 var toolCallCount: Int
+                var toolCallsNotRun: Int
             }
         }
 
@@ -201,11 +211,17 @@ final class HeadlessRunnerTests: XCTestCase {
                     name: $0.roleName,
                     status: $0.status.rawValue,
                     messageCount: $0.messageCount,
-                    toolCallCount: $0.toolCallCount
+                    toolCallCount: $0.toolCallCount,
+                    toolCallsNotRun: $0.toolCallsNotRun
                 )
             },
             artifacts: result.artifacts.map(\.name),
-            errors: result.errors
+            errors: result.errors,
+            prefixCacheMisses: result.prefixCacheMisses.map {
+                ResultJSON.PrefixCacheJSON(
+                    missCount: $0.missCount, discardedTokens: $0.discardedTokens,
+                    byCause: $0.byCause, byOwner: $0.byOwner)
+            }
         )
 
         do {

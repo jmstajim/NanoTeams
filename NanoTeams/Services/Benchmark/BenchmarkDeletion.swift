@@ -145,14 +145,17 @@ nonisolated enum BenchmarkDeletion {
     /// What to tell the user when the store could not do what the confirmation promised.
     ///
     /// `nil` on success — a delete that worked needs no sentence; the row is gone, which is the
-    /// whole message. The two failure shapes get different sentences because they leave the
-    /// history in different states, and only one of them is actionable.
+    /// whole message. The failure shapes get different sentences because they leave the history
+    /// in different states.
     static func failureMessage(_ outcome: BenchmarkHistoryStore.DeleteOutcome) -> String? {
         switch outcome {
         case .removed:
             return nil
         case .nothingWritten(let reason):
             return "Nothing was deleted — the history file could not be rewritten. \(reason)"
+        case .runsLeftBehind(let reason):
+            return "Some of the runs could not be deleted — one of the history files could not be "
+                + "rewritten. \(reason)"
         case .samplesLeftBehind(let rows, let reason):
             return "The runs are gone, but \(rows) sample \(rows == 1 ? "row" : "rows") could not "
                 + "be removed. No table here reads them; Delete all clears the file entirely. "

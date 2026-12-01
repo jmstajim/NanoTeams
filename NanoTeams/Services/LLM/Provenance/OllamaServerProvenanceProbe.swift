@@ -34,13 +34,13 @@ nonisolated struct OllamaServerProvenanceProbe: ServerProvenanceProbe {
         var request = URLRequest(url: baseURL.appendingPathComponent("api/version"))
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         guard let (data, response) = try? await session.sessionData(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let decoded = try? JSONCoderFactory.makeWireDecoder()
-              .decode(VersionResponse.self, from: data)
+                  .decode(VersionResponse.self, from: data)
         else { return nil }
         let trimmed = decoded.version.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed

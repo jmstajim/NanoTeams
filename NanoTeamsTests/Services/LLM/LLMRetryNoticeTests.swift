@@ -97,22 +97,35 @@ final class LLMRetryNoticeCompositionTests: XCTestCase {
 
     func testEachClosingMark_isKept() {
         for text in ["Rate limited!", "Is the server up?", "Timed out…"] {
-            XCTAssertEqual(LLMRetryNotice.sentence(text), text)
+            XCTAssertEqual(text.endedAsSentence, text)
         }
     }
 
     func testSurroundingWhitespace_isDropped_beforeTheMarkIsRead() {
-        XCTAssertEqual(LLMRetryNotice.sentence("  The request timed out. \n"), "The request timed out.")
-        XCTAssertEqual(LLMRetryNotice.sentence(" HTTP 500 \n"), "HTTP 500.")
+        XCTAssertEqual("  The request timed out. \n".endedAsSentence, "The request timed out.")
+        XCTAssertEqual(" HTTP 500 \n".endedAsSentence, "HTTP 500.")
     }
 
     /// A description that closes a parenthesis after its period (Foundation without its strings:
     /// «… (NSURLErrorDomain error -1004.)») takes one: «.).» is punctuation, «..» was the defect.
     func testAParenthesisAfterThePeriod_takesOne() {
-        XCTAssertEqual(LLMRetryNotice.sentence("Failed. (code -1004.)"), "Failed. (code -1004.).")
+        XCTAssertEqual("Failed. (code -1004.)".endedAsSentence, "Failed. (code -1004.).")
     }
 
     func testAnEmptyDescription_staysEmpty() {
-        XCTAssertEqual(LLMRetryNotice.sentence(" \n"), "")
+        XCTAssertEqual(" \n".endedAsSentence, "")
+    }
+
+    /// Splash's sentences end with no mark at all (measured on 1.7.4), which is the case the
+    /// helper exists for beyond Foundation's.
+    func testAServersUnpunctuatedSentence_isClosed() {
+        XCTAssertEqual("model no-such-model not found".endedAsSentence, "model no-such-model not found.")
+        XCTAssertEqual(
+            LLMRetryNotice.text(
+                attempt: 2, maxRetries: 3,
+                errorDescription: "The LLM server refused the request (HTTP 503, engine_recovering): engine is restarting",
+                delaySeconds: 3),
+            "LLM server error (attempt 2/3): The LLM server refused the request (HTTP 503, engine_recovering): "
+                + "engine is restarting. Retrying in 3s…")
     }
 }

@@ -27,18 +27,22 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     private func makeStep(
         role: Role = .softwareEngineer,
         teamRoleID: String? = nil,
-        status: StepStatus = .done,
+        status: StepStatus? = nil,
         llmConversation: [LLMMessage] = [],
         toolCalls: [StepToolCall] = [],
         needsSupervisorInput: Bool = false,
         supervisorQuestion: String? = nil,
         supervisorAnswer: String? = nil
     ) -> StepExecution {
+        // A step parked on the Supervisor is `.needsSupervisorInput` unless a test says
+        // otherwise. The default was `.done` for every step until 2026-11-30, when a step that
+        // is over stopped owing an answer (`StepStatus.isTerminal`, CLAUDE.md #421): a parked
+        // `.done` step is a shape production never builds.
         StepExecution(
             id: teamRoleID ?? role.baseID,
             role: role,
             title: "\(role.displayName) Step",
-            status: status,
+            status: status ?? (needsSupervisorInput ? .needsSupervisorInput : .done),
             toolCalls: toolCalls,
             needsSupervisorInput: needsSupervisorInput,
             supervisorQuestion: supervisorQuestion,

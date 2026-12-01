@@ -163,17 +163,10 @@ nonisolated enum ContextBudgetPolicy {
         serverPromptTokens: Int,
         provider: LLMProvider
     ) -> String {
-        let remedy: String
-        switch provider {
-        case .ollama:
-            remedy = "Raise it with OLLAMA_CONTEXT_LENGTH or a modelfile num_ctx"
-        case .lmStudio:
-            remedy = "Raise the loaded context length in LM Studio (My Models → gear)"
-        }
-        return "\(modelName): the conversation grew but the server processed only "
+        "\(modelName): the conversation grew but the server processed only "
             + "\(serverPromptTokens) prompt tokens — it is truncating from the START, so the "
-            + "system prompt and tool catalog are being dropped without an error. \(remedy), or "
-            + "shorten the work-folder context."
+            + "system prompt and tool catalog are being dropped without an error. "
+            + "\(remedy(for: provider)), or shorten the work-folder context."
     }
 
     /// What the runtime already tried before giving up on an overflow the server refused.
@@ -198,11 +191,18 @@ nonisolated enum ContextBudgetPolicy {
     /// server's own sentence — it names both numbers when the runner has them — the
     /// provider's remedy, and what the runtime already tried, because the bubble is the
     /// only place the user learns why the step stopped.
+    ///
+    /// `overflow` is the limit a TYPED refusal named, when the server's client read one. The
+    /// memory form gets no remedy of this app's: the server's sentence already names what to
+    /// change, and it is not the context length — Splash's own source is explicit that a
+    /// bigger `--max-context` "sizes no memory a lone request lacks".
     static func overflowFailureMessage(
         modelName: String,
         serverMessage: String,
         provider: LLMProvider,
-        compaction: CompactionOutcome
+        compaction: CompactionOutcome,
+        shortening: Shortening,
+        overflow: LLMServerRefusal.Overflow? = nil
     ) -> String {
         let tried: String
         switch compaction {
@@ -213,37 +213,118 @@ nonisolated enum ContextBudgetPolicy {
         case .nothingToSeed:
             tried = "there was nothing left to compact — the pinned head does not fit on its own"
         }
+        // Closed as a sentence: it is quoted ahead of the remedy, and Splash's carry no closing
+        // period («…maximum input tokens If Splash is serving…» read as one sentence).
+        let server = serverMessage.endedAsSentence
+        if overflow == .serverMemory {
+            return "\(modelName): the prompt does not fit the memory the server holds for one "
+                + "request, and \(tried). Server: \(server)"
+        }
+        let fix: String
+        switch shortening {
+        case .workFolderContext:
+            fix = "\(remedy(for: provider)), or shorten the work-folder context and restart the role."
+        case .oneMessage(let kind, let estimatedTokens):
+            fix = "Most of the prompt is one \(kind) of \(TokenCountFormat.approximate(estimatedTokens)) "
+                + "tokens; restarting the role drops it. \(remedy(for: provider))."
+        case .nothing:
+            fix = "\(remedy(for: provider))."
+        }
         return "\(modelName): the prompt does not fit the model's context window, and \(tried). "
-            + "Server: \(serverMessage.trimmingCharacters(in: .whitespacesAndNewlines)) "
-            + "\(remedy(for: provider)), or shorten the work-folder context and restart the role."
+            + "Server: \(server) \(fix)"
     }
 
-    private static func remedy(for provider: LLMProvider) -> String {
+    /// What the PERSON can shorten to make a prompt fit, beside the server's own remedy — the
+    /// clause both overflow texts end with.
+    ///
+    /// Until 2026-11-30 both always said "shorten the work-folder context". On Splash (run pt1)
+    /// the prompt overflowed because of ONE 524 KB tool result, in a work folder with no context
+    /// at all: the one remedy the text named did not exist, and the one cause it had did not
+    /// appear.
+    enum Shortening: Equatable {
+        /// One message is most of the prompt — larger than all the others together. Named by its
+        /// kind and its estimated size (`estimateTokens`; a name, not a measurement — hence the
+        /// tilde in the text).
+        case oneMessage(kind: String, estimatedTokens: Int)
+        /// The work-folder context carries text, and every role's system prompt carries it.
+        case workFolderContext
+        /// Nothing the person can shorten that this app can name.
+        case nothing
+
+        /// The clause for `messages`, the conversation that did not fit, and the work folder's
+        /// context. A dominant SYSTEM prompt is not named as a message of its own: the
+        /// work-folder context is the part of it the person can shorten.
+        static func of(messages: [ChatMessage], workFolderContext: String) -> Shortening {
+            var total = 0
+            var largest: (message: ChatMessage, tokens: Int)?
+            for message in messages {
+                let tokens = ContextBudgetPolicy.estimateTokens(messages: [message])
+                total += tokens
+                if tokens > (largest?.tokens ?? 0) { largest = (message, tokens) }
+            }
+            if let largest, largest.tokens * 2 > total, let kind = kind(of: largest.message) {
+                return .oneMessage(kind: kind, estimatedTokens: largest.tokens)
+            }
+            let hasContext = !workFolderContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasContext ? .workFolderContext : .nothing
+        }
+
+        private static func kind(of message: ChatMessage) -> String? {
+            switch message.role {
+            case .tool: "tool result"
+            case .user: "message"
+            case .assistant: "reply of the role"
+            case .system: nil
+            }
+        }
+    }
+
+    /// How the person makes a prompt fit on this provider's server — the one sentence the
+    /// overflow texts all end with. ONE owner: it was spelled at four sites (three here, one in
+    /// `WorkFolderContextError`), and the fourth named LM Studio on every provider.
+    static func remedy(for provider: LLMProvider) -> String {
         switch provider {
         case .ollama:
             "Raise it with OLLAMA_CONTEXT_LENGTH or a modelfile num_ctx"
         case .lmStudio:
             "Raise the loaded context length in LM Studio (My Models → gear)"
+        case .splash:
+            // Conditional on purpose: past the model's native window `--max-context` turns on
+            // YaRN, which "changes answers at every length" (`serve_options.py`, 1.7.4).
+            "If Splash is serving less than the model's own limit, restart it with a larger --max-context"
         }
+    }
+
+    /// What this provider's server does with a prompt that does not fit — the fact a
+    /// pre-send warning has to state, and the two families do the opposite thing.
+    static func overflowConsequence(for provider: LLMProvider) -> String {
+        if provider.refusesOversizedPrompt {
+            return "\(provider.displayName) refuses a prompt that does not fit rather than "
+                + "truncating it, so this request may be refused."
+        }
+        return "The server truncates from the START, so the system prompt and tool catalog "
+            + "may be dropped without an error."
     }
 
     static func warningMessage(
         modelName: String,
         promptTokens: Int,
         contextLength: Int,
-        provider: LLMProvider
+        provider: LLMProvider,
+        shortening: Shortening
     ) -> String {
-        let remedy: String
-        switch provider {
-        case .ollama:
-            remedy = "Raise it with OLLAMA_CONTEXT_LENGTH or a modelfile num_ctx"
-        case .lmStudio:
-            remedy = "Raise the loaded context length in LM Studio (My Models → gear)"
+        let fix: String
+        switch shortening {
+        case .workFolderContext:
+            fix = "\(remedy(for: provider)), or shorten the work-folder context."
+        case .oneMessage(let kind, let estimatedTokens):
+            fix = "Most of it is one \(kind) of \(TokenCountFormat.approximate(estimatedTokens)) tokens. "
+                + "\(remedy(for: provider))."
+        case .nothing:
+            fix = "\(remedy(for: provider))."
         }
         return "\(modelName): the prompt is about \(promptTokens) tokens but the model's "
-            + "context window is \(contextLength). The server truncates from the START, so "
-            + "the system prompt and tool catalog may be dropped without an error. "
-            + "\(remedy), or shorten the work-folder context."
+            + "context window is \(contextLength). \(overflowConsequence(for: provider)) \(fix)"
     }
 
     // MARK: - Step budget (compaction)

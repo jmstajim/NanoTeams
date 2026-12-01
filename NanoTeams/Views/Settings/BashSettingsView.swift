@@ -168,6 +168,7 @@ struct BashSettingsView: View {
                             LLMOverrideEditor(
                                 config: config,
                                 keyPath: \.bashJudgeLLMOverride,
+                                inheritance: .callingRole,
                                 onTokenSaveError: { store.lastErrorMessage = describe($0) },
                                 onTokenLoadError: { store.lastErrorMessage = describe($0) })
                         }

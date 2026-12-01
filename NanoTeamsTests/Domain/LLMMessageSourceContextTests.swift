@@ -947,7 +947,7 @@ final class LLMMessageSourceContextTests: XCTestCase {
         case .delegatedQuestion, .delegationEscalation: return .delegationChatter
         case .serverError, .loopCorrection, .retryNudge,
              .toolAcknowledgement, .runtimeWarning, .screenDescription,
-             .compaction, .questionnaireRequest: return .appAuthored
+             .compaction, .questionnaireRequest, .personNotice: return .appAuthored
         }
     }
 

@@ -155,7 +155,8 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
                                    activeTask: activeTask, activeTaskProvided: true)
     }
 
-    /// Applies a mutation to the teams array and writes **only** `teams.json`.
+    /// Applies a mutation to the teams array and writes **only** the teams pair — `teams.json`
+    /// and its side file of role overrides 2.0.0 cannot decode (`writeTeams`, DEBTS Q-20).
     @discardableResult
     func updateTeams(
         at workFolderRoot: URL,
@@ -163,9 +164,9 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
         mutate: (inout [Team]) -> Void
     ) throws -> WorkFolderContext {
         let paths = try preparePaths(at: workFolderRoot)
-        var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
+        var teamsFile = try readTeams(paths: paths)
         mutate(&teamsFile.teams)
-        try store.write(teamsFile, to: paths.teamsJSON)
+        try writeTeams(teamsFile, paths: paths)
 
         return try assembleContext(paths: paths, teamsFile: teamsFile,
                                    activeTask: activeTask, activeTaskProvided: true)
@@ -187,7 +188,7 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
     ) throws -> WorkFolderContext {
         let state = try workFolderState ?? store.read(WorkFolderState.self, from: paths.workFolderJSON)
         let resolvedSettings = try settings ?? store.read(ProjectSettings.self, from: paths.settingsJSON)
-        let resolvedTeamsFile = try teamsFile ?? store.read(TeamsFile.self, from: paths.teamsJSON)
+        let resolvedTeamsFile = try teamsFile ?? readTeams(paths: paths)
         let tools = try toolDefinitions ?? loadToolDefinitions(paths: paths)
         let index = try tasksIndex ?? store.read(TasksIndex.self, from: paths.tasksIndexJSON)
 
@@ -275,11 +276,11 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
             return
         }
         for name in try fileManager.contentsOfDirectory(atPath: paths.nanoteamsDir.path)
-        where name != paths.internalDir.lastPathComponent {
+            where name != paths.internalDir.lastPathComponent {
             try fileManager.removeItem(at: paths.nanoteamsDir.appendingPathComponent(name))
         }
         for name in try fileManager.contentsOfDirectory(atPath: paths.internalDir.path)
-        where name != lockFile.lastPathComponent {
+            where name != lockFile.lastPathComponent {
             try fileManager.removeItem(at: paths.internalDir.appendingPathComponent(name))
         }
     }

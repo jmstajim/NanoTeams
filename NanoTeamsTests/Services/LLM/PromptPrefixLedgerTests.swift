@@ -513,4 +513,124 @@ final class PromptPrefixLedgerTests: XCTestCase {
             baseURL: "http://h:1", model: "weird", owner: .chain(id: "name|x"))
         XCTAssertNotEqual(a, b, "the composite key must not be ambiguous under a pipe")
     }
+
+    // MARK: - The server's prompt count on the previous request (the direct-miss reference)
+
+    private func note(_ owner: LLMCallOwner, _ promptTokens: Int, model: String? = nil) async {
+        await sut.noteServerPromptTokens(
+            baseURL: base, model: model ?? self.model, owner: owner, promptTokens: promptTokens)
+    }
+
+    /// The reference `PrefixCachePolicy.statedReuse` judges against: the count the server gave
+    /// for this owner's last request, handed out when the NEXT one is recorded. RED: never store
+    /// it → no request is ever judged.
+    func testPreviousServerPromptTokens_isTheCountNotedForThisOwnersLastRequest() async {
+        let first = await record(roleA, [system("s"), user("a")])
+        XCTAssertNil(first.previousServerPromptTokens, "a first request has no previous request")
+        await note(roleA, 12_000)
+
+        let second = await record(roleA, [system("s"), user("a"), user("b")])
+        XCTAssertEqual(second.structural, .reused(segments: 2))
+        XCTAssertEqual(second.previousServerPromptTokens, 12_000)
+
+        await note(roleA, 12_040)
+        let third = await record(roleA, [system("s"), user("a"), user("b"), user("c")])
+        XCTAssertEqual(third.previousServerPromptTokens, 12_040, "each answer replaces the last")
+    }
+
+    /// A request that reported nothing — one that failed, say — leaves the last confirmed count,
+    /// so its retry is judged against what the server last said it held.
+    func testPreviousServerPromptTokens_survivesARequestThatReportedNothing() async {
+        _ = await record(roleA, [system("s"), user("a")])
+        await note(roleA, 12_000)
+        _ = await record(roleA, [system("s"), user("a"), user("b")])  // no answer
+        let retry = await record(roleA, [system("s"), user("a"), user("b")])
+        XCTAssertEqual(retry.structural, .reused(segments: 3))
+        XCTAssertEqual(retry.previousServerPromptTokens, 12_000)
+    }
+
+    /// A chain that did not hold describes another conversation, so its count is no reference —
+    /// not for this request, and not for the next one if THIS one reports nothing. This is what
+    /// keeps a planning boundary, a compaction epoch and a conversation repair from ever being
+    /// judged against the conversation they replaced. RED: carry the count across a miss → the
+    /// first judged request after a boundary is measured against the pre-boundary prompt.
+    func testPreviousServerPromptTokens_isDroppedWhenTheChainDoesNotHold() async {
+        let long = String(repeating: "word ", count: 4000)
+        _ = await record(roleA, [system("s"), user("a"), user(long)])
+        await note(roleA, 12_000)
+
+        let rewrite = await record(roleA, [system("s"), user("SEED")])
+        XCTAssertNotNil(rewrite.structural.diagnosis, "precondition: the chain did not hold")
+        XCTAssertNil(rewrite.previousServerPromptTokens)
+
+        let next = await record(roleA, [system("s"), user("SEED"), user("b")])
+        XCTAssertEqual(next.structural, .reused(segments: 2))
+        XCTAssertNil(next.previousServerPromptTokens,
+                     "the rewrite reported nothing, and the pre-rewrite count is gone with its chain")
+
+        await note(roleA, 3_000)
+        let after = await record(roleA, [system("s"), user("SEED"), user("b"), user("c")])
+        XCTAssertEqual(after.previousServerPromptTokens, 3_000)
+    }
+
+    func testPreviousServerPromptTokens_isDroppedWithTheChainByForgetOwner() async {
+        _ = await record(roleA, [system("s"), user("a")])
+        await note(roleA, 12_000)
+        await sut.forgetOwner(roleA)
+
+        let fresh = await record(roleA, [system("s"), user("a"), user("b")])
+        XCTAssertEqual(fresh.structural, .firstRequestForOwner)
+        XCTAssertNil(fresh.previousServerPromptTokens)
+    }
+
+    /// A count must not resurrect a conversation that was forgotten, nor start one that was
+    /// never recorded: the next request would be judged against something that does not exist.
+    func testNoteServerPromptTokens_onAnOwnerWithNoChain_isANoOp() async {
+        await note(roleA, 12_000)
+        let first = await record(roleA, [system("s"), user("a")])
+        XCTAssertEqual(first.structural, .firstRequestForOwner)
+        XCTAssertNil(first.previousServerPromptTokens)
+
+        await sut.forgetOwner(roleA)
+        await note(roleA, 12_000)
+        let afterForget = await record(roleA, [system("s"), user("a")])
+        XCTAssertNil(afterForget.previousServerPromptTokens)
+    }
+
+    func testNoteServerPromptTokens_ignoresANonPositiveCount() async {
+        _ = await record(roleA, [system("s"), user("a")])
+        await note(roleA, 12_000)
+        await note(roleA, 0)
+        await note(roleA, -5)
+        let second = await record(roleA, [system("s"), user("a"), user("b")])
+        XCTAssertEqual(second.previousServerPromptTokens, 12_000)
+    }
+
+    /// Per owner and per (server, model), exactly like the chain: a sibling role's count is not
+    /// this role's reference, and neither is this role's count on another model.
+    func testPreviousServerPromptTokens_isPerOwnerAndPerModel() async {
+        _ = await record(roleA, [system("s"), user("a")])
+        _ = await record(roleB, [system("s"), user("r")])
+        await note(roleA, 12_000)
+
+        let b = await record(roleB, [system("s"), user("r"), user("more")])
+        XCTAssertEqual(b.structural, .reused(segments: 2))
+        XCTAssertNil(b.previousServerPromptTokens)
+
+        _ = await sut.record(
+            baseURL: base, model: "other-model", owner: roleA,
+            messages: [system("s"), user("a")], toolSchemaText: "")
+        await note(roleA, 50, model: "other-model")
+        let a = await record(roleA, [system("s"), user("a"), user("b")])
+        XCTAssertEqual(a.previousServerPromptTokens, 12_000)
+    }
+
+    /// One-shot owners keep no chain, so they never carry a reference either.
+    func testPreviousServerPromptTokens_isNeverHandedToAOneShot() async {
+        let judge = LLMCallOwner.oneShot(label: "bash judge")
+        _ = await record(judge, [system("j"), user("cmd")])
+        await note(judge, 500)
+        let again = await record(judge, [system("j"), user("cmd")])
+        XCTAssertNil(again.previousServerPromptTokens)
+    }
 }

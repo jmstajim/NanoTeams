@@ -579,7 +579,12 @@ nonisolated enum ActivityFeedBuilder {
                     isPairedAnswer = answerIndices.count < parkedAsks.count
                     answerIndices.append(position)
                 }
-                guard msg.role != .system && msg.role != .tool else { continue }
+                // `.system` turns are the prompt the app built — except a notice the app wrote for
+                // the PERSON (`.personNotice`: the pre-flight's "LLM server (…) unavailable"), which
+                // is persisted as `.system` and drawn as a one-line notice row.
+                guard msg.role != .tool,
+                      msg.role != .system || msg.sourceContext == .personNotice
+                else { continue }
                 if trackImplicitTarget {
                     #if DEBUG
                     ImplicitStreamTargetProbe.noteExamined()
@@ -905,7 +910,7 @@ nonisolated enum ActivityFeedBuilder {
                 items.append(.notification(
                     stepID: step.id,
                     role: step.role,
-                    type: .failed(errorMessage: failureMessage(for: step)),
+                    type: .failed(errorMessage: step.failureReason),
                     createdAt: step.completedAt ?? step.updatedAt,
                     originTaskID: originTaskID
                 ))
@@ -976,7 +981,7 @@ nonisolated enum ActivityFeedBuilder {
         guard !hasParkedAsk,
               !ownedElsewhere,
               let question = step.supervisorQuestion?
-              .trimmingCharacters(in: .whitespacesAndNewlines),
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
               !question.isEmpty,
               step.supervisorAnswer != nil
         else { return nil }
@@ -984,22 +989,6 @@ nonisolated enum ActivityFeedBuilder {
             question: question,
             answerMessage: step.llmConversation.last(where: { $0.sourceContext == .supervisorAnswer })
         )
-    }
-
-    /// Reverse-extracts the failure reason for a `.failed` step's bubble.
-    /// `completeStepFailure` records the reason into `step.messages` as
-    /// `"\(StepExecution.llmErrorNotePrefix): <reason>"` (covers the LLM-error,
-    /// tool-failure, and supervisor-persist-failure paths — all share this
-    /// prefix). Returns the reason with the prefix stripped, or `nil` when no
-    /// such note exists (the card then falls back to its generic hint).
-    static func failureMessage(for step: StepExecution) -> String? {
-        let prefix = "\(StepExecution.llmErrorNotePrefix): "
-        guard let note = step.messages.last(where: { $0.content.hasPrefix(prefix) }) else {
-            return nil
-        }
-        let reason = String(note.content.dropFirst(prefix.count))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return reason.isEmpty ? nil : reason
     }
 
     /// Shared notification-emission for both the per-`ask_supervisor` inner loop

@@ -142,7 +142,8 @@ nonisolated extension PromptBuilder {
         try guardRenderable(team: inputs.team)
         let tools = resolveWirePreviewTools(kind: kind, inputs: inputs)
         let body = resolveWirePreviewBody(kind: kind, inputs: inputs)
-        return appendingToolBlock(to: body, tools: tools, mode: inputs.toolCallingMode)
+        // The wire's own function, not a copy of it: the block lands where the request puts it.
+        return ChatWireProjection.systemPrompt(text: body, tools: tools, mode: inputs.toolCallingMode)
     }
 
     /// Same payload as `buildWirePromptPreview`, but rendered as an
@@ -185,19 +186,21 @@ nonisolated extension PromptBuilder {
             .foregroundColor: Colors.nsTextPrimary,
         ]
 
-        // Auto-append only when the template DOESN'T already place the chip
-        // (backwards-compat for templates created before the chip was exposed).
-        // Format mirrors `TemplateResolver.appendingSeparator` (`\n\n## Global
-        // guidance\n\n<value>`) so opting in or out of the chip ships the same
-        // shape.
+        // The chip-less fallback sections (`## Skills`, `## Global guidance`) — the runtime's
+        // own list and block (`TemplateResolver.chipLessFallbackSections` / `sectionsBlock`),
+        // spliced where the runtime splices them: before a trailing `## Final reminder`. This
+        // path appended global guidance AFTER the reminder and never emitted the skills
+        // fallback at all until 2026-11-30, so a chip-less custom team's preview showed a
+        // prompt the wire does not send. Suppressed for an empty body, as at runtime.
         let bodyTrimmed = result.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedGlobal = inputs.globalContext.trimmingCharacters(in: .whitespacesAndNewlines)
-        let templateHasGlobalContextChip = template.contains("{globalContext}")
-        if !trimmedGlobal.isEmpty && !templateHasGlobalContextChip && !bodyTrimmed.isEmpty {
-            result.append(NSAttributedString(
-                string: "\n\n## Global guidance\n\n" + trimmedGlobal,
-                attributes: plainAttrs
-            ))
+        if !bodyTrimmed.isEmpty,
+           let sections = TemplateResolver.sectionsBlock(TemplateResolver.chipLessFallbackSections(
+               template: template, globalContext: inputs.globalContext,
+               roleSkills: values["roleSkills"] ?? ""))
+        {
+            splicing(
+                NSAttributedString(string: sections, attributes: plainAttrs),
+                into: result, separatorAttributes: plainAttrs)
         }
 
         // Harmony `## Tool Calling` block is the resolved tools surface — same
@@ -207,24 +210,24 @@ nonisolated extension PromptBuilder {
         // tools across all surfaces.
         //
         // Self-detection: anchor on the resolved Harmony body marker in the
-        // already-resolved attributed body, mirroring the plain path's
-        // `appendingToolBlock` and the runtime's `buildRequest`. This is more
-        // robust than checking the source-template substring (which would
-        // miss legacy `{toolCallingBlock}` resolutions and could be fooled by
-        // commented-out chip text).
+        // already-resolved attributed body, mirroring `ChatWireProjection.systemPrompt`
+        // (which the plain path calls). This is more robust than checking the
+        // source-template substring (which would miss legacy `{toolCallingBlock}`
+        // resolutions and could be fooled by commented-out chip text). Spliced
+        // where the wire splices it — before a trailing `## Final reminder`.
         let templateHasToolCallingChip = result.string.contains(
             NativeLMStudioClient.toolBlockMarker)
         if !tools.isEmpty && !templateHasToolCallingChip {
-            let separator = result.length > 0 ? "\n\n" : ""
             let toolsAttrs: [NSAttributedString.Key: Any] = [
                 .font: monoFont,
                 .foregroundColor: PlaceholderAttachment.color(for: "tools"),
             ]
-            result.append(NSAttributedString(
-                string: separator + NativeLMStudioClient.buildToolSchemaSection(
-                    tools: tools, mode: inputs.toolCallingMode),
-                attributes: toolsAttrs
-            ))
+            splicing(
+                NSAttributedString(
+                    string: NativeLMStudioClient.buildToolSchemaSection(
+                        tools: tools, mode: inputs.toolCallingMode),
+                    attributes: toolsAttrs),
+                into: result, separatorAttributes: toolsAttrs)
         }
 
         return result
@@ -319,24 +322,35 @@ nonisolated extension PromptBuilder {
         )
     }
 
-    /// Append the Harmony tool block with the same `\n\n` separator semantics
-    /// `NativeLMStudioClient.buildRequest` uses. No-op when tools is empty OR
-    /// when `body` already contains the Harmony body marker — that happens
-    /// when the template includes the `{toolCalling}` placeholder, in which
-    /// case the block is already in the resolved body and appending would
-    /// duplicate. Detection anchors on the body marker (a phrase only
-    /// `buildToolSchemaBody` emits), NOT on the `## Tool Calling` header
-    /// substring — user prose with the header heading must not fool the
-    /// auto-append into skipping.
-    private static func appendingToolBlock(
-        to body: String, tools: [ToolSchema], mode: ToolCallingMode
-    ) -> String {
-        guard !tools.isEmpty else { return body }
-        if body.contains(NativeLMStudioClient.toolBlockMarker) { return body }
-        var result = body
-        if !result.isEmpty { result += "\n\n" }
-        result += NativeLMStudioClient.buildToolSchemaSection(tools: tools, mode: mode)
-        return result
+    /// Splices `block` into `result` exactly where `TemplateResolver` splices a block into the
+    /// plain string: before a trailing `## Final reminder` (with the head's surrounding
+    /// whitespace trimmed, as `trimmingCharacters` would), else appended after a blank line —
+    /// and alone when `result` is empty, as `appendingToolCallingSection` returns the section
+    /// alone. The cut is `TemplateResolver.finalReminderSplit`, so the attributed preview and
+    /// the wire cannot disagree on where a block lands.
+    private static func splicing(
+        _ block: NSAttributedString,
+        into result: NSMutableAttributedString,
+        separatorAttributes: [NSAttributedString.Key: Any]
+    ) {
+        let text = result.string
+        guard !text.isEmpty else {
+            result.append(block)
+            return
+        }
+        let blankLine = NSAttributedString(string: "\n\n", attributes: separatorAttributes)
+        guard let split = TemplateResolver.finalReminderSplit(in: text) else {
+            result.append(blankLine)
+            result.append(block)
+            return
+        }
+        let insertion = NSMutableAttributedString(attributedString: blankLine)
+        insertion.append(block)
+        insertion.append(blankLine)
+        // The gap first: it lies AFTER the leading whitespace, so deleting that afterwards
+        // leaves the gap's replacement where it was put.
+        result.replaceCharacters(in: NSRange(split.head.upperBound..<split.tailStart, in: text), with: insertion)
+        result.deleteCharacters(in: NSRange(text.startIndex..<split.head.lowerBound, in: text))
     }
 
     /// Step-execution placeholder dictionary — same keys, same string

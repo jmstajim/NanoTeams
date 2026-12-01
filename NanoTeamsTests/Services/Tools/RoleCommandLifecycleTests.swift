@@ -166,8 +166,8 @@ final class RoleCommandLifecycleTests: XCTestCase {
         let started = Date()
         XCTAssertThrowsError(try ProcessRunner.runShell(
             "trap '' TERM; sleep 7704 & sleep 7705; wait", in: work, timeout: 1, sandboxProfile: nil)) { error in
-            guard case ProcessRunnerError.timeout = error else { return XCTFail("\(error)") }
-        }
+                guard case ProcessRunnerError.timeout = error else { return XCTFail("\(error)") }
+            }
         XCTAssertLessThan(Date().timeIntervalSince(started), 8)
         XCTAssertFalse(alive(sleeping: "770[45]"), "the whole group is gone")
 

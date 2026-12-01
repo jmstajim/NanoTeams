@@ -209,7 +209,7 @@ extension NTMSOrchestrator {
         // Self-heal durably instead of firing.
         if taskID == autovisorTaskID,
            (snapshot?.workFolder.settings.autovisorEnabled != true
-            || snapshot?.workFolder.settings.autovisorDriver == .externalAgent) {
+               || snapshot?.workFolder.settings.autovisorDriver == .externalAgent) {
             await mutateTask(taskID: taskID) { $0.recurrence?.isEnabled = false }
             evictIfReclaimable(taskID, within: lifecycle)
             return

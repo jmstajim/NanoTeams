@@ -173,8 +173,21 @@ final class ReadFileLineLimitTests: XCTestCase {
 
         XCTAssertFalse(r.isError)
         let json = r.outputJSON
-        // Empty string `.components(separatedBy: .newlines)` returns [""] → total_lines = 1.
-        XCTAssertTrue(json.contains("\"total_lines\":1") || json.contains("\"total_lines\" : 1"))
+        // An empty file has no lines (`TextLines`) — not one phantom empty line.
+        XCTAssertTrue(json.contains("\"total_lines\":0") || json.contains("\"total_lines\" : 0"), json)
+    }
+
+    /// RED: count `components(separatedBy: .newlines)` in `ReadFileTool` → total_lines is 4 for
+    /// a three-line file that ends with its newline.
+    func testReadFile_aFinalNewline_endsTheLastLine() async throws {
+        _ = try writeFile(name: "notes.txt", contents: "alpha\nbeta\ngamma\n")
+
+        let r = await runReadFile(args: "{\"path\": \"notes.txt\"}")
+
+        XCTAssertFalse(r.isError)
+        XCTAssertTrue(
+            r.outputJSON.contains("\"total_lines\":3") || r.outputJSON.contains("\"total_lines\" : 3"),
+            r.outputJSON)
     }
 
     // MARK: - Single super-long line (no defensive byte cap)

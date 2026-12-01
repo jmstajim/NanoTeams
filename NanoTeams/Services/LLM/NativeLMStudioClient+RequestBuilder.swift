@@ -19,10 +19,6 @@ extension NativeLMStudioClient {
         messages: [ChatMessage],
         tools: [ToolSchema]
     ) -> NativeChatRequest {
-        // Extract system prompt
-        let systemMessages = messages.filter { $0.role == .system }
-        var systemPrompt = systemMessages.compactMap(\.content).joined(separator: "\n\n")
-
         // Append tool schemas to system_prompt (native API has no `tools` parameter).
         // Models generate Harmony-format tool calls from message text, parsed by HarmonyToolCallParser.
         //
@@ -43,10 +39,8 @@ extension NativeLMStudioClient {
         // Mode-blind on purpose: this endpoint has no `tools` field, so a native-mode request
         // never reaches it — `LLMClientRouter` sends those to `OpenAICompatLMStudioClient`.
         // A native config that lands here anyway (a tool-less call) has nothing to append.
-        if !tools.isEmpty && !systemPrompt.contains(Self.toolBlockMarker) {
-            systemPrompt = TemplateResolver.appendingToolCallingSection(
-                buildToolSchemaSection(tools: tools), to: systemPrompt)
-        }
+        let systemPrompt = ChatWireProjection.systemPrompt(
+            messages: messages, tools: tools, mode: .promptTaught)
 
         // `system_prompt` always ships: the request carries no chain, so nothing
         // persists it server-side between calls. It also anchors the byte-identical
@@ -79,11 +73,9 @@ extension NativeLMStudioClient {
             case .user:
                 textParts.append(msg.content ?? "")
             case .assistant:
-                textParts.append(
-                    "[Assistant]\n\(msg.content ?? "")"
-                        + HarmonyToolCallEnvelope.appendedWireText(for: msg))
+                textParts.append("[Assistant]\n" + ChatWireProjection.assistantText(msg))
             case .tool:
-                textParts.append("[Tool Result]\n\(msg.content ?? "")")
+                textParts.append(ChatWireProjection.toolResultText(msg.content))
             }
         }
 
@@ -181,10 +173,7 @@ extension NativeLMStudioClient {
     ) -> String {
         guard !tools.isEmpty else { return "" }
         if mode == .native { return nativeToolsText(tools: tools) }
-        let systemPrompt = messages
-            .filter { $0.role == .system }
-            .compactMap(\.content)
-            .joined(separator: "\n\n")
+        let systemPrompt = ChatWireProjection.joinedSystemPrompt(messages)
         guard !systemPrompt.contains(Self.toolBlockMarker) else { return "" }
         return buildToolSchemaSection(tools: tools)
     }

@@ -890,7 +890,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
 
         continuation.yield(Data((
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"# + "\n" +
-            #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":30}}}"# + "\n"
+                #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":30}}}"# + "\n"
         ).utf8))
 
         await fulfillment(of: [waitEntered], timeout: 2.0)
@@ -1506,16 +1506,16 @@ final class HostedMCPStdioRelayTests: XCTestCase {
             of: HostedMCPRunningApp(launchedAt: nil), launchTimeout: .seconds(30), now: now), .seconds(30))
         XCTAssertEqual(HostedMCPStdioRelay.remainingStartupWindow(
             of: HostedMCPRunningApp(launchedAt: now.addingTimeInterval(-10)), launchTimeout: .seconds(30), now: now),
-            .seconds(20))
+        .seconds(20))
         XCTAssertEqual(HostedMCPStdioRelay.remainingStartupWindow(
             of: HostedMCPRunningApp(launchedAt: now.addingTimeInterval(-30)), launchTimeout: .seconds(30), now: now),
-            .zero)
+        .zero)
         XCTAssertEqual(HostedMCPStdioRelay.remainingStartupWindow(
             of: HostedMCPRunningApp(launchedAt: now.addingTimeInterval(-3600)), launchTimeout: .seconds(30), now: now),
-            .zero)
+        .zero)
         XCTAssertEqual(HostedMCPStdioRelay.remainingStartupWindow(
             of: HostedMCPRunningApp(launchedAt: now.addingTimeInterval(60)), launchTimeout: .seconds(30), now: now),
-            .seconds(30), "a clock that moved back counts as just launched")
+        .seconds(30), "a clock that moved back counts as just launched")
     }
 
     /// A NanoTeams launched a moment ago — by a login item, or by another relay — is listed before

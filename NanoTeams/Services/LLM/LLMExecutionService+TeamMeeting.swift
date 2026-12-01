@@ -322,7 +322,7 @@ extension LLMExecutionService {
                 // including its system prompt and artifact context) — never a
                 // rebuilt stack with a different system prompt.
                 let meetingStepKey = TaskStepKey(taskID: tid, stepID: stepID)
-                let (finalContent, allThinking, toolSummaries, conclusion) =
+                let (finalContent, allThinking, finalEnding, toolSummaries, conclusion) =
                     try await MeetingToolExecutor.executeTurnToolLoop(
                         initialResult: streamResult,
                         conversationSoFar: turnMessages,
@@ -367,6 +367,7 @@ extension LLMExecutionService {
                         speaker: speaker,
                         content: spoken.isEmpty ? conclusion.decision : finalContent,
                         thinking: thinkingValue,
+                        ending: finalEnding,
                         toolSummaries: toolsValue,
                         context: meetingContext,
                         messageType: .conclusion
@@ -386,6 +387,7 @@ extension LLMExecutionService {
                         speaker: speaker,
                         content: finalContent,
                         thinking: thinkingValue,
+                        ending: finalEnding,
                         toolSummaries: toolsValue,
                         context: meetingContext
                     )

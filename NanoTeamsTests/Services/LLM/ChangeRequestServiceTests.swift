@@ -173,7 +173,7 @@ final class ChangeRequestServiceTests: XCTestCase {
     // MARK: - The target defends, it does not vote
 
     /// The defendant's ballot is dropped: target REJECT against the chair's APPROVE is an
-    /// EMPTY electorate, and the chair decides. Until the evening of 2026-09-11 the target
+    /// EMPTY electorate, and the chair decides. Until 2026-09-11 the target
     /// was counted, `1 > 0` short-circuited before the chair, and the request was rejected
     /// by the role it was about — on every bundled edge whose requester is the target's only
     /// consumer (Engineering Code Reviewer → Software Engineer among them).

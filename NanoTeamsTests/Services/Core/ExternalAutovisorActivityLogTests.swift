@@ -392,11 +392,11 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             args: [
                 "folder_id": folderID!,
                 "task_id": taskID,
-                "repeat_daily_at": "09:30"
+                "repeat_daily_at": "22:30"
             ],
             agent: agentA
         )
-        XCTAssertTrue(sut.externalActivityLog.tail(limit: 1).first?.argumentsSummary.contains("repeat_daily_at=09:30") == true)
+        XCTAssertTrue(sut.externalActivityLog.tail(limit: 1).first?.argumentsSummary.contains("repeat_daily_at=22:30") == true)
 
         _ = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
@@ -404,7 +404,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
                 "folder_id": folderID!,
                 "task_id": taskID,
                 "repeat_monthly_day": 15,
-                "repeat_daily_at": "10:00"
+                "repeat_daily_at": "23:00"
             ],
             agent: agentA
         )

@@ -4,7 +4,7 @@ import Foundation
 ///
 /// `BenchmarkTarget` is this plus the model being measured, and the split is what lets the two
 /// questions be asked separately. Measuring is about ONE model on ONE server. Clearing the machine
-/// is about every server on it: on a Mac both providers draw from the same unified memory, so a
+/// is about every server on it: on a Mac every provider draws from the same unified memory, so a
 /// model resident in Ollama depresses a figure measured on LM Studio just as surely as a
 /// co-resident model on the target's own server would.
 nonisolated struct BenchmarkServer: Codable, Hashable, Sendable {

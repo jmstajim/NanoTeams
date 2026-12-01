@@ -5,7 +5,7 @@ import Foundation
 ///
 /// An agent whose calls start being refused with "the Autovisor is off" can tell the person WHY
 /// from `folder_status.readiness` — the person's own click, the auto-off timer, or the Autovisor
-/// deleted. Until 2026-11-09 nothing recorded it: on the evening of 2026-11-08 the Autovisor
+/// deleted. Until 2026-11-09 nothing recorded it: on 2026-11-08 the Autovisor
 /// went off mid-run, and neither the agent nor the logs could say whether a timer or a click
 /// had done it.
 nonisolated struct AutovisorSwitch: Codable, Hashable, Sendable {

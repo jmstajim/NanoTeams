@@ -48,6 +48,16 @@ nonisolated enum LLMRetryPolicy {
             // resend re-rolls the same dice; the step's malformed-call branch nudges instead
             // and escalates on the third strike (`handleNoToolCalls`).
             return false
+        case .serverRefused(let refusal):
+            // Decided where the envelope was decoded, by the client that knows what its
+            // server means by each code — this policy knows no server (CLAUDE.md #410).
+            switch refusal.disposition {
+            case .permanent: return false
+            case .retry: return true
+            }
+        case .modelNotServed:
+            // The server will not start serving another model because it was asked twice.
+            return false
         case .badHTTPStatus(let code, let body):
             // Checked BEFORE the 4xx/5xx split: "LM Studio has no free memory
             // to load this model" arrives as a 500, which the rule below would
@@ -68,5 +78,33 @@ nonisolated enum LLMRetryPolicy {
             }
             return true
         }
+    }
+
+    /// The longest a server's own `Retry-After` is honoured for, and the shortest. A server
+    /// that names a wait is believed — it knows how long its engine takes to come back — but
+    /// within bounds: an absurd value must not park a step for an hour, and zero must not turn
+    /// the loop into a spin. Splash sends 1…59 s (`supervision.py`, 1.7.4).
+    static let serverNamedDelayRange: ClosedRange<Double> = 1...60
+
+    /// How long to wait before the retry of `error`: the server's own figure when the failure
+    /// carried one, else `defaultSeconds`.
+    ///
+    /// Until 2026-11-30 the loop slept `defaultSeconds` whatever the server said — a
+    /// `.rateLimited(retryAfter:)` carried its figure all the way here and nothing read it.
+    /// Rounded UP to whole seconds: the notice shows whole seconds, and retrying a moment
+    /// early is the one way to waste the attempt.
+    static func delaySeconds(after error: Error, default defaultSeconds: UInt64) -> UInt64 {
+        let named: Double?
+        switch error as? LLMClientError {
+        case .rateLimited(let retryAfter)?:
+            named = retryAfter
+        case .serverRefused(let refusal)?:
+            if case .retry(let afterSeconds) = refusal.disposition { named = afterSeconds } else { named = nil }
+        default:
+            named = nil
+        }
+        guard let named, named.isFinite else { return defaultSeconds }
+        let clamped = min(max(named, serverNamedDelayRange.lowerBound), serverNamedDelayRange.upperBound)
+        return UInt64(clamped.rounded(.up))
     }
 }

@@ -47,8 +47,8 @@ extension TaskSnapshotService {
     func loadRoundRules(taskID: Int, runID: Int, round: Int, workFolder: URL, gitDir: URL) async -> SnapshotIgnoreRules? {
         let ref = SnapshotIgnoreRules.refName(taskID: taskID, runID: runID, round: round)
         guard let res = try? await runPrivateGit(
-            ["--git-dir=\(gitDir.path)", "cat-file", "blob", ref], in: workFolder, gitDir: gitDir),
-              res.exitCode == 0
+                  ["--git-dir=\(gitDir.path)", "cat-file", "blob", ref], in: workFolder, gitDir: gitDir),
+            res.exitCode == 0
         else { return nil }
         return try? JSONDecoder().decode(SnapshotIgnoreRules.self, from: res.stdoutData)
     }
@@ -78,8 +78,8 @@ extension TaskSnapshotService {
 
     func readNotShown(endRef: String, workFolder: URL, gitDir: URL) async -> [String] {
         guard let res = try? await runPrivateGit(
-            ["--git-dir=\(gitDir.path)", "cat-file", "commit", endRef], in: workFolder, gitDir: gitDir),
-              res.exitCode == 0
+                  ["--git-dir=\(gitDir.path)", "cat-file", "commit", endRef], in: workFolder, gitDir: gitDir),
+            res.exitCode == 0
         else { return [] }
         for line in res.stdout.split(separator: "\n") where line.hasPrefix(Self.notShownTrailer) {
             let encoded = String(line.dropFirst(Self.notShownTrailer.count))

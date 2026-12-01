@@ -196,8 +196,27 @@ struct LLMElevatedTextField: View {
         self.onCommit = onCommit
     }
 
+    /// The binding the field writes through: only a value that DIFFERS from the one held.
+    ///
+    /// SwiftUI's `TextField` pushes its unchanged text back through its binding when it appears —
+    /// a probe rendered 2026-11-30 recorded one write of `""` on first render, while the model
+    /// picker and the provider picker beside it wrote nothing. A write is not free for every
+    /// slot this field edits: one that keeps a setting a newer build wrote with a provider this
+    /// build does not know reads ANY write as the person's change and replaces it (the global and
+    /// Vision slots commit in their `didSet`, an override drops its kept value, the benchmark
+    /// persists its in-memory seed), so the echo alone replaced the setting the line above the
+    /// field says is kept, on merely opening the screen (DEBTS D-B41).
+    static func changesOnly(of text: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { text.wrappedValue },
+            set: { newValue in
+                guard newValue != text.wrappedValue else { return }
+                text.wrappedValue = newValue
+            })
+    }
+
     var body: some View {
-        TextField(label, text: $text, prompt: prompt.map { Text($0) })
+        TextField(label, text: Self.changesOnly(of: $text), prompt: prompt.map { Text($0) })
             .textFieldStyle(.plain)
             .textContentType(.URL)
             .autocorrectionDisabled()

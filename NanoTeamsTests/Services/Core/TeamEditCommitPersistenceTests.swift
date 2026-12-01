@@ -149,7 +149,7 @@ final class TeamEditCommitPersistenceTests: XCTestCase, @unchecked Sendable {
             projection.teams[index].description = "another team, written"
         }
         XCTAssertNotNil(sut.teamEdits.failure(for: startup.id, editedIn: lifecycle),
-                       "a write that left Startup alone says nothing about Startup's edit")
+                        "a write that left Startup alone says nothing about Startup's edit")
 
         let restored = await TeamEditorView.restoreDefaultTeams(in: sut, editedIn: lifecycle)
 

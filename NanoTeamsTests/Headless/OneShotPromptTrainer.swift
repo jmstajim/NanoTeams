@@ -148,18 +148,19 @@ final class OneShotPromptTrainer {
             }
         case .supervisorAutoAnswer:
             let cfg = config.toLLMConfig()
-            let task = NTMSTask(
-                id: 1, title: "Calculator app",
-                supervisorTask: "Build a calculator app with basic arithmetic and a simple history view",
-                runs: [Run(id: 0, steps: [StepExecution(id: "swe", role: .softwareEngineer, title: "Software Engineer",
-                                                        expectedArtifacts: ["Engineering Notes"], status: .running)])])
-            let question = OneShotPromptFixtures.autoAnswerQuestion
-            return await mapCases([("history", question)], service: service, run: run,
-                                  tag: \.0, input: \.1) { [client, logger] _ in
-                let text = await SupervisorAutoAnswerService.generateAnswer(
-                    question: question, task: task, runIndex: 0, stepIndex: 0, client: client, config: cfg,
+            return await mapCases(OneShotPromptFixtures.autoAnswerCases(), service: service, run: run,
+                                  tag: \.tag, input: \.question) { [client, logger] c in
+                let reply = try? await SupervisorAutoAnswerService.generateAnswer(
+                    question: c.question, inquiry: c.inquiry, task: c.task, runIndex: 0,
+                    stepIndex: c.task.runs[0].steps.count - 1, client: client, config: cfg,
+                    // No case reads an artifact's body: a non-Supervisor step's artifact rides
+                    // the prior-steps block by name and path only (`buildPipelineContext`).
                     artifactReader: { _ in nil }, logger: logger)
-                return (text ?? "", OneShotPromptVerdicts.autoAnswer(text))
+                // What the asking role would read: the answer, or for no answer the plain ask's
+                // fallback — which the verdict flags — and a form's empty reply.
+                let text = reply.map { $0.replyText(for: c.inquiry) }
+                return (text ?? "",
+                        OneShotPromptVerdicts.autoAnswer(text, expectation: c.expectation, inquiry: c.inquiry))
             }
         }
     }

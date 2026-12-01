@@ -36,10 +36,13 @@ struct ExploratorySearchEmbeddingsCard: View {
     /// embedding URL.
     @State private var apiToken: String = ""
 
-    private var inheritedURLPrompt: String {
-        let global = config.llmBaseURLString.trimmingCharacters(in: .whitespaces)
-        return global.isEmpty ? "http://127.0.0.1:1234" : global
-    }
+    /// What an empty URL field means, shown as its placeholder: the embedding default, never the
+    /// main LLM's address. An empty field resolves to `EmbeddingConfig.defaultNomicLMStudio`
+    /// (`StoreConfiguration.effectiveEmbeddingConfig`) whatever provider the main slot names —
+    /// embeddings are LM Studio's alone, and Splash and Ollama serve none — so the placeholder
+    /// showed the main slot's URL until 2026-11-30 and named a server the index never asked
+    /// (on an Ollama or Splash setup, one that has no embeddings route at all).
+    nonisolated static let urlPlaceholder = EmbeddingConfig.defaultNomicLMStudio.baseURLString
 
     private var emptyModelLabel: String {
         "Use default: \(EmbeddingConfig.defaultNomicLMStudio.modelName)"
@@ -62,7 +65,7 @@ struct ExploratorySearchEmbeddingsCard: View {
                 baseURL: baseURLBinding,
                 modelName: modelNameBinding,
                 apiToken: $apiToken,
-                urlPrompt: inheritedURLPrompt,
+                urlPrompt: Self.urlPlaceholder,
                 emptyModelLabel: emptyModelLabel,
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError,
@@ -87,12 +90,14 @@ struct ExploratorySearchEmbeddingsCard: View {
                     .foregroundStyle(Colors.textTertiary)
             }
         }
-        .task {
-            // First-appear load only. URL edits don't re-trigger — onCommit
-            // (Enter / focus loss) and the Refresh button are the user-driven
-            // re-fetch paths. `loadIfNeeded` also dedupes across appearances,
-            // which the card's own `isEmpty` guard could not.
-            await embeddingCatalog.loadIfNeeded(url: fetchURL, tokenOverride: apiToken)
+        .task(id: config.exploratorySearchEnabled) {
+            // On appear, and when search is switched on below this card — never per URL edit:
+            // onCommit (Enter / focus loss) and the Refresh button are the user-driven re-fetch
+            // paths. `loadIfNeeded` also dedupes across appearances, which the card's own
+            // `isEmpty` guard could not. Nothing is asked while no setting names the server
+            // (`appearFetchURL`).
+            guard let url = Self.appearFetchURL(for: config) else { return }
+            await embeddingCatalog.loadIfNeeded(url: url, tokenOverride: apiToken)
         }
     }
 
@@ -188,6 +193,18 @@ struct ExploratorySearchEmbeddingsCard: View {
     /// the override when one is set and the canonical default otherwise.
     private var fetchURL: String {
         config.effectiveEmbeddingConfig.baseURLString
+    }
+
+    /// The server the card asks for its model list without being asked — on appear, and when
+    /// search is switched on — or `nil` while no setting names one
+    /// (`StoreConfiguration.namedEmbeddingConfig`). With search off and no embedding config
+    /// chosen, the field's placeholder (LM Studio's default) is a PROPOSAL: a request to it
+    /// reserves that port from every role's `bash` for the rest of the process, SIGKILLing a
+    /// confined command that holds it, although nothing will ever send it an embedding (rule
+    /// #411). Until 2026-11-30 opening this pane did exactly that on every Splash or Ollama
+    /// install. The Refresh button and a committed URL are the person asking, and still fetch.
+    static func appearFetchURL(for config: StoreConfiguration) -> String? {
+        config.namedEmbeddingConfig?.baseURLString
     }
 
     /// User-initiated re-fetch (Refresh button, URL commit). The token rides along because

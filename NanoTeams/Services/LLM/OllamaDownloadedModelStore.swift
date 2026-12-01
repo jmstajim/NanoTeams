@@ -63,7 +63,7 @@ nonisolated struct OllamaDownloadedModelStore: DownloadedModelStore {
     private func fetchResidentNames(config: LLMConfig) async -> Set<String>? {
         guard let data = try? await get(path: "api/ps", timeout: 5, config: config),
               let decoded = try? JSONCoderFactory.makeWireDecoder()
-              .decode(OllamaClient.PSResponse.self, from: data)
+                  .decode(OllamaClient.PSResponse.self, from: data)
         else { return nil }
 
         var names: Set<String> = []
@@ -90,7 +90,7 @@ nonisolated struct OllamaDownloadedModelStore: DownloadedModelStore {
         request.httpMethod = "DELETE"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
         // `model` is the current key. Ollama's `api/types.go` still accepts the
         // legacy `name`, but marks it deprecated — send only the supported one.
         // (A DELETE carrying a body is unusual, but `URLRequest` sends it fine.)
@@ -121,7 +121,7 @@ nonisolated struct OllamaDownloadedModelStore: DownloadedModelStore {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
         request.httpMethod = "GET"
         request.timeoutInterval = timeout
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         let (data, response) = try await session.sessionData(for: request)
         guard let http = response as? HTTPURLResponse else {

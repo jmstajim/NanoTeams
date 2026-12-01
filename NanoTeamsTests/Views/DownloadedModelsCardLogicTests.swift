@@ -105,4 +105,33 @@ final class DownloadedModelsCardLogicTests: XCTestCase {
                 "\"\(near)\" must not match the listed \"pub/a-GGUF\"")
         }
     }
+
+    // MARK: - The empty state
+
+    /// Splash's empty state is the same sentence as its deletion-unavailable reason, which the
+    /// card already prints above the rows — so it says nothing a second time.
+    /// RED: return the text unconditionally → a Splash card reads the sentence twice (rendered
+    /// 2026-11-30).
+    func testEmptyState_saysNothingTheUnavailableReasonAlreadySaid() {
+        XCTAssertNil(DownloadedModelsCardLogic.emptyStateText(
+            provider: .splash,
+            deletion: .unavailable(reason: SplashDownloadedModelStore.unavailableReason)))
+    }
+
+    /// The other providers keep their own lines, whatever the deletion capability says.
+    func testEmptyState_otherProviders_keepTheirOwnLines() {
+        XCTAssertEqual(
+            DownloadedModelsCardLogic.emptyStateText(provider: .ollama, deletion: .permanent),
+            "No models downloaded yet.")
+        XCTAssertEqual(
+            DownloadedModelsCardLogic.emptyStateText(provider: .lmStudio, deletion: .movesToTrash),
+            "No models found in LM Studio's models folder.")
+        XCTAssertEqual(
+            DownloadedModelsCardLogic.emptyStateText(
+                provider: .lmStudio, deletion: .unavailable(reason: "Remote LM Studio.")),
+            "This server's downloads aren't visible from here.")
+        XCTAssertEqual(
+            DownloadedModelsCardLogic.emptyStateText(provider: .splash, deletion: .unavailable(reason: "")),
+            SplashDownloadedModelStore.unavailableReason, "before the first probe there is no reason above")
+    }
 }

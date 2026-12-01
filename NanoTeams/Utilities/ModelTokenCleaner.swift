@@ -132,7 +132,7 @@ nonisolated enum ModelTokenCleaner {
     /// within a span once the token between them is gone (`<|tool_call><|` + 25 a + `|>`, then
     /// ` ok|>`: the stream keeps `<|tool_call> ok|>`, the re-stripped buffer deletes it). Commit
     /// persists `clean(stream)`, so the re-stripping preview put one value on screen and another
-    /// in the turn on exactly those streams; until the evening of 2026-09-14 the divergence was
+    /// in the turn on exactly those streams; until 2026-09-14 the divergence was
     /// documented in its tests rather than closed.
     ///
     /// Invariant after every `append`: the caller's derived value equals `stripTokens(raw)`. Cost:

@@ -16,8 +16,13 @@ import Foundation
 /// Everything about the SERVER is delegated to the native client it holds: the explicit
 /// load before each request (`ChatModelEnsurer.ensureLoaded`, which measured 2026-09-13
 /// serves `/v1` with the same instance), the request census, the model list and every
-/// capability probe. This type owns the wire and nothing else.
-nonisolated struct OpenAICompatLMStudioClient: LLMClient {
+/// capability probe.
+///
+/// The WIRE is not this type's either, since 2026-11-30: the request and chunk types are
+/// `OpenAIChatWire`, the HTTP + SSE + logging loop is `OpenAIChatStreamRunner`, and both are
+/// shared with `SplashClient`. What is left here is LM Studio's answer to each question the
+/// runner asks a server's client (`OpenAIChatStreamPolicy`).
+nonisolated struct OpenAICompatLMStudioClient: LLMClient, OpenAIChatStreamPolicy {
 
     let session: any NetworkSession
     let tokenResolver: any LLMTokenResolver
@@ -45,214 +50,81 @@ nonisolated struct OpenAICompatLMStudioClient: LLMClient {
         stepID: String? = nil,
         roleName: String? = nil
     ) -> AsyncThrowingStream<StreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            // Detached for the reason the two sibling clients are: the caller is main-actor
-            // code, and per-chunk decode belongs off it.
-            let streamTask = Task.detached {
-                var requestRecord: NetworkLogRecord?
-                var startTime = Date()
-                var capturedResidency: ClientResidencyFacts?
-                // Declared outside the `do` so the interrupted record can carry them.
-                var accumulatedContent = ""
-                var accumulatedThinking = ""
-                var accumulatedToolCalls: [StreamEvent.ToolCallDelta] = []
-                let ensurer = self.native.modelEnsurer
-                await ensurer.beginRequest(
-                    modelName: config.modelName, baseURLString: config.baseURLString)
-                defer {
-                    let model = config.modelName
-                    let base = config.baseURLString
-                    Task { await ensurer.endRequest(modelName: model, baseURLString: base) }
-                }
-                do {
-                    guard let baseURL = URL(string: config.baseURLString) else {
-                        throw LLMClientError.invalidBaseURL(config.baseURLString)
-                    }
-
-                    // Explicit adopt-or-load through the NATIVE client — the instance it loads
-                    // is the one this route is served by, and JIT-loading here would let LM
-                    // Studio auto-evict it (`NativeLMStudioClient.streamChat` says why).
-                    let ensureStart = Date()
-                    let ensureOutcome = try await ensurer.ensureLoaded(
-                        modelName: config.modelName,
-                        baseURLString: config.baseURLString,
-                        client: self.native
-                    )
-                    if case .loaded = ensureOutcome {
-                        capturedResidency = ClientResidencyFacts(
-                            appLoadedModelForThisRequest: true,
-                            appModelLoadMs: Date().timeIntervalSince(ensureStart) * 1000)
-                        continuation.yield(StreamEvent(clientResidency: capturedResidency))
-                    }
-
-                    var url = baseURL
-                    url.append(path: "v1")
-                    url.append(path: "chat")
-                    url.append(path: "completions")
-
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-                    request.timeoutInterval = config.requestTimeoutSeconds > 0
-                        ? TimeInterval(config.requestTimeoutSeconds)
-                        : TimeInterval(Int32.max)
-
-                    let payload = Self.buildRequest(config: config, messages: messages, tools: tools)
-                    let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
-                    request.httpBody = bodyData
-
-                    if let logger {
-                        logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
-                        requestRecord = NetworkLogger.createRequestRecord(
-                            url: url, method: "POST", body: bodyData,
-                            stepID: stepID, roleName: roleName)
-                        logger.append(requestRecord!)
-                    }
-
-                    try Task.checkCancellation()
-
-                    startTime = Date()
-                    let (bytes, response) = try await self.session.sessionBytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw LLMClientError.missingResponse
-                    }
-
-                    if !(200..<300).contains(http.statusCode) {
-                        if http.statusCode == 429 {
-                            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
-                                .flatMap(Double.init)
-                            throw LLMClientError.rateLimited(retryAfter: retryAfter)
-                        }
-                        var errorBody = ""
-                        for try await line in bytes.lines {
-                            errorBody += line + "\n"
-                            if errorBody.utf8.count > 500 { break }
-                        }
-                        let body = errorBody.isEmpty
-                            ? nil
-                            : errorBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                        throw LLMClientError.badHTTPStatus(http.statusCode, body)
-                    }
-
-                    var capturedUsage: TokenUsage?
-                    var capturedReasoningTokens: Int?
-                    var capturedFinishReason: String?
-                    var parser = OpenAIChatChunkParser()
-
-                    func handle(_ event: OpenAIChatChunkParser.ParsedEvent) throws {
-                        switch event {
-                        case .contentDelta(let content):
-                            accumulatedContent += content
-                            continuation.yield(StreamEvent(contentDelta: content))
-                        case .thinkingDelta(let thinking):
-                            accumulatedThinking += thinking
-                            continuation.yield(StreamEvent(thinkingDelta: thinking))
-                        case .toolCallDeltas(let calls):
-                            accumulatedToolCalls += calls
-                            continuation.yield(StreamEvent(toolCallDeltas: calls))
-                        case .finish(let reason):
-                            capturedFinishReason = reason
-                        case .usage(let usage, let reasoningTokens):
-                            capturedUsage = usage
-                            capturedReasoningTokens = reasoningTokens
-                        case .error(let message):
-                            // Same rule as the Ollama client: a rejection of the model's own
-                            // call is the model's turn, not the server's health.
-                            let sawGeneration = !accumulatedContent.isEmpty
-                                || !accumulatedThinking.isEmpty || !accumulatedToolCalls.isEmpty
-                            if NativeToolCallRejectionClassifier.isRejection(
-                                message: message, sawGeneration: sawGeneration,
-                                toolsDeclared: !tools.isEmpty)
-                            {
-                                throw LLMClientError.nativeToolCallRejected(message)
-                            }
-                            throw LLMClientError.providerError(message)
-                        case .done:
-                            break
-                        }
-                    }
-
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        for event in parser.parse(line: line) {
-                            try handle(event)
-                        }
-                    }
-                    for event in parser.finalize() {
-                        try handle(event)
-                    }
-
-                    // Terminal event: usage, how the server stopped, and what it attributed to
-                    // reasoning. No `serverPrefill`: this route reports no model-load time and
-                    // no prefill window (`stats` is empty here) — `tokenUsage.inputTokens`
-                    // carries the prompt count the truncation detector reads.
-                    if capturedUsage != nil || capturedFinishReason != nil
-                        || capturedReasoningTokens != nil {
-                        continuation.yield(StreamEvent(
-                            tokenUsage: capturedUsage,
-                            serverReasoningOutputTokens: capturedReasoningTokens,
-                            serverDoneReason: capturedFinishReason))
-                    }
-
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        let responseRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: http.statusCode,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: Self.coalesce(accumulatedToolCalls)),
-                            error: nil,
-                            inputTokens: capturedUsage?.inputTokens,
-                            outputTokens: capturedUsage?.outputTokens,
-                            serverPrefill: nil,
-                            clientResidency: capturedResidency,
-                            doneReason: capturedFinishReason
-                        )
-                        logger.append(responseRecord)
-                    }
-
-                    continuation.finish()
-                } catch {
-                    // One arm for a transport failure, a provider error chunk and a
-                    // cancellation alike: the record carries what had streamed by then.
-                    // Until 2026-09-13 a Swift cancellation logged nothing and a URL-layer
-                    // one logged `cancelled` with no body, so a request cut off at the
-                    // run's timeout after minutes of reasoning left the log blank.
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        let errorRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: 0,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: Self.coalesce(accumulatedToolCalls)),
-                            error: error
-                        )
-                        logger.append(errorRecord)
-                    }
-                    continuation.finish(throwing: error)
-                }
-            }
-
-            continuation.onTermination = { @Sendable _ in
-                streamTask.cancel()
-            }
-        }
+        OpenAIChatStreamRunner.stream(
+            policy: self, config: config, messages: messages, tools: tools,
+            logger: logger, stepID: stepID, roleName: roleName)
     }
 
-    /// The streamed pieces folded into whole calls, for the log line only — the same fold
-    /// `ToolCallAccumulator` performs for the caller.
-    static func coalesce(_ deltas: [StreamEvent.ToolCallDelta]) -> [StreamEvent.ToolCallDelta] {
-        var accumulator = ToolCallAccumulator()
-        accumulator.absorb(deltas)
-        return accumulator.finalize().enumerated().map { offset, call in
-            StreamEvent.ToolCallDelta(
-                index: offset, id: call.providerID, name: call.name, argumentsDelta: call.argumentsJSON)
+    /// The request this client sends: always the NATIVE wire. `LLMClientRouter` routes here
+    /// only a native-mode request that declares tools or replays native calls
+    /// (`usesOpenAICompatEndpoint`); everything else on LM Studio goes to `/api/v1/chat`.
+    static func buildRequest(
+        config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
+    ) -> OpenAIChatWire.ChatCompletionRequest {
+        OpenAIChatWire.buildRequest(config: config, messages: messages, tools: tools, mode: .native)
+    }
+
+    // MARK: - OpenAIChatStreamPolicy
+
+    func requestBegan(config: LLMConfig) async {
+        await native.modelEnsurer.beginRequest(
+            modelName: config.modelName, baseURLString: config.baseURLString)
+    }
+
+    func requestEnded(config: LLMConfig) async {
+        await native.modelEnsurer.endRequest(
+            modelName: config.modelName, baseURLString: config.baseURLString)
+    }
+
+    /// Explicit adopt-or-load through the NATIVE client — the instance it loads is the one
+    /// this route is served by, and JIT-loading here would let LM Studio auto-evict it
+    /// (`NativeLMStudioClient.streamChat` says why).
+    func prepareServer(config: LLMConfig) async throws -> ClientResidencyFacts? {
+        let ensureStart = Date()
+        let ensureOutcome = try await native.modelEnsurer.ensureLoaded(
+            modelName: config.modelName,
+            baseURLString: config.baseURLString,
+            client: native
+        )
+        guard case .loaded = ensureOutcome else { return nil }
+        return ClientResidencyFacts(
+            appLoadedModelForThisRequest: true,
+            appModelLoadMs: Date().timeIntervalSince(ensureStart) * 1000)
+    }
+
+    func chatRequest(
+        config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
+    ) -> OpenAIChatWire.ChatCompletionRequest {
+        Self.buildRequest(config: config, messages: messages, tools: tools)
+    }
+
+    func error(forHTTP failure: OpenAIChatHTTPFailure, config _: LLMConfig) async -> Error {
+        if failure.status == 429 {
+            return LLMClientError.rateLimited(retryAfter: failure.retryAfterSeconds)
         }
+        return LLMClientError.badHTTPStatus(failure.status, failure.body)
+    }
+
+    /// Same rule as the Ollama client: a rejection of the model's own call is the model's
+    /// turn, not the server's health.
+    func error(
+        forStreamFrame detail: OpenAIChatWire.ErrorDetail,
+        sawGeneration: Bool, toolsDeclared: Bool, config _: LLMConfig
+    ) async -> Error {
+        let message = detail.message ?? "Stream error"
+        if NativeToolCallRejectionClassifier.isRejection(
+            message: message, sawGeneration: sawGeneration, toolsDeclared: toolsDeclared)
+        {
+            return LLMClientError.nativeToolCallRejected(message)
+        }
+        return LLMClientError.providerError(message)
+    }
+
+    /// Nothing. This route reports no model-load time and no prefill window (`stats` is
+    /// empty here, DEBTS D-B23), and whether the `prompt_tokens_details` it may carry is an
+    /// account of the server's cache has not been measured — so it is not read as one.
+    func telemetry(from _: OpenAIChatTerminalFacts) -> OpenAIChatServerTelemetry {
+        .none
     }
 
     // MARK: - Everything else is the native client's

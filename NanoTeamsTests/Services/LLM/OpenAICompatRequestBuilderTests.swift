@@ -15,7 +15,7 @@ final class OpenAICompatRequestBuilderTests: XCTestCase {
                    parameters: JSONSchema(type: "object", properties: ["path": JSONSchema.string("Path")], required: ["path"]))
     }
 
-    private func encoded(_ request: OpenAICompatLMStudioClient.ChatCompletionRequest) throws -> String {
+    private func encoded(_ request: OpenAIChatWire.ChatCompletionRequest) throws -> String {
         String(decoding: try JSONCoderFactory.makeWireEncoder().encode(request), as: UTF8.self)
     }
 
@@ -165,12 +165,12 @@ final class OpenAICompatRequestBuilderTests: XCTestCase {
     /// `Content.text` is the one reading the log and the tests share: a string as-is, a parts
     /// array as its text parts joined, images dropped.
     func testContentText_readsBothShapes() {
-        XCTAssertEqual(OpenAICompatLMStudioClient.ChatCompletionRequest.Content.text("plain").text, "plain")
-        let parts = OpenAICompatLMStudioClient.ChatCompletionRequest.Content.parts([
+        XCTAssertEqual(OpenAIChatWire.ChatCompletionRequest.Content.text("plain").text, "plain")
+        let parts = OpenAIChatWire.ChatCompletionRequest.Content.parts([
             .text("look"), .imageURL("data:image/png;base64,QQ=="), .text("closer"),
         ])
         XCTAssertEqual(parts.text, "look\n\ncloser")
-        XCTAssertEqual(OpenAICompatLMStudioClient.ChatCompletionRequest.Content.parts([]).text, "")
+        XCTAssertEqual(OpenAIChatWire.ChatCompletionRequest.Content.parts([]).text, "")
     }
 
     /// A system message anywhere in the array is merged into the first message and skipped in

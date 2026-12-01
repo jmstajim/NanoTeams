@@ -70,7 +70,7 @@ private func statusCardPreview(_ row: MCPServerRow, hasConnection: Bool) -> some
             presentation: MCPServerStatusCardPreview.presentation(row, hasConnection: hasConnection),
             isRefreshing: false,
             onFlip: { _, _ in }, onEdit: {}, onReconnect: {}, onRefresh: {}, onDelete: {})
-        .padding(Spacing.xl)
+            .padding(Spacing.xl)
     }
     .frame(width: 509, height: 420)
     .background(Colors.surfacePrimary)

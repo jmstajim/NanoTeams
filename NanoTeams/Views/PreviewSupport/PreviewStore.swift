@@ -54,7 +54,13 @@ enum PreviewStore {
     ///
     /// Callers that need seeded state (`snapshot`, `workFolderURL`, an active task) assign it
     /// afterwards, exactly as the hand-rolled helpers did before this factory existed.
-    static func make() -> NTMSOrchestrator {
+    ///
+    /// `downloadedModelStore` is the one seam a canvas may swap — for another store that also
+    /// reaches nothing (`SplashDownloadedModelStore` makes no request), so the Downloaded Models
+    /// card can be shown in that provider's state.
+    static func make(
+        downloadedModelStore: any DownloadedModelStore = InertDownloadedModelStore()
+    ) -> NTMSOrchestrator {
         let locking = WorkFolderInstanceLocking.isolatingDefaultStorage()
         let repository = NTMSRepository(instanceLocking: locking)
         return NTMSOrchestrator(
@@ -77,7 +83,7 @@ enum PreviewStore {
             // NOT `.shared`: a preview must not mutate the process-global ensurer that the
             // running app and any hand-loaded model share.
             chatModelEnsurer: ChatModelEnsurer(),
-            downloadedModelStore: InertDownloadedModelStore(),
+            downloadedModelStore: downloadedModelStore,
             // Spelled even though `.inert` is the default: a preview that opened a work folder
             // would otherwise read the developer's own configured servers off disk, and the
             // canvas is not a place to discover you have connected a brokerage account.
@@ -125,6 +131,30 @@ enum PreviewStore {
         ModelCatalog(clientFactory: { InertLLMClient() })
     }
 
+    /// A catalog whose every server, asked what it serves, answers `served` — the reading a
+    /// model field's `.task` asks for (`ModelCatalog.loadModelField`), so a canvas can show the
+    /// served-model row under a field that names another model — and, asked for a model's load
+    /// details (Model Details), answers `details`. Still reaches nothing.
+    // periphery:ignore - used in #Preview macros
+    static func catalog(serving served: ServedModel?, details: ModelLoadDetails? = nil) -> ModelCatalog {
+        ModelCatalog(clientFactory: { InertLLMClient(served: served, details: details) })
+    }
+
+    /// The model a Splash server on the owner's machine serves (measured 2026-11-30): the name
+    /// length the served-model row has to carry.
+    // periphery:ignore - used in #Preview macros
+    static let servedSplashModel = ServedModel(
+        names: ["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"], contextLength: 131_072)!
+
+    /// A `StoreConfiguration` over an in-memory store seeded with `values` (keyed as
+    /// `StoreConfiguration.Keys` names them) — never `UserDefaults.standard`, which in a canvas
+    /// is the developer's own settings. What lets a canvas show a slot as a NEWER build stored it
+    /// (`UnreadableSettingNoticeRow`): seed a provider this build does not know.
+    // periphery:ignore - used in #Preview macros
+    static func configuration(_ values: [String: Any] = [:]) -> StoreConfiguration {
+        StoreConfiguration(storage: PreviewConfigurationStorage(values))
+    }
+
     /// An `EmbeddingModelCatalog` that reaches nothing. Same story, one card:
     /// `ExploratorySearchEmbeddingsCard` fetches from `.task` on first appear.
     // periphery:ignore - used in #Preview macros
@@ -145,6 +175,35 @@ nonisolated struct InertEmbeddingClient: EmbeddingClient {
     }
 }
 
+/// A `ConfigurationStorage` that keeps everything in memory, for a canvas: a preview's
+/// `StoreConfiguration()` otherwise reads and WRITES `UserDefaults.standard`, the developer's own
+/// settings.
+nonisolated final class PreviewConfigurationStorage: ConfigurationStorage, @unchecked Sendable {
+    // Main-thread only in practice (a canvas); locked anyway, because `@unchecked Sendable` is a
+    // promise and `Theme.current` reads storage off the main thread.
+    private let lock = NSLock()
+    private var values: [String: Any]
+
+    init(_ values: [String: Any] = [:]) { self.values = values }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    func string(forKey key: String) -> String? { withLock { values[key] as? String } }
+    func bool(forKey key: String) -> Bool { withLock { (values[key] as? Bool) ?? false } }
+    func data(forKey key: String) -> Data? { withLock { values[key] as? Data } }
+    func object(forKey key: String) -> Any? { withLock { values[key] } }
+    func set(_ value: Any?, forKey key: String) {
+        withLock {
+            if let value { values[key] = value } else { _ = values.removeValue(forKey: key) }
+        }
+    }
+    func removeObject(forKey key: String) { withLock { _ = values.removeValue(forKey: key) } }
+}
+
 /// An `LLMClient` that reaches nothing.
 ///
 /// Every member answers "nothing here" in its own vocabulary — an immediately-finished stream,
@@ -152,6 +211,18 @@ nonisolated struct InertEmbeddingClient: EmbeddingClient {
 /// hanging on a socket. The model-lifecycle members throw, because silently reporting success
 /// for a load that never happened is the failure mode `LLMClientRouter` was split up to end.
 nonisolated struct InertLLMClient: LLMClient {
+    /// What a server that chooses its model answers it serves — `nil`, the default, is "nothing
+    /// learned". Set by a canvas that shows the served-model row (`PreviewStore.catalog(serving:)`);
+    /// a fixed value, so the client still reaches nothing.
+    var served: ServedModel?
+    /// What `modelLoadDetails` answers — `nil`, the default, is "the server told nothing". A
+    /// fixed value, set by a canvas showing Model Details (`PreviewStore.catalog(serving:details:)`).
+    var details: ModelLoadDetails?
+
+    func servedModel(config: LLMConfig) async -> ServedModelReading {
+        guard config.provider.modelChosenByServer, let served else { return .unknown }
+        return .served(served)
+    }
 
     private struct Unavailable: LocalizedError {
         var errorDescription: String? { "No LLM server in a preview." }
@@ -199,7 +270,7 @@ nonisolated struct InertLLMClient: LLMClient {
 
     func modelContextLength(config: LLMConfig) async -> Int? { nil }
 
-    func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? { nil }
+    func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? { details }
 }
 
 /// A `DownloadedModelStore` that reaches nothing.

@@ -125,6 +125,13 @@ final class RoleEditorUnsavedChangesTests: XCTestCase {
         ("llmBaseURL", { $0.llmBaseURL = "http://127.0.0.1:1234" }),
         ("llmModelName", { $0.llmModelName = "qwen" }),
         ("llmProviderOverride", { $0.llmProviderOverride = .ollama }),
+        // Never set by a control — `load` sets it, and Save writes it back — but a draft whose
+        // kept override differs from the role's would save a different override, so it is a
+        // stored field like the three drafts beside it.
+        ("keptUnreadableLLMOverride", {
+            $0.keptUnreadableLLMOverride = try? JSONDecoder().decode(
+                LLMOverride.self, from: Data(#"{"modelName":"w","provider":"warpdrive"}"#.utf8))
+        }),
         ("roleIconColor", { $0.roleIconColor = "#000000" }),
         ("roleIconBackground", { $0.roleIconBackground = "#FF0000" }),
         ("selectedDelegationTeamIDs", { $0.selectedDelegationTeamIDs.insert("team-c") }),

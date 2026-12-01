@@ -249,6 +249,9 @@ extension BenchmarkRunDetailSheet {
                 + "over its REST API, so this run has none recorded — not because none were used."
         case .ollama:
             "This run recorded no sampling parameters."
+        case .splash:
+            "Splash applies each model family's published sampling defaults and does not report "
+                + "them, so this run has none recorded — not because none were used."
         }
     }
 }

@@ -41,7 +41,7 @@ enum ChangeRequestService {
     /// **The target is the defendant, and a defendant does not sit on its own jury.** The
     /// target IS a participant — `handleChangeRequest` seats it first, so its defence is on
     /// the record and the chair hears it — but its ballot is not counted. Until 2026-09-11
-    /// (the evening pass) it was, and the arithmetic of a vote room made that decisive: the
+    /// (the later pass) it was, and the arithmetic of a vote room made that decisive: the
     /// room is the target plus the consumers of its artifact minus the requester, and on
     /// six bundled edges the requester is the target's ONLY consumer (Engineering Code
     /// Reviewer → Software Engineer, FAANG TPM → Code Reviewer / SRE, Engineering TPM →

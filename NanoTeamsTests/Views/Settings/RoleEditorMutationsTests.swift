@@ -193,6 +193,31 @@ final class RoleEditorMutationsTests: XCTestCase {
                        "A provider-only override is meaningful (\"this role's inherited URL speaks Ollama\") and must survive the empty-collapse")
     }
 
+    /// A role whose override a newer build wrote with a provider this build does not know loads
+    /// with empty LLM drafts. Saving an edit on another tab writes that override back unchanged;
+    /// filling a draft replaces it.
+    ///
+    /// RED: build the override from the drafts alone (the shape before 2026-11-30) → a prompt
+    /// edit saves the role with no override, and the newer build's override is lost.
+    func testApplyEdit_keepsAnOverrideANewerBuildWrote_untilADraftReplacesIt() throws {
+        let json = #"{"baseURLString":"http://127.0.0.1:9100","modelName":"w","provider":"warpdrive"}"#
+        let kept = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+        var role = makeWorkerRole()
+        role.llmOverride = kept
+        var team = makeTeam(roles: [role], reportsTo: [role.id: Self.supervisorID])
+
+        let promptEdit = makeState(for: role) { $0.rolePrompt = "A sharper prompt." }
+        XCTAssertEqual(promptEdit.llmModelName, "", "the premise: the drafts load empty")
+        XCTAssertTrue(RoleEditorMutations.applyEdit(to: &team, editorState: promptEdit, existingRoleID: role.id))
+        XCTAssertEqual(team.roles[0].llmOverride, kept)
+        XCTAssertEqual(team.roles[0].prompt, "A sharper prompt.")
+        XCTAssertEqual(promptEdit.provisionalDefinition(mode: .edit(role)).llmOverride, kept, "the preview agrees")
+
+        let modelEdit = makeState(for: team.roles[0]) { $0.llmModelName = "mine" }
+        XCTAssertTrue(RoleEditorMutations.applyEdit(to: &team, editorState: modelEdit, existingRoleID: role.id))
+        XCTAssertEqual(team.roles[0].llmOverride, LLMOverride(modelName: "mine"))
+    }
+
     func testApplyEdit_uncheckingTeamFromWhitelist_persistsRemoval() {
         let role = makeWorkerRole(
             allowedDelegationTeamIDs: [Self.teamA_ID, Self.teamB_ID],

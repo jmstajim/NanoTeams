@@ -8,7 +8,7 @@ import Foundation
 /// constraint; the nudges shipped the literal `{"param":"value"}`. A model copied that
 /// placeholder verbatim — `read_file {"param":"value"}` → `INVALID_ARGS: Missing required
 /// argument: path`, about a key that exists in no schema (`ornith-1.0-35b`, CastleSurvivors
-/// 2026-09-08 07:30:07). Two independently drifting answers to one question is CLAUDE.md
+/// 2026-09-08). Two independently drifting answers to one question is CLAUDE.md
 /// #51; this type is the merge, and the prompt-side bytes are unchanged by it.
 ///
 /// `nonisolated` because the app target defaults types to `@MainActor`; pure value-in /

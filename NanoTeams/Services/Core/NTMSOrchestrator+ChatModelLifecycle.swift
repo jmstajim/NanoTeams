@@ -229,12 +229,14 @@ extension NTMSOrchestrator {
             Task { @MainActor in config.chatModelLedger = models }
         }
 
-        // EVERY server a slot resolves to, not just the global one: a Vision or
+        // EVERY LM Studio server a slot resolves to, not just the global one: a Vision or
         // judge override, or a per-role override, can live on a different
         // endpoint, and an instance there would otherwise never be listed and
-        // so never be reclaimable.
+        // so never be reclaimable. Only LM Studio's: the listing is LM Studio's API, and an
+        // Ollama or Splash server asked for it answers 404 — noise at best, and a listing route
+        // the residency ledger has no business reading at worst.
         var residentIDs = Set<String>()
-        for base in referencedBaseURLs {
+        for base in referencedResidencyServerURLs {
             // Best-effort: a listing failure just means the ledger stays empty
             // for that server and ownership is picked up on first use instead.
             guard let resident = try? await resolvedClient
@@ -258,24 +260,36 @@ extension NTMSOrchestrator {
         await ensurer.restore(configuration.chatModelLedger, resident: residentIDs)
     }
 
-    /// Distinct, non-empty servers any referenced slot points at.
-    private var referencedBaseURLs: [String] {
+    /// Distinct, non-empty servers some referenced slot speaks to as a provider whose residency
+    /// the APP manages (`LLMProvider.managesModelResidency` — LM Studio), in first-seen order.
+    /// The embedding slot counts only while a setting names it
+    /// (`StoreConfiguration.residencyListingSlots`): its default is LM Studio's own address, which
+    /// an install on another provider never configured (rule #411).
+    ///
+    /// Each slot says which provider it speaks to its address (`ModelSlotReference.provider`, a
+    /// role override's own provider or the global one), so an address is included when ANY slot
+    /// speaks to it as such a provider: two providers at one address is a misconfiguration, and
+    /// skipping the listing there would leave an instance the app loaded unreclaimable.
+    var referencedResidencyServerURLs: [String] {
         var seen = Set<String>()
         var out: [String] = []
 
-        func add(_ raw: String) {
+        func add(_ raw: String, provider: LLMProvider) {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed.normalizedBaseURL).inserted else { return }
+            guard provider.managesModelResidency, !trimmed.isEmpty,
+                  seen.insert(trimmed.normalizedBaseURL).inserted
+            else { return }
             out.append(trimmed)
         }
 
-        add(configuration.llmBaseURLString)
-        for slot in configuration.referencedModelSlots(mcpJudgeIsActive: mcpJudgeIsActive) {
-            add(slot.normalizedBase)
+        add(configuration.llmBaseURLString, provider: configuration.llmProvider)
+        for slot in configuration.residencyListingSlots(mcpJudgeIsActive: mcpJudgeIsActive) {
+            add(slot.normalizedBase, provider: slot.provider)
         }
         for team in snapshot?.projection.teams ?? [] {
             for role in team.roles {
-                if let url = role.llmOverride?.baseURLString { add(url) }
+                guard let override = role.llmOverride, let url = override.baseURLString else { continue }
+                add(url, provider: override.provider ?? configuration.llmProvider)
             }
         }
         return out
@@ -532,7 +546,7 @@ extension NTMSOrchestrator {
         let globalBase = configuration.llmBaseURLString
 
         func resolved(_ override: LLMOverride?) -> String? {
-            guard let override, !override.isEmpty else { return nil }
+            guard let override, !override.overridesNothing else { return nil }
             let roleModel = Self.inherited(override.modelName, fallback: globalModel)
             let roleBase = Self.inherited(override.baseURLString, fallback: globalBase)
             guard roleBase.normalizedBaseURL == normalizedBase, !roleModel.isEmpty else { return nil }
@@ -567,7 +581,7 @@ extension NTMSOrchestrator {
         let globalBase = configuration.llmBaseURLString
 
         func matches(_ override: LLMOverride?) -> Bool {
-            guard let override, !override.isEmpty else { return false }
+            guard let override, !override.overridesNothing else { return false }
             let roleModel = Self.inherited(override.modelName, fallback: globalModel)
             let roleBase = Self.inherited(override.baseURLString, fallback: globalBase)
             return roleBase.normalizedBaseURL == normalizedBase

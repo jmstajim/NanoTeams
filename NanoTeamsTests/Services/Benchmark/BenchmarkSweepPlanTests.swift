@@ -12,12 +12,14 @@ final class BenchmarkSweepPlanTests: XCTestCase {
         _ provider: LLMProvider,
         url: String? = nil,
         models: [String],
-        included: Bool = true
+        included: Bool = true,
+        standing: BenchmarkSweepServer.AddressStanding = .named
     ) -> BenchmarkSweepServer {
         BenchmarkSweepServer(
             provider: provider,
             baseURLString: url ?? provider.defaultBaseURL,
             isIncluded: included,
+            standing: standing,
             outcome: .answered(models))
     }
 
@@ -162,6 +164,22 @@ final class BenchmarkSweepPlanTests: XCTestCase {
         let off = server(.ollama, models: ["a"], included: false)
 
         XCTAssertTrue(BenchmarkSweepPlan.verifiedServers(from: [off]).isEmpty)
+    }
+
+    /// An address nothing names is asked nothing, so it can neither be measured nor cleared — and
+    /// the plan says so on its own, whatever outcome a row carries (rule #411).
+    ///
+    /// RED: filter on `isIncluded` alone in `entries` and `isVerified` → a proposed or typed row
+    /// with an answer on it is measured, and receives unload commands, before anyone confirmed it.
+    func testAnUnconfirmedRow_isNeitherPlannedNorCleared() {
+        for standing in [BenchmarkSweepServer.AddressStanding.proposed, .typed] {
+            let row = server(.splash, models: ["org/m"], standing: standing)
+            XCTAssertTrue(BenchmarkSweepPlan.entries(from: [row]).isEmpty, "\(standing)")
+            XCTAssertTrue(BenchmarkSweepPlan.verifiedServers(from: [row]).isEmpty, "\(standing)")
+        }
+        let named = server(.splash, models: ["org/m"])
+        XCTAssertEqual(BenchmarkSweepPlan.entries(from: [named]).count, 1, "anti-vacuum: a named row is planned")
+        XCTAssertEqual(BenchmarkSweepPlan.verifiedServers(from: [named]).count, 1)
     }
 
     /// RED: drop the normalization → one machine reached under two spellings is cleared twice and

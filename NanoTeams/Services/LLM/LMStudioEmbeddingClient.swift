@@ -59,7 +59,7 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
         request.timeoutInterval = config.requestTimeout
         request.httpBody = body
 

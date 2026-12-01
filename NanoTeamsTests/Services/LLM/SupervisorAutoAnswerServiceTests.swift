@@ -6,11 +6,37 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
 
     // MARK: - Fallback Answer Tests
 
-    func testFallbackAnswer_hasExpectedContent() {
+    /// D2 (2026-11-30): the fallback reaches the role under the Supervisor's name when nobody
+    /// decided anything. In pt4 the old text — "Proceed with the most reasonable assumption and
+    /// document the decision." — was read as an order ("The Supervisor wants me to … document the
+    /// decision"), and the role wrote `task_completion.md`. It now says nothing was decided and
+    /// what the role does, in the words of the questionnaire's own direction for an unanswered
+    /// question.
+    ///
+    /// What the verb scan below can and cannot say (review R7): it reads the verbs the field runs
+    /// measured (`addedWorkActions`), and the fallback's own imperative, "record each such
+    /// decision as an assumption in what you produce", is not among them — a scan cannot tell
+    /// whether "record" reads like "document" did. That is MEASURED instead, by the continuation
+    /// trainer's `chat_fallback_after_report` (the Personal Assistant, brief done, report sent,
+    /// this text as the ask's result; Splash, N=3 per arm): prompt-taught, the old text made the
+    /// role write a decision log in 2 of 3 runs and this one in 0 of 3; native 0 of 3 on both.
+    ///
+    /// RED on the old text: "document" is in it, "nothing in it was decided" is not.
+    func testFallbackAnswer_saysNothingWasDecided_andOrdersNoNewDeliverable() {
         let fallback = SupervisorAutoAnswerService.fallbackAnswer
 
-        XCTAssertFalse(fallback.isEmpty)
-        XCTAssertTrue(fallback.contains("reasonable assumption"))
+        XCTAssertTrue(fallback.hasPrefix("No Supervisor answer is available for this message"), fallback)
+        XCTAssertTrue(fallback.contains("nothing in it was decided"), fallback)
+        XCTAssertTrue(fallback.contains("Decide anything it leaves open yourself"), fallback)
+        XCTAssertFalse(fallback.lowercased().contains("document"), fallback)
+        XCTAssertEqual(
+            OneShotPromptVerdicts.directedActions(in: fallback, actions: OneShotPromptFixtures.addedWorkActions), [],
+            "the fallback directs none of the verbs the field runs measured")
+        // One meaning with the questionnaire's direction: decide it yourself, and record the
+        // decision as an assumption in what you produce.
+        let shared = "as an assumption in what you produce."
+        XCTAssertTrue(fallback.hasSuffix(shared), fallback)
+        XCTAssertTrue(SupervisorInquiryRenderer.unansweredDirection.hasSuffix(shared))
     }
 
     // MARK: - Invalid Index Tests
@@ -20,7 +46,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
         let client = NativeLMStudioClient()
         let config = LLMConfig()
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What should I do?",
             task: task,
             runIndex: 999, // Invalid
@@ -30,7 +56,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_returnsDefaultForInvalidStepIndex() async {
@@ -38,7 +64,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
         let client = NativeLMStudioClient()
         let config = LLMConfig()
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What should I do?",
             task: task,
             runIndex: 0,
@@ -48,7 +74,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_returnsDefaultForNegativeIndices() async {
@@ -57,7 +83,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
         let config = LLMConfig()
 
         // Negative runIndex - will fail bounds check
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What should I do?",
             task: task,
             runIndex: -1, // Negative
@@ -67,7 +93,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_returnsDefaultForEmptyRuns() async {
@@ -75,7 +101,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
         let client = NativeLMStudioClient()
         let config = LLMConfig()
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What should I do?",
             task: task,
             runIndex: 0,
@@ -85,7 +111,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_returnsDefaultForEmptySteps() async {
@@ -94,7 +120,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
         let client = NativeLMStudioClient()
         let config = LLMConfig()
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What should I do?",
             task: task,
             runIndex: 0,
@@ -104,7 +130,7 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - Context Building Tests (via PromptBuilder)
@@ -217,7 +243,7 @@ extension SupervisorAutoAnswerServiceTests {
             modelName: "test-model"
         )
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Should we prioritize performance or features?",
             task: task,
             runIndex: 0,
@@ -229,6 +255,6 @@ extension SupervisorAutoAnswerServiceTests {
 
         // The answer should either be from LLM or fallback — never nil, which now means
         // "cancelled" and must not be produced by a plain connection failure.
-        XCTAssertFalse(answer?.isEmpty ?? true)
+        XCTAssertNotNil(answer)
     }
 }

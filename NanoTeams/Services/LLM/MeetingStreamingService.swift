@@ -18,6 +18,7 @@ enum MeetingStreamingService {
         var fullContent = ""
         var thinkingCollected = ""
         var toolAccumulator = ToolCallAccumulator()
+        var ending = ModelReplyEnding()
 
         // prefix-cache-owner: registered by the caller — this is a stateless transport wrapper
         // with no taskID/meetingID in scope. `LLMExecutionService+TeamMeeting` records the
@@ -32,6 +33,8 @@ enum MeetingStreamingService {
         )
 
         for try await event in stream {
+            // A reasoning loop ends the turn's read, as it ends a step's (`ModelReplyEnding`).
+            guard ending.note(event) else { break }
             fullContent += event.contentDelta
             thinkingCollected += event.thinkingDelta
             if !event.toolCallDeltas.isEmpty {
@@ -52,7 +55,8 @@ enum MeetingStreamingService {
         return TeamMeetingService.MeetingStreamResult(
             content: resolution.content.trimmingCharacters(in: .whitespacesAndNewlines),
             thinking: thinkingCollected.trimmingCharacters(in: .whitespacesAndNewlines),
-            resolvedToolCalls: resolution.toolCalls
+            resolvedToolCalls: resolution.toolCalls,
+            ending: ending
         )
     }
 

@@ -43,19 +43,32 @@ nonisolated protocol DownloadedModelStore: Sendable {
 nonisolated struct DownloadedModelStoreRouter: DownloadedModelStore {
     private let lmStudioStore: any DownloadedModelStore
     private let ollamaStore: any DownloadedModelStore
+    private let splashStore: any DownloadedModelStore
 
+    /// The production router: every provider's real store.
+    init() {
+        self.init(
+            lmStudioStore: LMStudioDownloadedModelStore(), ollamaStore: OllamaDownloadedModelStore(),
+            splashStore: SplashDownloadedModelStore())
+    }
+
+    /// A router over GIVEN stores — every slot named, none defaulted, because the default of
+    /// two of them lists and DELETES real model files (CLAUDE.md #49).
     init(
-        lmStudioStore: any DownloadedModelStore = LMStudioDownloadedModelStore(),
-        ollamaStore: any DownloadedModelStore = OllamaDownloadedModelStore()
+        lmStudioStore: any DownloadedModelStore,
+        ollamaStore: any DownloadedModelStore,
+        splashStore: any DownloadedModelStore
     ) {
         self.lmStudioStore = lmStudioStore
         self.ollamaStore = ollamaStore
+        self.splashStore = splashStore
     }
 
     private func store(for provider: LLMProvider) -> any DownloadedModelStore {
         switch provider {
         case .lmStudio: lmStudioStore
         case .ollama: ollamaStore
+        case .splash: splashStore
         }
     }
 

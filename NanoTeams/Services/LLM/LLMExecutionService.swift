@@ -141,6 +141,11 @@ final class LLMExecutionService {
     /// transient failure can't pin a wrong verdict for the service lifetime.
     var mainModelVisionCache: [String: Bool] = [:]
 
+    /// The last model each server that chooses its model was read to serve, keyed by normalized
+    /// base URL — what `noteServedModel` compares a reading with, so the status monitor and a
+    /// step's own check reporting the same server twice forget the memos above only once.
+    var notedServedModels: [String: ServedModel] = [:]
+
     /// The OS surfaces the computer-use finalizer drives — screenshots, AX enumeration, and the
     /// synthesis of real clicks and keystrokes.
     ///

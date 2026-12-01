@@ -202,7 +202,7 @@ final class SearchBudgetSweepTests: XCTestCase {
             guard case .candidate(let url, let relative) = step.event else { continue }
             if let cutoff, let modified = try? FileManager.default
                 .attributesOfItem(atPath: url.path)[.modificationDate] as? Date,
-                modified.timeIntervalSince1970 > cutoff {
+               modified.timeIntervalSince1970 > cutoff {
                 continue
             }
             filesSeen += 1

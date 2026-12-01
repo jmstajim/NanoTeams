@@ -170,8 +170,8 @@ final class WorkFolderInstanceLockTests: XCTestCase {
         }
         XCTAssertThrowsError(try WorkFolderInstanceLock.acquire(
             workFolderRoot: folder, lockOperation: { _, _ in EIO })) {
-            guard case .unavailable = $0 as? WorkFolderInstanceLock.AcquireError else { return XCTFail("\($0)") }
-        }
+                guard case .unavailable = $0 as? WorkFolderInstanceLock.AcquireError else { return XCTFail("\($0)") }
+            }
         let real = try WorkFolderInstanceLock.acquire(workFolderRoot: folder)
         defer { real.release() }
         XCTAssertTrue(real.excludesOtherProcesses, "a volume with locks")

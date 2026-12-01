@@ -71,8 +71,9 @@ nonisolated struct ReadFileTool: ToolHandler {
             case .failure(let err): return err
             }
 
-            let allLines = fullContent.components(separatedBy: .newlines)
-            let totalLines = allLines.count
+            // `TextLines`, the line model every file tool numbers by: a final newline ends the
+            // last line rather than opening an empty one, and CR-LF is one terminator.
+            let totalLines = TextLines.count(fullContent)
 
             // Hard block: file exceeds configured limit. `lineLimit == 0` is the
             // "unlimited" sentinel — skip the check entirely so the LLM gets the
@@ -181,8 +182,31 @@ nonisolated struct ReadLinesTool: ToolHandler {
             case .text(let extracted, _): content = extracted
             case .failure(let err): return err
             }
-            let allLines = content.components(separatedBy: .newlines)
+            // `TextLines` — the same model `read_file`, `write_file` and `edit_file` number by.
+            let allLines = TextLines.split(content)
             let totalLines = allLines.count
+
+            struct ReadRangeData: Codable {
+                var path: String
+                var content: String
+                var start_line: Int
+                var end_line: Int
+                var total_lines: Int
+                /// Where to resume when the range was capped, or `nil` when the file ended here.
+                /// Present exactly when unread lines remain past `end_line`.
+                var next_start_line: Int?
+            }
+
+            // An empty file has no lines, so no `start_line` is past its end: it reads as what it
+            // is — nothing — the way `read_file` answers it, rather than as a range error naming
+            // "between 1 and 0".
+            if totalLines == 0 {
+                return makeSuccessResult(
+                    toolName: Self.name, args: args,
+                    data: ReadRangeData(
+                        path: path, content: "", start_line: 0, end_line: 0, total_lines: 0,
+                        next_start_line: nil))
+            }
 
             guard startLine <= totalLines else {
                 // The fault AND the repair in one sentence (playbook R1.8.1): the value form
@@ -226,17 +250,6 @@ nonisolated struct ReadLinesTool: ToolHandler {
                 }.joined(separator: "\n")
             } else {
                 resultContent = selectedLines.joined(separator: "\n")
-            }
-
-            struct ReadRangeData: Codable {
-                var path: String
-                var content: String
-                var start_line: Int
-                var end_line: Int
-                var total_lines: Int
-                /// Where to resume when the range was capped, or `nil` when the file ended here.
-                /// Present exactly when unread lines remain past `end_line`.
-                var next_start_line: Int?
             }
 
             return makeSuccessResult(

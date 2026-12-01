@@ -56,7 +56,7 @@ nonisolated enum RoleEditorMutations {
 
         var updated = existing
         let dependencies = makeDependencies(from: editorState)
-        let llmOverride = makeLLMOverride(from: editorState)
+        let llmOverride = editorState.draftLLMOverride
         let finalToolIDs = strippedToolIDs(from: editorState.selectedTools)
 
         updated.name = editorState.roleName
@@ -135,7 +135,7 @@ nonisolated enum RoleEditorMutations {
         let now = MonotonicClock.shared.now()
         let newRoleID = NTMSID.from(name: "\(teamID):\(editorState.roleName)")
         let dependencies = makeDependencies(from: editorState)
-        let llmOverride = makeLLMOverride(from: editorState)
+        let llmOverride = editorState.draftLLMOverride
         let finalToolIDs = strippedToolIDs(from: editorState.selectedTools)
 
         let newRole = TeamRoleDefinition(
@@ -189,15 +189,6 @@ nonisolated enum RoleEditorMutations {
 
     /// Empty fields collapse to "use global" (`nil`); an entirely empty
     /// struct round-trips back to nil at save time.
-    private static func makeLLMOverride(from state: RoleEditorState) -> LLMOverride? {
-        let candidate = LLMOverride(
-            baseURLString: state.llmBaseURL.isEmpty ? nil : state.llmBaseURL,
-            modelName: state.llmModelName.isEmpty ? nil : state.llmModelName,
-            provider: state.llmProviderOverride
-        )
-        return candidate.isEmpty ? nil : candidate
-    }
-
     private static func strippedToolIDs(from selected: Set<String>) -> [String] {
         Array(selected.subtracting(ToolHandlerRegistry.delegationToolsExcludedFromToolIDs))
     }

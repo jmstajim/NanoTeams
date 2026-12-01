@@ -79,10 +79,16 @@ final class LLMClientRouterDispatchTests: XCTestCase {
             calls.append("toolCallingSupport")
             return marker == "native"
         }
+
+        func servedModel(config: LLMConfig) async -> ServedModelReading {
+            calls.append("servedModel")
+            return ServedModel(names: [marker], contextLength: nil).map(ServedModelReading.served) ?? .unknown
+        }
     }
 
     private var native: MarkerClient!
     private var ollama: MarkerClient!
+    private var splash: MarkerClient!
     private var compat: MarkerClient!
     private var router: LLMClientRouter!
 
@@ -90,13 +96,16 @@ final class LLMClientRouterDispatchTests: XCTestCase {
         super.setUp()
         native = MarkerClient(marker: "native")
         ollama = MarkerClient(marker: "ollama")
+        splash = MarkerClient(marker: "splash")
         compat = MarkerClient(marker: "compat")
-        router = LLMClientRouter(nativeClient: native, ollamaClient: ollama, openAICompatClient: compat)
+        router = LLMClientRouter(
+            nativeClient: native, ollamaClient: ollama, splashClient: splash, openAICompatClient: compat)
     }
 
     override func tearDown() {
         native = nil
         ollama = nil
+        splash = nil
         compat = nil
         router = nil
         super.tearDown()
@@ -286,6 +295,20 @@ final class LLMClientRouterDispatchTests: XCTestCase {
         XCTAssertEqual(compat.calls, [])
     }
 
+    /// The served-model question goes to the config's own provider like every other probe.
+    /// RED: answer it from the Splash client for every provider → an LM Studio step is told what a
+    /// Splash server serves, and the step loop's check reads another server's model as a mismatch.
+    func testServedModel_dispatchesOnTheConfigsProvider_neverToTheCompatClient() async {
+        let lms = await router.servedModel(config: config(.lmStudio, mode: .native))
+        let oll = await router.servedModel(config: config(.ollama, mode: .native))
+        let spl = await router.servedModel(config: config(.splash, mode: .native))
+        XCTAssertEqual([lms.model?.names, oll.model?.names, spl.model?.names], [["native"], ["ollama"], ["splash"]])
+        XCTAssertEqual(native.calls, ["servedModel"])
+        XCTAssertEqual(ollama.calls, ["servedModel"])
+        XCTAssertEqual(splash.calls, ["servedModel"])
+        XCTAssertEqual(compat.calls, [])
+    }
+
     func testLifecycleAndProbes_neverReachTheCompatClient() async throws {
         _ = try await router.loadModel(provider: .lmStudio, modelName: "m", baseURLString: "http://x:1")
         _ = try await router.listLoadedInstances(provider: .lmStudio, baseURLString: "http://x:1")
@@ -299,7 +322,7 @@ final class LLMClientRouterDispatchTests: XCTestCase {
     /// The default third client is built around the SAME native client, so the two LM Studio
     /// routes share one ensurer census; a router built without one still routes.
     func testDefaultOpenAICompatClient_isBuiltWhenNoneIsInjected() async {
-        let twoClient = LLMClientRouter(nativeClient: native, ollamaClient: ollama)
+        let twoClient = LLMClientRouter(nativeClient: native, ollamaClient: ollama, splashClient: splash)
         let out = await firstContent(twoClient.streamChat(
             config: config(.lmStudio, mode: .promptTaught), messages: [], tools: [readFile],
             logger: nil, stepID: nil))
@@ -311,11 +334,114 @@ final class LLMClientRouterDispatchTests: XCTestCase {
     /// tools reaches the injected native double, not a real client on `URLSession.shared`
     /// with the process-global ensurer (the #49 seam).
     func testDefaultOpenAICompatClient_onADouble_routesToTheDouble() async {
-        let twoClient = LLMClientRouter(nativeClient: native, ollamaClient: ollama)
+        let twoClient = LLMClientRouter(nativeClient: native, ollamaClient: ollama, splashClient: splash)
         let out = await firstContent(twoClient.streamChat(
             config: config(.lmStudio, mode: .native), messages: [], tools: [readFile],
             logger: nil, stepID: nil))
         XCTAssertEqual(out, "native")
         XCTAssertEqual(native.calls, ["streamChat"])
+    }
+
+    // MARK: - Splash: one client for the whole provider
+
+    /// Splash's one endpoint carries both tool-calling protocols, so NOTHING is routed within
+    /// the provider: a native request with tools, a prompt-taught one, a tool-less one-shot and
+    /// a replay of native calls all reach its client — and never the LM Studio compat client,
+    /// whose first act is an explicit load through LM Studio's API.
+    func testSplash_everyChatShape_reachesTheSplashClient() async {
+        let nativeTurn = ChatMessage(
+            role: .assistant, content: nil,
+            toolCalls: [ChatToolCall(id: "c1", name: "read_file", argumentsJSON: "{}")])
+        let shapes: [(ToolCallingMode, [ToolSchema], [ChatMessage])] = [
+            (.native, [readFile], []), (.promptTaught, [readFile], []),
+            (.native, [], []), (.native, [], [nativeTurn]),
+        ]
+        for (mode, tools, messages) in shapes {
+            let out = await firstContent(router.streamChat(
+                config: config(.splash, mode: mode), messages: messages, tools: tools,
+                logger: nil, stepID: nil))
+            XCTAssertEqual(out, "splash", "\(mode) tools=\(tools.count) messages=\(messages.count)")
+        }
+        XCTAssertEqual(splash.calls, Array(repeating: "streamChat", count: shapes.count))
+        XCTAssertEqual(compat.calls, [])
+        XCTAssertEqual(native.calls, [])
+        XCTAssertEqual(ollama.calls, [])
+    }
+
+    func testSplash_wholeModelSurface_reachesTheSplashClient() async throws {
+        let cfg = config(.splash, mode: .native)
+        _ = try await router.fetchModels(config: cfg, visionOnly: false)
+        _ = try await router.fetchEmbeddingModels(config: cfg)
+        _ = try await router.loadModel(provider: .splash, modelName: "m", baseURLString: "http://x:1")
+        try await router.unloadModel(provider: .splash, instanceID: "m", baseURLString: "http://x:1")
+        _ = try await router.listLoadedInstances(provider: .splash, baseURLString: "http://x:1")
+        _ = await router.modelSupportsVision(config: cfg)
+        _ = await router.modelContextLength(config: cfg)
+        _ = await router.modelLoadDetails(config: cfg)
+        _ = await router.toolCallingSupport(config: cfg)
+        let served = await router.servedModel(config: cfg)
+        XCTAssertEqual(served.model?.names, ["splash"])
+        XCTAssertEqual(splash.calls, [
+            "fetchModels", "fetchEmbeddingModels", "loadModel", "unloadModel", "listLoadedInstances",
+            "modelSupportsVision", "modelContextLength", "modelLoadDetails", "toolCallingSupport",
+            "servedModel",
+        ])
+        XCTAssertEqual(native.calls, [])
+        XCTAssertEqual(ollama.calls, [])
+        XCTAssertEqual(compat.calls, [])
+    }
+
+    // MARK: - The body the dispatch would POST (2026-11-30)
+
+    /// `chatRequestBody` is the builder of the client `streamChat` dispatches to, for every
+    /// provider and every shape the dispatch distinguishes — the one place the benchmark pane and
+    /// the offline renderer learn what is sent. RED: pick by provider alone (LM Studio → its
+    /// native builder) → a `.native` LM Studio request with tools renders the native endpoint's
+    /// body, which carries no `tools` field and is not what the compat endpoint receives.
+    func testChatRequestBody_isTheDispatchedClientsOwnBuilder_forEveryShape() throws {
+        let encoder = JSONCoderFactory.makeWireEncoder()
+        let messages = [ChatMessage(role: .system, content: "Sys."), ChatMessage(role: .user, content: "Hi")]
+        for mode in ToolCallingMode.allCases {
+            for tools in [[readFile], []] {
+                for wire in [messages, messages + wireWithACall] {
+                    let label = "\(mode) tools=\(tools.count) calls=\(wire.count > messages.count)"
+
+                    let lms = config(.lmStudio, mode: mode)
+                    let lmsExpected = LLMClientRouter.usesOpenAICompatEndpoint(config: lms, tools: tools, messages: wire)
+                        ? try encoder.encode(OpenAICompatLMStudioClient.buildRequest(config: lms, messages: wire, tools: tools))
+                        : try encoder.encode(NativeLMStudioClient.buildRequest(config: lms, messages: wire, tools: tools))
+                    XCTAssertEqual(try LLMClientRouter.chatRequestBody(config: lms, messages: wire, tools: tools), lmsExpected, label)
+
+                    let oll = config(.ollama, mode: mode)
+                    XCTAssertEqual(
+                        try LLMClientRouter.chatRequestBody(config: oll, messages: wire, tools: tools),
+                        try encoder.encode(OllamaClient.buildRequest(config: oll, messages: wire, tools: tools)), label)
+
+                    let spl = config(.splash, mode: mode)
+                    XCTAssertEqual(
+                        try LLMClientRouter.chatRequestBody(config: spl, messages: wire, tools: tools),
+                        try encoder.encode(SplashClient.buildRequest(config: spl, messages: wire, tools: tools)), label)
+                }
+            }
+        }
+    }
+
+    /// The LM Studio compat body is the one with a `tools` field — the pin above in one line.
+    func testChatRequestBody_lmStudioNativeWithTools_carriesTheCatalog() throws {
+        let body = String(decoding: try LLMClientRouter.chatRequestBody(
+            config: config(.lmStudio, mode: .native), messages: [ChatMessage(role: .user, content: "Hi")],
+            tools: [readFile]), as: UTF8.self)
+        XCTAssertTrue(body.contains(#""tools":[{"#), body)
+        XCTAssertFalse(body.contains(#""system_prompt""#), body)
+    }
+
+    /// The one failure `JSONEncoder` has: a non-finite temperature.
+    func testChatRequestBody_nonFiniteTemperature_throws() {
+        for provider in LLMProvider.allCases {
+            var cfg = config(provider, mode: .promptTaught)
+            cfg.temperature = .infinity
+            XCTAssertThrowsError(try LLMClientRouter.chatRequestBody(
+                config: cfg, messages: [ChatMessage(role: .user, content: "Hi")], tools: []), "\(provider)")
+        }
     }
 }

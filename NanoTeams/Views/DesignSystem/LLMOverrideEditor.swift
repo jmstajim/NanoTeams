@@ -13,6 +13,10 @@ import SwiftUI
 struct LLMOverrideEditor: View {
     @Bindable var config: StoreConfiguration
     let keyPath: ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>
+    /// How this slot's empty fields resolve at request time — which server and model its
+    /// served-model row compares (`LLMOverrideInheritance`). No default: a judge inherits the
+    /// calling role's config, team generation the global one.
+    let inheritance: LLMOverrideInheritance
     var onTokenSaveError: ((Error) -> Void)? = nil
     var onTokenLoadError: ((Error) -> Void)? = nil
 
@@ -46,6 +50,9 @@ struct LLMOverrideEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
+            // A newer build's override kept on this slot: said before the first change replaces it.
+            UnreadableSettingNoticeRow(keptProvider: config[keyPath: keyPath]?.unreadable?.provider)
+
             LLMProviderOverridePicker(selection: providerBinding)
 
             LLMEndpointEditor(
@@ -57,7 +64,7 @@ struct LLMOverrideEditor: View {
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError,
                 onURLCommit: {
-                    Task { await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
                 },
                 availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
                 isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
@@ -66,14 +73,21 @@ struct LLMOverrideEditor: View {
                     isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
                 ),
                 onRefreshModels: {
-                    Task { await modelCatalog.refresh(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
                 }
             )
+
+            // The model this slot's server CHOSE, when it is not the one this slot sends — only
+            // while the slot names a model the row can speak for (`inheritance`).
+            ServedModelMismatchRow(
+                target: inheritance.target(of: config[keyPath: keyPath], global: config.globalLLMConfig),
+                onUse: { notice in config.useServedModel(notice, inOverride: keyPath) })
         }
         .task {
             // First-appear load only. URL edits re-trigger via onURLCommit; the
-            // Refresh button forces a re-fetch.
-            await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: effectiveFetchProvider)
+            // Refresh button forces a re-fetch. Each also asks a server that chooses
+            // its model what it serves now, for the row above.
+            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider)
         }
     }
 
@@ -111,5 +125,17 @@ extension StoreConfiguration {
         var override = self[keyPath: keyPath] ?? LLMOverride()
         override[keyPath: field] = value
         self[keyPath: keyPath] = override.isEmpty ? nil : override
+    }
+
+    /// The served-model row's action on an override slot (`ServedModelMismatchRow` under
+    /// `LLMOverrideEditor`): the slot's model becomes the one its server serves, through the
+    /// slot's own writer — its address, its provider and every other slot untouched.
+    func useServedModel(
+        _ notice: ServedModelMismatch.Notice,
+        inOverride keyPath: ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>
+    ) {
+        var model = self[keyPath: keyPath]?.modelName ?? ""
+        notice.apply(to: &model)
+        writeOverride(keyPath, \.modelName, Optional(model))
     }
 }

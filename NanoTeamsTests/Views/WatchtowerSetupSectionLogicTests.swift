@@ -249,4 +249,14 @@ final class WatchtowerSetupSectionLogicTests: XCTestCase {
         XCTAssertEqual(WatchtowerSetupSection.copy(for: .bash).tab, .bash)
         XCTAssertEqual(WatchtowerSetupSection.copy(for: .computerUse).tab, .computerUse)
     }
+
+    /// The LLM tip names every server the app can connect to — read off `LLMProvider`, so a
+    /// provider added later cannot be left out of the one sentence that tells a new user what
+    /// to run. RED: the two-provider literal "(LM Studio or Ollama)" → Splash is missing.
+    func testCopy_llmTip_namesEveryProvider() {
+        let description = WatchtowerSetupSection.copy(for: .llm).description
+        for provider in LLMProvider.allCases {
+            XCTAssertTrue(description.contains(provider.displayName), "\(provider): \(description)")
+        }
+    }
 }

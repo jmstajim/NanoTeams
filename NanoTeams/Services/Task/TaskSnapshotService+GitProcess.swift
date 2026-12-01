@@ -187,8 +187,8 @@ extension TaskSnapshotService {
         ]
         for config in configs where fileManager.fileExists(atPath: config.path) {
             guard let res = try? await runSnapshotGit(
-                ["config", "--file", config.path, "--includes", "--get", "core.excludesfile"],
-                in: URL(fileURLWithPath: "/", isDirectory: true), gitDir: nil, excludesFile: nil),
+                      ["config", "--file", config.path, "--includes", "--get", "core.excludesfile"],
+                      in: URL(fileURLWithPath: "/", isDirectory: true), gitDir: nil, excludesFile: nil),
                 res.exitCode == 0
             else { continue }
             let value = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)

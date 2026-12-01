@@ -73,7 +73,9 @@ nonisolated enum PromptImprovementService {
                     // 2026-09-07 it was dropped and the rewrite came back empty).
                     var sawContent = false
                     var reasoning = ""
+                    var ending = ModelReplyEnding()
                     for try await event in stream {
+                        guard ending.note(event) else { break }
                         if !event.contentDelta.isEmpty {
                             sawContent = true
                             continuation.yield(event.contentDelta)
@@ -82,7 +84,8 @@ nonisolated enum PromptImprovementService {
                     }
                     if !sawContent {
                         let promoted = ModelReplyChannels.answer(
-                            content: "", reasoning: reasoning, prepare: { postProcess($0) })
+                            content: "", reasoning: reasoning, ending: ending,
+                            prepare: { postProcess($0) })
                         if !promoted.isEmpty { continuation.yield(promoted) }
                     }
                     continuation.finish()

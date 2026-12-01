@@ -203,12 +203,69 @@ final class LLMOverrideTests: XCTestCase {
         XCTAssertNil(decoded.provider)
     }
 
-    func testDecode_unknownProviderRawValue_tolerantlyNil() throws {
-        // A future provider in a newer export must not fail the whole team —
-        // unknown raw values collapse to "inherit global".
-        let json = #"{"modelName":"m","provider":"futureProvider"}"#
+    // MARK: - A provider this build does not know
+
+    /// A future provider in a newer export must not fail the whole team — and must not MIX:
+    /// its address and model are that provider's, so the override applies nothing here and the
+    /// role runs on the global slot whole. Kept, so writing teams.json back loses nothing.
+    ///
+    /// RED: decode the unknown provider as nil and keep the address and model (the shape before
+    /// 2026-11-30) → `modelName` is "m" and `baseURLString` the unknown server's, and the global
+    /// provider's wire goes to it.
+    func testDecode_unknownProviderRawValue_appliesNothing_andIsKept() throws {
+        let json = #"{"baseURLString":"http://127.0.0.1:9100","modelName":"m","provider":"futureProvider"}"#
         let decoded = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
         XCTAssertNil(decoded.provider)
+        XCTAssertNil(decoded.modelName)
+        XCTAssertNil(decoded.baseURLString)
+        XCTAssertTrue(decoded.overridesNothing)
+        XCTAssertFalse(decoded.isEmpty, "kept for the newer build: a save must not drop it as no override")
+        XCTAssertEqual(decoded.unreadable?.provider, "futureProvider")
+        XCTAssertEqual(decoded.namedBaseURLString, "http://127.0.0.1:9100", "its address is still named")
+    }
+
+    /// RED: let the synthesized encoder write the three nil fields → teams.json loses the newer
+    /// build's override on the next save of ANY team edit.
+    func testEncode_anUnreadableOverride_writesItBackUnchanged() throws {
+        let json = #"{"baseURLString":"http://127.0.0.1:9100","modelName":"m","provider":"futureProvider"}"#
+        let decoded = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+        let encoded = try JSONEncoder().encode(decoded)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: String])
+        XCTAssertEqual(object, [
+            "baseURLString": "http://127.0.0.1:9100", "modelName": "m", "provider": "futureProvider",
+        ])
+        XCTAssertEqual(try JSONDecoder().decode(LLMOverride.self, from: encoded), decoded, "round trip")
+    }
+
+    /// Setting any field is the person's change, and replaces what the newer build stored.
+    ///
+    /// RED: drop the `didSet` on a field → the edit is kept in memory but `encode` still writes
+    /// the newer build's override, so the person's change is silently discarded on save.
+    func testSettingAField_dropsTheKeptOverride() throws {
+        let json = #"{"modelName":"m","provider":"futureProvider"}"#
+        for field in 0..<3 {
+            var override = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+            switch field {
+            case 0: override.modelName = "mine"
+            case 1: override.baseURLString = "http://127.0.0.1:1234"
+            default: override.provider = .ollama
+            }
+            XCTAssertNil(override.unreadable, "field \(field)")
+            let encoded = String(decoding: try JSONEncoder().encode(override), as: UTF8.self)
+            XCTAssertFalse(encoded.contains("futureProvider"), "field \(field): \(encoded)")
+        }
+        var cleared = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+        cleared.provider = nil
+        XCTAssertTrue(cleared.isEmpty, "back to Global with nothing set is no override at all")
+    }
+
+    /// A known provider decodes as before — nothing is kept aside.
+    func testDecode_knownProvider_keepsNothingAside() throws {
+        let json = #"{"modelName":"m","provider":"splash"}"#
+        let decoded = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.provider, .splash)
         XCTAssertEqual(decoded.modelName, "m")
+        XCTAssertNil(decoded.unreadable)
+        XCTAssertFalse(decoded.overridesNothing)
     }
 }

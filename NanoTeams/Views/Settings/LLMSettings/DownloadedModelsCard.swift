@@ -151,9 +151,11 @@ struct DownloadedModelsCard: View {
             }
             .padding(.vertical, Spacing.s)
         } else if models.isEmpty {
-            Text(emptyStateText)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+            if let emptyStateText {
+                Text(emptyStateText)
+                    .font(Typography.caption)
+                    .foregroundStyle(Colors.textTertiary)
+            }
         } else {
             ForEach(models) { model in
                 DownloadedModelRow(
@@ -166,18 +168,8 @@ struct DownloadedModelsCard: View {
         }
     }
 
-    /// "We looked and found nothing" and "we can't look from here" are different
-    /// facts. Only LM Studio can be in the second state — its downloads are
-    /// readable through the filesystem, not the API, so a remote server is
-    /// opaque. Saying "no models found" there would be a claim we can't make.
-    private var emptyStateText: String {
-        if listedProvider == .lmStudio, !deletion.isAvailable {
-            return "This server's downloads aren't visible from here."
-        }
-        return switch listedProvider {
-        case .lmStudio: "No models found in LM Studio's models folder."
-        case .ollama: "No models downloaded yet."
-        }
+    private var emptyStateText: String? {
+        DownloadedModelsCardLogic.emptyStateText(provider: listedProvider, deletion: deletion)
     }
 
     private var footerText: String? {
@@ -331,6 +323,32 @@ enum DownloadedModelsCardLogic {
     ) -> LLMConfig? {
         guard let listing, listing.models.contains(where: { $0.id == model.id }) else { return nil }
         return listing.config
+    }
+
+    /// The line an empty listing shows, or `nil` when the card already said it.
+    ///
+    /// "We looked and found nothing" and "we can't look from here" are different facts. LM
+    /// Studio can be in the second state — its downloads are readable through the filesystem,
+    /// not the API, so a remote server is opaque, and "no models found" there would be a claim
+    /// we cannot make. Splash is always in it: no route lists what is on disk, so nothing was
+    /// looked for, and its store's own sentence says where its models are managed.
+    ///
+    /// That sentence is ALSO the deletion-unavailable reason the card prints above the rows, so
+    /// until 2026-11-30 a Splash card read it twice, one line under the other (rendered). The
+    /// empty state says nothing the reason above it already says.
+    static func emptyStateText(provider: LLMProvider, deletion: DownloadedModelDeletion) -> String? {
+        let text: String
+        if provider == .lmStudio, !deletion.isAvailable {
+            text = "This server's downloads aren't visible from here."
+        } else {
+            text = switch provider {
+            case .lmStudio: "No models found in LM Studio's models folder."
+            case .ollama: "No models downloaded yet."
+            case .splash: SplashDownloadedModelStore.unavailableReason
+            }
+        }
+        if case .unavailable(let reason) = deletion, reason == text { return nil }
+        return text
     }
 }
 

@@ -735,8 +735,8 @@ final class ToolUnavailabilityClassifierTests: XCTestCase {
 
     /// A differently CASED spelling of a tool the role holds is never "not a tool":
     /// `resolveToolName` lowercases the whole name at the dispatch boundary, so the
-    /// canonical spelling reaches both the `allowed` set and the registry read. Until the
-    /// evening of 2026-09-11 `Read_File` came back as `Read_File`, missed both, and the
+    /// canonical spelling reaches both the `allowed` set and the registry read. Until
+    /// 2026-09-11 `Read_File` came back as `Read_File`, missed both, and the
     /// model was told no variant of the name would ever be a tool — forbidding the one
     /// retry that would have worked.
     ///

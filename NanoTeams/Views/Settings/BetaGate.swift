@@ -34,10 +34,10 @@ nonisolated struct BetaGateCopy: Equatable, Sendable {
     /// language on purpose: a person who cannot read it has not been warned by it.
     static let disclaimer =
         "This feature is in beta. It is provided as is, without warranty of any kind, and it may "
-        + "change or stop working in any release. You are responsible for what you connect it to "
-        + "and for what runs because of it. To the fullest extent permitted by law, the authors "
-        + "accept no liability for any loss or damage arising from its use, including lost, "
-        + "corrupted or disclosed data."
+            + "change or stop working in any release. You are responsible for what you connect it to "
+            + "and for what runs because of it. To the fullest extent permitted by law, the authors "
+            + "accept no liability for any loss or damage arising from its use, including lost, "
+            + "corrupted or disclosed data."
 
     static func copy(for feature: BetaFeature) -> BetaGateCopy {
         switch feature {
@@ -46,7 +46,7 @@ nonisolated struct BetaGateCopy: Equatable, Sendable {
                 title: "External Agents",
                 icon: HostedMCPConstants.symbolName,
                 whatItDoes:
-                    "NanoTeams hosts a server on this Mac so an outside coding agent can create "
+                "NanoTeams hosts a server on this Mac so an outside coding agent can create "
                     + "tasks in the open work folder, run them, answer their questions and close "
                     + "them. The server listens on this machine only.",
                 risks: [
@@ -61,7 +61,7 @@ nonisolated struct BetaGateCopy: Equatable, Sendable {
                 title: "MCP Servers",
                 icon: "server.rack",
                 whatItDoes:
-                    "Connects your roles to tools, resources and prompts that run on servers you "
+                "Connects your roles to tools, resources and prompts that run on servers you "
                     + "configure — this app's own, or someone else's.",
                 risks: [
                     "A server is software another party controls. Its tool descriptions reach the model, and a call does whatever that server does, with whatever credentials and access you gave it.",

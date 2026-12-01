@@ -232,7 +232,7 @@ nonisolated final class WorkFolderInstanceLock: @unchecked Sendable {
         let count = pread(fd, &buffer, buffer.count, 0)
         guard count > 0,
               let holder = try? JSONCoderFactory.makeDateDecoder().decode(
-                Holder.self, from: Data(buffer[0..<count]))
+                  Holder.self, from: Data(buffer[0..<count]))
         else { return Holder() }
         return holder
     }

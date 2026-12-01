@@ -13,23 +13,40 @@ import XCTest
 private final class ScriptedAnswerClient: LLMClient, @unchecked Sendable {
     private let answer: String
     private(set) var callCount = 0
+    private(set) var lastMessages: [ChatMessage] = []
 
     init(answer: String) { self.answer = answer }
 
     func streamChat(
         config _: LLMConfig,
-        messages _: [ChatMessage],
+        messages: [ChatMessage],
         tools _: [ToolSchema],
         logger _: NetworkLogger?,
         stepID _: String?,
         roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         callCount += 1
+        lastMessages = messages
         let text = answer
         return AsyncThrowingStream { continuation in
             if !text.isEmpty { continuation.yield(StreamEvent(contentDelta: text)) }
             continuation.finish()
         }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+}
+
+/// Fails every request with one fixed error.
+private struct RefusingAnswerClient: LLMClient {
+    let error: LLMClientError
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        let error = error
+        return AsyncThrowingStream { $0.finish(throwing: error) }
     }
 
     func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
@@ -159,7 +176,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
             ChatMessage(role: .tool, content: #"{"ok":true,"status":"pending"}"#, toolCallID: "tc-1"),
         ]
 
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: "tc-1"),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -186,13 +203,45 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         XCTAssertEqual(client.callCount, 1, "Exactly one generation call")
     }
 
+    /// Splash was restarted with another model between the park and the auto-answer: the
+    /// answerer's request meets the refusal the role's next one would. Nothing is answered on the
+    /// Supervisor's behalf — the refusal is thrown for the step to fail on with its remedy, and
+    /// the ask's placeholder stays as it was.
+    ///
+    /// RED: answer it with `.unavailable` → `fallbackAnswer` is recorded as the Supervisor's
+    /// answer and the loop continues on it.
+    func testAutoAnswer_aRefusalOfTheStepsConfiguration_isThrown_andAnswersNothing() async {
+        let refusal = LLMClientError.modelNotServed(ModelNotServed(
+            provider: .splash, baseURLString: "http://127.0.0.1:8000", requested: "org/old", served: ["org/new"]))
+        let pending = ChatMessage(role: .tool, content: #"{"ok":true,"status":"pending"}"#, toolCallID: "tc-1")
+        var conversation: [ChatMessage] = [ChatMessage(role: .assistant, content: "asking"), pending]
+
+        do {
+            let stop = try await service.handleSupervisorAutoAnswer(
+                outcome: outcome(providerID: "tc-1"),
+                stepID: stepID,
+                supervisorMode: .autonomous,
+                task: mockDelegate.taskToMutate!,
+                runIndex: 0,
+                stepIndex: 0,
+                client: RefusingAnswerClient(error: refusal),
+                config: LLMConfig(),
+                conversationMessages: &conversation)
+            XCTFail("the loop went on: \(String(describing: stop))")
+        } catch {
+            XCTAssertEqual(error as? LLMClientError, refusal)
+        }
+        XCTAssertNil(persistedStep?.supervisorAnswer, "no decision was recorded")
+        XCTAssertEqual(conversation.last, pending, "the ask still waits for an answer")
+    }
+
     /// No provider id recorded (a Harmony envelope the accumulator never gave an id):
     /// the answer still has to reach the model, as a prefixed user turn.
     func testAutoAnswer_nilProviderID_appendsPrefixedUserTurn() async {
         let client = ScriptedAnswerClient(answer: "Ship the simplest thing.")
         var conversation: [ChatMessage] = [ChatMessage(role: .assistant, content: "asking")]
 
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -220,7 +269,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
             ChatMessage(role: .tool, content: "{}", toolCallID: "some-other-id")
         ]
 
-        _ = await service.handleSupervisorAutoAnswer(
+        _ = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: "tc-missing"),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -247,7 +296,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Use SwiftUI.")
         var conversation: [ChatMessage] = []
 
-        _ = await service.handleSupervisorAutoAnswer(
+        _ = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -274,7 +323,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Use SwiftUI.")
         var conversation: [ChatMessage] = []
 
-        _ = await service.handleSupervisorAutoAnswer(
+        _ = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -298,7 +347,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
     func testAutoAnswer_emptyGeneration_usesServiceFallbackAnswer() async {
         var conversation: [ChatMessage] = []
 
-        _ = await service.handleSupervisorAutoAnswer(
+        _ = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -314,6 +363,60 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         XCTAssertEqual(
             conversation.last?.content,
             "\(MessageSourceContext.supervisorAnswerPrefix)\(SupervisorAutoAnswerService.fallbackAnswer)")
+    }
+
+    // MARK: - What the answerer reads (D1/D2, 2026-11-30)
+
+    /// The answerer reads the step as it stands NOW. The iteration's snapshot was taken before
+    /// this turn's batch ran, so a role that wrote a file and asked in one turn was answered by a
+    /// Supervisor that could not see the write — the tool-call record is the fact that keeps it
+    /// from ordering done work again ("You missed the final step of creating count.txt", pt4).
+    ///
+    /// RED: hand `SupervisorAutoAnswerService` the snapshot (`task`) instead of `answeringTask` →
+    /// the user turn carries no `write_file` line and the first assertion fails.
+    func testAutoAnswer_readsTheLiveStep_soThisTurnsWriteIsInTheRecord() async throws {
+        let snapshot = try XCTUnwrap(mockDelegate.taskToMutate)
+        mockDelegate.taskToMutate?.runs[0].steps[0].toolCalls = [
+            StepToolCall(name: ToolNames.writeFile, argumentsJSON: #"{"content":"3\n","path":"count.txt"}"#,
+                         resultJSON: #"{"ok":true}"#, isError: false),
+        ]
+        let client = ScriptedAnswerClient(answer: "Confirmed; nothing further is needed.")
+        var conversation: [ChatMessage] = []
+
+        _ = try await service.handleSupervisorAutoAnswer(
+            outcome: outcome(providerID: nil), stepID: stepID, supervisorMode: .autonomous,
+            task: snapshot, runIndex: 0, stepIndex: 0, client: client, config: LLMConfig(),
+            conversationMessages: &conversation)
+
+        let user = client.lastMessages.last?.content ?? ""
+        XCTAssertTrue(user.contains("\(SupervisorAutoAnswerService.toolCallsHeading)\n````\n- write_file"), user)
+        XCTAssertTrue(user.contains("count.txt"), user)
+        XCTAssertTrue(user.contains(SupervisorAutoAnswerService.advisoryRoleFact),
+                      "a step with no deliverables reports through this channel")
+        XCTAssertEqual(client.lastMessages.first?.content, SupervisorAutoAnswerService.systemPrompt)
+    }
+
+    /// No answer for a questionnaire reaches the role as a skipped form does: every question
+    /// marked not answered under the form's own direction, recorded with no note — never the
+    /// plain ask's fallback stacked above the same direction.
+    ///
+    /// RED: compose `SupervisorAutoAnswerService.fallbackAnswer` for a form → it is the note.
+    func testAutoAnswer_noAnswerForAForm_isEveryQuestionUnanswered_withoutTheFallback() async {
+        var formOutcome = outcome(providerID: nil)
+        formOutcome.hasSupervisorForm = true
+        formOutcome.supervisorInquiryQuestions = OneShotPromptFixtures.historyForm.questions
+        var conversation: [ChatMessage] = []
+
+        _ = try? await service.handleSupervisorAutoAnswer(
+            outcome: formOutcome, stepID: stepID, supervisorMode: .autonomous,
+            task: mockDelegate.taskToMutate!, runIndex: 0, stepIndex: 0,
+            client: SilentStreamClient(), config: LLMConfig(), conversationMessages: &conversation)
+
+        let answer = persistedStep?.supervisorAnswer ?? ""
+        XCTAssertFalse(answer.contains(SupervisorAutoAnswerService.fallbackAnswer), answer)
+        XCTAssertEqual(answer.components(separatedBy: SupervisorInquiryRenderer.unansweredDirection).count - 1, 1, answer)
+        XCTAssertEqual(persistedStep?.supervisorInquiryAnswer?.byQuestionID, [:])
+        XCTAssertNil(persistedStep?.supervisorInquiryAnswer?.note)
     }
 
     // MARK: - Autovisor suppression gate — the corners the truth table turns on
@@ -353,7 +456,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
 
         let client = ScriptedAnswerClient(answer: "Keep going.")
         var conversation: [ChatMessage] = []
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -378,7 +481,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Continue the pass.")
         var conversation: [ChatMessage] = []
 
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -403,7 +506,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Go ahead.")
         var conversation: [ChatMessage] = []
 
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -427,7 +530,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Go ahead.")
         var conversation: [ChatMessage] = []
 
-        let stop = await service.handleSupervisorAutoAnswer(
+        let stop = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,
@@ -455,7 +558,7 @@ final class ToolLoopStateSupervisorAutoAnswerCoverageTests: XCTestCase {
         let client = ScriptedAnswerClient(answer: "Too late.")
         var conversation: [ChatMessage] = []
 
-        _ = await service.handleSupervisorAutoAnswer(
+        _ = try? await service.handleSupervisorAutoAnswer(
             outcome: outcome(providerID: nil),
             stepID: stepID,
             supervisorMode: .autonomous,

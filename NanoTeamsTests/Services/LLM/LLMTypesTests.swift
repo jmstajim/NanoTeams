@@ -15,9 +15,9 @@ final class LLMTypesTests: XCTestCase {
 
     func testLLMProviderAllCasesExist() {
         let cases = LLMProvider.allCases
-        XCTAssertEqual(cases.count, 2)
-        XCTAssertTrue(cases.contains(.lmStudio))
-        XCTAssertTrue(cases.contains(.ollama))
+        // The ORDER is read by the provider pickers and the benchmark sweep's rows: a provider
+        // added later is appended, never inserted, so a stored selection keeps its position.
+        XCTAssertEqual(cases, [.lmStudio, .ollama, .splash])
     }
 
     func testLLMProviderIDMatchesRawValue() {
@@ -48,10 +48,37 @@ final class LLMTypesTests: XCTestCase {
         XCTAssertEqual(LLMProvider.lmStudio.defaultModel, "openai/gpt-oss-20b")
     }
 
-    // MARK: - LLMProvider: supportsModelFetching
+    // MARK: - LLMProvider: Splash case
 
-    func testLLMProviderSupportsModelFetchingTrue() {
-        XCTAssertTrue(LLMProvider.lmStudio.supportsModelFetching)
+    func testSplashDisplayNameAndRawValue() throws {
+        XCTAssertEqual(LLMProvider.splash.displayName, "Splash")
+        XCTAssertEqual(LLMProvider.splash.rawValue, "splash")
+        XCTAssertEqual(String(data: try JSONEncoder().encode(LLMProvider.splash), encoding: .utf8), "\"splash\"")
+        XCTAssertEqual(LLMProvider(rawValue: "splash"), .splash)
+    }
+
+    func testSplashDefaultBaseURL() {
+        XCTAssertEqual(LLMProvider.splash.defaultBaseURL, "http://127.0.0.1:8000")
+    }
+
+    /// No name is a default on a server that serves whatever it was started with: blank is
+    /// "nothing selected yet", and the request is refused before it is sent.
+    func testSplashHasNoDefaultModel() {
+        XCTAssertEqual(LLMProvider.splash.defaultModel, "")
+        XCTAssertEqual(LLMConfig(provider: .splash).modelName, "")
+        XCTAssertEqual(LLMConfig(provider: .splash).baseURLString, "http://127.0.0.1:8000")
+    }
+
+    func testModelChosenByServer_isSplashAlone() {
+        XCTAssertTrue(LLMProvider.splash.modelChosenByServer)
+        XCTAssertFalse(LLMProvider.lmStudio.modelChosenByServer)
+        XCTAssertFalse(LLMProvider.ollama.modelChosenByServer)
+    }
+
+    func testRefusesOversizedPrompt_isSplashAlone() {
+        XCTAssertTrue(LLMProvider.splash.refusesOversizedPrompt)
+        XCTAssertFalse(LLMProvider.lmStudio.refusesOversizedPrompt)
+        XCTAssertFalse(LLMProvider.ollama.refusesOversizedPrompt)
     }
 
     // MARK: - LLMProvider: Ollama case
@@ -73,11 +100,14 @@ final class LLMTypesTests: XCTestCase {
         // eviction. Ollama: keep_alive, no load/unload REST surface.
         XCTAssertTrue(LLMProvider.lmStudio.managesModelResidency)
         XCTAssertFalse(LLMProvider.ollama.managesModelResidency)
+        // Splash: a release route and no load — the next request restores the weights.
+        XCTAssertFalse(LLMProvider.splash.managesModelResidency)
     }
 
     func testReachabilityProbePaths() {
         XCTAssertEqual(LLMProvider.lmStudio.reachabilityProbePath, "api/v1/models")
         XCTAssertEqual(LLMProvider.ollama.reachabilityProbePath, "api/tags")
+        XCTAssertEqual(LLMProvider.splash.reachabilityProbePath, "v1/models")
     }
 
     func testOllamaRawValueEncoding() throws {
@@ -518,4 +548,35 @@ final class LLMTypesTests: XCTestCase {
         )
     }
 
+    // MARK: - Reachability body, foreign-server sentence, provider list (2026-11-30)
+
+    /// Only Splash's probe path is shared with other servers, so only Splash judges the body:
+    /// its own listing (every entry `owned_by: splash`) and nothing else.
+    func testIsOwnReachabilityAnswer_onlySplashJudgesTheBody() {
+        let splash = Data(#"{"data":[{"id":"m","owned_by":"splash"}]}"#.utf8)
+        let lmStudio = Data(#"{"data":[{"id":"m","owned_by":"organization_owner"}]}"#.utf8)
+        XCTAssertTrue(LLMProvider.splash.isOwnReachabilityAnswer(splash))
+        for foreign in [lmStudio, Data(), Data("not json".utf8), Data(#"{"data":[]}"#.utf8)] {
+            XCTAssertFalse(LLMProvider.splash.isOwnReachabilityAnswer(foreign))
+        }
+        for provider in [LLMProvider.lmStudio, .ollama] {
+            XCTAssertTrue(provider.isOwnReachabilityAnswer(Data()), "\(provider): its path is its own")
+            XCTAssertTrue(provider.isOwnReachabilityAnswer(lmStudio), "\(provider)")
+        }
+    }
+
+    func testNotThisServerMessage_namesTheAddressAndTheProvider() {
+        XCTAssertEqual(
+            LLMProvider.splash.notThisServerMessage(baseURL: "http://127.0.0.1:1234"),
+            "A server answered at http://127.0.0.1:1234, but not as Splash. Check the address and the provider.")
+        XCTAssertTrue(LLMProvider.ollama.notThisServerMessage(baseURL: "x").contains("not as Ollama"))
+    }
+
+    /// Declaration order, the last joined by "or" — and every provider in it.
+    func testDisplayNameList_isEveryProviderInOrder() {
+        XCTAssertEqual(LLMProvider.displayNameList, "LM Studio, Ollama or Splash")
+        for provider in LLMProvider.allCases {
+            XCTAssertTrue(LLMProvider.displayNameList.contains(provider.displayName))
+        }
+    }
 }

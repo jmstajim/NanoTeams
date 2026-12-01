@@ -464,8 +464,10 @@ extension LLMExecutionService {
         }
 
         let seed = CompactionPolicy.seedTurn(summary: summary, notes: notes, record: record)
-        let before = executionStates[key]?.lastServerPromptTokens
-            ?? executionStates[key]?.lastContextFill?.promptTokens
+        let before = CompactionPolicy.measuredPromptBeforeEpoch(
+            reason: reason,
+            lastServerPromptTokens: executionStates[key]?.lastServerPromptTokens,
+            lastFillPromptTokens: executionStates[key]?.lastContextFill?.promptTokens)
         let foldedTurns = discarded.count
 
         conversationMessages = CompactionPolicy.compactedWire(

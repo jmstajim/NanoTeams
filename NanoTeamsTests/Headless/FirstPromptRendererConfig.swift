@@ -4,9 +4,9 @@ import Foundation
 /// Configuration for the first-prompt renderer. Loaded from JSON.
 ///
 /// The renderer takes a (team, role, supervisor-task brief) tuple and emits the
-/// exact wire payload that `LLMExecutionService` would send on the first
-/// `/api/v1/chat` request for that role's step execution — without LM Studio,
-/// without running anything, without producing any `network_log.json`.
+/// exact wire payload that `LLMExecutionService` would send on the first chat
+/// request for that role's step execution, on the configured provider's wire —
+/// without a server, without running anything, without producing any `network_log.json`.
 ///
 /// Output is a `{wire, render_meta}` envelope; the `wire` half is byte-comparable
 /// to a real `network_log.json` record's `.body`. The `--from-logs` mode of the
@@ -42,7 +42,7 @@ struct FirstPromptRendererConfig: Codable {
 
     /// Model name written to the wire payload's `.model` field. Default
     /// `"render-only"` makes it visually obvious in audits that the payload
-    /// came from the renderer, not from a real LM Studio call.
+    /// came from the renderer, not from a real server call.
     let modelName: String?
 
     /// Optional temperature (mirrors `LLMConfig.temperature`).
@@ -101,10 +101,21 @@ struct FirstPromptRendererConfig: Codable {
     /// is the same list either way).
     let toolCallingMode: ToolCallingMode?
 
+    /// The provider whose request to render — `lmStudio`, `ollama`, `splash` (`LLMProvider`
+    /// raw values; a typo fails the load). Each speaks its own wire: LM Studio's native
+    /// `/api/v1/chat` body (or, under `native` with tools, its `/v1/chat/completions` one),
+    /// Ollama's `/api/chat`, Splash's `/v1/chat/completions` on both protocols. The body is the
+    /// one `LLMClientRouter.chatRequestBody` builds — the router's own choice of builder, so the
+    /// render cannot pick a different one than the request would. Default `lmStudio`, the
+    /// provider every render numbered before 2026-11-30 measured. A `var` with a default so the
+    /// memberwise initializer keeps every existing call site.
+    var provider: LLMProvider? = nil
+
     // MARK: - Resolved helpers
 
     var resolvedKind: RenderKind { kind ?? .step }
     var resolvedToolCallingMode: ToolCallingMode { toolCallingMode ?? .promptTaught }
+    var resolvedProvider: LLMProvider { provider ?? .lmStudio }
 
     var resolvedModelName: String { modelName ?? "render-only" }
     /// The production default when the config carries no `globalContext` — the same

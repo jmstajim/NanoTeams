@@ -87,6 +87,36 @@ final class FinishAdvisoryRoleTests: NTMSOrchestratorTestBase, @unchecked Sendab
         XCTAssertNotNil(run?.steps.first?.completedAt)
     }
 
+    /// Review R4 (2026-11-30): Finish Role on a step parked on its own ask. The finish writes
+    /// `.done` and nothing else, so the flag and the trailing ask stay — and until the
+    /// predicate learned that a step which is over owes nothing, the finished step still sat in
+    /// the inbox, the task's waiting fact and `conversation_log.md`'s "Pending supervisor input"
+    /// section (all three read `SupervisorQuestionInbox.pending` / `hasActiveSupervisorInput`).
+    ///
+    /// RED before the gate: the step was `.done` and `pending` held its question.
+    func testFinishAdvisoryRole_onAStepParkedOnItsAsk_leavesNoQuestionPending() async {
+        let roleID = "reviewer-ask"
+        let ask = StepToolCall(
+            name: ToolNames.askSupervisor, argumentsJSON: #"{"question":"Should I continue?"}"#,
+            resultJSON: #"{"data":{"status":"pending"},"ok":true}"#, isError: false)
+        let step = StepExecution(
+            id: roleID, role: .codeReviewer, title: "Review", status: .needsSupervisorInput,
+            toolCalls: [ask], needsSupervisorInput: true, supervisorQuestion: "Should I continue?")
+        let taskID = await createTaskWithRun(step: step, roleID: roleID, roleStatus: .working)
+        XCTAssertEqual(sut.activeTask.map(SupervisorQuestionInbox.pending(in:))?.count, 1,
+                       "premise: the parked question is pending before the finish")
+
+        _ = await sut.finishAdvisoryRoleAwaiting(taskID: taskID, roleID: roleID)
+
+        let task = sut.activeTask
+        let finished = task?.runs.last?.steps.first
+        XCTAssertEqual(finished?.status, .done)
+        XCTAssertEqual(finished?.hasActiveSupervisorInput, false)
+        XCTAssertEqual(task.map(SupervisorQuestionInbox.pending(in:)), [])
+        XCTAssertEqual(task?.hasPendingSupervisorInput, false)
+        XCTAssertEqual(task?.runs.last?.activeSupervisorInputCount, 0)
+    }
+
     // MARK: - No Step (Ready Role)
 
     func testFinishAdvisoryRole_withoutStep_marksRoleDone() async {

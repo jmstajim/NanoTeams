@@ -756,7 +756,7 @@ final class SeatbeltSandboxTests: XCTestCase {
             ranSandboxed: false, isPlanningPhase: false, exitCode: 1, stderr: eperm, guardedPorts: [47321]), [])
         XCTAssertEqual(BashTool.sandboxDenialWarnings(
             ranSandboxed: true, isPlanningPhase: true, exitCode: 1, stderr: eperm, guardedPorts: [47321]), [],
-            "the planning phase has its own warning")
+        "the planning phase has its own warning")
         XCTAssertEqual(BashTool.sandboxDenialWarnings(
             ranSandboxed: true, isPlanningPhase: false, exitCode: 0, stderr: eperm, guardedPorts: [47321]), [])
         XCTAssertEqual(BashTool.sandboxDenialWarnings(
@@ -891,7 +891,7 @@ final class SeatbeltSandboxTests: XCTestCase {
     }
 
     /// Every request to an LLM server reserves the server's port on this machine before its first
-    /// byte goes out — the seam every client passes (`URLRequest.applyLMStudioBearer`), token or
+    /// byte goes out — the seam every client passes (`URLRequest.applyLLMServerBearer`), token or
     /// not — and a background command launched before is stopped. A remote server reserves
     /// nothing. Until 2026-11-08 only a step's own requests reserved it, at step entry.
     func testEveryLLMRequestReservesItsServerPort_live() throws {
@@ -911,16 +911,16 @@ final class SeatbeltSandboxTests: XCTestCase {
         }
 
         var remote = URLRequest(url: try XCTUnwrap(URL(string: "https://llm.example.com:\(port)/v1/models")))
-        remote.applyLMStudioBearer(literal: "token")
+        remote.applyLLMServerBearer(literal: "token")
         XCTAssertFalse(reservations.ports.contains(port), "a remote server reserves nothing")
         XCTAssertNil(registry.read(commandID: stale)?.stopReason)
 
         var local = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1/models")))
-        local.applyLMStudioBearer(literal: nil)
+        local.applyLLMServerBearer(literal: nil)
         XCTAssertTrue(reservations.ports.contains(port), "with no token too: the prompt is the payload")
         XCTAssertTrue(registry.read(commandID: stale)?.stopReason?.contains("\(port)") == true)
         XCTAssertNil(local.value(forHTTPHeaderField: "Authorization"), "the header logic is unchanged")
-        local.applyLMStudioBearer(literal: "  t  ")
+        local.applyLLMServerBearer(literal: "  t  ")
         XCTAssertEqual(local.value(forHTTPHeaderField: "Authorization"), "Bearer t")
     }
 
@@ -1883,7 +1883,8 @@ final class SeatbeltSandboxTests: XCTestCase {
     /// The orchestrator's list: the External Agents ports, every configured MCP server on this
     /// machine — read from the catalogue ON DISK, so a step started before the first folder open
     /// has built the MCP manager guards them too (review 2026-11-08) — and every LLM server a
-    /// setting or a role names, the providers' defaults included.
+    /// setting or a role names. A provider's default that nothing names is NOT in it (rule #411):
+    /// until 2026-11-30 every provider's was, and the Splash default closed 8000 on every install.
     @MainActor
     func testOrchestrator_seatbeltGuardedLoopbackPorts_readsEverySourceWithoutAManager() async throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -1908,10 +1909,12 @@ final class SeatbeltSandboxTests: XCTestCase {
         let llm = orchestrator.seatbeltLLMServerPorts
         XCTAssertTrue(llm.contains(4321), "the active server: \(llm)")
         XCTAssertTrue(llm.contains(5555), "a judge override, switched on or not: \(llm)")
-        XCTAssertTrue(llm.contains(1234) && llm.contains(11434), "each provider's default: \(llm)")
+        for unnamed: UInt16 in [1234, 11434, 8000] {
+            XCTAssertFalse(llm.contains(unnamed), "a default no setting names: \(unnamed) in \(llm)")
+        }
 
         let all = orchestrator.seatbeltGuardedLoopbackPorts
-        for port: UInt16 in [8765, 4321, 5555, 1234, 11434, 47321] {
+        for port: UInt16 in [8765, 4321, 5555, 47321] {
             XCTAssertTrue(all.contains(port), "\(port) in \(all)")
         }
         XCTAssertEqual(all, all.sorted(), "sorted")
@@ -1936,6 +1939,21 @@ final class SeatbeltSandboxTests: XCTestCase {
             projection.teams[index].updateRole(role)
         }
         XCTAssertTrue(orchestrator.seatbeltLLMServerPorts.contains(6123), "\(orchestrator.seatbeltLLMServerPorts)")
+
+        // An override a newer build wrote with a provider this build does not know applies
+        // nothing here, and its address still counts: that build sends the role's prompts there.
+        // RED: read `llmOverride?.baseURLString` (nil for such an override) → 6125 is open.
+        let unreadable = try JSONDecoder().decode(
+            LLMOverride.self,
+            from: Data(#"{"baseURLString":"http://127.0.0.1:6125","provider":"warpdrive"}"#.utf8))
+        XCTAssertNil(unreadable.baseURLString, "the premise: nothing of it applies")
+        await orchestrator.mutateWorkFolder { projection in
+            guard projection.teams.count > 1,
+                  var role = projection.teams[1].roles.first(where: { !$0.isSupervisor }) else { return }
+            role.llmOverride = unreadable
+            projection.teams[1].updateRole(role)
+        }
+        XCTAssertTrue(orchestrator.seatbeltLLMServerPorts.contains(6125), "\(orchestrator.seatbeltLLMServerPorts)")
 
         // The generated roster of a task in memory counts too: the team a generated task runs
         // on is nowhere in the folder's teams, and its roles send their prompts to their own

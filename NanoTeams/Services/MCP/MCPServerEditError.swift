@@ -76,6 +76,6 @@ nonisolated enum MCPServerEditError: Error, Equatable, Sendable {
         undone
             ? ""
             : " Some of the secrets it had already written could not be put back, so this server's "
-                + "saved token may be missing — enter it again before using the server."
+            + "saved token may be missing — enter it again before using the server."
     }
 }

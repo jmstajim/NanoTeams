@@ -218,7 +218,9 @@ final class NetworkLogProvenanceTests: XCTestCase {
         for file in [
             "NanoTeams/Services/LLM/NativeLMStudioClient.swift",
             "NanoTeams/Services/LLM/OllamaClient.swift",
-            "NanoTeams/Services/LLM/OpenAICompatLMStudioClient.swift",
+            // Both `/v1/chat/completions` clients (LM Studio compat, Splash) log through the
+            // one runner, so the runner is where the order is held.
+            "NanoTeams/Services/LLM/OpenAIChatStreamRunner.swift",
         ] {
             let source = try String(contentsOf: Self.repoRoot.appendingPathComponent(file), encoding: .utf8)
             let note = try XCTUnwrap(source.range(of: call), "\(file) must note provenance")

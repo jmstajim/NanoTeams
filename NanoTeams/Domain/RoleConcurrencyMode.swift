@@ -12,12 +12,16 @@ import Foundation
 /// (`docs/architecture/prefix-cache.md`).
 ///
 /// There are exactly two honest answers, and the second one is honest precisely because
-/// it names no number: **nothing in either provider reports how many requests it will
+/// it names no number: **nothing in LM Studio or Ollama reports how many requests it will
 /// serve in parallel.** `listLoadedInstances` answers RESIDENCY (LM Studio's
 /// `GET /api/v0/models` `state == "loaded"`, Ollama's `GET /api/ps`), `num_parallel` /
 /// `OLLAMA_NUM_PARALLEL` are never read, and `ServerProvenanceProbe` knows only version,
-/// build and engines. So "as many as the provider allows" can only mean "NanoTeams
-/// imposes no limit of its own" — which is what `maxConcurrentRoles == nil` says.
+/// build and engines. Splash is the one provider that states a capacity (`/status`
+/// `memory_plan.budget.concurrent_requests`, shown in Model Details), and it is the SERVER's —
+/// shared by every task, consultation and judge of the app — so it is not a per-task cap here
+/// either (`docs/architecture/role-concurrency.md`). So "as many as the provider allows" can
+/// only mean "NanoTeams imposes no limit of its own" — which is what `maxConcurrentRoles == nil`
+/// says.
 ///
 /// `nonisolated` per the house rule for pure value types: a `Codable` enum persisted into
 /// UserDefaults with no UI dependency has no business inheriting the app target's

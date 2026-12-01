@@ -2,7 +2,7 @@ import Foundation
 
 /// Per-step tool-call tracker. Records every executed tool call so
 /// `ToolCallLoopDetector` (via `recentCalls`) and the identical-write guard
-/// (via `writeFingerprints`) can read recent state. Not a result cache —
+/// (via `lastWriteByPath`) can read recent state. Not a result cache —
 /// every authorized non-duplicate-write call hits `ToolRuntime`.
 nonisolated final class ToolCallTracker: @unchecked Sendable {
 
@@ -122,11 +122,38 @@ nonisolated final class ToolCallTracker: @unchecked Sendable {
     /// boundary alone emits nothing, and each warning still costs three identical calls
     /// in a row after it.
     private(set) var informationEpoch = 0
-    /// Fingerprints of `write_file` calls already attempted in this step.
-    /// Used by the runtime to reject a second `write_file` with identical content to the same path
-    /// — the most common failure mode observed with smaller LLMs (Gemma-4 wrote `script.js` 14×
-    /// with the exact same 3945 B content). Reset implicitly because `ToolCallTracker` is per-step.
-    private var writeFingerprints: Set<WriteFingerprint> = []
+    /// The LAST `write_file` this step made to each path, keyed by the path.
+    /// Used by the runtime to reject a `write_file` that repeats it — the most common failure mode
+    /// observed with smaller LLMs (Gemma-4 wrote `script.js` 14× with the exact same 3945 B
+    /// content). Reset implicitly because `ToolCallTracker` is per-step.
+    ///
+    /// The LAST write per path, not every write the step ever made: a write is a duplicate only
+    /// while the file still holds what it would write. Keyed by every (path, content) pair the
+    /// step had seen, the guard refused `A → B → A` — the third write was the CORRECTION, it was
+    /// refused as "identical write already executed", the file kept `B`, and the model read the
+    /// refusal as proof that the file held `A` (2026-11-30, Splash live run pt1: `count.txt`
+    /// reported as `3` while it held `4`). So any other write to the path, and any call that can
+    /// change files without naming them, forgets what the step knew (`record`).
+    private var lastWriteByPath: [String: WriteFingerprint] = [:]
+
+    /// Names the file a `path` argument addresses, for `lastWriteByPath`: where the file tools
+    /// would open it (`SandboxPathResolver.resolveFileURL`), so `a.txt`, `./a.txt`, `dir//a.txt`
+    /// and the absolute spelling are one file. Keyed by the argument as written, the guard refused
+    /// `A → B → A` again whenever the model spelled the path two ways, and an `edit_file` naming it
+    /// another way forgot nothing (2.1.0 audit, 2026-11-30). `nil` — a tracker with no work folder,
+    /// which only a test builds — keys every path as written.
+    private let fileResolver: SandboxPathResolver?
+
+    init(fileResolver: SandboxPathResolver? = nil) {
+        self.fileResolver = fileResolver
+    }
+
+    /// The key of the file `path` names. A path the resolver refuses keys as written: the call
+    /// writes nothing — the runtime refuses it — so no other spelling can name the same file.
+    private func fileKey(_ path: String) -> String {
+        guard let fileResolver, let url = try? fileResolver.resolveFileURL(relativePath: path) else { return path }
+        return url.path
+    }
 
     /// Structured fingerprint of a `write_file` call. Encoding (`path|utf8Length|hash(content)`)
     /// stays internal — callers reason about the triple, not a stringly-typed key.
@@ -139,14 +166,15 @@ nonisolated final class ToolCallTracker: @unchecked Sendable {
 
         /// From the arguments as the runtime would dispatch them (`ToolCallArguments`), so a
         /// call the runtime refuses leaves no fingerprint — its corrected retry is not "an
-        /// identical write already executed", because nothing was written.
-        init?(argumentsJSON: String) {
+        /// identical write already executed", because nothing was written. `path` is the FILE's
+        /// key (`ToolCallTracker.fileKey`), not the argument as written.
+        init?(argumentsJSON: String, fileKey: (String) -> String) {
             let args = ToolCallArguments.prepare(rawJSON: argumentsJSON, emittedName: TN.writeFile).dispatched?.args
             guard let path = args?["path"] as? String,
                   let content = args?["content"] as? String else { return nil }
             var hasher = Hasher()
             hasher.combine(content)
-            self.path = path
+            self.path = fileKey(path)
             self.utf8Length = content.utf8.count
             self.contentHash = hasher.finalize()
         }
@@ -180,6 +208,8 @@ nonisolated final class ToolCallTracker: @unchecked Sendable {
 
     func record(toolName: String, argumentsJSON: String, resultJSON: String, isError: Bool) {
         let toolName = canonical(toolName)
+        forgetWritesChangedBy(
+            toolName: toolName, argumentsJSON: argumentsJSON, resultJSON: resultJSON, isError: isError)
         if toolName == ToolNames.updateScratchpad, !isError {
             if let dict = ToolCallArguments.prepare(rawJSON: argumentsJSON, emittedName: toolName)
                 .dispatched?.args,
@@ -228,26 +258,39 @@ nonisolated final class ToolCallTracker: @unchecked Sendable {
 
     // MARK: - Identical-write loop guard
 
-    /// Returns `true` if `write_file` with this exact `(path, content)` pair has already been
-    /// attempted in this step. Caller should reject the duplicate with an `identical_write_loop`
-    /// error envelope rather than re-executing.
+    /// Returns `true` if this `write_file` repeats the last write this step made to its path —
+    /// the file already holds this content as far as the step knows. Caller should reject the
+    /// duplicate with an `identical_write_loop` error envelope rather than re-executing.
     func isDuplicateIdenticalWrite(toolName: String, argumentsJSON: String) -> Bool {
         guard canonical(toolName) == TN.writeFile,
-              let fp = WriteFingerprint(argumentsJSON: argumentsJSON) else { return false }
-        return writeFingerprints.contains(fp)
+              let fp = WriteFingerprint(argumentsJSON: argumentsJSON, fileKey: fileKey) else { return false }
+        return lastWriteByPath[fp.path] == fp
     }
 
-    /// Records that a `write_file` call with this `(path, content)` was attempted. Subsequent
-    /// identical calls in the same step will be flagged by `isDuplicateIdenticalWrite`.
+    /// Records that a `write_file` call with this `(path, content)` was attempted: it is now the
+    /// last write to its path, which `isDuplicateIdenticalWrite` compares against.
     func recordWriteFingerprint(toolName: String, argumentsJSON: String) {
         guard canonical(toolName) == TN.writeFile,
-              let fp = WriteFingerprint(argumentsJSON: argumentsJSON) else { return }
-        writeFingerprints.insert(fp)
+              let fp = WriteFingerprint(argumentsJSON: argumentsJSON, fileKey: fileKey) else { return }
+        lastWriteByPath[fp.path] = fp
     }
 
-    /// Atomic check-and-record: returns `true` if this `write_file` `(path, content)` was
-    /// already attempted in this step (caller must reject with `identical_write_loop`),
-    /// otherwise records the fingerprint and returns `false` (caller proceeds with execution).
+    /// The `error` code of the guard's refusal envelope (`LLMExecutionService
+    /// .makeIdenticalWriteLoopResult`) — one spelling for the writer and for `record`, which must
+    /// tell the refusal apart from a write that ran and failed.
+    static let identicalWriteLoopErrorCode = "identical_write_loop"
+
+    /// Whether `resultJSON` is the guard's own refusal.
+    static func isIdenticalWriteLoopRefusal(_ resultJSON: String) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(resultJSON.utf8)),
+              let envelope = object as? [String: Any]
+        else { return false }
+        return envelope["error"] as? String == identicalWriteLoopErrorCode
+    }
+
+    /// Atomic check-and-record: returns `true` if this `write_file` repeats the last write to
+    /// its path (caller must reject with `identical_write_loop`), otherwise makes it the last
+    /// write to that path and returns `false` (caller proceeds with execution).
     /// Fuses the two-step `isDuplicateIdenticalWrite` + `recordWriteFingerprint` dance so
     /// the ordering invariant lives in the type rather than a caller comment — two identical
     /// `write_file` calls in one batch are guaranteed to trip on the second pass regardless
@@ -256,8 +299,48 @@ nonisolated final class ToolCallTracker: @unchecked Sendable {
     func checkAndRecordWrite(toolName: String, argumentsJSON: String) -> Bool {
         // One reading of the document, not one per half: the payload can be a whole file.
         guard canonical(toolName) == TN.writeFile,
-              let fp = WriteFingerprint(argumentsJSON: argumentsJSON) else { return false }
-        return !writeFingerprints.insert(fp).inserted
+              let fp = WriteFingerprint(argumentsJSON: argumentsJSON, fileKey: fileKey) else { return false }
+        if lastWriteByPath[fp.path] == fp { return true }
+        lastWriteByPath[fp.path] = fp
+        return false
+    }
+
+    /// Forgets what the step knew a file holds when an executed call may have changed it.
+    ///
+    /// - A `write_file` that FAILED in its handler wrote nothing, so its fingerprint — recorded
+    ///   before it ran — does not describe the file, and its retry is not a repeat. The guard's
+    ///   OWN refusal (`identicalWriteLoopErrorCode`) is a failed `write_file` too, and it is the
+    ///   one that must keep the fingerprint: forgetting there would let every second repeat run.
+    /// - Another file writer (`edit_file`, `delete_file`) that succeeded on a path changed that
+    ///   path.
+    /// - Any other tool that can mutate the repository (`ToolHandlerRegistry
+    ///   .repositoryMutatingTools`: the Git writers, the shell) changes files without naming
+    ///   them, so every path is forgotten.
+    ///
+    /// Forgetting only weakens the guard — the next identical write runs once more — which is the
+    /// safe direction: refusing a write the file needs is how the guard lied.
+    private func forgetWritesChangedBy(
+        toolName: String, argumentsJSON: String, resultJSON: String, isError: Bool
+    ) {
+        guard !lastWriteByPath.isEmpty else { return }
+        if toolName == TN.writeFile {
+            guard isError, !Self.isIdenticalWriteLoopRefusal(resultJSON),
+                  let fp = WriteFingerprint(argumentsJSON: argumentsJSON, fileKey: fileKey),
+                  lastWriteByPath[fp.path] == fp
+            else { return }
+            lastWriteByPath[fp.path] = nil
+            return
+        }
+        guard !isError, ToolHandlerRegistry.repositoryMutatingTools.contains(toolName) else { return }
+        if ToolHandlerRegistry.fileWriteTools.contains(toolName) {
+            let args = ToolCallArguments.prepare(rawJSON: argumentsJSON, emittedName: toolName)
+                .dispatched?.args
+            if let path = args?["path"] as? String {
+                lastWriteByPath[fileKey(path)] = nil
+                return
+            }
+        }
+        lastWriteByPath.removeAll()
     }
 
     nonisolated deinit {}

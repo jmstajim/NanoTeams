@@ -29,6 +29,14 @@ final class ModelCatalogTests: XCTestCase {
         var detailsFetchCount = 0
         var lastDetailsConfig: LLMConfig?
 
+        var servedToReturn: ServedModelReading = .unknown
+        var servedFetchCount = 0
+
+        func servedModel(config _: LLMConfig) async -> ServedModelReading {
+            servedFetchCount += 1
+            return servedToReturn
+        }
+
         func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? {
             detailsFetchCount += 1
             lastDetailsConfig = config
@@ -616,5 +624,79 @@ final class ModelCatalogTests: XCTestCase {
 
         XCTAssertEqual(stub.detailsFetchCount, 1)
         XCTAssertFalse(catalog.isLoadingDetails(for: config))
+    }
+
+    // MARK: - What a server that chooses its model serves
+
+    /// The reading a role's override needs when its server is not the one the status monitor
+    /// polls. Re-asked on every call — a restart is the only way that server changes model, and a
+    /// cached reading is the stale row this exists to avoid — and a reading that learned nothing
+    /// replaces the last one.
+    ///
+    /// RED: serve the first reading from cache → after a restart with `org/b`, the row still
+    /// offers `org/a`; keep the last reading over `.unknown` → a row from a statement the server
+    /// no longer makes.
+    func testLoadServedModel_reAsksEveryTime_andNothingLearnedReplacesTheLastReading() async throws {
+        let stub = StubClient()
+        let catalog = ModelCatalog(clientFactory: { stub })
+        let a = try XCTUnwrap(ServedModel(names: ["org/a"], contextLength: nil))
+        let b = try XCTUnwrap(ServedModel(names: ["org/b"], contextLength: nil))
+
+        stub.servedToReturn = .served(a)
+        await catalog.loadServedModel(url: "http://x:8001/", provider: .splash)
+        XCTAssertEqual(catalog.servedModel(for: "http://x:8001", provider: .splash), a)
+
+        stub.servedToReturn = .served(b)
+        await catalog.loadServedModel(url: "http://x:8001", provider: .splash)
+        XCTAssertEqual(catalog.servedModel(for: "http://x:8001", provider: .splash), b)
+
+        stub.servedToReturn = .foreignServer
+        await catalog.loadServedModel(url: "http://x:8001", provider: .splash)
+        XCTAssertNil(catalog.servedModel(for: "http://x:8001", provider: .splash))
+        XCTAssertEqual(stub.servedFetchCount, 3)
+        XCTAssertNil(catalog.servedModel(for: "http://x:8001", provider: .lmStudio), "keyed by provider too")
+    }
+
+    /// A provider whose request names the model is asked nothing, and a blank address is no server.
+    /// RED: drop the `modelChosenByServer` guard → LM Studio is asked what it "serves".
+    func testLoadServedModel_asksNothingOfAProviderThatNamesTheModel_orOfABlankAddress() async {
+        let stub = StubClient()
+        let catalog = ModelCatalog(clientFactory: { stub })
+        await catalog.loadServedModel(url: "http://x:1234", provider: .lmStudio)
+        await catalog.loadServedModel(url: "  ", provider: .splash)
+        XCTAssertEqual(stub.servedFetchCount, 0)
+    }
+
+    // MARK: - A model field's load
+
+    /// What every model field asks on appear and on an address commit: the list (cached) and what
+    /// the server serves (re-asked). The second appear costs no list fetch and one served read.
+    /// RED: drop `loadServedModel` from `loadModelField` → a field on its own Splash never learns
+    /// what it serves, and its row never appears.
+    func testLoadModelField_loadsTheListOnce_andAsksWhatIsServedEveryTime() async throws {
+        let stub = StubClient()
+        stub.servedToReturn = .served(try XCTUnwrap(ServedModel(names: ["org/a"], contextLength: nil)))
+        let catalog = ModelCatalog(clientFactory: { stub })
+
+        await catalog.loadModelField(url: "http://x:8001", provider: .splash)
+        await catalog.loadModelField(url: "http://x:8001", provider: .splash)
+
+        XCTAssertEqual(stub.fetchCount, 1, "the list is cached")
+        XCTAssertEqual(stub.servedFetchCount, 2, "what is served is re-asked")
+        XCTAssertEqual(catalog.servedModel(for: "http://x:8001", provider: .splash)?.names, ["org/a"])
+    }
+
+    /// Refresh re-fetches both; a provider whose request names the model is still asked nothing
+    /// about what it serves.
+    func testRefreshModelField_refetchesTheList_andAsksOnlyAServerThatChoosesItsModel() async {
+        let stub = StubClient()
+        let catalog = ModelCatalog(clientFactory: { stub })
+
+        await catalog.refreshModelField(url: "http://x:1234", provider: .lmStudio)
+        await catalog.refreshModelField(url: "http://x:1234", provider: .lmStudio)
+        await catalog.refreshModelField(url: "http://x:8001", provider: .splash)
+
+        XCTAssertEqual(stub.fetchCount, 3)
+        XCTAssertEqual(stub.servedFetchCount, 1)
     }
 }

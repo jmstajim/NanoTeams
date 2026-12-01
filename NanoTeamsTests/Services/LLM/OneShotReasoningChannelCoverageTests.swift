@@ -28,6 +28,8 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
         var thinking = ""
         /// What the SECOND call answers on the content channel — the judges' retry turn.
         var contentOnSecondCall: String?
+        /// The stop reason the server states after the reply, when it states one.
+        var doneReason: String?
         private(set) var calls = 0
         private(set) var lastMessages: [ChatMessage] = []
 
@@ -39,9 +41,11 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
             lastMessages = messages
             let content = calls >= 2 ? (contentOnSecondCall ?? self.content) : self.content
             let thinking = self.thinking
+            let doneReason = self.doneReason
             return AsyncThrowingStream { continuation in
                 if !thinking.isEmpty { continuation.yield(StreamEvent(thinkingDelta: thinking)) }
                 if !content.isEmpty { continuation.yield(StreamEvent(contentDelta: content)) }
+                if let doneReason { continuation.yield(StreamEvent(serverDoneReason: doneReason)) }
                 continuation.finish()
             }
         }
@@ -418,7 +422,7 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
         var meeting = self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "", thinking: "I propose REST over GraphQL.",
+            content: "", thinking: "I propose REST over GraphQL.", ending: ModelReplyEnding(),
             toolSummaries: nil, context: meetingContext())
 
         XCTAssertEqual(meeting.messages.last?.content, "I propose REST over GraphQL.")
@@ -431,7 +435,7 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
         var meeting = self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "", thinking: "I propose REST over GraphQL.",
+            content: "", thinking: "I propose REST over GraphQL.", ending: ModelReplyEnding(),
             toolSummaries: nil, context: meetingContext())
 
         XCTAssertNil(meeting.messages.last?.thinking)
@@ -443,7 +447,7 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
         var meeting = self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "REST.", thinking: "weighing options",
+            content: "REST.", thinking: "weighing options", ending: ModelReplyEnding(),
             toolSummaries: nil, context: meetingContext())
 
         XCTAssertEqual(meeting.messages.last?.content, "REST.")
@@ -458,7 +462,7 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
             TeamMessage(role: .productManager, content: "Let's use REST.", messageType: .proposal))
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .softwareEngineer,
-            content: "", thinking: "In conclusion, REST it is.",
+            content: "", thinking: "In conclusion, REST it is.", ending: ModelReplyEnding(),
             toolSummaries: nil, context: meetingContext())
 
         XCTAssertEqual(meeting.messages.last?.messageType, .conclusion)
@@ -470,9 +474,128 @@ final class OneShotReasoningChannelCoverageTests: XCTestCase {
         var meeting = self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "", thinking: nil, toolSummaries: nil, context: meetingContext())
+            content: "", thinking: nil, ending: ModelReplyEnding(), toolSummaries: nil, context: meetingContext())
 
         XCTAssertEqual(meeting.messages.last?.content, "")
         XCTAssertNil(meeting.messages.last?.thinking)
+    }
+
+    // MARK: - A cut reply's reasoning is no answer, at every caller of the seam
+
+    /// The server stopped the reply at its limit (`finish_reason: length`) while the model was
+    /// still reasoning — the 2026-11-30 Splash shape. Each caller below must treat it as no
+    /// reply at all; the RED for every one of them is the seam's own (`ModelReplyChannels
+    /// .fallback`), and each test pins that its caller hands the seam the ending it read.
+    private func cutWhileReasoning(_ reasoning: String) {
+        client.thinking = reasoning
+        client.doneReason = StreamEvent.lengthDoneReason
+    }
+
+    /// RED: pass `ModelReplyEnding()` instead of the read `ending` in `WorkFolderContextService`
+    /// → the cut deliberation becomes the work folder's context.
+    func testWorkFolderContext_cutReasoning_isNoContext() async throws {
+        cutWhileReasoning("A Swift package with one source file. Wait, let me check")
+        let context = try await WorkFolderContextService(client: client)
+            .generate(workFolderRoot: tempDir, config: config)
+        XCTAssertNil(context)
+    }
+
+    func testVision_cutReasoning_isNoAnalysis() async throws {
+        cutWhileReasoning("A login form with two text fields. Wait")
+        let analysis = try await VisionAnalysisService.analyze(
+            prompt: "what is this?", imageBase64: "AAAA", mimeType: "image/png",
+            config: config, client: client)
+        XCTAssertTrue(analysis.isEmpty, analysis)
+    }
+
+    /// A cut reasoning that happens to hold a whole config is still no reply: the model had
+    /// not finished, and a parse of its draft is not its answer.
+    func testTeamGeneration_cutReasoning_isNoResponse() async {
+        cutWhileReasoning("""
+        {"name":"Solo","roles":[{"name":"Engineer","prompt":"Build it",\
+        "produces_artifacts":["Notes"],"requires_artifacts":["Supervisor Task"],\
+        "tools":["read_file"]}],"supervisor_requires":["Notes"]}
+        """)
+        let outcome = await TeamGenerationService.generateWithDiagnostics(
+            taskDescription: "build a thing", config: config, client: client)
+        guard case .failure = outcome.result else {
+            return XCTFail("a cut draft is not a team, got \(outcome.result)")
+        }
+    }
+
+    func testPromptImprovement_cutReasoning_isNoRewrite() async throws {
+        cutWhileReasoning("Rewrite: build a calculator with")
+        let improved = try await PromptImprovementService.improve(
+            prompt: "calc app", config: config, client: client)
+        XCTAssertEqual(improved, "")
+    }
+
+    func testBashExplain_cutReasoning_isNoDescription() async {
+        cutWhileReasoning("Lists the files. It looks")
+        let text = await BashExplainService.explain(
+            command: "ls", workingDirectory: nil, policy: BashPolicy(), config: config, client: client)
+        XCTAssertEqual(text, "")
+    }
+
+    /// A judge's cut reasoning is no verdict in EITHER direction: an allow found there is not
+    /// retried for (the model did not finish), a deny found there does not supply the reason.
+    ///
+    /// RED: drop the `ending` from `JudgeReplyChannelPolicy.resolve`'s reasoning read → the
+    /// reasoning `OK` earns a retry (two calls) and this fails.
+    func testBashJudge_cutReasoningAllow_isNoVerdict_withoutARetry() async throws {
+        cutWhileReasoning(#"{"decision":"OK","reason":"read only"}"#)
+        let ruling = await BashJudgeService.judge(
+            command: "ls", workingDirectory: nil,
+            policy: BashPolicy(mode: .auto, restrictionLevel: .standard),
+            config: config, client: client)
+        let decision = try XCTUnwrap(ruling.decision)
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, JudgeFailClosedReason.bashNoVerdict)
+        XCTAssertEqual(client.calls, 1)
+    }
+
+    func testComputerUseJudge_cutReasoningDeny_isNoVerdict() async throws {
+        cutWhileReasoning(#"{"decision":"DENY","reason":"types into a password field"}"#)
+        let ruling = await ComputerUseJudgeService.judge(
+            action: .click(x: 10, y: 20, button: "left", double: false, target: "Safari"),
+            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .standard),
+            config: config, client: client)
+        let decision = try XCTUnwrap(ruling.decision)
+        XCTAssertFalse(decision.allowed)
+        XCTAssertEqual(decision.reason, JudgeFailClosedReason.actionNoVerdict)
+    }
+
+    /// A visible verdict beside a cut reasoning is still the verdict.
+    func testBashJudge_cutReply_withAVisibleVerdict_isThatVerdict() async throws {
+        client.content = #"{"decision":"OK","reason":"read only"}"#
+        cutWhileReasoning("weighing")
+        let ruling = await BashJudgeService.judge(
+            command: "ls", workingDirectory: nil,
+            policy: BashPolicy(mode: .auto, restrictionLevel: .standard),
+            config: config, client: client)
+        XCTAssertEqual(ruling.decision?.allowed, true)
+    }
+
+    /// RED: pass `ModelReplyEnding()` to `completeTurn` from the meeting loop, or drop the
+    /// `ending` argument's use in `completeTurn` → the cut deliberation becomes the turn.
+    func testMeetingTurn_cutReasoning_saysNothing_andKeepsItsDisclosure() {
+        var cut = ModelReplyEnding()
+        _ = cut.note(StreamEvent(serverDoneReason: StreamEvent.lengthDoneReason))
+        var meeting = self.meeting()
+        _ = TeamMeetingService.completeTurn(
+            meeting: &meeting, speaker: .productManager,
+            content: "", thinking: "I propose REST over", ending: cut,
+            toolSummaries: nil, context: meetingContext())
+        XCTAssertEqual(meeting.messages.last?.content, "")
+        XCTAssertEqual(meeting.messages.last?.thinking, "I propose REST over")
+    }
+
+    /// The streamer reads the ending off the same events it collects, so the turn's caller has
+    /// it to hand.
+    func testMeetingStream_carriesTheServersStopReason() async throws {
+        cutWhileReasoning("I propose")
+        let result = try await MeetingStreamingService.streamParticipantResponse(
+            messages: [], client: client, config: config, tools: [])
+        XCTAssertTrue(result.ending.wasCut)
     }
 }

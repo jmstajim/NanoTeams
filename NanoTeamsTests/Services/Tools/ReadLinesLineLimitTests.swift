@@ -259,16 +259,53 @@ final class ReadLinesLineLimitTests: XCTestCase {
         assertTotalLines(r.outputJSON, 100)
     }
 
+    /// An empty file has no lines (`TextLines`), and reads as what it is — nothing — rather than
+    /// as one phantom empty line (the `components(separatedBy: .newlines)` model before
+    /// 2026-11-30) or as a range error naming "between 1 and 0".
+    ///
+    /// RED: drop the `totalLines == 0` early return in `ReadLinesTool` → `start_line` 1 is past
+    /// the end of a 0-line file and the read is refused.
     func testReadLines_emptyFileSentinel_succeeds() async throws {
-        // Empty file: `components(separatedBy: .newlines)` returns [""] → totalLines = 1.
         let url = tempDir.appendingPathComponent("empty.txt")
         try "".write(to: url, atomically: true, encoding: .utf8)
 
         let r = await runReadLines(args: "{\"path\": \"empty.txt\", \"start_line\": 1, \"end_line\": -1}")
 
-        XCTAssertFalse(r.isError)
-        assertEndLine(r.outputJSON, 1)
-        assertTotalLines(r.outputJSON, 1)
+        XCTAssertFalse(r.isError, r.outputJSON)
+        assertEndLine(r.outputJSON, 0)
+        assertTotalLines(r.outputJSON, 0)
+    }
+
+    /// The 2026-11-30 Splash run: a three-line file written with its final newline read back as
+    /// four lines, the fourth empty, and the model "fixed" a file that was right.
+    ///
+    /// RED: count `components(separatedBy: .newlines)` in `ReadLinesTool` → total_lines is 4.
+    func testReadLines_aFinalNewline_opensNoPhantomLine() async throws {
+        let url = tempDir.appendingPathComponent("notes.txt")
+        try "alpha\nbeta\ngamma\n".write(to: url, atomically: true, encoding: .utf8)
+
+        let r = await runReadLines(args: "{\"path\": \"notes.txt\", \"start_line\": 1, \"end_line\": -1}")
+
+        XCTAssertFalse(r.isError, r.outputJSON)
+        assertTotalLines(r.outputJSON, 3)
+        assertEndLine(r.outputJSON, 3)
+        XCTAssertFalse(r.outputJSON.contains("4   │"), r.outputJSON)
+    }
+
+    /// CR-LF is ONE terminator: line 2 of a CRLF file is its second line, not its third.
+    ///
+    /// RED: split per UTF-16 unit (`components(separatedBy: .newlines)`) → seven lines, and
+    /// line 2 is an empty one.
+    func testReadLines_CRLF_numbersEachLineOnce() async throws {
+        let url = tempDir.appendingPathComponent("crlf.txt")
+        try "one\r\ntwo\r\nthree\r\n".write(to: url, atomically: true, encoding: .utf8)
+
+        let r = await runReadLines(args: "{\"path\": \"crlf.txt\", \"start_line\": 2, \"end_line\": 2}")
+
+        XCTAssertFalse(r.isError, r.outputJSON)
+        assertTotalLines(r.outputJSON, 3)
+        XCTAssertTrue(r.outputJSON.contains("two"), r.outputJSON)
+        XCTAssertFalse(r.outputJSON.contains("three"), r.outputJSON)
     }
 
     func testReadLines_legacyQwenSentinelRegression_stillWorks() async throws {

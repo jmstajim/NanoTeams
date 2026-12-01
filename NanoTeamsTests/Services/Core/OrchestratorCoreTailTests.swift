@@ -1267,4 +1267,40 @@ final class OrchestratorCoreTailWorkFolderTests: NTMSOrchestratorTestBase, @unch
         XCTAssertNil(sut.autovisorRole?.llmOverride,
                      "an all-blank override must clear the slot, not persist an empty struct")
     }
+
+    /// The served-model row under the Autovisor's model field (DEBTS D-B43): its action writes the
+    /// served name into the Manager role's override through the card's own setter — the address
+    /// and provider stay, and the global slot does not move.
+    /// RED: drop `current?.baseURLString` from the setter call → the override loses its address.
+    func testUseServedModelForAutovisorManager_writesOnlyTheManagersModel() async throws {
+        await sut.openWorkFolder(tempDir)
+        await sut.ensureAutovisorTeam()
+        await sut.setAutovisorLLMOverride(
+            baseURL: "http://127.0.0.1:8000", model: "org/old:Q4", provider: .splash)
+        let globalModel = sut.configuration.llmModelName
+        let notice = try XCTUnwrap(ServedModelMismatch.notice(
+            provider: .splash, configuredModel: "org/old:Q4",
+            served: ServedModel(names: ["org/new:Q4"], contextLength: nil)))
+
+        await sut.useServedModelForAutovisorManager(notice)
+
+        XCTAssertEqual(sut.autovisorRole?.llmOverride, LLMOverride(
+            baseURLString: "http://127.0.0.1:8000", modelName: "org/new:Q4", provider: .splash))
+        XCTAssertEqual(sut.configuration.llmModelName, globalModel, "the global slot is not the manager's")
+    }
+
+    /// No override yet: the action creates one naming only the model, as a model picked in the
+    /// card's own field does.
+    func testUseServedModelForAutovisorManager_withNoOverride_namesOnlyTheModel() async throws {
+        await sut.openWorkFolder(tempDir)
+        await sut.ensureAutovisorTeam()
+        XCTAssertNil(sut.autovisorRole?.llmOverride, "precondition")
+        let notice = try XCTUnwrap(ServedModelMismatch.notice(
+            provider: .splash, configuredModel: "",
+            served: ServedModel(names: ["org/new:Q4"], contextLength: nil)))
+
+        await sut.useServedModelForAutovisorManager(notice)
+
+        XCTAssertEqual(sut.autovisorRole?.llmOverride, LLMOverride(modelName: "org/new:Q4"))
+    }
 }

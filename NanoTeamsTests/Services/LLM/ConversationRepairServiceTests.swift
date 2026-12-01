@@ -412,7 +412,7 @@ final class ConversationRepairServiceTests: XCTestCase {
     // `<|call|>` alone, so each of the three reached the producing-role "Missing deliverables"
     // nudge instead of the one naming the channel. Still diagnosis only: nothing here dispatches.
 
-    /// Response 20:26:48 — one sentence, one call, nothing after it.
+    /// The earlier of two responses — one sentence, one call, nothing after it.
     func testReasoningNames_functionTagCall_namesIt() {
         let thinking = ##"""
         Let me look at the MeditationApp directory structure to understand what files exist.
@@ -430,7 +430,7 @@ final class ConversationRepairServiceTests: XCTestCase {
             ConversationRepairService.reasoningChannelToolCallNames(in: thinking), ["list_files"])
     }
 
-    /// Response 20:27:09 — a markdown list with backticks and `()` ahead of the call.
+    /// The later one, 21 s on — a markdown list with backticks and `()` ahead of the call.
     func testReasoningNames_functionTagCallAfterMarkdownProse_namesIt() {
         let thinking = ##"""
         Now I have a clear picture of the current state:

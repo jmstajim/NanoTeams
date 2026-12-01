@@ -132,7 +132,7 @@ final class ExternalNextCallTests: NTMSOrchestratorTestBase, @unchecked Sendable
             ["repeat_weekdays": [1, 2]],                                        // days without a time
             ["run_once_at": past],                                              // in the past
             ["repeat_every_minutes": 0],                                        // interval 0
-            ["repeat_every_minutes": 30, "repeat_daily_at": "09:00"],           // two kinds
+            ["repeat_every_minutes": 30, "repeat_daily_at": "22:00"],           // two kinds
             [:],                                                                // none at all
         ]
         for schedule in refusedSchedules {

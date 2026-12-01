@@ -116,12 +116,64 @@ final class WorkFolderContextGenerationServiceTests: XCTestCase {
         do {
             _ = try await WorkFolderContextService(client: client).generate(workFolderRoot: tempDir, config: makeConfig())
             XCTFail("Expected contextWindowTooSmall")
-        } catch let WorkFolderContextError.contextWindowTooSmall(modelName, _) {
+        } catch let WorkFolderContextError.contextWindowTooSmall(modelName, _, _) {
             XCTAssertEqual(modelName, "m")
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
         XCTAssertEqual(client.callCount, 2, "Retry is bounded — never more than 2 attempts.")
+    }
+
+    /// Splash refuses a prompt that fits its context but not the memory it holds for one request
+    /// with the same code as a window overflow (`context_length_exceeded`), and its client types
+    /// the two apart (`LLMServerRefusal.Overflow`). The trimmed retry is still worth one attempt —
+    /// a smaller prompt needs less memory — but the failure that follows is not "the context
+    /// window is too small", and the context remedy (`--max-context`) is the one the server's own
+    /// source says does not help. The server's sentence, which names the real limit, is kept.
+    /// RED: throw `contextWindowTooSmall` for every overflow → the person is told to raise the
+    /// context and the sentence naming the memory limit is dropped.
+    func testGenerate_serverMemoryRefusal_keepsTheServersSentence_andNoContextRemedy() async {
+        let sentence = "prompt does not fit in this server's memory: 90000 tokens > 60000 tokens it holds for this request now"
+        let memory = LLMClientError.serverRefused(LLMServerRefusal(
+            status: 400, message: sentence, type: "invalid_request_error", code: "context_length_exceeded",
+            disposition: .permanent, overflow: .serverMemory))
+        let client = ScriptedLLMClient(contextLength: 32768, successContent: "unused")
+        client.errorScript = [memory, memory]
+        let config = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "m")
+
+        do {
+            _ = try await WorkFolderContextService(client: client).generate(workFolderRoot: tempDir, config: config)
+            XCTFail("Expected a typed failure")
+        } catch {
+            let text = (error as? LocalizedError)?.errorDescription ?? ""
+            XCTAssertTrue(text.contains(sentence), "the server's own sentence names the limit: \(text)")
+            XCTAssertFalse(text.contains("--max-context"), text)
+            XCTAssertFalse(text.contains(ContextBudgetPolicy.remedy(for: .splash)), text)
+            XCTAssertFalse(text.contains("context window"), "it is not the window that is too small: \(text)")
+            XCTAssertTrue(text.contains("Model: m."), text)
+        }
+        XCTAssertEqual(client.callCount, 2, "the trimmed retry is still made — a smaller prompt needs less memory")
+    }
+
+    /// The window form of the same code keeps the provider's context remedy.
+    func testGenerate_contextWindowRefusal_isStillTheTooSmallWindow() async {
+        let window = LLMClientError.serverRefused(LLMServerRefusal(
+            status: 400, message: "prompt exceeds the context window: 140000 tokens > 131072 maximum input tokens",
+            type: "invalid_request_error", code: "context_length_exceeded",
+            disposition: .permanent, overflow: .contextWindow))
+        let client = ScriptedLLMClient(contextLength: 32768, successContent: "unused")
+        client.errorScript = [window, window]
+        let config = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "m")
+
+        do {
+            _ = try await WorkFolderContextService(client: client).generate(workFolderRoot: tempDir, config: config)
+            XCTFail("Expected contextWindowTooSmall")
+        } catch let WorkFolderContextError.contextWindowTooSmall(_, contextTokens, provider) {
+            XCTAssertEqual(contextTokens, 32768)
+            XCTAssertEqual(provider, .splash)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
     }
 
     func testGenerate_nonOverflowError_rethrowsImmediately() async {

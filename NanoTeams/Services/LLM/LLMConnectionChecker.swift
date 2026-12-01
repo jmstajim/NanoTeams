@@ -1,11 +1,23 @@
 import Foundation
 
-/// Outcome of probing an LM Studio endpoint. Distinguishes the various
+/// Outcome of probing an LLM server. Distinguishes the various
 /// connection-level failure modes so the UI can give an actionable hint
 /// ("hostname not found" vs. "connection refused" vs. "timed out") instead of
 /// the historical generic "could not reach server".
-nonisolated enum LLMProbeOutcome {
-    case http(Int)
+nonisolated enum LLMProbeOutcome: Equatable {
+    /// A 2xx from this provider's own server, with what its body says about the model the server
+    /// CHOSE (`LLMProvider.servedModel(fromProbeBody:)`) — `nil` on a provider whose request names
+    /// the model, so the probe that judged reachability is also the one that states the served
+    /// model, with no second request.
+    case http(Int, served: ServedModel?)
+    /// A non-2xx, read by the provider's own rules (`LLMProvider.probeFailure`) — what the
+    /// person is told, and whether it is a credential, is that reading's, never the status's.
+    case refused(status: Int, LLMClientError)
+    /// A 2xx whose body is not the configured provider's answer
+    /// (`LLMProvider.isOwnReachabilityAnswer`) — another server on that address. Not an
+    /// HTTP failure, so it carries no status: the request did reach a server, just not one
+    /// this slot can talk to.
+    case foreignServer
     case dnsLookupFailed
     case connectionRefused
     case timedOut
@@ -14,12 +26,17 @@ nonisolated enum LLMProbeOutcome {
     case invalidURL
 
     var statusCode: Int? {
-        if case .http(let code) = self { return code }
-        return nil
+        switch self {
+        case .http(let code, _), .refused(let code, _): code
+        case .foreignServer, .dnsLookupFailed, .connectionRefused, .timedOut, .offline,
+             .otherTransport, .invalidURL:
+            nil
+        }
     }
 }
 
-/// Checks LM Studio server reachability. Extracted from views to eliminate duplicated HTTP logic.
+/// Checks LLM server reachability, on each provider's own probe path. Extracted from views to
+/// eliminate duplicated HTTP logic.
 nonisolated enum LLMConnectionChecker {
 
     struct ConnectionResult {
@@ -30,6 +47,12 @@ nonisolated enum LLMConnectionChecker {
         /// settings UI show "Authentication required" specifically for 401
         /// instead of generic "Server returned error".
         let statusCode: Int?
+        /// What the reachable server's body says it serves, on a provider whose server CHOOSES its
+        /// model (`LLMProbeOutcome.http(_, served:)`) — `nil` otherwise. Carried so Test
+        /// Connection hands the status monitor the reading it just made
+        /// (`LLMStatusMonitor.noteServed`), instead of the mismatch row repeating the previous
+        /// one until the next poll.
+        var served: ServedModel? = nil
     }
 
     /// Probes the server, returning a typed outcome the caller can map to a
@@ -53,16 +76,24 @@ nonisolated enum LLMConnectionChecker {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         if let bearerToken {
-            request.applyLMStudioBearer(literal: bearerToken)
+            request.applyLLMServerBearer(literal: bearerToken)
         } else {
-            request.applyLMStudioBearer(baseURL: baseURL, resolver: resolver)
+            request.applyLLMServerBearer(baseURL: baseURL, resolver: resolver)
         }
         do {
-            let (_, response) = try await session.sessionData(for: request)
+            let (body, response) = try await session.sessionData(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .otherTransport("non-HTTP response")
             }
-            return .http(http.statusCode)
+            guard (200...299).contains(http.statusCode) else {
+                return .refused(
+                    status: http.statusCode,
+                    provider.probeFailure(status: http.statusCode, body: String(data: body, encoding: .utf8)))
+            }
+            if !provider.isOwnReachabilityAnswer(body) {
+                return .foreignServer
+            }
+            return .http(http.statusCode, served: provider.servedModel(fromProbeBody: body))
         } catch let urlErr as URLError {
             switch urlErr.code {
             case .cannotFindHost, .dnsLookupFailed:
@@ -126,17 +157,24 @@ nonisolated enum LLMConnectionChecker {
             session: session, resolver: resolver
         )
         switch outcome {
-        case .http(let status) where (200...299).contains(status):
+        case .http(let status, let served):
             return ConnectionResult(
                 isReachable: true,
                 message: "Successfully connected to \(provider.displayName) server.",
-                statusCode: status
+                statusCode: status,
+                served: served
             )
-        case .http(let status):
+        case .refused(let status, let failure):
             return ConnectionResult(
                 isReachable: false,
-                message: LLMAuthErrorClassifier.message(forStatus: status, body: nil),
+                message: Self.refusalMessage(failure, status: status),
                 statusCode: status
+            )
+        case .foreignServer:
+            return ConnectionResult(
+                isReachable: false,
+                message: provider.notThisServerMessage(baseURL: baseURL),
+                statusCode: nil
             )
         case .dnsLookupFailed:
             return ConnectionResult(
@@ -175,6 +213,17 @@ nonisolated enum LLMConnectionChecker {
                 statusCode: nil
             )
         }
+    }
+
+    /// The person-facing text of a refused probe. An HTTP failure in the status-only shape
+    /// keeps the probe's own wording — the token prompt for a credential, the status otherwise
+    /// (the body is not shown: a probe's is a route listing or a page, not a reason). A typed
+    /// refusal says what the server said, which on Splash names the fix.
+    private static func refusalMessage(_ failure: LLMClientError, status: Int) -> String {
+        if case .badHTTPStatus = failure {
+            return LLMAuthErrorClassifier.message(forStatus: status, body: nil)
+        }
+        return failure.errorDescription ?? LLMAuthErrorClassifier.message(forStatus: status, body: nil)
     }
 
 }

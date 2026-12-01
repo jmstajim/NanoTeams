@@ -37,7 +37,8 @@ import Foundation
 nonisolated enum ModelReplyChannels {
 
     /// The usable answer from a one-shot reply: prepared `content` when it carries
-    /// anything, otherwise prepared `reasoning`, otherwise `""`.
+    /// anything, otherwise prepared `reasoning` — unless the reply was CUT (`ending`) —
+    /// otherwise `""`.
     ///
     /// - Parameter prepare: applied to each channel BEFORE the emptiness test, so a
     ///   channel holding nothing but model tokens or whitespace counts as empty and
@@ -51,6 +52,16 @@ nonisolated enum ModelReplyChannels {
     /// a second source: a model that thinks out loud and then answers must not have its
     /// deliberation delivered as the decision.
     ///
+    /// **And only a FINISHED deliberation is a fallback.** A reply the server or the loop
+    /// detector cut (`ModelReplyEnding.wasCut`) with nothing in `content` is a model that never got to its
+    /// answer, and its reasoning is the thinking it was still doing — not a decision. Adopted,
+    /// it was delivered whole: measured on Splash 2026-11-30 (run pt1), a Supervisor
+    /// auto-answer looped inside its reasoning for 445.7 s and 130,695 tokens, stopped at
+    /// `finish_reason: length` with empty content, and the 506 KB of reasoning became the
+    /// Supervisor's answer — the role's next request overflowed the window and the step
+    /// failed. A cut reply with CONTENT still answers with it: the visible channel is the
+    /// answer even when it is short of its end.
+    ///
     /// **Not to be swept together with the role tool loop.** `performStreamingCall` refuses
     /// to read reasoning at all, because there a `<|call|>` envelope is a rehearsal and
     /// dispatching it acts on a thought; the turn resolves nothing and the next iteration
@@ -60,13 +71,98 @@ nonisolated enum ModelReplyChannels {
     /// Applying the tool-loop rule here would not stop an action — it would discard the
     /// answer and surface the raw envelope as the reply, which is the regression each
     /// caller's own comment records.
+    ///
+    /// - Parameter ending: how the reply ended, read off the same events. Deliberately no
+    ///   default, like `prepare`: "assume it finished" is the very assumption that delivered a
+    ///   cut deliberation as an answer.
     static func answer(
         content: String,
         reasoning: String,
+        ending: ModelReplyEnding,
         prepare: (String) -> String
     ) -> String {
         let preparedContent = prepare(content)
         if !preparedContent.isEmpty { return preparedContent }
-        return prepare(reasoning)
+        return prepare(fallback(reasoning: reasoning, ending: ending))
+    }
+
+    /// The reasoning channel as a FALLBACK source: all of it when the reply finished, nothing
+    /// when it was cut (`ModelReplyEnding.wasCut`).
+    ///
+    /// The one spelling of the rule for every reader that may fall back to reasoning — `answer`
+    /// above and the judges' asymmetric `JudgeReplyChannelPolicy`, which reads reasoning for a
+    /// DENY. A cut deliberation is not a verdict in either direction.
+    static func fallback(reasoning: String, ending: ModelReplyEnding) -> String {
+        ending.wasCut ? "" : reasoning
+    }
+}
+
+/// How a one-shot reply ended — read off the same `StreamEvent`s its two channels are
+/// accumulated from (`note(_:)`), and consulted by `ModelReplyChannels`.
+///
+/// A reply is CUT when something other than the model stopped it:
+///
+/// - the SERVER said so — `StreamEvent.serverDoneReason == "length"` (Ollama's `done_reason`,
+///   every `/v1/chat/completions` route's `finish_reason`). No one-shot sets an output ceiling of
+///   its own (`LLMConfig.maxOutputTokens` is the benchmark's alone), so "length" here is the
+///   server's own limit — its configured maximum or the end of the window. LM Studio's native
+///   `/api/v1/chat` states no stop reason, and nothing here guesses one for it;
+/// - the app's repetition detector stopped reading — the same `LoopScanner.scanStreaming` the
+///   step stream runs over its reasoning (`performStreamingCall`), on the same cadence
+///   (`LLMConstants.streamLoopScanCadenceChars`). Until 2026-11-30 no one-shot was scanned: a
+///   Supervisor auto-answer on Splash (run pt1) cycled through the same eight "Final Answer: …
+///   Wait, I'll check if …" blocks for 445.7 s and 130,695 tokens, and only the window ended it.
+///
+/// Only the reasoning channel is scanned — the step stream's top-level scope (`.thinkingOnly`),
+/// whose reason holds here too: a one-shot's visible reply can be a table or a JSON team
+/// config, which repeats by design.
+nonisolated struct ModelReplyEnding {
+    /// The server's stated stop reason, verbatim, when it stated one.
+    private(set) var doneReason: String?
+    /// The loop the detector found in the reasoning, which ended the read.
+    private(set) var loop: LoopSignal?
+
+    /// The reasoning's tail — enough for `LoopScanner.scanStreaming`, which reads no more than
+    /// `LoopScanner.streamingWindowChars` of it — kept here so a caller's own buffers stay its
+    /// own. Trimmed back to the window once it reaches twice that, so keeping it is amortized
+    /// O(delta).
+    private var reasoningTail = ""
+    /// `reasoningTail`'s length as a running sum of delta counts (CLAUDE.md #106): a `.count`
+    /// of the buffer per event is the quadratic term the gate below exists to avoid.
+    private var reasoningTailCount = 0
+    private var loopScanGate = StreamProbeGate(
+        cadence: .everyChars(LLMConstants.streamLoopScanCadenceChars))
+
+    init() {}
+
+    /// Reads what one event says about the reply's end.
+    ///
+    /// - Returns: `false` once the reasoning has started repeating itself — the caller stops
+    ///   reading, which ends the request (`AsyncThrowingStream`'s termination cancels it).
+    mutating func note(_ event: StreamEvent) -> Bool {
+        if let reason = event.serverDoneReason { doneReason = reason }
+        guard loop == nil else { return false }
+        let delta = event.thinkingDelta
+        guard !delta.isEmpty else { return true }
+
+        let count = delta.count
+        reasoningTail += delta
+        reasoningTailCount += count
+        loopScanGate.noteDelta(count: count)
+        let window = LoopScanner.streamingWindowChars
+        if reasoningTailCount >= window * 2 {
+            // `suffix` walks from `endIndex`: O(window), once per `window` characters.
+            reasoningTail = String(reasoningTail.suffix(window))
+            reasoningTailCount = window
+        }
+
+        guard loopScanGate.probeIsDue() else { return true }
+        loop = LoopScanner.scanStreaming(thinking: reasoningTail, content: "", scope: .thinkingOnly)
+        return loop == nil
+    }
+
+    /// Whether something other than the model stopped the reply.
+    var wasCut: Bool {
+        doneReason == StreamEvent.lengthDoneReason || loop != nil
     }
 }

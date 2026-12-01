@@ -1,8 +1,8 @@
 import Foundation
 
-/// Pure classifier for "the prompt didn't fit the model's context window"
-/// errors from LM Studio. Used by `WorkFolderContextService` to decide whether
-/// a failed generation is worth retrying with a smaller (re-trimmed) prompt.
+/// Pure classifier for "the prompt didn't fit" errors — by a typed refusal's own field, or by
+/// LM Studio's and Ollama's wording. Read by the step loop (compaction, the retry gate, the
+/// failure text) and by `WorkFolderContextService`, which retries once with a smaller prompt.
 ///
 /// The verbatim message observed in production (folder CastleSurvivors) is:
 /// *"The number of tokens to keep from the initial prompt is greater than the
@@ -28,8 +28,28 @@ nonisolated enum ContextOverflowClassifier {
     ]
 
     static func isContextOverflow(_ error: Error) -> Bool {
+        // A typed refusal says so itself: its client read the server's `code` where the
+        // envelope was decoded (`LLMServerRefusal.overflow`). Wording is the fallback for the
+        // servers that send only a sentence — and is still tried here, so a typed server that
+        // one day reuses another's phrase under a code this app has not learned is caught too.
+        if case LLMClientError.serverRefused(let refusal) = error, refusal.overflow != nil {
+            return true
+        }
         guard let message = extractMessage(error) else { return false }
         return matches(message)
+    }
+
+    /// Which limit a TYPED refusal named, when the failure is one. Nil for every other overflow,
+    /// which is recognised by its wording and says nothing about which limit — and for anything
+    /// that is not an overflow at all.
+    ///
+    /// Read by every consumer that has to say WHY a prompt did not fit, not only whether: the
+    /// two limits take different remedies (`LLMServerRefusal.Overflow`), and a consumer that
+    /// asked only `isContextOverflow` told a person whose server ran out of memory to raise the
+    /// context — the work-folder summary did, until 2026-11-30.
+    static func typedOverflow(of error: Error) -> LLMServerRefusal.Overflow? {
+        guard case LLMClientError.serverRefused(let refusal) = error else { return nil }
+        return refusal.overflow
     }
 
     /// Exposed for direct message testing (the SSE/HTTP text arrives here).
@@ -46,6 +66,8 @@ nonisolated enum ContextOverflowClassifier {
             return message
         case let LLMClientError.badHTTPStatus(_, body):
             return body
+        case let LLMClientError.serverRefused(refusal):
+            return refusal.message
         default:
             return nil
         }

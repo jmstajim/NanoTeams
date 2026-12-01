@@ -31,6 +31,11 @@ final class BenchmarkSweepRunnerTests: XCTestCase, @unchecked Sendable {
             .appendingPathComponent("sweep-\(UUID().uuidString)", isDirectory: true)
         history = BenchmarkHistoryStore(directory: directory)
         settings = FakeSweepSettings()
+        // The settings name LM Studio and Ollama at their usual addresses, so those rows are
+        // asked; Splash is named nowhere, so its row is a proposal the tests below confirm or
+        // leave alone (rule #411).
+        settings.knownEndpoints[.lmStudio] = [LLMProvider.lmStudio.defaultBaseURL]
+        settings.knownEndpoints[.ollama] = [LLMProvider.ollama.defaultBaseURL]
         discovery = FakeDiscovery()
         clock = SweepSteppingClock(stepMilliseconds: 500)
     }
@@ -107,20 +112,229 @@ final class BenchmarkSweepRunnerTests: XCTestCase, @unchecked Sendable {
 
         let row = sut.servers.first { $0.provider == .ollama }
         XCTAssertEqual(row?.baseURLString, "http://ollama-box:11434")
-        XCTAssertEqual(row?.isProposedAddress, false)
+        XCTAssertEqual(row?.standing, .named)
     }
 
     /// The default is a PROPOSAL and the row has to say so — this screen is where a proposal can
     /// turn into a server the app sends unload commands to.
     ///
-    /// RED: leave `isProposedAddress` false → the disclosure line disappears and a guessed address
-    /// is indistinguishable from one the user configured.
+    /// RED: seed every row `.named` → the disclosure line and the confirm button disappear, and
+    /// the guessed address is scanned on the tab's appearance.
     func testInit_marksAnUnconfiguredProvidersAddressAsProposed() async {
         let sut = makeSut()
 
-        let row = sut.servers.first { $0.provider == .ollama }
-        XCTAssertEqual(row?.baseURLString, LLMProvider.ollama.defaultBaseURL)
-        XCTAssertEqual(row?.isProposedAddress, true)
+        let row = sut.servers.first { $0.provider == .splash }
+        XCTAssertEqual(row?.baseURLString, LLMProvider.splash.defaultBaseURL)
+        XCTAssertEqual(row?.standing, .proposed)
+    }
+
+    // MARK: - Proposed addresses (rule #411)
+
+    /// Opening the tab runs `scanIfNeeded`. A proposal is asked nothing there — nor by Rescan —
+    /// and so contributes no model and no server to clear.
+    ///
+    /// RED: guard `performScan` on `isIncluded` alone (the shape before 2026-11-30) → the
+    /// Splash default is dialled on every appearance, and its port is reserved from every role's
+    /// `bash` for the rest of the process.
+    func testScan_neverAsksAProposedAddress() async {
+        discovery.outcomes[LLMProvider.splash.defaultBaseURL.normalizedBaseURL] = .answered(["org/m"])
+        let sut = makeSut()
+
+        await sut.scanIfNeeded()
+        await sut.scan()
+
+        XCTAssertFalse(discovery.chatModelCalls.contains { $0.provider == .splash }, "\(discovery.chatModelCalls)")
+        XCTAssertFalse(discovery.chatModelCalls.isEmpty, "anti-vacuum: the named rows were asked")
+        XCTAssertNil(sut.servers.first { $0.provider == .splash }?.outcome)
+        XCTAssertFalse(sut.entries.contains { $0.target.provider == .splash })
+        XCTAssertFalse(
+            sut.otherServers(excluding: BenchmarkServer(provider: .lmStudio, baseURLString: "http://x:1"))
+                .contains { $0.provider == .splash })
+    }
+
+    /// "Use this address" persists the address where the app keeps a provider's endpoint, and only
+    /// then is the row asked.
+    ///
+    /// RED: flip the row to `.named` without `settings.confirmLLMEndpoint` → the address is dialled
+    /// while no setting names it, so its port is not reserved and the row reverts on relaunch.
+    func testConfirmEndpoint_persistsTheAddress_thenTheRowIsAsked() async {
+        discovery.outcomes[LLMProvider.splash.defaultBaseURL.normalizedBaseURL] = .answered(["org/m"])
+        let sut = makeSut()
+
+        sut.confirmEndpoint(for: .splash)
+
+        XCTAssertEqual(settings.confirmed.map { $0.url }, [LLMProvider.splash.defaultBaseURL])
+        XCTAssertEqual(settings.confirmed.map { $0.provider }, [.splash])
+        XCTAssertEqual(sut.servers.first { $0.provider == .splash }?.standing, .named)
+        await sut.scanIfNeeded()
+        XCTAssertEqual(discovery.chatModelCalls.filter { $0.provider == .splash }.count, 1)
+        XCTAssertTrue(sut.entries.contains { $0.target.modelName == "org/m" })
+    }
+
+    /// An address typed on this screen is a draft: not asked until it is confirmed, and confirmed
+    /// as typed.
+    ///
+    /// RED: name a typed row at `setEndpoint` (the shape before 2026-11-30 cleared the proposal
+    /// flag there) → the half-typed address is dialled by the next scan without any setting
+    /// naming it.
+    func testATypedAddress_isAskedOnlyOnceConfirmed() async {
+        let typed = "http://127.0.0.1:11500"
+        discovery.outcomes[typed.normalizedBaseURL] = .answered(["llama"])
+        let sut = makeSut()
+
+        sut.setEndpoint(typed, for: .ollama)
+        XCTAssertEqual(sut.servers.first { $0.provider == .ollama }?.standing, .typed)
+        await sut.scan()
+        XCTAssertFalse(discovery.chatModelCalls.contains { $0.baseURLString == typed })
+
+        sut.confirmEndpoint(for: .ollama)
+        await sut.scanIfNeeded()
+        XCTAssertEqual(settings.confirmed.map { $0.url }, [typed])
+        XCTAssertEqual(discovery.chatModelCalls.filter { $0.baseURLString == typed }.count, 1)
+    }
+
+    /// Typed back onto a known address while the sweep remembers ANOTHER one for the row: the
+    /// row's memory follows the typing, or the next launch seeds the row from the address the
+    /// person typed away from — with no pill to take it back.
+    ///
+    /// RED: write nothing for a typed-back known address → `sweepConfirmed` keeps 11500.
+    func testSetEndpoint_backToAKnownAddress_overASweepConfirmation_movesTheRowsMemory() async {
+        let sut = makeSut()
+        sut.setEndpoint("http://127.0.0.1:11500", for: .ollama)
+        sut.confirmEndpoint(for: .ollama)
+        XCTAssertEqual(settings.sweepConfirmed[.ollama], "http://127.0.0.1:11500", "the premise")
+
+        sut.setEndpoint(LLMProvider.ollama.defaultBaseURL, for: .ollama)
+
+        XCTAssertEqual(settings.sweepConfirmed[.ollama], LLMProvider.ollama.defaultBaseURL)
+        XCTAssertEqual(sut.servers.first { $0.provider == .ollama }?.standing, .named)
+    }
+
+    /// Typing back an address the settings already name is not a new address.
+    ///
+    /// RED: mark every edit `.typed` → retyping the known address leaves the row asking for a
+    /// confirmation of what is already confirmed.
+    func testSetEndpoint_backToAKnownAddress_isNamedAgain() async {
+        let sut = makeSut()
+        sut.setEndpoint("http://127.0.0.1:11500", for: .ollama)
+        sut.setEndpoint(LLMProvider.ollama.defaultBaseURL + "/", for: .ollama)
+
+        XCTAssertEqual(sut.servers.first { $0.provider == .ollama }?.standing, .named, "a trailing slash is the same address")
+        XCTAssertTrue(settings.confirmed.isEmpty, "nothing new to write")
+    }
+
+    /// Confirming a row that is already named, or a blank one, writes nothing.
+    ///
+    /// RED: drop the `standing != .named` guard → every press re-writes the provider memory; drop
+    /// the blank guard → "" is persisted as where the provider lives.
+    func testConfirmEndpoint_onANamedOrBlankRow_writesNothing() async {
+        let sut = makeSut()
+        sut.confirmEndpoint(for: .lmStudio)
+        sut.setEndpoint("   ", for: .splash)
+        sut.confirmEndpoint(for: .splash)
+
+        XCTAssertTrue(settings.confirmed.isEmpty, "\(settings.confirmed)")
+        XCTAssertEqual(sut.servers.first { $0.provider == .splash }?.standing, .typed)
+    }
+
+    /// A confirmation lands only between measurements: the plan a sweep is walking is not rebuilt
+    /// under it, and nothing is persisted for a row that cannot be asked until the sweep ends.
+    /// RED: drop `confirmEndpoint`'s `!isMeasuring` guard → the setting is written mid-sweep.
+    func testConfirmEndpoint_whileMeasuring_isIgnored() async {
+        let gate = SweepProbeGate()
+        let sut = makeSut(probe: GatedProvenanceProbe(gate: gate))
+        discovery.outcomes[LLMProvider.lmStudio.defaultBaseURL.normalizedBaseURL] = .answered(["a"])
+        discovery.outcomes[LLMProvider.ollama.defaultBaseURL.normalizedBaseURL] = .answered([])
+        await sut.scan()
+        sut.startSweep()
+        XCTAssertTrue(sut.isMeasuring, "the premise")
+
+        sut.confirmEndpoint(for: .splash)
+
+        XCTAssertTrue(settings.confirmed.isEmpty, "\(settings.confirmed)")
+        XCTAssertEqual(sut.servers.first { $0.provider == .splash }?.standing, .proposed)
+        await gate.open()
+        await waitUntilSettled(sut)
+    }
+
+    // MARK: - Standing follows the settings
+
+    /// The runner lives for the whole app session; the settings do not stand still. A scan reads
+    /// what names each row's address NOW: a provider configured after launch is asked, and an
+    /// address no setting names any more is not.
+    ///
+    /// RED: fix `standing` at init → Splash, configured after launch, stays "not asked yet", and
+    /// LM Studio is still asked at the 1234 nothing names.
+    func testAScan_rereadsWhatTheSettingsNameNow() async {
+        let sut = makeSut()
+        XCTAssertEqual(sut.servers.first { $0.provider == .splash }?.standing, .proposed, "the premise")
+        settings.knownEndpoints[.splash] = [LLMProvider.splash.defaultBaseURL]
+        settings.knownEndpoints[.lmStudio] = ["http://127.0.0.1:1300"]
+        discovery.outcomes[LLMProvider.splash.defaultBaseURL.normalizedBaseURL] = .answered(["s"])
+        discovery.outcomes["http://127.0.0.1:1300".normalizedBaseURL] = .answered(["lm"])
+
+        await sut.scan()
+
+        let asked = discovery.chatModelCalls.map(\.baseURLString)
+        XCTAssertFalse(asked.contains(LLMProvider.lmStudio.defaultBaseURL), "\(asked)")
+        XCTAssertTrue(asked.contains(LLMProvider.splash.defaultBaseURL), "\(asked)")
+        let lmStudio = sut.servers.first { $0.provider == .lmStudio }
+        XCTAssertEqual(lmStudio?.baseURLString, "http://127.0.0.1:1300")
+        XCTAssertEqual(lmStudio?.standing, .named)
+        XCTAssertEqual(sut.servers.first { $0.provider == .splash }?.standing, .named)
+        XCTAssertTrue(sut.entries.contains { $0.target.modelName == "s" })
+    }
+
+    /// A row the person typed into is theirs: a rescan neither moves it nor names it.
+    func testAScan_leavesATypedRowAlone() async {
+        let sut = makeSut()
+        sut.setEndpoint("http://127.0.0.1:9999", for: .splash)
+        settings.knownEndpoints[.splash] = [LLMProvider.splash.defaultBaseURL]
+
+        await sut.scan()
+
+        let splash = sut.servers.first { $0.provider == .splash }
+        XCTAssertEqual(splash?.baseURLString, "http://127.0.0.1:9999")
+        XCTAssertEqual(splash?.standing, .typed)
+        XCTAssertFalse(discovery.chatModelCalls.contains { $0.provider == .splash })
+    }
+
+    /// A named row whose address is still known stays where it is, even when another known
+    /// address now leads the list: re-reading is about naming, not about moving rows.
+    func testAScan_keepsANamedRowOnAnAddressStillKnown() async {
+        settings.knownEndpoints[.ollama] = [LLMProvider.ollama.defaultBaseURL, "http://127.0.0.1:11500"]
+        let sut = makeSut()
+        sut.setEndpoint("http://127.0.0.1:11500", for: .ollama)
+        XCTAssertEqual(sut.servers.first { $0.provider == .ollama }?.standing, .named, "the premise")
+
+        await sut.scan()
+
+        XCTAssertEqual(sut.servers.first { $0.provider == .ollama }?.baseURLString, "http://127.0.0.1:11500")
+    }
+
+    /// "Use this address" pressed while a scan is asking another server: the scan that follows the
+    /// press asks the confirmed row, even though the scan in flight had already passed it.
+    ///
+    /// RED: return after waiting for the in-flight scan → the confirmed row stays "not scanned".
+    func testConfirmingDuringAScan_isAskedByTheScanThatFollows() async {
+        settings.knownEndpoints[.lmStudio] = nil
+        discovery.outcomes[LLMProvider.lmStudio.defaultBaseURL.normalizedBaseURL] = .answered(["lm"])
+        discovery.outcomes[LLMProvider.ollama.defaultBaseURL.normalizedBaseURL] = .answered(["o"])
+        discovery.holdsFirstAnswer = true
+        let sut = makeSut()
+        XCTAssertEqual(sut.servers.first { $0.provider == .lmStudio }?.standing, .proposed, "the premise")
+
+        let first = Task { await sut.scanIfNeeded() }
+        await waitUntil("the scan is asking Ollama") { self.discovery.isHoldingAnswer }
+        sut.confirmEndpoint(for: .lmStudio)
+        let second = Task { await sut.scanIfNeeded() }
+        await Task.yield()
+        discovery.releaseHeldAnswer()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(discovery.chatModelCalls.filter { $0.provider == .lmStudio }.count, 1)
+        XCTAssertEqual(sut.servers.first { $0.provider == .lmStudio }?.outcome, .answered(["lm"]))
     }
 
     /// RED: ignore the persisted exclusions at seed time → "do not unload my Ollama" survives the
@@ -363,9 +577,11 @@ final class BenchmarkSweepRunnerTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(sut.isScanning, "the second caller returned before the scan it arrived during had finished")
         await first
         XCTAssertEqual(sut.entries.count, 2)
+        // One lookup per server the scan asks: the two whose addresses the settings name. The
+        // third provider's row is a proposal, which no scan asks (rule #411).
         XCTAssertEqual(
-            discovery.chatModelCalls.count, 2,
-            "one lookup per server — a second scan would double this")
+            discovery.chatModelCalls.map(\.provider), [.lmStudio, .ollama],
+            "one lookup per named server — a second scan would double this")
     }
 
     /// A target the shared engine REFUSED is `.skipped`, not `.failed`.
@@ -676,6 +892,11 @@ private final class FakeSweepSettings: BenchmarkSweepSettings {
     var benchmarkRepeats = 1
     var benchmarkExcludedProviders: Set<LLMProvider> = []
     var knownEndpoints: [LLMProvider: [String]] = [:]
+    /// Every confirmation, in order. A confirmed address becomes known, as it does in
+    /// `StoreConfiguration` (it is written to the sweep's own memory, which `knownLLMEndpoints`
+    /// reads first).
+    private(set) var confirmed: [(url: String, provider: LLMProvider)] = []
+    var sweepConfirmed: [LLMProvider: String] = [:]
 
     func benchmarkConfig(for target: BenchmarkTarget) -> LLMConfig {
         target.llmConfig(requestTimeoutSeconds: 5, keepAliveSeconds: nil)
@@ -683,6 +904,16 @@ private final class FakeSweepSettings: BenchmarkSweepSettings {
 
     func knownLLMEndpoints(for provider: LLMProvider) -> [String] {
         knownEndpoints[provider] ?? []
+    }
+
+    func confirmLLMEndpoint(_ url: String, for provider: LLMProvider) {
+        confirmed.append((url, provider))
+        sweepConfirmed[provider] = url
+        knownEndpoints[provider, default: []].append(url)
+    }
+
+    func sweepConfirmedEndpoint(for provider: LLMProvider) -> String? {
+        sweepConfirmed[provider]
     }
 }
 

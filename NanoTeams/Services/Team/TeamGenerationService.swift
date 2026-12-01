@@ -190,6 +190,7 @@ nonisolated enum TeamGenerationService {
         var toolAccumulator = ToolCallAccumulator()
         var fullContent = ""
         var fullReasoning = ""
+        var ending = ModelReplyEnding()
 
         /// What the parse cascade below actually consumes, and what the diagnostics must
         /// therefore record. `prepare` only trims: `ModelTokenCleaner.clean` would strip the
@@ -199,6 +200,7 @@ nonisolated enum TeamGenerationService {
             ModelReplyChannels.answer(
                 content: fullContent,
                 reasoning: fullReasoning,
+                ending: ending,
                 prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
         }
 
@@ -231,6 +233,7 @@ nonisolated enum TeamGenerationService {
                 // Cooperative cancellation — lets `withTimeout` actually stop the request
                 // instead of letting tokens stream into a discarded outcome.
                 try Task.checkCancellation()
+                guard ending.note(event) else { break }
                 if !event.contentDelta.isEmpty || !event.toolCallDeltas.isEmpty {
                     sawContent = true
                 }

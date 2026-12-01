@@ -80,7 +80,7 @@ nonisolated enum EnclosingRepositoryIgnoreRules {
         var seen = Set<[String]>()
         var out: [String] = []
         for remainder in remainders(of: components, from: 0, consuming: relative, at: 0)
-        where !remainder.isEmpty && !isWholeFolder(remainder) && seen.insert(remainder).inserted {
+            where !remainder.isEmpty && !isWholeFolder(remainder) && seen.insert(remainder).inserted {
             out.append(prefix + "/" + remainder.joined(separator: "/") + suffix)
         }
         return out

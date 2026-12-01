@@ -48,6 +48,23 @@ extension String {
         guard let port = url.port else { return host }
         return "\(host):\(port)"
     }
+
+    /// The text ended as a sentence: its own closing mark kept, a period added only where it has
+    /// none, surrounding whitespace dropped; empty stays empty.
+    ///
+    /// For composing a sentence of this app's around text it does not own — an error's
+    /// description, a server's own sentence. Foundation ends its descriptions with a period
+    /// («Could not connect to the server.»), Splash ends none of its («model x not found»), and
+    /// gluing either straight onto the next sentence read «…server.. Retrying» or «…not found
+    /// This will not succeed». A closing parenthesis after a period takes one («.).» is
+    /// punctuation, «..» was the defect).
+    nonisolated var endedAsSentence: String {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last else { return "" }
+        return String.sentenceEnds.contains(last) ? trimmed : trimmed + "."
+    }
+
+    private nonisolated static let sentenceEnds: Set<Character> = [".", "!", "?", "…"]
 }
 
 extension Array {

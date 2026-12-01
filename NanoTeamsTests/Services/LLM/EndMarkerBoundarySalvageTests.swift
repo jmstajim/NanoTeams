@@ -10,8 +10,8 @@ import XCTest
 /// `create_managed_task` envelope one closer short and then HALLUCINATED its own
 /// `[Tool Result]` block. The walk is deliberately unbounded, and the not-in-string EOF
 /// arm has no anchor bound at all, so `lastCloseEnd` marched into the hallucinated object
-/// and the salvaged span swallowed `<|end|>` plus prose. At 07:29:56 that surfaced as a
-/// `MALFORMED_TOOL_CALL` card. At 07:30:16 the same reply also carried a healthy
+/// and the salvaged span swallowed `<|end|>` plus prose. In the first reply that surfaced as a
+/// `MALFORMED_TOOL_CALL` card. Twenty seconds later the same reply also carried a healthy
 /// `wait_for_events`; it dispatched, so `handleNoToolCalls` never ran, and the management
 /// call vanished with no card, no nudge and no log row while the Autovisor parked on
 /// `wait_for_events` believing — from its own invented result text — that the task existed.
@@ -39,9 +39,9 @@ final class EndMarkerBoundarySalvageTests: XCTestCase {
 
     // MARK: - The two production payloads
 
-    /// 07:29:56. One closer short, then a hallucinated tool result. Today's EOF arm
+    /// The first payload. One closer short, then a hallucinated tool result. Today's EOF arm
     /// marched the anchor into that result and the span failed to parse.
-    func testProduction_0729_oneCloserShortBeforeAHallucinatedToolResult_resolves() {
+    func testProduction_first_oneCloserShortBeforeAHallucinatedToolResult_resolves() {
         let buffer = #"""
         <|call|>{"name":"create_managed_task","arguments":{"brief":"Audit these files at commit dbce2bb.","team_id":"startup","title":"Audit ability_cooldowns (commit dbce2bb)"}<|end|>
         
@@ -58,9 +58,9 @@ final class EndMarkerBoundarySalvageTests: XCTestCase {
         XCTAssertFalse(args.contains("Tool Result"))
     }
 
-    /// 07:30:16 — the silent loss. The healthy sibling dispatched, so nothing in the
-    /// harness ever reported that the first call had been eaten.
-    func testProduction_0730_droppedCloserThenHallucinationThenASecondEnvelope_bothResolve() {
+    /// The second payload, 20 s later — the silent loss. The healthy sibling dispatched, so nothing in the
+    /// harness ever reported that the create call in this payload had been eaten.
+    func testProduction_second_droppedCloserThenHallucinationThenASecondEnvelope_bothResolve() {
         let buffer = #"""
         <|call|>{"name":"create_managed_task","arguments":{"brief":"Audit these files at commit dbce2bb.","team_id":"startup","title":"Audit ability_cooldowns (commit dbce2bb)"}<|end|>
         

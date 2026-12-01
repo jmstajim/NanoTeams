@@ -519,7 +519,7 @@ final class ChangeRequestHandlerFlowTests: XCTestCase {
     /// The bundled shape this rule was written for: the requester is the target's ONLY
     /// consumer (Engineering Code Reviewer → Software Engineer, and five more), so the room
     /// is the target plus the chair. The target rejects its own repair; the chair approves.
-    /// Until the evening of 2026-09-11 the target's ballot was the whole electorate, one
+    /// Until 2026-09-11 the target's ballot was the whole electorate, one
     /// ballot cannot tie, and the chair's ballot was never read: `.rejected`, by the defendant.
     ///
     /// RED: count the target's ballot in `tallyVotes` → the request is rejected.

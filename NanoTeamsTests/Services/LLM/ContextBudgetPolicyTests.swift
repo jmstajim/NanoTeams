@@ -172,7 +172,7 @@ final class ContextBudgetPolicyTests: XCTestCase {
 
     func testWarningMessage_namesModelBothNumbersAndTruncationDirection() {
         let msg = ContextBudgetPolicy.warningMessage(
-            modelName: "qwen3.6:35b", promptTokens: 9000, contextLength: 4096, provider: .ollama)
+            modelName: "qwen3.6:35b", promptTokens: 9000, contextLength: 4096, provider: .ollama, shortening: .workFolderContext)
         XCTAssertTrue(msg.contains("qwen3.6:35b"))
         XCTAssertTrue(msg.contains("9000"))
         XCTAssertTrue(msg.contains("4096"))
@@ -188,14 +188,14 @@ final class ContextBudgetPolicyTests: XCTestCase {
             modelName: "qwen3.8:27b-mlx",
             serverMessage: "input length (200000 tokens) exceeds the model's maximum context length (32768 tokens)\n",
             provider: .ollama,
-            compaction: .disabled)
+            compaction: .disabled, shortening: .workFolderContext)
         XCTAssertTrue(ollama.hasPrefix("qwen3.8:27b-mlx: "), ollama)
         XCTAssertTrue(ollama.contains("32768"), "the server's numbers survive: \(ollama)")
         XCTAssertTrue(ollama.contains("num_ctx"), ollama)
         XCTAssertFalse(ollama.contains("\n"), "the server's trailing newline is trimmed: \(ollama)")
         let lmStudio = ContextBudgetPolicy.overflowFailureMessage(
             modelName: "m", serverMessage: "context overflow", provider: .lmStudio,
-            compaction: .disabled)
+            compaction: .disabled, shortening: .workFolderContext)
         XCTAssertTrue(lmStudio.contains("LM Studio"), lmStudio)
         XCTAssertFalse(lmStudio.contains("num_ctx"), lmStudio)
     }
@@ -209,7 +209,7 @@ final class ContextBudgetPolicyTests: XCTestCase {
         ]
         let texts = outcomes.map {
             ContextBudgetPolicy.overflowFailureMessage(
-                modelName: "m", serverMessage: "overflow", provider: .lmStudio, compaction: $0)
+                modelName: "m", serverMessage: "overflow", provider: .lmStudio, compaction: $0, shortening: .workFolderContext)
         }
         XCTAssertEqual(Set(texts).count, 3, "each outcome must say something different")
         for text in texts {
@@ -323,9 +323,9 @@ final class ContextBudgetPolicyTests: XCTestCase {
 
     func testWarningMessage_remedyIsProviderSpecific() {
         let ollama = ContextBudgetPolicy.warningMessage(
-            modelName: "m", promptTokens: 9000, contextLength: 4096, provider: .ollama)
+            modelName: "m", promptTokens: 9000, contextLength: 4096, provider: .ollama, shortening: .workFolderContext)
         let lmStudio = ContextBudgetPolicy.warningMessage(
-            modelName: "m", promptTokens: 9000, contextLength: 4096, provider: .lmStudio)
+            modelName: "m", promptTokens: 9000, contextLength: 4096, provider: .lmStudio, shortening: .workFolderContext)
         XCTAssertTrue(ollama.contains("OLLAMA_CONTEXT_LENGTH"))
         XCTAssertTrue(ollama.contains("num_ctx"))
         XCTAssertTrue(lmStudio.contains("LM Studio"))
@@ -333,4 +333,175 @@ final class ContextBudgetPolicyTests: XCTestCase {
             lmStudio.contains("OLLAMA_CONTEXT_LENGTH"),
             "an LM Studio user has no OLLAMA_CONTEXT_LENGTH to raise")
     }
+
+    // MARK: - Splash: refused, never truncated (2026-11-30)
+
+    /// Each provider's remedy names only its own server's knob.
+    func testRemedy_isEachProvidersOwn() {
+        XCTAssertTrue(ContextBudgetPolicy.remedy(for: .ollama).contains("OLLAMA_CONTEXT_LENGTH"))
+        XCTAssertTrue(ContextBudgetPolicy.remedy(for: .lmStudio).contains("LM Studio"))
+        let splash = ContextBudgetPolicy.remedy(for: .splash)
+        XCTAssertTrue(splash.contains("--max-context"), splash)
+        XCTAssertFalse(splash.contains("LM Studio") || splash.contains("OLLAMA"), splash)
+        XCTAssertTrue(splash.hasPrefix("If Splash is serving less"),
+                      "conditional: past the native window --max-context turns on YaRN")
+    }
+
+    /// The pre-send warning states what THIS server does with a prompt that does not fit — and
+    /// the two families do opposite things.
+    func testWarningMessage_statesTheProvidersOwnConsequence() {
+        let splash = ContextBudgetPolicy.warningMessage(
+            modelName: "m", promptTokens: 9000, contextLength: 8192, provider: .splash, shortening: .workFolderContext)
+        XCTAssertTrue(splash.contains("Splash refuses a prompt that does not fit rather than truncating it"), splash)
+        XCTAssertFalse(splash.contains("truncates from the START"), splash)
+        XCTAssertTrue(splash.contains("--max-context"), splash)
+        for provider in [LLMProvider.lmStudio, .ollama] {
+            let text = ContextBudgetPolicy.warningMessage(
+                modelName: "m", promptTokens: 9000, contextLength: 8192, provider: provider, shortening: .workFolderContext)
+            XCTAssertTrue(text.contains("truncates from the START"), text)
+            XCTAssertEqual(ContextBudgetPolicy.overflowConsequence(for: provider),
+                           "The server truncates from the START, so the system prompt and tool catalog may be dropped without an error.")
+        }
+    }
+
+    /// A refusal that named the MEMORY limit gets no context remedy: the server's own sentence
+    /// names what to change, and a bigger context is not it. The window form — and an overflow
+    /// recognised by wording alone (`overflow == nil`) — keep the provider's remedy.
+    func testOverflowFailureMessage_memoryLimit_carriesNoContextRemedy() {
+        let memory = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m",
+            serverMessage: " prompt does not fit in this server's memory: 90000 tokens > 60000 tokens; restart the server with a larger --max-memory ",
+            provider: .splash, compaction: .attempted, shortening: .workFolderContext, overflow: .serverMemory)
+        XCTAssertEqual(
+            memory,
+            "m: the prompt does not fit the memory the server holds for one request, and compacting the "
+                + "conversation to a summary did not make it fit. Server: prompt does not fit in this server's "
+                + "memory: 90000 tokens > 60000 tokens; restart the server with a larger --max-memory.")
+        XCTAssertFalse(memory.contains("--max-context"))
+
+        for overflow in [LLMServerRefusal.Overflow.contextWindow, nil] {
+            let window = ContextBudgetPolicy.overflowFailureMessage(
+                modelName: "m", serverMessage: "prompt exceeds the context window",
+                provider: .splash, compaction: .disabled, shortening: .workFolderContext, overflow: overflow)
+            XCTAssertTrue(window.contains("does not fit the model's context window"), window)
+            XCTAssertTrue(window.contains(ContextBudgetPolicy.remedy(for: .splash)), window)
+        }
+    }
+
+    /// The server's sentence is quoted MID-text, ahead of the remedy, and Splash's carry no
+    /// closing period: the window form read "…131072 maximum input tokens If Splash is serving
+    /// less…" as one sentence. Closed where it has no mark of its own; left alone where it has.
+    /// RED: interpolate `serverMessage` as it arrived → the run-on is back.
+    func testOverflowFailureMessage_closesTheServersSentence_beforeTheRemedy() {
+        let window = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m",
+            serverMessage: "The LLM server refused the request (HTTP 400, context_length_exceeded): "
+                + "prompt exceeds the context window: 140000 tokens > 131072 maximum input tokens",
+            provider: .splash, compaction: .disabled, shortening: .workFolderContext, overflow: .contextWindow)
+        XCTAssertTrue(window.contains("131072 maximum input tokens. If Splash is serving less"), window)
+        let punctuated = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m", serverMessage: "context overflow!", provider: .lmStudio, compaction: .disabled, shortening: .workFolderContext)
+        XCTAssertTrue(punctuated.contains("Server: context overflow! Raise the loaded"), punctuated)
+        let blank = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m", serverMessage: " \n", provider: .ollama, compaction: .disabled, shortening: .workFolderContext)
+        XCTAssertFalse(blank.contains(".."), blank)
+    }
+
+    /// The typed overflow reaches the failure text from the error the step caught; any other
+    /// error says nothing about which limit.
+    func testTypedOverflow_readsOnlyATypedRefusal() {
+        let memory = LLMClientError.serverRefused(LLMServerRefusal(
+            status: nil, message: "x", code: "context_length_exceeded", disposition: .permanent,
+            overflow: .serverMemory))
+        XCTAssertEqual(ContextOverflowClassifier.typedOverflow(of: memory), .serverMemory)
+        XCTAssertNil(ContextOverflowClassifier.typedOverflow(of: LLMClientError.serverRefused(LLMServerRefusal(
+            status: 503, message: "busy", disposition: .retry(afterSeconds: nil)))))
+        XCTAssertNil(ContextOverflowClassifier.typedOverflow(of: LLMClientError.badHTTPStatus(400, "context length exceeded")))
+        XCTAssertNil(ContextOverflowClassifier.typedOverflow(of: URLError(.timedOut)))
+    }
+
+    /// The work-folder summary's "too small" text names the CONFIGURED provider's remedy — it
+    /// named LM Studio on every provider until 2026-11-30.
+    func testWorkFolderContextTooSmall_namesTheProvidersRemedy() {
+        for provider in LLMProvider.allCases {
+            let text = WorkFolderContextError.contextWindowTooSmall(
+                modelName: "m", contextTokens: 4096, provider: provider).errorDescription ?? ""
+            XCTAssertTrue(text.contains(ContextBudgetPolicy.remedy(for: provider)), "\(provider): \(text)")
+            XCTAssertTrue(text.contains("(4096 tokens)"), text)
+            if provider != .lmStudio { XCTAssertFalse(text.contains("LM Studio"), "\(provider): \(text)") }
+        }
+        let unknown = WorkFolderContextError.contextWindowTooSmall(
+            modelName: "m", contextTokens: nil, provider: .splash).errorDescription ?? ""
+        XCTAssertFalse(unknown.contains("tokens)"), unknown)
+    }
 }
+
+// MARK: - What the person can shorten (2026-11-30)
+
+extension ContextBudgetPolicyTests {
+
+    private var system: ChatMessage { ChatMessage(role: .system, content: String(repeating: "You are a role. ", count: 40)) }
+    private var task: ChatMessage { ChatMessage(role: .user, content: "Create notes.txt.") }
+
+    /// The Splash run (pt1): one 524 KB tool result in a work folder with no context. The text
+    /// named the work-folder context, which did not exist, and not the tool result, which was
+    /// the whole overflow.
+    ///
+    /// RED: always return `.workFolderContext` from `Shortening.of` → this fails.
+    func testShortening_oneToolResultThatIsMostOfThePrompt_isNamed() {
+        let huge = ChatMessage(role: .tool, content: String(repeating: "Thinking Process: wait. ", count: 4_000))
+        let shortening = ContextBudgetPolicy.Shortening.of(messages: [system, task, huge], workFolderContext: "")
+        guard case .oneMessage(let kind, let tokens) = shortening else {
+            return XCTFail("expected the tool result, got \(shortening)")
+        }
+        XCTAssertEqual(kind, "tool result")
+        XCTAssertEqual(tokens, ContextBudgetPolicy.estimateTokens(messages: [huge]))
+    }
+
+    /// No message is most of the prompt: the work-folder context is named only when it has text.
+    ///
+    /// RED: drop the `hasContext` test → an empty context is named as the remedy.
+    func testShortening_noDominantMessage_namesTheContextOnlyWhenItHasText() {
+        let even = [system, task, ChatMessage(role: .assistant, content: "Done."), task]
+        XCTAssertEqual(ContextBudgetPolicy.Shortening.of(messages: even, workFolderContext: "  \n"), .nothing)
+        XCTAssertEqual(
+            ContextBudgetPolicy.Shortening.of(messages: even, workFolderContext: "A Swift package."),
+            .workFolderContext)
+    }
+
+    /// A dominant SYSTEM prompt is not a message the person can drop by restarting the role; the
+    /// work-folder context inside it is what they can shorten.
+    func testShortening_aDominantSystemPrompt_pointsAtTheContext() {
+        let bigSystem = ChatMessage(role: .system, content: String(repeating: "Context line. ", count: 5_000))
+        XCTAssertEqual(
+            ContextBudgetPolicy.Shortening.of(messages: [bigSystem, task], workFolderContext: "lots"),
+            .workFolderContext)
+        XCTAssertEqual(ContextBudgetPolicy.Shortening.of(messages: [bigSystem, task], workFolderContext: ""), .nothing)
+        XCTAssertEqual(ContextBudgetPolicy.Shortening.of(messages: [], workFolderContext: ""), .nothing)
+    }
+
+    /// Each clause reads as its own sentence and keeps the provider's remedy.
+    func testOverflowTexts_sayWhatTheShorteningSays() {
+        let one = ContextBudgetPolicy.Shortening.oneMessage(kind: "tool result", estimatedTokens: 130_000)
+        let failure = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m", serverMessage: "too long", provider: .splash, compaction: .attempted, shortening: one)
+        XCTAssertTrue(failure.contains("Most of the prompt is one tool result of ~130.0k tokens; restarting the role drops it."), failure)
+        XCTAssertTrue(failure.hasSuffix(ContextBudgetPolicy.remedy(for: .splash) + "."), failure)
+        XCTAssertFalse(failure.contains("work-folder context"), failure)
+
+        let nothing = ContextBudgetPolicy.overflowFailureMessage(
+            modelName: "m", serverMessage: "too long", provider: .ollama, compaction: .disabled, shortening: .nothing)
+        XCTAssertTrue(nothing.hasSuffix(ContextBudgetPolicy.remedy(for: .ollama) + "."), nothing)
+        XCTAssertFalse(nothing.contains("work-folder context"), nothing)
+
+        let warning = ContextBudgetPolicy.warningMessage(
+            modelName: "m", promptTokens: 147_023, contextLength: 131_072, provider: .splash, shortening: one)
+        XCTAssertTrue(warning.contains("Most of it is one tool result of ~130.0k tokens."), warning)
+        XCTAssertFalse(warning.contains("work-folder context"), warning)
+        XCTAssertFalse(
+            ContextBudgetPolicy.warningMessage(
+                modelName: "m", promptTokens: 9_000, contextLength: 8_192, provider: .lmStudio, shortening: .nothing)
+                .contains("work-folder context"))
+    }
+}
+

@@ -116,7 +116,7 @@ nonisolated enum TaskMutationService {
         // `LLMExecutionService+ToolLoopState.swift`'s `lastIndex(where:)`.
         guard
             let callIndex = task.runs[location.runIndex].steps[location.stepIndex].toolCalls
-            .lastIndex(where: { $0.id == toolCallID })
+                .lastIndex(where: { $0.id == toolCallID })
         else {
             print("[TaskMutation] updateToolCallResult: tool call \(toolCallID) not found in step \(stepID)")
             return

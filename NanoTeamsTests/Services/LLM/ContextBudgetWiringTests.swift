@@ -54,7 +54,7 @@ final class ContextBudgetWiringTests: XCTestCase {
     private func warn(promptTokens: Int? = nil) async {
         await service.warnIfContextBudgetExceeded(
             stepID: stepID, taskID: taskID, client: client, config: config(),
-            promptTokens: promptTokens ?? oversizedTokens)
+            promptTokens: promptTokens ?? oversizedTokens, messages: oversizedMessages)
     }
 
     // MARK: - The once-per-step latch
@@ -84,7 +84,7 @@ final class ContextBudgetWiringTests: XCTestCase {
         await warn()
         await service.warnIfContextBudgetExceeded(
             stepID: "other", taskID: taskID, client: client, config: config(),
-            promptTokens: oversizedTokens)
+            promptTokens: oversizedTokens, messages: oversizedMessages)
 
         XCTAssertEqual(delegate.lastErrorMessages.count, 2, "each step gets its own warning")
     }
@@ -127,7 +127,7 @@ final class ContextBudgetWiringTests: XCTestCase {
             service._testRegisterStepTask(stepID: "step\(i)", taskID: taskID)
             await service.warnIfContextBudgetExceeded(
                 stepID: "step\(i)", taskID: taskID, client: client, config: config(),
-                promptTokens: oversizedTokens)
+                promptTokens: oversizedTokens, messages: oversizedMessages)
         }
         XCTAssertEqual(client.probeCount, 1, "four steps on one model probe the window once")
     }
@@ -147,7 +147,7 @@ final class ContextBudgetWiringTests: XCTestCase {
             service._testRegisterStepTask(stepID: "step\(i)", taskID: taskID)
             await service.warnIfContextBudgetExceeded(
                 stepID: "step\(i)", taskID: taskID, client: client, config: config(),
-                promptTokens: oversizedTokens)
+                promptTokens: oversizedTokens, messages: oversizedMessages)
         }
         XCTAssertEqual(
             client.probeCount, 4,
@@ -161,7 +161,7 @@ final class ContextBudgetWiringTests: XCTestCase {
         for _ in 0..<5 {
             await service.warnIfContextBudgetExceeded(
                 stepID: "step", taskID: taskID, client: client, config: config(),
-                promptTokens: oversizedTokens)
+                promptTokens: oversizedTokens, messages: oversizedMessages)
         }
         XCTAssertEqual(
             client.probeCount, 1,
@@ -175,11 +175,11 @@ final class ContextBudgetWiringTests: XCTestCase {
         await service.warnIfContextBudgetExceeded(
             stepID: stepID, taskID: taskID, client: client,
             config: LLMConfig(provider: .ollama, baseURLString: "http://h:1", modelName: "a"),
-            promptTokens: oversizedTokens)
+            promptTokens: oversizedTokens, messages: oversizedMessages)
         await service.warnIfContextBudgetExceeded(
             stepID: stepID, taskID: taskID, client: client,
             config: LLMConfig(provider: .ollama, baseURLString: "http://h:1", modelName: "b"),
-            promptTokens: oversizedTokens)
+            promptTokens: oversizedTokens, messages: oversizedMessages)
         XCTAssertEqual(client.probeCount, 2, "a second model needs its own probe")
     }
 
@@ -193,7 +193,7 @@ final class ContextBudgetWiringTests: XCTestCase {
             await service.warnIfContextBudgetExceeded(
                 stepID: stepID, taskID: taskID, client: client,
                 config: LLMConfig(provider: .ollama, baseURLString: base, modelName: "m"),
-                promptTokens: oversizedTokens)
+                promptTokens: oversizedTokens, messages: oversizedMessages)
         }
         XCTAssertEqual(client.probeCount, 1, "one endpoint spelled three ways is one probe")
     }

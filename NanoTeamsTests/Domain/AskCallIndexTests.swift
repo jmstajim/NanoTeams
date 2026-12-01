@@ -348,6 +348,10 @@ final class AskCallIndexTests: XCTestCase {
             "NanoTeams/Domain/StepExecution.swift: self.toolCalls = try c.decodeIfPresent([StepToolCall].self, forKey: .toolCalls) ?? []",
             // Preview fixture, never a runtime writer.
             "NanoTeams/Views/TeamBoard/TeamBoardView+Previews.swift: s.toolCalls = toolCalls",
+            // A sample step the runtime-prompt fingerprint renders the auto-answerer's user turn
+            // from (`sampleAutoAnswerTurn`): built and read in one call, never a live step's
+            // record, so no `AskCallIndex` ever describes it (2026-11-30).
+            "NanoTeams/Services/LLM/RuntimePromptRegistry.swift: step.toolCalls = [",
             // Same property NAME on other types (`ChatMessage.toolCalls`, a local tuple).
             "NanoTeams/Domain/ChatMessage.swift: self.toolCalls = toolCalls",
             "NanoTeams/Domain/ChatMessage.swift: case toolCalls = \"tool_calls\"",
@@ -355,14 +359,14 @@ final class AskCallIndexTests: XCTestCase {
             "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = accumulator.finalize()",
             "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = HarmonyToolCallParser()",
             // Wire DECODERS of a provider's native `tool_calls` chunk (Ollama `/api/chat`,
-            // LM Studio `/v1/chat/completions`) — a different type, read once per chunk and
+            // the OpenAI-shaped `/v1/chat/completions`) — a different type, read once per chunk and
             // folded into `ToolCallAccumulator`; nothing here touches a step's record.
             "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: case toolCalls = \"tool_calls\"",
             "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: self.toolCalls = toolCalls",
             "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: toolCalls = (try? c.decodeIfPresent([ToolCallChunk].self, forKey: .toolCalls)) ?? nil",
-            "NanoTeams/Services/LLM/OpenAICompatLMStudioClient+WireTypes.swift: case toolCalls = \"tool_calls\"",
-            "NanoTeams/Services/LLM/OpenAICompatLMStudioClient+WireTypes.swift: self.toolCalls = toolCalls",
-            "NanoTeams/Services/LLM/OpenAICompatLMStudioClient+WireTypes.swift: toolCalls = (try? c.decodeIfPresent([ToolCallDelta].self, forKey: .toolCalls)) ?? nil",
+            "NanoTeams/Services/LLM/OpenAIChatWire.swift: case toolCalls = \"tool_calls\"",
+            "NanoTeams/Services/LLM/OpenAIChatWire.swift: self.toolCalls = toolCalls",
+            "NanoTeams/Services/LLM/OpenAIChatWire.swift: toolCalls = (try? c.decodeIfPresent([ToolCallDelta].self, forKey: .toolCalls)) ?? nil",
         ]
 
         XCTAssertFalse(found.isEmpty, "anti-vacuum: the scan must see the recorded writers")

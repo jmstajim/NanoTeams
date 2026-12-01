@@ -1563,13 +1563,13 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertTrue(found)
     }
 
-    // MARK: - 7a. failureMessage(for:) extraction
+    // MARK: - 7a. StepExecution.failureReason extraction
 
     func testFailureMessage_stripsPrefix() {
         var step = makeStep(status: .failed)
         step.messages = [StepMessage(role: .softwareEngineer,
                                      content: "\(StepExecution.llmErrorNotePrefix): boom")]
-        XCTAssertEqual(ActivityFeedBuilder.failureMessage(for: step), "boom")
+        XCTAssertEqual(step.failureReason, "boom")
     }
 
     func testFailureMessage_picksLastErrorNote() {
@@ -1579,33 +1579,33 @@ final class ActivityFeedBuilderTests: XCTestCase {
             StepMessage(role: .softwareEngineer, content: "Some unrelated note"),
             StepMessage(role: .softwareEngineer, content: "\(StepExecution.llmErrorNotePrefix): second"),
         ]
-        XCTAssertEqual(ActivityFeedBuilder.failureMessage(for: step), "second")
+        XCTAssertEqual(step.failureReason, "second")
     }
 
     func testFailureMessage_nilWhenNoErrorNote() {
         var step = makeStep(status: .failed)
         // A warning note (different prefix) must not be mistaken for a failure.
         step.messages = [StepMessage(role: .softwareEngineer, content: "LLM warning: heads up")]
-        XCTAssertNil(ActivityFeedBuilder.failureMessage(for: step))
+        XCTAssertNil(step.failureReason)
     }
 
     func testFailureMessage_nilWhenReasonEmpty() {
         var step = makeStep(status: .failed)
         step.messages = [StepMessage(role: .softwareEngineer,
                                      content: "\(StepExecution.llmErrorNotePrefix):    ")]
-        XCTAssertNil(ActivityFeedBuilder.failureMessage(for: step))
+        XCTAssertNil(step.failureReason)
     }
 
     func testFailureMessage_readsStepMessagesNotLLMConversation() {
-        // failureMessage reads step.messages (StepMessage). Retry notes and other
+        // failureReason reads step.messages (StepMessage). Retry notes and other
         // turns live in the SEPARATE step.llmConversation (LLMMessage). Even a red
         // herring there with the exact failure prefix must be ignored.
         // (makeStep's `messages:` param populates llmConversation; step.messages stays empty.)
         let step = makeStep(
             messages: [makeMessage(content: "\(StepExecution.llmErrorNotePrefix): red herring", at: date(1))],
             status: .failed)
-        XCTAssertNil(ActivityFeedBuilder.failureMessage(for: step),
-                     "failureMessage must read step.messages, never llmConversation")
+        XCTAssertNil(step.failureReason,
+                     "failureReason must read step.messages, never llmConversation")
     }
 
     func testFailureMessage_errorNoteNotLast_stillExtracted() {
@@ -1614,7 +1614,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
             StepMessage(role: .softwareEngineer, content: "\(StepExecution.llmErrorNotePrefix): boom"),
             StepMessage(role: .softwareEngineer, content: "a later unrelated note"),
         ]
-        XCTAssertEqual(ActivityFeedBuilder.failureMessage(for: step), "boom",
+        XCTAssertEqual(step.failureReason, "boom",
                        "The error note is found even when it isn't the last message")
     }
 
@@ -1622,14 +1622,14 @@ final class ActivityFeedBuilderTests: XCTestCase {
         var step = makeStep(status: .failed)
         step.messages = [StepMessage(role: .softwareEngineer,
                                      content: "\(StepExecution.llmErrorNotePrefix):   real reason  ")]
-        XCTAssertEqual(ActivityFeedBuilder.failureMessage(for: step), "real reason")
+        XCTAssertEqual(step.failureReason, "real reason")
     }
 
     func testFailureMessage_barePrefixNoReason_returnsNil() {
         var step = makeStep(status: .failed)
         step.messages = [StepMessage(role: .softwareEngineer,
                                      content: "\(StepExecution.llmErrorNotePrefix): ")]
-        XCTAssertNil(ActivityFeedBuilder.failureMessage(for: step))
+        XCTAssertNil(step.failureReason)
     }
 
     func testFailureMessage_prefixWithoutTrailingSpace_returnsNil() {
@@ -1637,7 +1637,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         var step = makeStep(status: .failed)
         step.messages = [StepMessage(role: .softwareEngineer,
                                      content: "\(StepExecution.llmErrorNotePrefix):boom")]
-        XCTAssertNil(ActivityFeedBuilder.failureMessage(for: step))
+        XCTAssertNil(step.failureReason)
     }
 
     // MARK: - 8. Section Headers

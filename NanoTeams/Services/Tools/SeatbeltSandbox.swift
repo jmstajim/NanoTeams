@@ -151,7 +151,7 @@ nonisolated enum SeatbeltSandbox {
         var result: [String] = []
         for path in paths {
             for candidate in [path, SandboxPathResolver.canonicalPath(path)]
-            where seen.insert(candidate).inserted {
+                where seen.insert(candidate).inserted {
                 result.append(candidate)
             }
         }

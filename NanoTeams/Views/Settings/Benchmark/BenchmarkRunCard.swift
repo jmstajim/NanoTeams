@@ -36,6 +36,11 @@ struct BenchmarkRunCard: View {
     /// that is not on screen cannot host the control that would bring it back. A `var` so the
     /// implicit `nil` keeps previews and tests building the card without one.
     var modePicker: AnyView?
+    /// The provider of a target a newer build stored and this one cannot read
+    /// (`StoreConfiguration.unreadableBenchmarkTarget`), so the card can say it is kept before a
+    /// pick replaces it. A `var` for the same reason as `modePicker`: `nil`, nothing kept, is
+    /// every other case.
+    var keptTargetProvider: String?
     let onRun: () -> Void
     let onCancel: () -> Void
 
@@ -45,6 +50,7 @@ struct BenchmarkRunCard: View {
             footer: Self.footer(blockedBy: blockReason)
         ) {
             if let modePicker { modePicker }
+            UnreadableSettingNoticeRow(keptProvider: keptTargetProvider)
             providerRow
             endpointRow
             LLMModelPickerSection(
@@ -242,8 +248,8 @@ struct BenchmarkRunCard: View {
     static func footer(blockedBy reason: BenchmarkBlockReason?) -> String {
         if let reason { return reason.explanation }
         return "These settings are the benchmark's own — the app's model is unaffected. Every "
-            + "other model is unloaded first, on every server this app knows, since both providers "
-            + "draw on the same memory. The warm-up request pays for loading; only the samples "
-            + "after it are measured."
+            + "other model is unloaded first, on every server this app knows, since every provider "
+            + "draws on the same memory. The warm-up request absorbs any load the server does; "
+            + "only the samples after it are measured."
     }
 }

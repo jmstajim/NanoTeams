@@ -72,7 +72,7 @@ nonisolated enum JudgeCall {
             // record, for a verdict no one would act on (`JudgeCallTests`, the already-cancelled
             // case).
             if Task.isCancelled { return .cancelled }
-            let reply: (content: String, thinking: String)
+            let reply: (content: String, thinking: String, ending: ModelReplyEnding)
             do {
                 reply = try await collect(client: client, config: verdictConfig, messages: messages, logger: logger)
             } catch {
@@ -84,7 +84,9 @@ nonisolated enum JudgeCall {
             // parser would read as a deny — or, raced to the last byte, as a whole verdict for a
             // run that has already stopped. Neither is the judge's answer to this run.
             if Task.isCancelled { return .cancelled }
-            switch JudgeReplyChannelPolicy.resolve(content: reply.content, reasoning: reply.thinking, prepare: prepare) {
+            switch JudgeReplyChannelPolicy.resolve(
+                content: reply.content, reasoning: reply.thinking, ending: reply.ending, prepare: prepare)
+            {
             case .verdict(let source):
                 return .parsed(JudgeVerdictParser.evaluate(source))
             case .reasoningOnlyAllow:
@@ -117,12 +119,14 @@ nonisolated enum JudgeCall {
         }
     }
 
-    /// One streamed call, both channels collected whole.
+    /// One streamed call, both channels collected whole — or up to the point where the
+    /// reasoning started repeating itself (`ModelReplyEnding`), which ends the request.
     static func collect(
         client: any LLMClient, config: LLMConfig, messages: [ChatMessage], logger: NetworkLogger?
-    ) async throws -> (content: String, thinking: String) {
+    ) async throws -> (content: String, thinking: String, ending: ModelReplyEnding) {
         var content = ""
         var thinking = ""
+        var ending = ModelReplyEnding()
         // prefix-cache-owner: registered by the caller — each gate notes its judge as a
         // `.oneShot` through `askApprovalJudge` (`LLMExecutionService+BashGate` "bash judge",
         // `+ComputerUseGate` "computer-use judge"), `NTMSOrchestrator+BashAdvice` "bash advice",
@@ -131,8 +135,9 @@ nonisolated enum JudgeCall {
         for try await event in stream {
             content += event.contentDelta
             thinking += event.thinkingDelta
+            guard ending.note(event) else { break }
         }
-        return (content, thinking)
+        return (content, thinking, ending)
     }
 }
 

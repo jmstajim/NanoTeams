@@ -6,7 +6,7 @@ nonisolated struct ToolExecutionContext: Hashable {
     var runID: Int
     /// WHO is calling — the log's attribution (`tool_calls.jsonl`, the network log). For a
     /// step it is the step's role; for a meeting turn it is the SPEAKER's definition id
-    /// (`MeetingToolExecutor.turnContext`), which until the evening of 2026-09-11 was the
+    /// (`MeetingToolExecutor.turnContext`), which until 2026-09-11 was the
     /// initiator's for every speaker, so a Diff Reviewer building mid-vote was logged as
     /// the verifier building — `queuedMS` included, in the audit that reads it per role.
     var roleID: String
@@ -378,8 +378,8 @@ nonisolated final class ToolRegistry: @unchecked Sendable {
     /// resolution is consistent.
     ///
     /// Lowercased WHOLE, not only for the alias lookup: every registered name is
-    /// lowercase and the runtime dispatches on `name.lowercased()`, but until the evening
-    /// of 2026-09-11 an unaliased `Read_File` came back as `Read_File`, missed the exact
+    /// lowercase and the runtime dispatches on `name.lowercased()`, but until
+    /// 2026-09-11 an unaliased `Read_File` came back as `Read_File`, missed the exact
     /// `allowed` set and the exact schema read, and was classified `.unknownToolName` —
     /// "no variant of this name is a tool" — for a tool the role held under one spelling.
     static func resolveToolName(_ raw: String) -> String {

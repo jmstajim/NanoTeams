@@ -71,7 +71,7 @@ nonisolated struct OllamaClient: LLMClient {
                     // Ollama itself is unauthenticated, but reverse proxies in
                     // front of it commonly require a bearer — the mechanism is
                     // provider-neutral (keyed by base URL in the Keychain).
-                    request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+                    request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
                     request.timeoutInterval = config.requestTimeoutSeconds > 0
                         ? TimeInterval(config.requestTimeoutSeconds)
                         : TimeInterval(Int32.max)
@@ -257,87 +257,26 @@ nonisolated struct OllamaClient: LLMClient {
         tools: [ToolSchema]
     ) -> ChatRequest {
         let native = config.toolCallingMode == .native && !tools.isEmpty
-        let systemMessages = messages.filter { $0.role == .system }
-        var systemPrompt = systemMessages.compactMap(\.content).joined(separator: "\n\n")
-        if !tools.isEmpty && !systemPrompt.contains(NativeLMStudioClient.toolBlockMarker) {
-            systemPrompt = TemplateResolver.appendingToolCallingSection(
-                NativeLMStudioClient.buildToolSchemaSection(tools: tools, mode: config.toolCallingMode),
-                to: systemPrompt)
-        }
+        let systemPrompt = ChatWireProjection.systemPrompt(
+            messages: messages, tools: tools, mode: config.toolCallingMode)
 
         var out: [ChatRequestMessage] = []
         if !systemPrompt.isEmpty {
             out.append(ChatRequestMessage(role: "system", content: systemPrompt))
         }
 
-        var pendingUserParts: [String] = []
-        var pendingImages: [String] = []
-        func flushUser() {
-            guard !pendingUserParts.isEmpty || !pendingImages.isEmpty else { return }
-            out.append(ChatRequestMessage(
-                role: "user",
-                content: pendingUserParts.joined(separator: "\n\n"),
-                images: pendingImages.isEmpty ? nil : pendingImages))
-            pendingUserParts = []
-            pendingImages = []
-        }
-
-        let pairs = native ? NativeToolTurnPairing.pairs(in: messages) : [:]
-
-        for (index, msg) in messages.enumerated() {
-            let images = (msg.imageContent ?? []).map(\.base64Data)
-            switch msg.role {
-            case .system:
-                // Already merged into the one system message above.
-                continue
-            case .user:
-                pendingUserParts.append(msg.content ?? "")
-                pendingImages.append(contentsOf: images)
-            case .tool:
-                if native {
-                    flushUser()
-                    out.append(ChatRequestMessage(
-                        role: "tool",
-                        content: msg.content ?? "",
-                        images: images.isEmpty ? nil : images,
-                        toolName: pairs[index]?.name))
-                } else {
-                    pendingUserParts.append("[Tool Result]\n\(msg.content ?? "")")
-                    pendingImages.append(contentsOf: images)
-                }
-            case .assistant:
-                flushUser()
-                if native {
-                    let calls = (msg.toolCalls ?? []).enumerated().map { offset, call in
-                        ToolCallEntry(index: offset, call: call)
-                    }
-                    // The turn goes back as the model generated it, reasoning included, in
-                    // Ollama's own `thinking` field — see `ChatMessage.reasoning` for why a
-                    // server's cache may depend on it and why the renderer, not the client,
-                    // decides what of it the model sees again.
-                    out.append(ChatRequestMessage(
-                        role: "assistant",
-                        content: msg.content ?? "",
-                        toolCalls: calls.isEmpty ? nil : calls,
-                        thinking: msg.reasoning))
-                } else {
-                    // Re-materialize tool calls as the Harmony text the model
-                    // originally emitted. The streaming path truncates the
-                    // envelope out of the persisted assistant content, so a
-                    // stateless full-history resend without this would show the
-                    // model empty assistant turns followed by orphan
-                    // `[Tool Result]` blocks — degrading every multi-iteration
-                    // tool loop. `HarmonyToolCallEnvelope` owns those bytes: the
-                    // LM Studio builder and both measurement surfaces render the
-                    // same text from the same function.
-                    out.append(ChatRequestMessage(
-                        role: "assistant",
-                        content: (msg.content ?? "")
-                            + HarmonyToolCallEnvelope.appendedWireText(for: msg)))
-                }
+        if native {
+            out += nativeTurns(messages)
+        } else {
+            // The prompt-taught conversation is the same on every server that is taught the
+            // house protocol in text; only the spelling of an image differs.
+            out += ChatWireProjection.promptTaughtTurns(messages).map { turn in
+                ChatRequestMessage(
+                    role: turn.role.rawValue,
+                    content: turn.text,
+                    images: turn.images.isEmpty ? nil : turn.images.map(\.base64Data))
             }
         }
-        flushUser()
 
         return ChatRequest(
             model: config.modelName,
@@ -353,6 +292,61 @@ nonisolated struct OllamaClient: LLMClient {
             keepAlive: config.keepAliveSeconds,
             tools: native ? tools.map(NativeToolDeclaration.init) : nil
         )
+    }
+
+    /// The non-system messages on the NATIVE wire: assistant calls ride `tool_calls` as objects
+    /// and every tool result is its own `role: tool` message naming the tool it answers. Only
+    /// `.user` turns merge; a `.tool` turn is its own role and closes the run.
+    private static func nativeTurns(_ messages: [ChatMessage]) -> [ChatRequestMessage] {
+        var out: [ChatRequestMessage] = []
+        var pendingUserParts: [String] = []
+        var pendingImages: [String] = []
+        func flushUser() {
+            guard !pendingUserParts.isEmpty || !pendingImages.isEmpty else { return }
+            out.append(ChatRequestMessage(
+                role: "user",
+                content: pendingUserParts.joined(separator: "\n\n"),
+                images: pendingImages.isEmpty ? nil : pendingImages))
+            pendingUserParts = []
+            pendingImages = []
+        }
+
+        let pairs = NativeToolTurnPairing.pairs(in: messages)
+
+        for (index, msg) in messages.enumerated() {
+            let images = (msg.imageContent ?? []).map(\.base64Data)
+            switch msg.role {
+            case .system:
+                // Already merged into the one system message by the caller.
+                continue
+            case .user:
+                pendingUserParts.append(msg.content ?? "")
+                pendingImages.append(contentsOf: images)
+            case .tool:
+                flushUser()
+                out.append(ChatRequestMessage(
+                    role: "tool",
+                    content: msg.content ?? "",
+                    images: images.isEmpty ? nil : images,
+                    toolName: pairs[index]?.name))
+            case .assistant:
+                flushUser()
+                let calls = (msg.toolCalls ?? []).enumerated().map { offset, call in
+                    ToolCallEntry(index: offset, call: call)
+                }
+                // The turn goes back as the model generated it, reasoning included, in
+                // Ollama's own `thinking` field — see `ChatMessage.reasoning` for why a
+                // server's cache may depend on it and why the renderer, not the client,
+                // decides what of it the model sees again.
+                out.append(ChatRequestMessage(
+                    role: "assistant",
+                    content: msg.content ?? "",
+                    toolCalls: calls.isEmpty ? nil : calls,
+                    thinking: msg.reasoning))
+            }
+        }
+        flushUser()
+        return out
     }
 
     // MARK: - Model Listing
@@ -422,7 +416,7 @@ nonisolated struct OllamaClient: LLMClient {
         var request = URLRequest(url: baseURL.appendingPathComponent("api/ps"))
         request.httpMethod = "GET"
         request.timeoutInterval = 10
-        request.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
 
         let (data, response) = try await session.sessionData(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -454,7 +448,7 @@ nonisolated struct OllamaClient: LLMClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 30
-        request.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
         request.httpBody = try JSONCoderFactory.makeWireEncoder().encode(
             ChatRequest(model: instanceID, messages: [], stream: false, options: nil, keepAlive: 0))
 
@@ -477,7 +471,7 @@ nonisolated struct OllamaClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         let (data, response) = try await session.sessionData(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -595,7 +589,7 @@ nonisolated struct OllamaClient: LLMClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 10
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
         request.httpBody = body
 
         guard let (data, response) = try? await session.sessionData(for: request),
@@ -645,7 +639,7 @@ nonisolated struct OllamaClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         guard let (data, response) = try? await session.sessionData(for: request),
               let http = response as? HTTPURLResponse,

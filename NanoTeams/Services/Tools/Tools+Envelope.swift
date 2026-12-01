@@ -375,6 +375,33 @@ nonisolated func metaWarnings(in json: String) -> [String] {
     return meta["warnings"] as? [String] ?? []
 }
 
+/// The sentence an error envelope gives for its failure, whichever of the three error shapes
+/// built it: `error.message` (`makeErrorEnvelope`), the top-level `message` beside a string
+/// `error` code (`makeExecutorErrorEnvelope` — `identical_write_loop`, `tool_not_found`, …), or
+/// the `error` string itself (the collaboration reply). `nil` for a success, a non-envelope, or
+/// an error that says nothing.
+///
+/// Read by the Supervisor auto-answerer's record of a role's calls: "returned an error" alone
+/// made a refused repeat of a write look like a failed write, and the answerer ordered retries
+/// of a file that already held its content (Splash run pt7, 2026-11-30).
+nonisolated func envelopeErrorText(in json: String) -> String? {
+    guard let data = json.data(using: .utf8),
+          let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          envelope["ok"] as? Bool != true
+    else { return nil }
+    let text: String?
+    if let error = envelope["error"] as? [String: Any] {
+        text = error["message"] as? String
+    } else if let message = envelope["message"] as? String {
+        text = message
+    } else {
+        text = envelope["error"] as? String
+    }
+    guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
+    else { return nil }
+    return trimmed
+}
+
 /// `rebuilt` — an envelope built AFTER the handler ran, by a finalizer that replaces the
 /// handler's (an exploratory search, a computer-use action, a collaboration reply, the answer
 /// to a parked question) — carrying the `meta.warnings` of `original`, the handler's envelope.

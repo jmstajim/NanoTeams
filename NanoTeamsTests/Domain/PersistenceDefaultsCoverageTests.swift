@@ -133,13 +133,13 @@ final class PersistenceDefaultsCoverageTests: XCTestCase {
         let reference = Date(timeIntervalSince1970: 1_785_974_800)
 
         // Weekday 9 does not exist (Calendar weekdays are 1...7), so no candidate can ever match.
-        let impossible = RecurrenceRule.dailyAt(hour: 21, minute: 0, weekdays: [9])
+        let impossible = RecurrenceRule.dailyAt(hour: 23, minute: 0, weekdays: [9])
         XCTAssertNil(impossible.nextFireDate(after: reference, calendar: calendar),
                      "an unmatchable weekday set must resolve to nil so TaskRecurrence.reschedule "
                          + "self-disables, instead of staying enabled and never firing")
 
         // The reachable neighbour, so the test above is not passing for the wrong reason.
-        let everyDay = RecurrenceRule.dailyAt(hour: 21, minute: 0, weekdays: [])
+        let everyDay = RecurrenceRule.dailyAt(hour: 23, minute: 0, weekdays: [])
         XCTAssertNotNil(everyDay.nextFireDate(after: reference, calendar: calendar),
                         "an empty weekday set means EVERY day, not no day")
     }

@@ -39,7 +39,7 @@ nonisolated enum LoopScanner {
     /// run costs (the same split `StreamProbeGate` fixed for the gate
     /// itself). The suffix is taken from `endIndex` — O(bound), not O(buffer).
     static func scanStreaming(thinking: String, content: String, scope: Scope) -> LoopSignal? {
-        let bound = DelegationConstants.repetitionTailWindowChars + streamingSuffixSlack
+        let bound = streamingWindowChars
         let haystack = combine(
             thinking: String(thinking.suffix(bound)),
             content: String(content.suffix(bound)),
@@ -55,6 +55,10 @@ nonisolated enum LoopScanner {
     /// a whitespace "loop" is rejected by the detector's substantive-block rule
     /// regardless, so the divergence cannot flip a verdict.
     private static let streamingSuffixSlack = 1024
+
+    /// How much of each channel `scanStreaming` reads, from the end — all a caller keeping its
+    /// own bounded tail for this scan needs to keep (`ModelReplyEnding`).
+    static let streamingWindowChars = DelegationConstants.repetitionTailWindowChars + streamingSuffixSlack
 
     /// Single funnel for every within-message detection so all the tunables are
     /// sourced from `DelegationConstants` in exactly one place — the streaming and

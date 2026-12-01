@@ -65,7 +65,7 @@ final class MeetingToolCallLoggingTests: XCTestCase {
                        parameters: JSONSchema(type: "object", properties: [:], required: []))
         }
         let initial = TeamMeetingService.MeetingStreamResult(
-            content: "", thinking: "", resolvedToolCalls: emitted)
+            content: "", thinking: "", resolvedToolCalls: emitted, ending: ModelReplyEnding())
         _ = NTMSTask(id: 7, title: "T", supervisorTask: "g", runs: [Run(id: 0, steps: [])])
         let context = TeamMeetingService.MeetingContext( initiatedBy: .softwareEngineer,
                                                          participants: [.softwareEngineer, .productManager], availableArtifacts: [],
@@ -133,8 +133,8 @@ final class MeetingToolCallLoggingTests: XCTestCase {
 
     /// A rejected meeting call carries the executor's name-shaped split: a name that is
     /// not a tool (`submit_vote`) is `unknown_tool`, a real tool the speaker does not hold
-    /// (`write_file`) is `tool_not_authorized` — different remedies, and until the evening
-    /// of 2026-09-11 both read "did not run and returned nothing; name the fact as
+    /// (`write_file`) is `tool_not_authorized` — different remedies, and until
+    /// 2026-09-11 both read "did not run and returned nothing; name the fact as
     /// unverified", meaningless for a name that names nothing. The log line says which.
     ///
     /// RED: hand every rejection `makeToolNotAuthorizedResult` → both are `tool_not_authorized`.
@@ -162,8 +162,8 @@ final class MeetingToolCallLoggingTests: XCTestCase {
 
     /// A speaker's tool call is logged as the SPEAKER's, keyed to the INITIATOR's step: the
     /// base context's `stepID` (where the runtime state and the build-gate caption live)
-    /// stays, its `roleID` (the log's attribution) is rewritten per turn. Until the evening
-    /// of 2026-09-11 both were the initiator's, so a Diff Reviewer building mid-vote was
+    /// stays, its `roleID` (the log's attribution) is rewritten per turn. Until
+    /// 2026-09-11 both were the initiator's, so a Diff Reviewer building mid-vote was
     /// logged as the verifier building — `queuedMS` included.
     ///
     /// RED: return `base` unchanged from `turnContext` → the speaker's id is lost.

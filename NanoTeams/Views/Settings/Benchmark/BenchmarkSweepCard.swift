@@ -6,10 +6,10 @@ import SwiftUI
 /// of its inputs and its presentation helpers are unit-testable without SwiftUI — the same rule
 /// `BenchmarkRunCard` follows.
 ///
-/// The server list is on screen BEFORE anything is measured, and that placement is the feature's
-/// licence to touch a provider the app was never configured with. A sweep clears every server it
+/// The server list is on screen BEFORE anything is measured. A sweep clears every server it
 /// measures against, so the addresses it will send commands to have to be readable, editable and
-/// switchable off first (`DEBTS.md` D-B1 §2).
+/// switchable off first (`DEBTS.md` D-B1 §2) — and an address no setting names is only a
+/// proposal: it is asked nothing until the person presses "Use this address" (rule #411).
 struct BenchmarkSweepCard: View {
 
     /// Typed-but-not-yet-committed API tokens, keyed by row.
@@ -41,6 +41,8 @@ struct BenchmarkSweepCard: View {
     let wireConfig: LLMConfig
     let onSetIncluded: (LLMProvider, Bool) -> Void
     let onSetEndpoint: (LLMProvider, String) -> Void
+    /// "Use this address" on a row whose address nothing names yet (rule #411).
+    let onConfirmEndpoint: (LLMProvider) -> Void
     let onSetSelected: (String, Bool) -> Void
     let onSetAllSelected: (Bool) -> Void
     let onRescan: () -> Void
@@ -122,9 +124,17 @@ struct BenchmarkSweepCard: View {
                         set: { tokens[server.id] = $0 }),
                     isEnabled: !isMeasuring)
                 if let note = Self.addressNote(for: server) {
-                    Text(note)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+                        Text(note)
+                            .font(Typography.caption)
+                            .foregroundStyle(Colors.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        SettingsPillButton(
+                            title: "Use this address", icon: "checkmark",
+                            action: { onConfirmEndpoint(server.provider) })
+                            .disabled(!Self.canConfirm(server) || isMeasuring)
+                    }
                 }
             }
         }
@@ -299,6 +309,7 @@ struct BenchmarkSweepCard: View {
     /// worded "offline" — a server that refuses an unauthorized request is running perfectly well.
     nonisolated static func statusText(for server: BenchmarkSweepServer) -> String {
         guard server.isIncluded else { return "skipped" }
+        guard server.standing == .named else { return "not asked yet" }
         switch server.outcome {
         case .none: return "not scanned"
         case .answered(let models):
@@ -312,19 +323,32 @@ struct BenchmarkSweepCard: View {
         }
     }
 
-    /// Says when an address is the app's suggestion rather than the user's.
+    /// Says why a row is not being asked, beside the button that changes that: the address is the
+    /// app's suggestion, or the person's own draft. Nil once a setting names it — there is
+    /// nothing left to disclose.
     ///
-    /// The distinction earns a line of its own because this screen is where a proposed address can
-    /// become a server the app sends unload commands to. Nil once the user has typed anything —
-    /// there is nothing left to disclose.
-    static func addressNote(for server: BenchmarkSweepServer) -> String? {
-        guard server.isProposedAddress else { return nil }
-        return "You have not configured \(server.provider.displayName). "
-            + "This is its usual address — edit it, or switch the provider off."
+    /// The distinction earns a line of its own because this screen is where an address becomes
+    /// a server the app sends unload commands to, and the press below is what names it.
+    nonisolated static func addressNote(for server: BenchmarkSweepServer) -> String? {
+        switch server.standing {
+        case .named:
+            return nil
+        case .proposed:
+            return "You have not configured \(server.provider.displayName). This is its usual "
+                + "address — nothing is sent to it until you use it."
+        case .typed:
+            return "Nothing is sent to this address until you use it."
+        }
+    }
+
+    /// "Use this address" needs an address to use.
+    nonisolated static func canConfirm(_ server: BenchmarkSweepServer) -> Bool {
+        server.standing != .named
+            && !server.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func statusTint(for server: BenchmarkSweepServer) -> Color {
-        guard server.isIncluded else { return Colors.textTertiary }
+        guard server.takesPart else { return Colors.textTertiary }
         switch server.outcome {
         case .answered(let models): return models.isEmpty ? Colors.textTertiary : Colors.success
         case .noAnswer: return Colors.warning
@@ -456,7 +480,7 @@ struct BenchmarkSweepCard: View {
 
     static func footer(blockedBy reason: BenchmarkBlockReason?) -> String {
         if let reason { return reason.explanation }
-        return "Everything is unloaded on every server listed here — both providers draw on the "
+        return "Everything is unloaded on every server that answered here — they all draw on the "
             + "same memory — then each model is loaded, warmed up and sampled alone. Several "
             + "minutes per model, and more for a verbose one since the whole answer is measured "
             + "— and your loaded models will be gone. Switch a server off to leave it untouched."

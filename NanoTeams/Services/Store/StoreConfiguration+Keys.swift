@@ -17,6 +17,7 @@ extension StoreConfiguration {
         static let benchmarkRepeats = UserDefaultsKeys.benchmarkRepeats
         static let benchmarkTarget = UserDefaultsKeys.benchmarkTarget
         static let benchmarkExcludedProviders = UserDefaultsKeys.benchmarkExcludedProviders
+        static let benchmarkSweepEndpoints = UserDefaultsKeys.benchmarkSweepEndpoints
         static let llmRequestTimeoutSeconds = UserDefaultsKeys.llmRequestTimeoutSeconds
         static let ollamaKeepAliveSeconds = UserDefaultsKeys.ollamaKeepAliveSeconds
         static let timelineClearedUpToDate = UserDefaultsKeys.timelineClearedUpToDate
@@ -77,5 +78,44 @@ extension StoreConfiguration {
         static let externalAgentsEnabled = UserDefaultsKeys.externalAgentsEnabled
         static let externalAgentsPort = UserDefaultsKeys.externalAgentsPort
         static let acknowledgedBetaFeatures = UserDefaultsKeys.acknowledgedBetaFeatures
+        static let llmNewerProviderSlot = UserDefaultsKeys.llmNewerProviderSlot
+        static let visionNewerProviderSlot = UserDefaultsKeys.visionNewerProviderSlot
+        static let benchmarkTargetNewerProvider = UserDefaultsKeys.benchmarkTargetNewerProvider
+        static let benchmarkExcludedNewerProviders = UserDefaultsKeys.benchmarkExcludedNewerProviders
+        static let teamGenLLMOverrideNewerProvider = UserDefaultsKeys.teamGenLLMOverrideNewerProvider
+        static let bashJudgeLLMOverrideNewerProvider = UserDefaultsKeys.bashJudgeLLMOverrideNewerProvider
+        static let computerUseJudgeLLMOverrideNewerProvider = UserDefaultsKeys.computerUseJudgeLLMOverrideNewerProvider
+        static let mcpJudgeLLMOverrideNewerProvider = UserDefaultsKeys.mcpJudgeLLMOverrideNewerProvider
+    }
+
+    // MARK: - Slots split for NanoTeams 2.0.0 (`OlderReleaseSlotStorage`, DEBTS Q-20)
+
+    /// Every settings slot that stores an LLM provider, with the key 2.0.0 reads and the side key
+    /// beside it. Listed once, here: the reader, the writer, the reset and the port reservation
+    /// all iterate these, so a slot added to one of them cannot be missed by another.
+    enum Slots {
+        static let global = OlderReleaseSlotStorage.ProviderSlotKeys(
+            provider: Keys.llmProvider, baseURL: Keys.llmBaseURL, model: Keys.llmModel,
+            side: Keys.llmNewerProviderSlot)
+        static let vision = OlderReleaseSlotStorage.ProviderSlotKeys(
+            provider: Keys.visionProvider, baseURL: Keys.visionBaseURL, model: Keys.visionModelName,
+            side: Keys.visionNewerProviderSlot)
+        static let benchmarkTarget = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.benchmarkTarget, side: Keys.benchmarkTargetNewerProvider)
+        static let benchmarkExclusions = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.benchmarkExcludedProviders, side: Keys.benchmarkExcludedNewerProviders)
+        static let teamGenOverride = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.teamGenLLMOverride, side: Keys.teamGenLLMOverrideNewerProvider)
+        static let bashJudgeOverride = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.bashJudgeLLMOverride, side: Keys.bashJudgeLLMOverrideNewerProvider)
+        static let computerUseJudgeOverride = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.computerUseJudgeLLMOverride, side: Keys.computerUseJudgeLLMOverrideNewerProvider)
+        static let mcpJudgeOverride = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.mcpJudgeLLMOverride, side: Keys.mcpJudgeLLMOverrideNewerProvider)
+
+        static let providerSlots = [global, vision]
+        /// The blob slots that hold one value — not the exclusion set, whose places hold members.
+        static let blobSlots = [benchmarkTarget, teamGenOverride, bashJudgeOverride, computerUseJudgeOverride, mcpJudgeOverride]
+        static let sideKeys = providerSlots.map(\.side) + (blobSlots + [benchmarkExclusions]).map(\.side)
     }
 }

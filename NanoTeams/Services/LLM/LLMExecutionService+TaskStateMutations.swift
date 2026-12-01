@@ -127,6 +127,11 @@ extension LLMExecutionService {
 
     // MARK: - Supervisor Auto-Answer
 
+    /// - Parameter task: the iteration's snapshot. The answerer is handed the LIVE task
+    ///   instead when the delegate holds it (`answeringTask`): the snapshot was taken before
+    ///   this turn's batch ran, so a role that wrote a file and asked in one turn would be
+    ///   answered by a Supervisor that cannot see the write — the tool-call record is one of
+    ///   the facts the answer depends on (`SupervisorAutoAnswerService.userTurn`).
     func generateAutoSupervisorAnswer(
         question: String,
         inquiry: SupervisorInquiry? = nil,
@@ -137,15 +142,16 @@ extension LLMExecutionService {
         config: LLMConfig,
         networkLogger: NetworkLogger? = nil,
         stepID: String? = nil
-    ) async -> String? {
-        guard delegate != nil else { return "Approved." }
+    ) async throws -> SupervisorAutoAnswerService.Reply? {
+        guard delegate != nil else { return .answered("Approved.") }
         await noteInterleavingCall(label: "supervisor auto-answer", config: config)
-        return await SupervisorAutoAnswerService.generateAnswer(
+        let answering = answeringTask(snapshot: task, runIndex: runIndex, stepIndex: stepIndex, stepID: stepID)
+        return try await SupervisorAutoAnswerService.generateAnswer(
             question: question,
             inquiry: inquiry,
-            task: task,
+            task: answering.task,
             runIndex: runIndex,
-            stepIndex: stepIndex,
+            stepIndex: answering.stepIndex,
             client: client,
             config: config,
             artifactReader: { [weak self] artifact in
@@ -155,6 +161,20 @@ extension LLMExecutionService {
             logger: networkLogger,
             stepID: stepID
         )
+    }
+
+    /// The task the auto-answerer reads: the delegate's live copy, with the step found again
+    /// by id, when there is one; the iteration's snapshot otherwise. A step's index in its run
+    /// does not move (roles append), but it is re-resolved rather than assumed.
+    func answeringTask(
+        snapshot: NTMSTask, runIndex: Int, stepIndex: Int, stepID: String?
+    ) -> (task: NTMSTask, stepIndex: Int) {
+        guard let stepID,
+              let live = delegate?.loadedTask(snapshot.id),
+              live.runs.indices.contains(runIndex),
+              let liveIndex = live.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
+        else { return (snapshot, stepIndex) }
+        return (live, liveIndex)
     }
 
     /// - Parameters:

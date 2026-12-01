@@ -86,6 +86,12 @@ nonisolated struct NTMSPaths: Hashable {
     var workFolderJSON: URL { internalDir.appendingPathComponent("workfolder.json", isDirectory: false) }
     var settingsJSON: URL { internalDir.appendingPathComponent("settings.json", isDirectory: false) }
     var teamsJSON: URL { internalDir.appendingPathComponent("teams.json", isDirectory: false) }
+    /// The role overrides that name an LLM provider NanoTeams 2.0.0 does not know, kept beside
+    /// `teams.json` — which 2.0.0 reads and rewrites — in a file it never opens
+    /// (`NewerProviderRoleOverrides`, DEBTS Q-20).
+    var teamsNewerProvidersJSON: URL {
+        internalDir.appendingPathComponent("teams.newer-providers.json", isDirectory: false)
+    }
     var toolsJSON: URL { internalDir.appendingPathComponent("tools.json", isDirectory: false) }
     var tasksIndexJSON: URL { internalDir.appendingPathComponent("tasks_index.json", isDirectory: false) }
     var stagedAttachmentsDir: URL { internalDir.appendingPathComponent("staged", isDirectory: true) }

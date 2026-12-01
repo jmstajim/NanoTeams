@@ -101,7 +101,7 @@ struct WatchtowerSetupSection: View {
             return Copy(
                 icon: "brain.head.profile",
                 title: "LLM",
-                description: "Connect to a local LLM server (LM Studio or Ollama) and pick a model — every role uses it.",
+                description: "Connect to a local LLM server (\(LLMProvider.displayNameList)) and pick a model — every role uses it.",
                 tint: Colors.accent,
                 tab: .llm
             )
@@ -160,14 +160,19 @@ struct WatchtowerSetupSection: View {
 
 // MARK: - Preview
 
+/// A fresh install: nothing reachable, nothing configured, nothing dismissed. The settings are an
+/// in-memory store — `StoreConfiguration()` is the developer's own, whose dismissed tips left this
+/// canvas empty — and the width is given, because the shelf's flexible grid has none of its own
+/// (it rendered 2 pt wide, 2026-11-30).
 #Preview {
     @Previewable @State var store = PreviewStore.make()
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     @Previewable @State var monitor = LLMStatusMonitor()
     WatchtowerSetupSection()
         .environment(store)
         .environment(config)
         .environment(monitor)
         .padding(Spacing.l)
+        .frame(width: 720)
         .background(Colors.surfacePrimary)
 }

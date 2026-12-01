@@ -432,4 +432,21 @@ final class NetworkLoggerTests: XCTestCase {
         XCTAssertNil(record.prefillMs)
         XCTAssertEqual(record.modelLoadMs, 0)
     }
+
+    /// Splash's statement about its cache rides the record verbatim, so a live run can tell a
+    /// prefix the server LOST from one it never held (DEBTS.md D-B39).
+    ///
+    /// RED: drop `cacheLostState:` / `cacheReuseEnd:` from `createResponseRecord` → both nil.
+    func testResponseRecord_carriesTheServersCacheStatement() {
+        let record = responseRecord(ServerPrefillReport(
+            promptTokens: 719, cachedPromptTokens: 640, cacheAccountingIsComplete: true,
+            cacheStatement: ServerCacheStatement(lostState: true, reuseEnd: "kv_without_state")))
+        XCTAssertEqual(record.cacheLostState, true)
+        XCTAssertEqual(record.cacheReuseEnd, "kv_without_state")
+        XCTAssertEqual(record.cachedPromptTokens, 640)
+
+        let silent = responseRecord(ServerPrefillReport(promptTokens: 719, cachedPromptTokens: 640))
+        XCTAssertNil(silent.cacheLostState)
+        XCTAssertNil(silent.cacheReuseEnd)
+    }
 }

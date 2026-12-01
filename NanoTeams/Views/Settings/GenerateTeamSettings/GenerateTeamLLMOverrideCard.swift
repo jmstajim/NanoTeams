@@ -22,6 +22,7 @@ struct GenerateTeamLLMOverrideCard: View {
             LLMOverrideEditor(
                 config: config,
                 keyPath: \.teamGenLLMOverride,
+                inheritance: .global,
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError)
         }

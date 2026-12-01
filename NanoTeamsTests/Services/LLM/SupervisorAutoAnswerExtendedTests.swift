@@ -35,13 +35,13 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
         let task = NTMSTask(id: 0, title: "Calc", supervisorTask: brief, runs: [run])
         let client = CapturingClient()
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which platform?", task: task, runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in brief })
 
         let user = client.messages.last?.content ?? ""
         XCTAssertTrue(user.hasPrefix("## Task\nCalc"), user.prefix(80).description)
-        XCTAssertTrue(user.contains("\n## Question\nWhich platform?"), user.suffix(200).description)
+        XCTAssertTrue(user.contains("\n## The role's message\nWhich platform?"), user.suffix(200).description)
         XCTAssertFalse(user.contains("Task:") || user.contains("Question:"), "no colon labels beside `## ` headings")
         XCTAssertEqual(user.components(separatedBy: "Long brief line.").count - 1, 300,
                        "the brief is sent exactly once — not a second time fenced inside the prior steps")
@@ -120,7 +120,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
             modelName: "test-model"
         )
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Test question",
             task: task,
             runIndex: 0,
@@ -130,7 +130,71 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
+    }
+
+    // MARK: - A refusal of the step's own configuration is not an answer
+
+    /// Fails every request with one fixed error.
+    private struct RefusingClient: LLMClient {
+        let error: LLMClientError
+        func streamChat(
+            config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+            logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+        ) -> AsyncThrowingStream<StreamEvent, Error> {
+            let error = error
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
+        func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+    }
+
+    private func answerTask() -> NTMSTask {
+        let run = Run(id: 0, steps: [makeStep(role: .productManager, status: .done), makeStep(role: .tpm)])
+        return NTMSTask(id: 0, title: "Test", supervisorTask: "Goal", runs: [run])
+    }
+
+    /// The auto-answer runs on the step's own config. A refusal of that config — a model the
+    /// server does not serve, a credential, an address — is what the role's next request meets
+    /// too, so it is thrown for the step to fail on with its remedy. Answering it with
+    /// `fallbackAnswer` recorded a Supervisor decision nobody made, which the step then replayed
+    /// after the person fixed the model.
+    ///
+    /// RED: answer every non-cancellation error with `fallbackAnswer` → "Proceed with the most
+    /// reasonable assumption…" is returned for a server that serves another model.
+    func testGenerateAnswer_aRefusalOfTheStepsOwnConfiguration_isThrown() async {
+        let refusals: [LLMClientError] = [
+            .modelNotServed(ModelNotServed(
+                provider: .splash, baseURLString: "http://127.0.0.1:8000", requested: "org/old", served: ["org/new"])),
+            .badHTTPStatus(401, "Unauthorized"),
+            .invalidBaseURL(" "),
+        ]
+        for refusal in refusals {
+            do {
+                let answer = try await SupervisorAutoAnswerService.generateAnswer(
+                    question: "Which platform?", task: answerTask(), runIndex: 0, stepIndex: 1,
+                    client: RefusingClient(error: refusal), config: LLMConfig(), artifactReader: { _ in nil })
+                XCTFail("a decision nobody made was returned for \(refusal): \(String(describing: answer))")
+            } catch {
+                XCTAssertEqual(error as? LLMClientError, refusal)
+            }
+        }
+    }
+
+    /// A failure the role's own next request would NOT meet keeps the fallback: a transient, and
+    /// a prompt of the auto-answer's own that did not fit.
+    func testGenerateAnswer_aTransientOrItsOwnPromptsFailure_stillFallsBack() async throws {
+        let failures: [LLMClientError] = [
+            .missingResponse,
+            .serverRefused(LLMServerRefusal(
+                status: 400, message: "too long", code: "context_length_exceeded",
+                disposition: .permanent, overflow: .contextWindow)),
+        ]
+        for failure in failures {
+            let answer = try await SupervisorAutoAnswerService.generateAnswer(
+                question: "Which platform?", task: answerTask(), runIndex: 0, stepIndex: 1,
+                client: RefusingClient(error: failure), config: LLMConfig(), artifactReader: { _ in nil })
+            XCTAssertEqual(answer, .unavailable, "\(failure)")
+        }
     }
 
     // MARK: - Multi-Run Tasks
@@ -148,7 +212,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
         )
 
         // Request answer for step in second run
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What priority?",
             task: task,
             runIndex: 1,
@@ -159,7 +223,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
         )
 
         // Should return fallback (unreachable server) but NOT crash
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - Empty Goal
@@ -174,7 +238,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
             modelName: "test-model"
         )
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "What to do?",
             task: task,
             runIndex: 0,
@@ -184,7 +248,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
             artifactReader: { _ in nil }
         )
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - Whitespace-Only Goal
@@ -202,7 +266,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
             modelName: "test-model"
         )
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Test?",
             task: task,
             runIndex: 0,
@@ -213,7 +277,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
         )
 
         // Should return fallback, not crash
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     // MARK: - Artifact Reader Integration
@@ -291,7 +355,7 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
         XCTAssertTrue(p.contains("shell commands and computer-use actions"), "both gated families are named")
         // The sentence sits AFTER the output contract: it qualifies the decision, not the format.
         let output = p.range(of: "Output:")!.lowerBound
-        let approval = p.range(of: "Approval of shell commands")!.lowerBound
+        let approval = p.range(of: "approval of shell commands")!.lowerBound
         XCTAssertTrue(output < approval)
     }
 

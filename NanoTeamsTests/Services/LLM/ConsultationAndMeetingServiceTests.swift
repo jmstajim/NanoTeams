@@ -581,6 +581,27 @@ final class TeammateConsultationHandlerTests: XCTestCase {
         XCTAssertEqual(reply.text, "Unable to get response from Product Manager: The request timed out.")
     }
 
+    /// The teammate's server wants a token nobody stored (LM Studio or Splash with
+    /// authentication on). The asking MODEL reads the failure as its teammate's answer, so it
+    /// gets the condition and who can fix it — not the person's "add your API token in
+    /// Settings → LLM", which is what this handed it until 2026-11-30.
+    /// RED: answer `.badHTTPStatus` in `LLMClientError.modelFacingDescription` with its
+    /// person-facing `errorDescription` → both the reply-text equality and the no-"Settings"
+    /// assertion fail.
+    func testConsultation_authFailure_tellsTheAskingModelWhoCanFixIt_notASettingsPane() async {
+        let (_, task) = seed()
+        let client = ScriptedConsultClient(shouldThrow: LLMClientError.badHTTPStatus(401, nil))
+
+        let reply = await consult("team_pm", question: "q", task: task, client: client)
+
+        XCTAssertFalse(reply.succeeded)
+        XCTAssertEqual(
+            reply.text,
+            "Unable to get response from Product Manager: The LLM server rejected this request for lack of "
+                + "valid credentials (HTTP 401). Only the supervisor can supply them; this will not succeed on retry.")
+        XCTAssertFalse(reply.text.contains("Settings"), reply.text)
+    }
+
     /// RED: drop the `CancellationClassifier` arm from the catch → a `.failed` consultation
     /// carrying "cancelled" is written onto the step and survives the pause.
     ///
@@ -1550,7 +1571,7 @@ final class TeamMeetingTurnCompletionTests: XCTestCase {
         var meeting = Self.meeting()
         let shouldContinue = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "Let's discuss the API surface.", thinking: nil, toolSummaries: nil,
+            content: "Let's discuss the API surface.", thinking: nil, ending: ModelReplyEnding(), toolSummaries: nil,
             context: Self.context(maxTurns: 10))
 
         XCTAssertTrue(shouldContinue, "one silent participant remains")
@@ -1567,7 +1588,7 @@ final class TeamMeetingTurnCompletionTests: XCTestCase {
                                        messageType: .proposal))
         let shouldContinue = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .softwareEngineer,
-            content: "In conclusion, REST it is.", thinking: nil, toolSummaries: nil,
+            content: "In conclusion, REST it is.", thinking: nil, ending: ModelReplyEnding(), toolSummaries: nil,
             context: Self.context(maxTurns: 10))
 
         XCTAssertEqual(meeting.messages.last?.messageType, .conclusion,
@@ -1582,7 +1603,7 @@ final class TeamMeetingTurnCompletionTests: XCTestCase {
         var meeting = Self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "Done.", thinking: nil, toolSummaries: nil,
+            content: "Done.", thinking: nil, ending: ModelReplyEnding(), toolSummaries: nil,
             context: Self.context(maxTurns: 10), messageType: .conclusion)
 
         XCTAssertEqual(meeting.messages.last?.messageType, .conclusion)
@@ -1594,7 +1615,7 @@ final class TeamMeetingTurnCompletionTests: XCTestCase {
         var meeting = Self.meeting()
         let shouldContinue = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "Opening remarks.", thinking: nil, toolSummaries: nil,
+            content: "Opening remarks.", thinking: nil, ending: ModelReplyEnding(), toolSummaries: nil,
             context: Self.context(maxTurns: 1))
 
         XCTAssertFalse(shouldContinue, "turnCount(1) >= maxMeetingTurns(1)")
@@ -1606,7 +1627,7 @@ final class TeamMeetingTurnCompletionTests: XCTestCase {
         var meeting = Self.meeting()
         _ = TeamMeetingService.completeTurn(
             meeting: &meeting, speaker: .productManager,
-            content: "<|channel|>Let's use REST.", thinking: "raw", toolSummaries: nil,
+            content: "<|channel|>Let's use REST.", thinking: "raw", ending: ModelReplyEnding(), toolSummaries: nil,
             context: Self.context(maxTurns: 10))
 
         XCTAssertEqual(meeting.messages.last?.content, "Let's use REST.")

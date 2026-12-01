@@ -707,7 +707,7 @@ final class LLMClientSurfacesTests: XCTestCase {
         for outcome in nonHTTP {
             XCTAssertNil(outcome.statusCode, "\(outcome) must not report a status")
         }
-        XCTAssertEqual(LLMProbeOutcome.http(401).statusCode, 401)
+        XCTAssertEqual(LLMProbeOutcome.http(401, served: nil).statusCode, 401)
     }
 
     func testProbe_backCompatWrapper_returnsNilOnTransportFailure() async {

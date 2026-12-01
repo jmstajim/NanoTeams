@@ -588,4 +588,119 @@ final class PrefixCacheWiringTests: XCTestCase {
             observation.structural, .reused(segments: 2),
             "the judge does NOT make our own append look like a miss")
     }
+
+    // MARK: - A complete account (Splash): the server states the drop itself
+
+    private let splash = LLMConfig(
+        provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "m")
+
+    private func complete(prompt: Int, cached: Int) -> ServerPrefillReport {
+        ServerPrefillReport(promptTokens: prompt, cachedPromptTokens: cached, cacheAccountingIsComplete: true)
+    }
+
+    /// End to end: the first request's count is noted, the second is judged against it. RED:
+    /// stop noting the count in `reportPrefixCacheMissIfAny` → Splash's evictions are never
+    /// reported, because no request ever has a previous count.
+    func testCompleteAccount_cacheGoneOnAnIntactPrefix_isReported() async {
+        config = splash
+        await detect(await record([system("s"), user(bulk)]), serverPrefill: complete(prompt: 5_000, cached: 0))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty, "the first request of a step is never a miss")
+
+        await detect(
+            await record([system("s"), user(bulk), user("next")]),
+            serverPrefill: complete(prompt: 5_040, cached: 0))
+
+        XCTAssertEqual(delegate.prefixCacheMisses.count, 1)
+        XCTAssertEqual(delegate.prefixCacheMisses.first?.diagnosis.cause, .serverDroppedCache(suspect: nil))
+        XCTAssertEqual(
+            delegate.prefixCacheMisses.first?.diagnosis.discardedTokens, 5_000,
+            "the server's count of what it re-read, not the estimate of the whole request")
+    }
+
+    func testCompleteAccount_warmContinuation_isNotReported() async {
+        config = splash
+        await detect(await record([system("s"), user(bulk)]), serverPrefill: complete(prompt: 5_000, cached: 0))
+        await detect(
+            await record([system("s"), user(bulk), user("next")]),
+            serverPrefill: complete(prompt: 5_040, cached: 4_992))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty)
+    }
+
+    /// The boundary's own request is exempted, but its count is still the reference for the
+    /// request after it — the one that IS judged.
+    func testCompleteAccount_afterADeliberateReset_isJudgedAgainstThePostResetCount() async {
+        config = splash
+        await detect(
+            await record([system("s"), user("a"), user(bulk)]), serverPrefill: complete(prompt: 12_000, cached: 0))
+        sut._testSetPrefixCacheState(stepID: stepID, taskID: taskID, expectedPrefixResetPending: true)
+        await detect(await record([system("s"), user(bulk)]), serverPrefill: complete(prompt: 5_000, cached: 32))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty, "the reset itself is exempted")
+
+        await detect(
+            await record([system("s"), user(bulk), user("next")]),
+            serverPrefill: complete(prompt: 5_040, cached: 0))
+        XCTAssertEqual(delegate.prefixCacheMisses.first?.diagnosis.discardedTokens, 5_000,
+                       "judged against the post-reset 5000, not the 12000 it replaced")
+    }
+
+    /// A planning boundary or compaction epoch whose own request reported NO count must not
+    /// leave the conversation it replaced as the next request's reference: 2990 cached is all
+    /// of the new conversation, and less than half of the old one. RED: carry the count across
+    /// the structural miss → a perfect hit after a tool result is reported as an eviction.
+    func testCompleteAccount_afterAResetThatReportedNothing_isNotJudgedAgainstTheReplacedConversation() async {
+        config = splash
+        await detect(
+            await record([system("s"), user("a"), user(bulk)]), serverPrefill: complete(prompt: 12_000, cached: 0))
+        sut._testSetPrefixCacheState(stepID: stepID, taskID: taskID, expectedPrefixResetPending: true)
+        await detect(await record([system("s"), user("SEED")]), serverPrefill: nil)
+
+        await detect(
+            await record([system("s"), user("SEED"), user(bulk)]),
+            serverPrefill: complete(prompt: 8_000, cached: 2_990))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty, "\(delegate.prefixCacheMisses)")
+    }
+
+    /// A resumed step keeps its chain (`testResumedStep_keepsItsChain`), and its reference with
+    /// it — while the step's own execution state starts empty on re-entry. So the case this
+    /// rule most needs to see — a server that lost the cache during a long pause — is judged.
+    /// RED: keep the reference in the step's execution state → silent on every resume.
+    func testCompleteAccount_aResumedStep_isJudgedAcrossTheReEntry() async {
+        config = splash
+        await detect(
+            await record([system("s"), user("goal"), user(bulk)]), serverPrefill: complete(prompt: 5_000, cached: 0))
+
+        sut.executionStates.removeAll()
+        sut._testRegisterStepTask(stepID: stepID, taskID: taskID)
+        sut._testSetPrefixCacheState(stepID: stepID, taskID: taskID, replaySource: .wireTranscript)
+        await sut.forgetPrefixChainForFreshConversation(stepID: stepID, taskID: taskID)
+
+        await detect(
+            await record([system("s"), user("goal"), user(bulk), user("answer")]),
+            serverPrefill: complete(prompt: 5_040, cached: 0))
+        XCTAssertEqual(delegate.prefixCacheMisses.first?.diagnosis.cause, .serverDroppedCache(suspect: nil))
+    }
+
+    func testCompleteAccount_aFreshConversation_isNeverJudgedAgainstThePreviousRun() async {
+        config = splash
+        await detect(
+            await record([system("s"), user("goal"), user(bulk)]), serverPrefill: complete(prompt: 5_000, cached: 0))
+        await startFreshConversation()
+
+        await detect(
+            await record([system("s"), user("goal"), user(bulk), user("next")]),
+            serverPrefill: complete(prompt: 5_040, cached: 0))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty)
+    }
+
+    /// The same numbers from a server that does not vouch for its count (Ollama): not a miss.
+    func testIncompleteAccount_lowCountAgainstAPreviousCount_isNotReported() async {
+        config = LLMConfig(provider: .ollama, baseURLString: "http://127.0.0.1:11434", modelName: "m")
+        await detect(
+            await record([system("s"), user(bulk)]),
+            serverPrefill: ServerPrefillReport(promptTokens: 5_000, cachedPromptTokens: 0))
+        await detect(
+            await record([system("s"), user(bulk), user("next")]),
+            serverPrefill: ServerPrefillReport(promptTokens: 5_040, cachedPromptTokens: 0))
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty)
+    }
 }

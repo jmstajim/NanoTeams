@@ -81,15 +81,15 @@ final class PasteboardImageExtractorTests: XCTestCase {
         let image = makeTestImage(size: NSSize(width: 4, height: 4))
         pasteboard.writeObjects([image])
 
-        // 2026-04-25 21:43:22.123 UTC. Hour, minute and second are mutually
+        // 2026-04-25 23:43:22.123 UTC. Hour, minute and second are mutually
         // distinct on purpose — that is what proves the field ORDER in the name.
-        let now = makeFixedDate(year: 2026, month: 4, day: 25, hour: 21, minute: 43, second: 22, ms: 123)
+        let now = makeFixedDate(year: 2026, month: 4, day: 25, hour: 23, minute: 43, second: 22, ms: 123)
 
         let result = PasteboardImageExtractor.extractImages(pasteboard, now: now)
         writtenURLs = result.urls
 
         let url = try XCTUnwrap(result.urls.first)
-        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-04-25-214322123.png")
+        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-04-25-234322123.png")
     }
 
     func testExtractImages_indexSuffixForBatch() throws {

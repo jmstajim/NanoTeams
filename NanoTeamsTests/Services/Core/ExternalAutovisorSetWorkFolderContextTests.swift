@@ -327,8 +327,8 @@ final class ExternalAutovisorSetWorkFolderContextTests: NTMSOrchestratorTestBase
     /// none for a context never written. It says when; the write is checked against the revision.
     func testTheStamp_isWholeSecondISO8601InUTC_andAbsentForAContextNeverWritten() {
         XCTAssertNil(ProjectSettings().contextUpdatedAtStamp)
-        let written = ProjectSettings(contextUpdatedAt: Date(timeIntervalSince1970: 1_794_594_635.789))
-        XCTAssertEqual(written.contextUpdatedAtStamp, "2026-11-13T18:30:35Z")
+        let written = ProjectSettings(contextUpdatedAt: Date(timeIntervalSince1970: 1_794_609_035.789))
+        XCTAssertEqual(written.contextUpdatedAtStamp, "2026-11-13T22:30:35Z")
     }
 
     /// The revision names the text: equal texts, equal revisions, whenever and however often they
@@ -429,7 +429,7 @@ final class ExternalAutovisorSetWorkFolderContextTests: NTMSOrchestratorTestBase
     /// (review, 2026-11-13). They are two texts and two revisions.
     func testTwoSavesInOneSecond_areTwoRevisions() async throws {
         try await openExternalFolder()
-        let second = Date(timeIntervalSince1970: 1_794_594_635)
+        let second = Date(timeIntervalSince1970: 1_794_609_035)
         await sut.mutateWorkFolder {
             $0.settings.context = "The person's first save."
             $0.settings.contextUpdatedAt = second
@@ -440,7 +440,7 @@ final class ExternalAutovisorSetWorkFolderContextTests: NTMSOrchestratorTestBase
             $0.settings.context = "The person's second save."
             $0.settings.contextUpdatedAt = second.addingTimeInterval(0.6)
         }
-        XCTAssertEqual(storedStamp, "2026-11-13T18:30:35Z", "premise: one stamp for both saves")
+        XCTAssertEqual(storedStamp, "2026-11-13T22:30:35Z", "premise: one stamp for both saves")
 
         let error = try error(await call(["content": "x", NTMSOrchestrator.expectedRevisionKey: read]))
 

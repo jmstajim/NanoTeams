@@ -34,8 +34,8 @@ final class StreamingPreviewManager {
     /// (`StepStreamState.stream`, a `ModelTokenCleaner.IncrementalStrip`) and re-stripped when a
     /// delta may have completed a token; a replace re-seeds it with the RAW replacement — the
     /// service's own `assistantCollected` at the Harmony rewind — never with a stripped copy,
-    /// because `clean` is not idempotent and a pre-stripped seed is a different stream. Until the
-    /// evening of 2026-09-14 the buffer was stripped AGAIN instead, and a single forward pass over
+    /// because `clean` is not idempotent and a pre-stripped seed is a different stream. Until
+    /// 2026-09-14 the buffer was stripped AGAIN instead, and a single forward pass over
     /// its own output is not a pass over the stream: the equality failed where a deletion pulled
     /// `<` and `|y|>` together into a token the next pass removed, and where it brought a kept
     /// opener's next closer within a span. Both writers uphold the invariant, and they must:
@@ -153,7 +153,7 @@ final class StreamingPreviewManager {
     /// OBSERVED, unlike the per-step state above: it changes only when the build queue
     /// changes (minutes apart), and its one reader is a leaf label inside the in-flight
     /// tool-call row (`ToolWaitCaptionLabel`), which must re-evaluate when the queue moves.
-    /// Until the evening of 2026-09-11 it was `@ObservationIgnored` and had no reader at
+    /// Until 2026-09-11 it was `@ObservationIgnored` and had no reader at
     /// all — write-only state, and the card spun identically for a build and for a wait.
     /// Kept beside `states` rather than inside it for that reason: the struct is polled, this
     /// is observed.
@@ -258,7 +258,7 @@ final class StreamingPreviewManager {
     ///    CLAUDE.md #106, the same defect `StreamMarkerWindow` was built for on the
     ///    neighbouring Harmony path. `ModelTokenCleaner.IncrementalStrip` puts the DECISION in a
     ///    delta-sized window — which bounded a kept span's re-fires to the deltas it stayed inside
-    ///    the window for — and, since the evening of 2026-09-14, answers a delta without `>`
+    ///    the window for — and, since 2026-09-14, answers a delta without `>`
     ///    silently outright, so the inter-call newlines of a native tool-call turn cost no strip
     ///    at all; when it fires, it strips the whole stream as commit does — never the buffer's
     ///    own previous output, the shape that diverged from commit (see the type). Measured

@@ -4,7 +4,7 @@ import XCTest
 
 /// The tool id written INSIDE `arguments` — S2 format mixing under R4.4.2, three turns of
 /// one `ornith-1.0-35b` step (`/Users/alex/CastleSurvivors`, task 1 run 0, 2026-09-08,
-/// 07:21:47 / 07:21:50 / 07:22:37). All three were dropped, each costing a round trip and
+/// 3 s and then 47 s apart). All three were dropped, each costing a round trip and
 /// an `unknown_tool` card.
 ///
 /// R4.3.4 sends a rule broken on 2+ turns of one step to a runtime check rather than to the

@@ -80,15 +80,33 @@ nonisolated enum TemplateResolver {
         _ sections: [(header: String, body: String)],
         into text: String
     ) -> String {
+        guard let joined = sectionsBlock(sections) else { return text }
+        return splicingBeforeFinalReminder(joined, into: text)
+    }
+
+    /// The sections as the ONE block `insertingSections` splices: each `header\n\nbody`, an
+    /// empty body dropped, joined by a blank line. `nil` when every body is empty. Shared with
+    /// the attributed Settings preview, which splices the same block into an attributed string.
+    static func sectionsBlock(_ sections: [(header: String, body: String)]) -> String? {
         let blocks = sections.compactMap { section -> String? in
             let trimmed = section.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             return section.header + "\n\n" + trimmed
         }
-        guard !blocks.isEmpty else { return text }
-        let joined = blocks.joined(separator: "\n\n")
+        return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n")
+    }
 
-        return splicingBeforeFinalReminder(joined, into: text)
+    /// The chip-less fallback sections `resolveSystemPrompt` splices for `template`: `## Skills`
+    /// unless the template places `{roleSkills}`, `## Global guidance` unless it places
+    /// `{globalContext}` — in that order, so the two stack in template order. One owner for
+    /// "which sections fall back", read by the runtime and by the attributed preview.
+    static func chipLessFallbackSections(
+        template: String, globalContext: String, roleSkills: String
+    ) -> [(header: String, body: String)] {
+        var sections: [(header: String, body: String)] = []
+        if !template.contains("{roleSkills}") { sections.append(("## Skills", roleSkills)) }
+        if !template.contains("{globalContext}") { sections.append(("## Global guidance", globalContext)) }
+        return sections
     }
 
     /// The runtime-rendered `## Tool Calling` section for a system prompt that carries no
@@ -105,16 +123,42 @@ nonisolated enum TemplateResolver {
     /// `block` inserted before a trailing `## Final reminder` heading when `text` has one
     /// at a line start, else appended.
     private static func splicingBeforeFinalReminder(_ block: String, into text: String) -> String {
-        let frHeader = "## Final reminder"
-        if let range = text.range(of: frHeader, options: .backwards),
-           range.lowerBound == text.startIndex
-           || text[text.index(before: range.lowerBound)] == "\n" {
-            let head = String(text[..<range.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let tail = String(text[range.lowerBound...])
-            return head + "\n\n" + block + "\n\n" + tail
+        guard let split = finalReminderSplit(in: text) else { return text + "\n\n" + block }
+        return String(text.unicodeScalars[split.head]) + "\n\n" + block + "\n\n"
+            + String(text[split.tailStart...])
+    }
+
+    /// Where a block is spliced before a trailing `## Final reminder`: the head kept in front of
+    /// it (whitespace trimmed from both ends) and the start of the reminder section that follows
+    /// it. Every splice in this file cuts here; a renderer that cannot build the prompt as one
+    /// `String` (the attributed Settings preview) cuts here too, so the two cannot disagree on
+    /// where a block lands.
+    struct FinalReminderSplit: Equatable {
+        /// The text before the heading, trimmed of `.whitespacesAndNewlines` on both ends — the
+        /// same scalars `trimmingCharacters` would keep. Empty when only whitespace precedes it.
+        let head: Range<String.Index>
+        /// The `## Final reminder` heading, which the tail starts with.
+        let tailStart: String.Index
+    }
+
+    /// The last `## Final reminder` heading at a line start in `text`, as a split. `nil` when
+    /// there is none — a block is then appended.
+    static func finalReminderSplit(in text: String) -> FinalReminderSplit? {
+        guard let range = text.range(of: "## Final reminder", options: .backwards),
+              range.lowerBound == text.startIndex
+              || text[text.index(before: range.lowerBound)] == "\n"
+        else { return nil }
+        let scalars = text.unicodeScalars
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        var start = scalars.startIndex
+        while start < range.lowerBound, whitespace.contains(scalars[start]) {
+            start = scalars.index(after: start)
         }
-        return text + "\n\n" + block
+        var end = range.lowerBound
+        while end > start, whitespace.contains(scalars[scalars.index(before: end)]) {
+            end = scalars.index(before: end)
+        }
+        return FinalReminderSplit(head: start..<end, tailStart: range.lowerBound)
     }
 
     /// One-call system-prompt assembly: resolve `{placeholder}` substitutions
@@ -152,8 +196,6 @@ nonisolated enum TemplateResolver {
         globalContext: String,
         roleSkills: String = ""
     ) -> String {
-        let hasExplicitGlobalContext = template.contains("{globalContext}")
-        let hasExplicitRoleSkills = template.contains("{roleSkills}")
         var result = resolve(template, placeholders: placeholders)
         // Strip orphan `Team purpose: ` label-only lines left when
         // `{teamDescription}` resolves to empty. Runs BEFORE `collapseBlankLines`
@@ -182,10 +224,9 @@ nonisolated enum TemplateResolver {
         // (skills sit above global guidance in every built-in template). Spliced
         // in ONE pass at ONE anchor — see `insertingSections`.
         if !result.isEmpty {
-            var sections: [(header: String, body: String)] = []
-            if !hasExplicitRoleSkills { sections.append(("## Skills", roleSkills)) }
-            if !hasExplicitGlobalContext { sections.append(("## Global guidance", globalContext)) }
-            result = insertingSections(sections, into: result)
+            result = insertingSections(
+                chipLessFallbackSections(template: template, globalContext: globalContext, roleSkills: roleSkills),
+                into: result)
         }
         return result
     }

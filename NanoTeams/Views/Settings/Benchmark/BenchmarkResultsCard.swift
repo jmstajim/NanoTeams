@@ -894,12 +894,12 @@ struct BenchmarkResultsCard: View {
     /// value: a reader wanting to know what SAFETENSORS means now hovers the column that holds it.
     nonisolated static let formatHelp =
         "The model's file format as the server reported it, VERBATIM and untranslated — and the "
-            + "two servers answer slightly different questions with that word. LM Studio names the "
+            + "servers answer slightly different questions with that word. LM Studio names the "
             + "runtime it will use (GGUF, MLX); Ollama names the weights on disk (GGUF, safetensors), "
-            + "so a model it runs through MLX still reads safetensors there. Neither is rewritten into "
-            + "the other, because the runtime is only inferable from the format and an inference in "
-            + "this table would be indistinguishable from a measurement. A dash means the server "
-            + "reported none."
+            + "so a model it runs through MLX still reads safetensors there; Splash reports no format "
+            + "at all. Neither answer is rewritten into the other, because the runtime is only "
+            + "inferable from the format and an inference in this table would be indistinguishable "
+            + "from a measurement. A dash means the server reported none."
 
     nonisolated static let quantizationHelp =
         "How the weights were quantized, exactly as the server spells it — Q4_K_M, 4bit, nvfp4, "
@@ -931,7 +931,8 @@ struct BenchmarkResultsCard: View {
         "The version of the local inference SERVER — Ollama 0.32.14, LM Studio 0.4.21 — as it "
             + "reported itself on the most recent run behind this row. Not the model's version, not "
             + "the inference engine's (llama.cpp and MLX builds are recorded with the run, not shown "
-            + "here), and not this app's. A dash means the server does not report one."
+            + "here), and not this app's. A dash means the server does not report one — Splash "
+            + "never does."
 
     nonisolated static let generationHelp =
         "How fast the model WRITES, in tokens per second, once it has started — reading the prompt "

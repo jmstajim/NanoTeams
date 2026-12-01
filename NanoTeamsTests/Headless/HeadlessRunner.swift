@@ -26,6 +26,29 @@ struct HeadlessResult {
     var errors: [String]
     var inputTokens: Int = 0
     var outputTokens: Int = 0
+    /// The prompt-prefix cache misses the app reported during the run (`PrefixCacheReporter`),
+    /// `nil` where the run never reached the point of reporting any (an error before start).
+    var prefixCacheMisses: PrefixCacheMissSummary?
+
+    /// `PrefixCacheReporter`'s counts, as a run artifact. Until 2026-11-30 they lived only in
+    /// memory and in a banner for the on-screen task — which a headless run never has — so a live
+    /// run could not say whether the app had reported a miss at all.
+    struct PrefixCacheMissSummary: Equatable {
+        var missCount: Int
+        var discardedTokens: Int
+        /// `PrefixCachePolicy.CauseClass` raw value → count.
+        var byCause: [String: Int]
+        /// `LLMCallOwner.displayName` → count.
+        var byOwner: [String: Int]
+
+        @MainActor
+        init(_ reporter: PrefixCacheReporter) {
+            missCount = reporter.missCount
+            discardedTokens = reporter.discardedTokensTotal
+            byCause = Dictionary(uniqueKeysWithValues: reporter.countsByCause.map { ($0.key.rawValue, $0.value) })
+            byOwner = reporter.countsByOwner
+        }
+    }
 
     struct RoleResult {
         var stepID: String
@@ -33,7 +56,10 @@ struct HeadlessResult {
         var status: RoleExecutionStatus
         var stepStatus: StepStatus?
         var messageCount: Int
+        /// Calls that reached a handler or an approval gate — one row each in `tool_calls.jsonl`.
         var toolCallCount: Int
+        /// Calls the model made that never ran (`HeadlessRunner.toolCallCounts(of:)`).
+        var toolCallsNotRun: Int
     }
 
     struct ArtifactResult {
@@ -69,7 +95,7 @@ final class HeadlessRunner {
         self.mcp = mcp
         self.makeOrchestrator = makeOrchestrator ?? { configuration in
             // NTMS-ALLOW-REAL-LLM-CLIENT: production-intent driver — a headless run is
-            // SUPPOSED to talk to the configured LM Studio / Ollama server, so this is the
+            // SUPPOSED to talk to the configured LLM server, whichever provider, so this is the
             // one place under NanoTeamsTests/ that must NOT route through
             // `TestOrchestrator.make`.
             NTMSOrchestrator(
@@ -170,7 +196,7 @@ final class HeadlessRunner {
                 manager: manager, servers: mcp.servers)
             for (slug, tools) in approved.sorted(by: { $0.key < $1.key }) {
                 print("[HEADLESS] MCP \(slug): approved \(tools.count) tool(s)"
-                      + (tools.isEmpty ? "" : " — \(tools.joined(separator: ", "))"))
+                    + (tools.isEmpty ? "" : " — \(tools.joined(separator: ", "))"))
             }
             for connection in manager.connections {
                 print("[HEADLESS] MCP \(connection.config.slug): \(connection.status.displayLabel)")
@@ -276,10 +302,12 @@ final class HeadlessRunner {
                 return buildResult(taskID: taskID, outcome: .success, startTime: startTime)
 
             case .failed:
-                let msg = orchestrator.lastErrorMessage ?? "Engine failed"
-                print("[HEADLESS] Run FAILED: \(msg)")
+                let errors = Self.failureErrors(
+                    run: orchestrator.loadedTask(taskID)?.runs.last,
+                    lastErrorMessage: orchestrator.lastErrorMessage)
+                print("[HEADLESS] Run FAILED: \(errors.joined(separator: " | "))")
                 return buildResult(taskID: taskID, outcome: .failed, startTime: startTime,
-                                   errors: [msg])
+                                   errors: errors)
 
             case .paused:
                 print("[HEADLESS] Engine paused — resuming...")
@@ -311,6 +339,39 @@ final class HeadlessRunner {
 
     // MARK: - Result Building
 
+    /// A step's calls split the way `tool_calls.jsonl` splits them: `ran` reached a handler or
+    /// an approval gate (each has a row there), `notRun` never did — no result at all, or the
+    /// `CANCELLED` envelope a paused batch, an abandoned hold or a terminal that stopped the
+    /// turn before its calls (`recordCallsNotRun`) answers with, none of which is logged.
+    ///
+    /// Until 2026-11-30 `toolCallCount` was `step.toolCalls.count`: native1 and native3 reported
+    /// 22 against 21 rows, the 22nd being the auto-finish turn's `ask_supervisor`, which never ran.
+    static func toolCallCounts(of step: StepExecution) -> (ran: Int, notRun: Int) {
+        let notRun = step.toolCalls.count { call in
+            guard let resultJSON = call.resultJSON else { return true }
+            return ToolExecutionResult.synthetic(for: call, outputJSON: resultJSON, isError: call.isError ?? false)
+                .isCancellationEnvelope
+        }
+        return (step.toolCalls.count - notRun, notRun)
+    }
+
+    /// What a FAILED run reports: each failed step's own failure reason (`StepExecution
+    /// .failureReason`, the durable record), in the run's step order; the orchestrator's banner
+    /// slot only when no step recorded one; "Engine failed" only when neither says anything.
+    ///
+    /// Until 2026-11-30 this was the banner slot alone. It is single-shot (CLAUDE.md Swift Style
+    /// #5), so it held nothing when the strict served-model check failed a step ("Engine failed"
+    /// beside a full sentence on the step), and an earlier pre-send budget warning when the
+    /// failure was the overflow it warned about (Splash live runs `strict`, `pt1`).
+    static func failureErrors(run: Run?, lastErrorMessage: String?) -> [String] {
+        let reasons = (run?.steps ?? [])
+            .filter { $0.status == .failed }
+            .compactMap(\.failureReason)
+        if !reasons.isEmpty { return reasons }
+        if let lastErrorMessage, !lastErrorMessage.isEmpty { return [lastErrorMessage] }
+        return ["Engine failed"]
+    }
+
     private func buildResult(
         taskID: Int,
         outcome: HeadlessResult.Outcome,
@@ -326,13 +387,15 @@ final class HeadlessRunner {
             for (stepID, status) in run.roleStatuses {
                 let roleDef = team.roles.first(where: { $0.id == stepID })
                 let step = run.steps.first(where: { $0.effectiveRoleID == stepID })
+                let calls = step.map(Self.toolCallCounts(of:)) ?? (ran: 0, notRun: 0)
                 roleResults.append(HeadlessResult.RoleResult(
                     stepID: stepID,
                     roleName: roleDef?.name ?? stepID,
                     status: status,
                     stepStatus: step?.status,
                     messageCount: step?.messages.count ?? 0,
-                    toolCallCount: step?.toolCalls.count ?? 0
+                    toolCallCount: calls.ran,
+                    toolCallsNotRun: calls.notRun
                 ))
             }
         }
@@ -370,7 +433,8 @@ final class HeadlessRunner {
             artifacts: artifactResults,
             errors: errors,
             inputTokens: totalInput,
-            outputTokens: totalOutput
+            outputTokens: totalOutput,
+            prefixCacheMisses: HeadlessResult.PrefixCacheMissSummary(orchestrator.prefixCacheReporter)
         )
     }
 

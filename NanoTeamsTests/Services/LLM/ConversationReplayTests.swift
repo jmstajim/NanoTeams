@@ -53,10 +53,30 @@ final class ConversationReplayTests: XCTestCase {
         let s = step(conversation: [
             display(.system, "System"),
             display(.user, "Task"),
+            display(.assistant, "Done."),
         ])
         let resumed = ConversationReplay.resume(from: s)
         XCTAssertEqual(resumed?.source, .legacyConversation)
-        XCTAssertEqual(resumed?.messages.map(\.content), ["System", "Task"])
+        XCTAssertEqual(resumed?.messages.map(\.content), ["System", "Task", "Done."])
+    }
+
+    /// A record holding nothing a model produced is no conversation: the step it belongs to
+    /// never got an answer. The pre-flight's note alone (the served-model check failed the step
+    /// right after it), or the prompt the first iteration seeded before its request was refused —
+    /// either way the step resumes as the fresh step it is.
+    ///
+    /// RED: resume any non-empty rebuild → `.legacyConversation` holding the pre-flight note
+    /// alone, which the step then sent as its whole conversation under `.promptTaught`.
+    func testResume_aRecordWithNoModelTurn_isFresh() {
+        XCTAssertNil(ConversationReplay.resume(from: step(conversation: [
+            display(.system, "LLM server (http://127.0.0.1:1234) unavailable, using default."),
+        ])))
+        XCTAssertNil(ConversationReplay.resume(from: step(conversation: [
+            display(.system, "System"), display(.user, "Task"), display(.user, "Submit when ready."),
+        ])))
+        XCTAssertNotNil(ConversationReplay.resume(from: step(conversation: [
+            display(.system, "System"), display(.user, "Task"), display(.tool, "[CALL] read_file\n[RESULT] {}"),
+        ])), "a tool result is the model's work")
     }
 
     func testResume_bothEmpty_returnsNil() {

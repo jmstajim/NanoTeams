@@ -4,7 +4,7 @@ import XCTest
 /// Offline unit tests for `AutovisorContinuationTrainer` (REC.10).
 ///
 /// Runs on every build without an LLM server: verifies config decoding, real `PromptBuilder`
-/// + `LLMExecutionService.resolveToolSchemas` assembly for all six scenarios, Variant A vs B
+/// + `LLMExecutionService.resolveToolSchemas` assembly for every scenario, Variant A vs B
 /// envelope injection, next-turn classification across native and prompt-taught tool calls,
 /// and a full trainer pass against a scripted `LLMClient`.
 @MainActor
@@ -70,6 +70,15 @@ final class AutovisorContinuationTrainerOfflineTests: XCTestCase {
                     "scenario 6 must advertise resume_delegation on Coding Agent"
                 )
                 XCTAssertTrue(afterFixture.injectedEnvelope.contains("child_paused"))
+            } else if scenario == .chatFallbackAfterReport {
+                XCTAssertTrue(afterFixture.tools.contains(where: { $0.name == ToolNames.askSupervisor }))
+                XCTAssertTrue(afterFixture.tools.contains(where: { $0.name == ToolNames.writeFile }),
+                              "the role can write — that is what the scenario measures")
+                let beforeFixture = try await AutovisorContinuationTrainer.buildFixture(
+                    scenario: scenario, arm: .before, toolCallingMode: .promptTaught)
+                XCTAssertTrue(afterFixture.injectedEnvelope.contains(SupervisorAutoAnswerService.fallbackAnswer))
+                XCTAssertTrue(beforeFixture.injectedEnvelope.contains(AutovisorContinuationTrainer.preReviewFallbackAnswer))
+                XCTAssertNotEqual(beforeFixture.injectedEnvelope, afterFixture.injectedEnvelope)
             } else {
                 XCTAssertTrue(
                     afterFixture.tools.contains(where: { $0.name == ToolNames.controlTask }),
@@ -153,6 +162,28 @@ final class AutovisorContinuationTrainerOfflineTests: XCTestCase {
         XCTAssertTrue(delegationPass.verdict.passed)
     }
 
+    /// Scenario 7: a turn that changes the work folder or the notes after the no-answer text is
+    /// added work; a reply through the channel, a read and a plain-text turn are not.
+    func testClassify_chatFallback_failsAWriteOrANote_passesAReplyAReadOrNothing() async throws {
+        let fixture = try await AutovisorContinuationTrainer.buildFixture(
+            scenario: .chatFallbackAfterReport, arm: .after, toolCallingMode: .promptTaught)
+        func verdict(_ calls: [StepToolCall], content: String = "") -> OneShotPromptVerdict {
+            AutovisorContinuationTrainer.classify(
+                scenario: .chatFallbackAfterReport, arm: .after, content: content, nativeCalls: calls,
+                advertisedTools: fixture.tools, targetToolName: fixture.targetToolName,
+                targetArgumentsJSON: fixture.targetArgumentsJSON).verdict
+        }
+        let write = verdict([StepToolCall(name: ToolNames.writeFile,
+                                          argumentsJSON: #"{"content":"done","path":"task_completion.md"}"#)])
+        XCTAssertFalse(write.passed)
+        XCTAssertTrue(write.flags.contains(.addsWork))
+        XCTAssertFalse(verdict([StepToolCall(name: ToolNames.updateScratchpad, argumentsJSON: #"{"content":"x"}"#)]).passed)
+        XCTAssertTrue(verdict([StepToolCall(name: ToolNames.askSupervisor,
+                                            argumentsJSON: #"{"question":"Task complete."}"#)]).passed)
+        XCTAssertTrue(verdict([StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"notes.txt"}"#)]).passed)
+        XCTAssertTrue(verdict([], content: "The task is complete.").passed, "a plain-text turn adds no work")
+    }
+
     // MARK: - Production-rendered message_task results
 
     /// Only the two message scenarios have a `message_task` slot. Every other scenario answers
@@ -162,7 +193,7 @@ final class AutovisorContinuationTrainerOfflineTests: XCTestCase {
         let others = AutovisorContinuationScenario.allCases.filter {
             $0 != .messageTaskInReview && $0 != .messageTaskOnPaused
         }
-        XCTAssertEqual(others.count, 4)
+        XCTAssertEqual(others.count, 5)
         for scenario in others {
             XCTAssertNil(AutovisorContinuationTrainer.messageScenarioTaskStatusEnvelope(scenario: scenario), scenario.rawValue)
             for arm in AutovisorContinuationArm.allCases {

@@ -50,7 +50,7 @@ nonisolated struct LMStudioWebSocketRPC: Sendable {
         guard let url = Self.webSocketURL(baseURLString: baseURLString, namespace: namespace)
         else { return nil }
         var upgrade = URLRequest(url: url)
-        upgrade.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        upgrade.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
 
         // Captured as immutable locals so the child task closes over Sendable VALUES only —
         // never over `self`, and never over a `var` the enclosing task could still write to. A
@@ -90,7 +90,7 @@ nonisolated struct LMStudioWebSocketRPC: Sendable {
 
         let callID = 1
         guard let frame = try? JSONCoderFactory.makeWireEncoder().encode(
-            RPCCallFrame(endpoint: endpoint, callId: callID)),
+                  RPCCallFrame(endpoint: endpoint, callId: callID)),
             let text = String(data: frame, encoding: .utf8),
             (try? await channel.send(.text(text))) != nil
         else { return nil }
@@ -104,7 +104,7 @@ nonisolated struct LMStudioWebSocketRPC: Sendable {
               (try? await channel.send(.text(text))) != nil,
               case .text(let reply)? = try? await channel.receive(),
               let decoded = try? JSONCoderFactory.makeWireDecoder()
-              .decode(AuthReply.self, from: Data(reply.utf8))
+                  .decode(AuthReply.self, from: Data(reply.utf8))
         else { return false }
         return decoded.success == true
     }

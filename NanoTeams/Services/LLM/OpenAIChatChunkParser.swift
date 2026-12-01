@@ -2,9 +2,9 @@ import Foundation
 
 // MARK: - OpenAI Chat Chunk Parser
 
-/// Stateful parser for the OpenAI-shaped `/v1/chat/completions` stream LM Studio serves:
-/// SSE frames whose every payload is `data: <json>` and whose terminator is `data: [DONE]`.
-/// There are no `event:` lines — the chunk's own fields say what it carries.
+/// Stateful parser for the OpenAI-shaped `/v1/chat/completions` stream LM Studio and Splash
+/// serve: SSE frames whose every payload is `data: <json>` and whose terminator is
+/// `data: [DONE]`. There are no `event:` lines — the chunk's own fields say what it carries.
 ///
 /// Chunk shapes, all measured on LM Studio 0.4.21 (2026-09-13, `probes/*.sse`):
 ///   `{"choices":[{"delta":{"role":"assistant","reasoning_content":"…"}}]}` — reasoning
@@ -14,11 +14,18 @@ import Foundation
 ///   `{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` — or `"stop"` / `"length"`
 ///   `{"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"completion_tokens_details":{"reasoning_tokens":…}}}`
 ///
-/// Reasoning routing: the server puts reasoning on `reasoning_content` (its own default app
-/// setting) or `reasoning` (gpt-oss-class models) — both read. When it puts NONE there — the
-/// setting off, or a model the build has no parser for — reasoning arrives inline in
-/// `content` wrapped in `<think>…</think>`, and `ThinkTagSplitter` re-routes it exactly as
-/// the two sibling parsers do (`ThinkTagRoutingParityTests` holds all three side by side).
+/// Splash 1.7.4 (measured 2026-11-29) sends the same shapes with four differences, all read:
+/// the first tool-call piece is a header with NO `arguments` key; the finishing chunk carries a
+/// top-level `timings`; the usage chunk adds `prompt_tokens_details` and a top-level
+/// `metrics`; and a keep-alive is either an SSE comment (`: splash-keepalive`, not a `data:`
+/// line, so framing) or a chunk with an empty delta (no event).
+///
+/// Reasoning routing: the server puts reasoning on `reasoning_content` (LM Studio's own default
+/// app setting, and Splash's only spelling) or `reasoning` (gpt-oss-class models) — both read.
+/// When it puts NONE there — the setting off, or a model the build has no parser for —
+/// reasoning arrives inline in `content` wrapped in `<think>…</think>`, and `ThinkTagSplitter`
+/// re-routes it exactly as the two sibling parsers do (`ThinkTagRoutingParityTests` holds all
+/// three side by side).
 nonisolated struct OpenAIChatChunkParser {
 
     enum ParsedEvent: Equatable {
@@ -27,8 +34,21 @@ nonisolated struct OpenAIChatChunkParser {
         case toolCallDeltas([StreamEvent.ToolCallDelta])
         /// `finish_reason`, verbatim — `stop`, `tool_calls`, `length`.
         case finish(reason: String)
-        case usage(TokenUsage, reasoningTokens: Int?)
-        case error(String)
+        /// `cachedPromptTokens` — `prompt_tokens_details.cached_tokens`, verbatim, nil when the
+        /// server sent no such member; `cacheStatement` — its `lost_state` / `reuse_end`, nil when
+        /// it sent neither.
+        case usage(
+            TokenUsage, reasoningTokens: Int?, cachedPromptTokens: Int?,
+            cacheStatement: ServerCacheStatement? = nil)
+        /// `timings.predicted_per_second`, when the chunk carried a positive, finite one. A
+        /// server that could not compute its rate sends `0.0`, which is not a rate.
+        case timings(predictedPerSecond: Double)
+        /// `metrics.request_latency.wall_ms`, when positive.
+        case serverWallMs(Double)
+        /// The `error` member of a frame. Typed, not flattened to its message: after the
+        /// response has opened with 200 the frame's `code` and `type` are all that is left to
+        /// classify the refusal by.
+        case error(OpenAIChatWire.ErrorDetail)
         /// `data: [DONE]`.
         case done
     }
@@ -48,11 +68,11 @@ nonisolated struct OpenAIChatChunkParser {
             return route(splitter.flush()) + [.done]
         }
         guard let chunk = try? decoder.decode(
-            OpenAICompatLMStudioClient.ChatCompletionChunk.self, from: Data(payload.utf8))
+            OpenAIChatWire.ChatCompletionChunk.self, from: Data(payload.utf8))
         else { return [] }
 
         if let error = chunk.error {
-            return [.error(error.message ?? "Stream error")]
+            return [.error(error)]
         }
 
         var events: [ParsedEvent] = []
@@ -87,7 +107,15 @@ nonisolated struct OpenAIChatChunkParser {
                 TokenUsage(
                     inputTokens: usage.promptTokens ?? 0,
                     outputTokens: usage.completionTokens ?? 0),
-                reasoningTokens: usage.reasoningTokens))
+                reasoningTokens: usage.reasoningTokens,
+                cachedPromptTokens: usage.cachedPromptTokens,
+                cacheStatement: usage.cacheStatement))
+        }
+        if let rate = chunk.timings?.predictedPerSecond, rate > 0, rate.isFinite {
+            events.append(.timings(predictedPerSecond: rate))
+        }
+        if let wallMs = chunk.metrics?.wallMs, wallMs > 0, wallMs.isFinite {
+            events.append(.serverWallMs(wallMs))
         }
         return events
     }

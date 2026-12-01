@@ -289,6 +289,83 @@ final class IterationTerminalArmsCoverageTests: XCTestCase {
         XCTAssertTrue(
             observed.isEmpty,
             "The terminal sits ABOVE executeToolCalls — the observer firing means the arm was skipped")
+        // The call that did not run says so, on every record (D3, 2026-11-30). The escalation
+        // keeps its own question: the concluded ask is a refused one, so it lends the park no
+        // identity and no text.
+        let step = try XCTUnwrap(delegate.taskToMutate?.runs.last?.steps.first)
+        let ask = try XCTUnwrap(step.toolCalls.last)
+        XCTAssertTrue(ask.isRefusedAsk, "the unexecuted ask still reads as owed: \(String(describing: ask.resultJSON))")
+        XCTAssertNil(step.activeSupervisorQuestionID)
+        XCTAssertEqual(
+            SupervisorQuestionInbox.pending(taskID: ufcTaskID, steps: [step]).map(\.headline),
+            [LLMExecutionService.nonProductiveEscalationQuestion(
+                roleName: ufcStepID, turns: LLMConstants.maxNonProductiveTurns)])
+    }
+
+    /// D3 (2026-11-30, Splash runs native1 and native3): a chat role under the autonomous
+    /// Supervisor auto-finishes on its twentieth non-productive turn — an `ask_supervisor`-only
+    /// turn, whose call the terminal stops BEFORE it runs. The call stayed appended with no
+    /// result, so `hasActiveSupervisorInput` read it as owed on a `.done` step:
+    /// `conversation_log.md` ended in "Pending supervisor input", and `headless_result.json`
+    /// counted 22 calls against 21 rows in `tool_calls.jsonl`. Now every record says the call
+    /// did not run: its result (the `CANCELLED` envelope with `DeferredCallReplies.notRun`), the
+    /// wire (a `tool` turn answering its id, so a replay stays well-formed), and the inbox.
+    ///
+    /// RED: drop the `recordCallsNotRun` call in the `isAskSupervisorOnly` branch → the ask has no
+    /// result, the step is `.done` and the inbox still lists the ask.
+    func testAskSupervisorOnlyTurn_chatAutoFinish_leavesNoPendingAsk_andSaysTheCallDidNotRun() async throws {
+        var task = seedTask()
+        let advisory = TeamRoleDefinition(
+            id: ufcStepID, name: "Assistant", prompt: "", toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: ["Supervisor Task"], producesArtifacts: []),
+            isSystemRole: false)
+        let supervisor = TeamRoleDefinition(
+            id: "sup", name: "Supervisor", prompt: "", toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Supervisor Task"]),
+            isSystemRole: true, systemRoleID: "supervisor")
+        var settings = TeamSettings()
+        settings.supervisorMode = .autonomous
+        delegate.taskToMutate?.adoptGeneratedTeam(Team(
+            id: "chat", name: "Chat", roles: [supervisor, advisory], artifacts: [],
+            settings: settings, graphLayout: TeamGraphLayout()))
+        task = try XCTUnwrap(delegate.taskToMutate)
+        XCTAssertTrue(task.isChatMode, "test premise: a chat-mode team")
+        await primeNonProductiveTurnsToOneBelowCeiling(task: task)
+
+        let tools = [
+            ToolSchema(name: ToolNames.askSupervisor, description: "Ask",
+                       parameters: .object(properties: [:]))
+        ]
+        let client = UFCScriptedStreamClient([[
+            ufcToolCallEvent(index: 0, id: "c20", name: ToolNames.askSupervisor,
+                             args: "{\"question\":\"Done: the task is complete.\"}")
+        ]])
+
+        var conversation: [ChatMessage] = [ChatMessage(role: .user, content: "go")]
+        var observed: [[StepToolCall]] = []
+        let stop = try await runIteration(
+            task: task, client: client, tools: tools, supervisorMode: .autonomous,
+            conversation: &conversation, observer: { calls, _ in observed.append(calls) })
+
+        guard case .completed = stop else { return XCTFail("the chat role auto-finishes, got \(stop)") }
+        XCTAssertTrue(observed.isEmpty, "the ask never reached the runtime")
+        let step = try XCTUnwrap(delegate.taskToMutate?.runs.last?.steps.first)
+        XCTAssertEqual(step.status, .done)
+        let ask = try XCTUnwrap(step.toolCalls.last)
+        XCTAssertEqual(ask.providerID, "c20")
+        XCTAssertTrue(ask.isRefusedAsk, "a call that never ran must not read as an open question")
+        XCTAssertEqual(ufcErrorMessage(try XCTUnwrap(ask.resultJSON)), DeferredCallReplies.notRun)
+        XCTAssertTrue(makeCancelledResult(for: ask).isCancellationEnvelope,
+                      "test premise: the shape the headless count reads as not run")
+        XCTAssertTrue(
+            ToolExecutionResult.synthetic(for: ask, outputJSON: try XCTUnwrap(ask.resultJSON), isError: true)
+                .isCancellationEnvelope,
+            "classified as a cancellation — never logged as a run call, never counted as one")
+        XCTAssertFalse(step.hasActiveSupervisorInput, "a `.done` step owes the Supervisor nothing")
+        XCTAssertTrue(SupervisorQuestionInbox.pending(taskID: ufcTaskID, steps: [step]).isEmpty)
+        XCTAssertEqual(conversation.last?.role, .tool)
+        XCTAssertEqual(conversation.last?.toolCallID, "c20", "every call on the wire keeps exactly one result")
+        XCTAssertEqual(conversation.filter { $0.toolCallID == "c20" }.count, 1)
     }
 
     // MARK: - 6a. Post-results non-productive turn at the ceiling
@@ -411,7 +488,7 @@ final class IterationTerminalArmsCoverageTests: XCTestCase {
     /// `outcome.shouldStopForSupervisor` two lines below, which parks the step
     /// for a human who will never arrive.
     ///
-    /// RED: drop the `if let autoAnswerStop = await handleSupervisorAutoAnswer(...)`
+    /// RED: drop the `if let autoAnswerStop = try await handleSupervisorAutoAnswer(...)`
     /// return → the next statement fires and the stop becomes
     /// `.needsSupervisorInput`, wedging every autonomous team on its first question.
     func testAutonomousSupervisorQuestion_isAutoAnsweredAndTheLoopContinues() async throws {

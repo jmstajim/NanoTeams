@@ -129,6 +129,19 @@ final class BenchmarkViewLogicTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(idle.contains("warm-up"), idle)
     }
 
+    /// Three providers, and one of them loads nothing on request: the footer counts neither as
+    /// two, nor promises a load a Splash target never does (`modelChosenByServer`).
+    ///
+    /// RED: keep "since both providers draw on the same memory. The warm-up request pays for
+    /// loading" → both assertions fail.
+    func testFooter_idle_countsNoProvidersAndPromisesNoLoad() async {
+        let idle = BenchmarkRunCard.footer(blockedBy: nil)
+        XCTAssertFalse(idle.contains("both providers"), idle)
+        XCTAssertTrue(idle.contains("every provider draws on the same memory"), idle)
+        XCTAssertFalse(idle.contains("pays for loading"), idle)
+        XCTAssertTrue(idle.contains("absorbs any load"), idle)
+    }
+
     /// The residency pass clears EVERY server the app has an address for, not just the target's,
     /// and the footer is where the user would find that out.
     ///
@@ -545,6 +558,18 @@ final class BenchmarkViewLogicTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(help.contains("not this app"), help)
     }
 
+    /// The Version and Format columns say what EACH provider reports there, so a row whose cell
+    /// is a dash is explained for the provider that produced it. RED: the two-provider wording →
+    /// a Splash row shows a dash under a heading that names only LM Studio and Ollama.
+    func testVersionAndFormatHelp_nameEveryProvider() async {
+        for provider in LLMProvider.allCases {
+            XCTAssertTrue(BenchmarkResultsCard.versionHelp.contains(provider.displayName),
+                          "\(provider): \(BenchmarkResultsCard.versionHelp)")
+            XCTAssertTrue(BenchmarkResultsCard.formatHelp.contains(provider.displayName),
+                          "\(provider): \(BenchmarkResultsCard.formatHelp)")
+        }
+    }
+
     /// RED: point two specs at the same `SortColumn` → the table would draw one heading twice and
     /// silently lose a column, and `id` would collide in any ForEach over these.
     func testColumns_areOneEachAndUniquelyTitled() async {
@@ -955,14 +980,15 @@ final class BenchmarkViewLogicTests: XCTestCase, @unchecked Sendable {
     private func sweepServer(
         _ provider: LLMProvider = .ollama,
         included: Bool = true,
-        proposed: Bool = false,
+        standing: BenchmarkSweepServer.AddressStanding = .named,
+        baseURL: String? = nil,
         outcome: BenchmarkDiscoveryOutcome? = nil
     ) -> BenchmarkSweepServer {
         BenchmarkSweepServer(
             provider: provider,
-            baseURLString: provider.defaultBaseURL,
+            baseURLString: baseURL ?? provider.defaultBaseURL,
             isIncluded: included,
-            isProposedAddress: proposed,
+            standing: standing,
             outcome: outcome)
     }
 
@@ -1005,8 +1031,46 @@ final class BenchmarkViewLogicTests: XCTestCase, @unchecked Sendable {
     /// RED: drop the disclosure → an address the app guessed reads exactly like one the user
     /// configured, on the screen where a guess can turn into an unload command.
     func testSweepAddressNote_marksAProposedAddressOnly() async {
-        XCTAssertNotNil(BenchmarkSweepCard.addressNote(for: sweepServer(proposed: true)))
-        XCTAssertNil(BenchmarkSweepCard.addressNote(for: sweepServer(proposed: false)))
+        let proposed = try? XCTUnwrap(BenchmarkSweepCard.addressNote(for: sweepServer(standing: .proposed)))
+        XCTAssertTrue(proposed?.contains("Ollama") == true, proposed ?? "nil")
+        XCTAssertNil(BenchmarkSweepCard.addressNote(for: sweepServer(standing: .named)))
+    }
+
+    /// A typed address is a draft like a proposal: it says nothing is sent until it is used, and
+    /// does not claim the provider was never configured — the person may be retyping a known one.
+    ///
+    /// RED: give `.typed` the proposal's sentence → a person who just typed their own server's
+    /// address reads "You have not configured Ollama".
+    func testSweepAddressNote_aTypedAddressIsADraft_notAnUnconfiguredProvider() async {
+        let typed = try? XCTUnwrap(BenchmarkSweepCard.addressNote(for: sweepServer(standing: .typed)))
+        XCTAssertTrue(typed?.contains("until you use it") == true, typed ?? "nil")
+        XCTAssertFalse(typed?.contains("not configured") == true, typed ?? "nil")
+    }
+
+    /// An unconfirmed row is not asked, so it must not read like one that was.
+    ///
+    /// RED: drop the `standing` guard in `statusText(for:)` → a proposal reads "not scanned", as
+    /// if a scan were merely pending, and a stale outcome on it would print as an answer.
+    func testSweepServerStatus_anUnconfirmedRowIsNotAsked() async {
+        for standing in [BenchmarkSweepServer.AddressStanding.proposed, .typed] {
+            XCTAssertEqual(
+                BenchmarkSweepCard.statusText(for: sweepServer(standing: standing, outcome: .answered(["m"]))),
+                "not asked yet", "\(standing)")
+        }
+        XCTAssertEqual(
+            BenchmarkSweepCard.statusText(for: sweepServer(included: false, standing: .proposed)), "skipped",
+            "switched off says so first")
+    }
+
+    /// "Use this address" needs an address, and has nothing to do on a named row.
+    ///
+    /// RED: return `standing != .named` alone → the button confirms a blank field, and the sweep
+    /// persists "" as where the provider lives.
+    func testSweepConfirm_isOfferedForAnUnconfirmedNonBlankAddressOnly() async {
+        XCTAssertTrue(BenchmarkSweepCard.canConfirm(sweepServer(standing: .proposed)))
+        XCTAssertTrue(BenchmarkSweepCard.canConfirm(sweepServer(standing: .typed)))
+        XCTAssertFalse(BenchmarkSweepCard.canConfirm(sweepServer(standing: .named)))
+        XCTAssertFalse(BenchmarkSweepCard.canConfirm(sweepServer(standing: .typed, baseURL: "   ")))
     }
 
     private func sweepEntries(_ names: [String], selected: Bool = true) -> [BenchmarkSweepEntry] {
@@ -1127,7 +1191,9 @@ final class BenchmarkViewLogicTests: XCTestCase, @unchecked Sendable {
 
         XCTAssertTrue(footer.contains("minutes per model"), footer)
         XCTAssertTrue(footer.contains("whole answer is measured"), footer)
-        XCTAssertTrue(footer.contains("every server listed here"), footer)
+        // The servers a run clears are the ones that ANSWERED a scan: a proposed row is listed
+        // and is asked nothing, so "every server listed here" overstated it (rule #411).
+        XCTAssertTrue(footer.contains("every server that answered here"), footer)
         XCTAssertTrue(footer.contains("Switch a server off"), footer)
     }
 

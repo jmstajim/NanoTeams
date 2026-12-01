@@ -24,6 +24,10 @@ struct LLMServerConfigCard: View {
             footer: "Requires a running \(config.llmProvider.displayName) server."
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
+                // A newer build's server setup kept on this slot: said before the first change —
+                // to the provider, the address or the model — replaces it.
+                UnreadableSettingNoticeRow(keptProvider: config.unreadableGlobalSlot?.providerRawValue)
+
                 // Provider selection. Switching resets URL + model to the new
                 // provider's defaults (StoreConfiguration.llmProvider.didSet),
                 // which also drives the residency hook: the orphaned LM Studio
@@ -81,6 +85,15 @@ struct LLMServerConfigCard: View {
                 ) {
                     testConnectionRow
                 }
+
+                // The model this server CHOSE, when it is not the one selected above. Its own
+                // leaf observes the status monitor; this card does not.
+                ServedModelMismatchRow(
+                    target: ModelFieldTarget(
+                        provider: config.llmProvider,
+                        baseURL: config.llmBaseURLString,
+                        model: config.llmModelName),
+                    onUse: { notice in notice.apply(to: &config.llmModelName) })
             }
         }
     }
@@ -103,36 +116,60 @@ struct LLMServerConfigCard: View {
         return statusMessage
     }
 
-    @ViewBuilder
+    /// The button, the pill and the result message: on one line while the message fits beside
+    /// them, else the message on its own line below, at the card's full width. Inline only, the
+    /// message had what the two controls left — about 40 characters a line at the Settings
+    /// window's minimum width — and `lineLimit(2)` cut "A server answered at
+    /// http://127.0.0.1:8000, but not as Splash. Check the address and the provider." to "…the
+    /// provide…" (rendered 2026-11-30): the half that says what to do.
     private var testConnectionRow: some View {
-        HStack {
-            SettingsPillButton(
-                title: "Test Connection",
-                icon: "bolt",
-                isLoading: connectionStatus == .checking,
-                action: onTestConnection
-            )
-            .disabled(connectionStatus == .checking)
-
-            LLMConnectionStatusPill(status: effectiveStatus)
-
-            if !effectiveMessage.isEmpty {
-                HStack(spacing: Spacing.xs) {
-                    StatusGlyph(
-                        glyph: effectiveStatus == .failure ? TerminalGlyph.failed : TerminalGlyph.bullet,
-                        color: effectiveStatus == .failure ? Colors.error : Colors.textSecondary,
-                        font: Typography.caption
-                    )
-                    Text(effectiveMessage)
-                        .font(Typography.caption)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                testConnectionControls
+                if !effectiveMessage.isEmpty {
+                    testConnectionMessage.fixedSize()
                 }
-                .foregroundStyle(effectiveStatus == .failure
-                    ? Colors.error
-                    : Colors.textSecondary)
-                .lineLimit(2)
+                Spacer(minLength: 0)
             }
-
-            Spacer()
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                HStack {
+                    testConnectionControls
+                    Spacer(minLength: 0)
+                }
+                if !effectiveMessage.isEmpty {
+                    testConnectionMessage
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+    }
+
+    @ViewBuilder
+    private var testConnectionControls: some View {
+        SettingsPillButton(
+            title: "Test Connection",
+            icon: "bolt",
+            isLoading: connectionStatus == .checking,
+            action: onTestConnection
+        )
+        .disabled(connectionStatus == .checking)
+
+        LLMConnectionStatusPill(status: effectiveStatus)
+    }
+
+    private var testConnectionMessage: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+            StatusGlyph(
+                glyph: effectiveStatus == .failure ? TerminalGlyph.failed : TerminalGlyph.bullet,
+                color: effectiveStatus == .failure ? Colors.error : Colors.textSecondary,
+                font: Typography.caption
+            )
+            Text(effectiveMessage)
+                .font(Typography.caption)
+        }
+        .foregroundStyle(effectiveStatus == .failure
+            ? Colors.error
+            : Colors.textSecondary)
     }
 }

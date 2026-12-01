@@ -28,7 +28,7 @@ final class DomainSummaryTailCoverageTests: XCTestCase {
         comps.year = 2031
         comps.month = 4
         comps.day = 9
-        comps.hour = 21
+        comps.hour = 23
         comps.minute = 30
         let calendar = Calendar(identifier: .gregorian)
         guard let target = calendar.date(from: comps) else { return XCTFail("fixture date") }
@@ -44,8 +44,8 @@ final class DomainSummaryTailCoverageTests: XCTestCase {
         // All four arms render, and render distinctly — the property the per-arm assert protects.
         let labels: Set<String> = [
             RecurrenceRule.interval(seconds: 3600).summary,
-            RecurrenceRule.dailyAt(hour: 21, minute: 0, weekdays: []).summary,
-            RecurrenceRule.monthlyAt(day: 1, hour: 21, minute: 0).summary,
+            RecurrenceRule.dailyAt(hour: 23, minute: 0, weekdays: []).summary,
+            RecurrenceRule.monthlyAt(day: 1, hour: 23, minute: 0).summary,
             summary,
         ]
         XCTAssertEqual(labels.count, 4)

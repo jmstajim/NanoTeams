@@ -49,6 +49,11 @@ nonisolated struct RoleEditorState: Equatable {
     /// `nil` = inherit the global provider. Set when the override URL points
     /// at a different provider's server (mirrors `LLMOverride.provider`).
     var llmProviderOverride: LLMProvider? = nil
+    /// The role's stored override when a newer build wrote it with a provider this build does
+    /// not know (`LLMOverride.unreadable`). The three drafts above load empty for it, so without
+    /// this a save of ANY tab — a prompt edit — would write the role back with no override and
+    /// lose it. Kept while the drafts stay empty; a draft the person fills replaces it.
+    var keptUnreadableLLMOverride: LLMOverride? = nil
     // No availableModels / fetch-error fields, on purpose (wave 32): the LLM tab renders
     // models, spinner AND fetch errors straight from the shared `ModelCatalog`
     // (`EndpointStatus.resolve(fetchError:isFetching:)`) — parallel copies here were
@@ -102,6 +107,7 @@ nonisolated struct RoleEditorState: Equatable {
             llmBaseURL = override.baseURLString ?? ""
             llmModelName = override.modelName ?? ""
             llmProviderOverride = override.provider
+            keptUnreadableLLMOverride = override.unreadable == nil ? nil : override
         }
 
         // Delegation: whitelist + generated flag round-trip directly from the
@@ -111,6 +117,19 @@ nonisolated struct RoleEditorState: Equatable {
         allowDelegationToGeneratedTeams = role.allowDelegationToGeneratedTeams
         // Verbatim — order is meaningful (see `attachedSkillIDs`).
         attachedSkillIDs = role.attachedSkillIDs
+    }
+
+    /// The override the drafts describe — what both save paths and the preview write
+    /// (`RoleEditorMutations`, `provisionalDefinition`). Empty drafts mean no override, unless
+    /// the role holds one this build cannot read, which is then written back unchanged.
+    var draftLLMOverride: LLMOverride? {
+        let candidate = LLMOverride(
+            baseURLString: llmBaseURL.isEmpty ? nil : llmBaseURL,
+            modelName: llmModelName.isEmpty ? nil : llmModelName,
+            provider: llmProviderOverride
+        )
+        guard candidate.isEmpty else { return candidate }
+        return keptUnreadableLLMOverride
     }
 
     /// The ONE normalisation of the meeting-guidance draft, shared by the preview
@@ -189,15 +208,34 @@ nonisolated struct RoleEditorState: Equatable {
             requiredArtifacts: requiredArtifacts,
             producesArtifacts: producedArtifacts
         )
-        let override = LLMOverride(
-            baseURLString: llmBaseURL.isEmpty ? nil : llmBaseURL,
-            modelName: llmModelName.isEmpty ? nil : llmModelName,
-            provider: llmProviderOverride
-        )
-        role.llmOverride = override.isEmpty ? nil : override
+        role.llmOverride = draftLLMOverride
         role.allowedDelegationTeamIDs = Array(selectedDelegationTeamIDs)
         role.allowDelegationToGeneratedTeams = allowDelegationToGeneratedTeams
         role.attachedSkillIDs = attachedSkillIDs
         return role
+    }
+}
+
+// MARK: - The override's model slot
+
+extension RoleEditorState {
+    /// The draft override's target, resolved against the global slot as a step resolves it
+    /// (`LLMExecutionService.resolveEffectiveConfig`: an empty field inherits), or `nil` when the
+    /// draft overrides nothing. A role without an override runs on Settings → LLM, whose own row
+    /// already says what its server serves; a second row here would act on a slot the role does
+    /// not own — its "Use" would CREATE an override where the person made none.
+    func overrideModelSlot(
+        globalProvider: LLMProvider, globalBaseURL: String, globalModel: String
+    ) -> ModelFieldTarget? {
+        let url = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty || !model.isEmpty || llmProviderOverride != nil else { return nil }
+        // The model as the request will SEND it — untrimmed, as the override saves it
+        // (`draftLLMOverride`): Splash matches the name exactly, so the row must compare the same
+        // bytes (`ServedModel.answers(to:)`).
+        return ModelFieldTarget(
+            provider: llmProviderOverride ?? globalProvider,
+            baseURL: url.isEmpty ? globalBaseURL : url,
+            model: model.isEmpty ? globalModel : llmModelName)
     }
 }

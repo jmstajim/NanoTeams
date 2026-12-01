@@ -11,6 +11,7 @@ final class GenerationBenchmarkRunnerTests: XCTestCase, @unchecked Sendable {
     private var directory: URL!
     private var store: BenchmarkHistoryStore!
     private var clock: SteppingClock!
+    private var splashSession: SplashReplaySession!
 
     override func setUp() async throws {
         try await super.setUp()
@@ -18,12 +19,14 @@ final class GenerationBenchmarkRunnerTests: XCTestCase, @unchecked Sendable {
             .appendingPathComponent("bench-runner-\(UUID().uuidString)", isDirectory: true)
         store = BenchmarkHistoryStore(directory: directory)
         clock = SteppingClock(stepMilliseconds: Int(Self.clockStepMs))
+        splashSession = SplashReplaySession()
     }
 
     override func tearDown() async throws {
         if let directory { try? FileManager.default.removeItem(at: directory) }
         store = nil
         clock = nil
+        splashSession = nil
         directory = nil
         try await super.tearDown()
     }
@@ -745,6 +748,74 @@ final class GenerationBenchmarkRunnerTests: XCTestCase, @unchecked Sendable {
         ]
     }
 
+    // MARK: - Splash: the server's own rate, never one derived from `predicted_ms`
+
+    /// Splash states its decode rate (`timings.predicted_per_second`) beside the window it was
+    /// measured on (`predicted_ms`), and the two do not divide into each other: the rate is net
+    /// of the first emission (159 tokens / 1.062767 s = 149.61), while the completion count over
+    /// that window would say 160 / 1.062767 s = 150.55. A Splash sample records the rate the
+    /// server stated, under `.serverReportedRate`, and no window at all. Through the real
+    /// `SplashClient`, on the numbers of a stream recorded from Splash 1.7.4, so the whole path
+    /// is the one a benchmark of Splash takes. RED: map `predicted_ms` onto
+    /// `serverGenerationMs` → the figure becomes 150.55 under `.serverDecodeWindow`, a rate the
+    /// server never reported.
+    func testRun_onSplash_recordsTheServersStatedRate_underServerReportedRate() async throws {
+        let client = SplashClient(session: splashSession, tokenResolver: StubLLMTokenResolver([:]))
+        let runner = makeRunner(client: client)
+        await runner.run(
+            config: LLMConfig(
+                provider: .splash, baseURLString: SplashReplaySession.base,
+                modelName: SplashReplaySession.model),
+            repeats: 2, otherServers: [])
+
+        let summary = try XCTUnwrap(runner.summary)
+        XCTAssertEqual(summary.usableCount, 2)
+        XCTAssertEqual(summary.generationRateSource, .serverReportedRate)
+        XCTAssertFalse(summary.generationRateIsApproximate)
+        XCTAssertEqual(try XCTUnwrap(summary.generationTokensPerSecond), 149.60946284557198, accuracy: 1e-9)
+
+        let measured = store.loadSamples().filter { $0.phase == .measured }
+        XCTAssertEqual(measured.count, 2)
+        for sample in measured {
+            XCTAssertEqual(sample.serverGenerationTokensPerSecond, 149.60946284557198)
+            XCTAssertNil(sample.serverGenerationMs, "predicted_ms is not recorded as a decode window")
+            XCTAssertEqual(sample.prefillSource, .timeToFirstToken,
+                           "nor prompt_ms as a prefill window: it runs to the first token")
+            XCTAssertEqual(try XCTUnwrap(sample.serverTotalMs), 1218.47, accuracy: 1e-6)
+            XCTAssertEqual(BenchmarkMetricsPolicy.generationRate(for: sample)?.source, .serverReportedRate)
+        }
+        XCTAssertFalse(
+            splashSession.requestedPaths.contains("POST /v1/memory/release"),
+            "measuring Splash never releases the weights it is about to measure")
+    }
+
+    /// A Splash target the server does not serve — it was restarted with another model since the
+    /// plan was made — is REJECTED before anything else is sent: one listing, then nothing. The
+    /// run fails with the sentence the sweep shows, and nothing reaches the history.
+    /// RED: let the rejection fall through to the run → a warm-up and two samples are requested
+    /// from a server that refuses every one, and a void run is recorded.
+    func testRun_onSplash_aModelTheServerDoesNotServe_isRejectedBeforeAnythingIsSent() async {
+        let client = SplashClient(session: splashSession, tokenResolver: StubLLMTokenResolver([:]))
+        let runner = makeRunner(client: client)
+        let outcome = await runner.run(
+            config: LLMConfig(
+                provider: .splash, baseURLString: SplashReplaySession.base, modelName: "org/old:Q4"),
+            repeats: 2, otherServers: [
+                BenchmarkServer(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234"),
+            ])
+
+        let expected = "Splash at \(SplashReplaySession.base) does not serve 'org/old:Q4'. "
+            + "It serves '\(SplashReplaySession.model)' now."
+        XCTAssertEqual(outcome.failure, expected)
+        XCTAssertNil(outcome.run)
+        XCTAssertNil(outcome.recorded)
+        XCTAssertEqual(runner.phase, .failed(expected))
+        XCTAssertEqual(splashSession.requestedPaths, ["GET /v1/models"],
+                       "no release, no status, no chat request, and no other server was asked")
+        XCTAssertTrue(store.loadSamples().isEmpty)
+        XCTAssertTrue(store.loadRuns().isEmpty)
+    }
+
     // MARK: - The outcome's two halves are one fact
 
     /// `run` and `summary` are written together at the single construction site, so they are
@@ -1020,6 +1091,63 @@ private struct FormatDetailsClient: LLMClient {
             .init(label: ModelLoadDetails.formatLabel, value: "gguf"),
             .init(label: ModelLoadDetails.quantizationLabel, value: "Q4_K_M"),
         ])
+    }
+}
+
+/// Splash's two model routes and one chat stream. The terminal numbers — `timings`, `usage`,
+/// `wall_ms` — are verbatim from the stream recorded from Splash 1.7.4 on 2026-11-29
+/// (`SplashStreamChatTests.toolCallStream`, `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M`); its
+/// reasoning and calls are replaced by plain content deltas, and the routes' bodies are trimmed
+/// to the members the client reads. Every chat request gets the same stream, which is what a
+/// benchmark's repeated fixed prompt receives.
+private final class SplashReplaySession: NetworkSession, @unchecked Sendable {
+    static let model = "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
+    static let base = "http://127.0.0.1:8000"
+
+    private let lock = NSLock()
+    private var _requestedPaths: [String] = []
+    var requestedPaths: [String] { lock.withLock { _requestedPaths } }
+
+    private static let models = #"{"object":"list","data":[{"id":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","object":"model","created":0,"owned_by":"splash","max_model_len":131072,"context_length":131072,"vision":true,"reasoning":{"thinks":true,"efforts":[],"default":null}}]}"#
+    private static let status = #"{"schema_version":8,"ready":true,"weights":{"idle_release_seconds":600,"released":false,"restoring":false},"instance":{"id":"e50d138dda304882c9f21a32"},"identity":{"cache":{"build_id":"src-d10123a38bc294e8","block_tokens":32}},"memory_plan":{"valid":true,"budget":{"concurrent_requests":1}}}"#
+    private static let head = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795910512,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#  // "created" normalised: 2026-11-29T00:00:00Z + 112 s, keeping the captured 111.67 s after the server's `started_at`
+    private static let stream = """
+    data: \(head)"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+    
+    data: \(head)"choices":[{"index":0,"delta":{"content":"Requirements"},"finish_reason":null}]}
+    
+    data: \(head)"choices":[{"index":0,"delta":{"content":" for a timer"},"finish_reason":null}]}
+    
+    data: \(head)"choices":[{"index":0,"delta":{"content":" app."},"finish_reason":null}]}
+    
+    data: \(head)"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":344,"prompt_ms":155.52,"prompt_per_second":2211.9,"predicted_n":160,"predicted_ms":1062.767,"predicted_per_second":149.60946284557198,"cache_n":0,"draft_n":339,"draft_n_accepted":117}}
+    
+    data: \(head)"choices":[],"usage":{"prompt_tokens":344,"completion_tokens":160,"total_tokens":504,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"metrics":{"request_latency":{"start_to_first_token_ms":155.52,"first_token_to_done_ms":1062.767,"wall_ms":1218.47}}}
+    
+    data: [DONE]
+    
+    """
+
+    private func note(_ request: URLRequest) {
+        lock.withLock { _requestedPaths.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
+    }
+
+    func sessionData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        note(request)
+        let body: (Int, String) = switch request.url?.path {
+        case "/v1/models": (200, Self.models)
+        case "/status": (200, Self.status)
+        default: (404, #"{"error":{"message":"not found","type":"invalid_request_error","code":"not_found"}}"#)
+        }
+        return (Data(body.1.utf8), HTTPURLResponse(
+            url: request.url!, statusCode: body.0, httpVersion: nil, headerFields: nil)!)
+    }
+
+    func sessionBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        note(request)
+        let dataURL = URL(string: "data:text/event-stream;base64," + Data(Self.stream.utf8).base64EncodedString())!
+        let (bytes, _) = try await URLSession.shared.bytes(from: dataURL)
+        return (bytes, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }
 

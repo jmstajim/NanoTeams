@@ -1,9 +1,9 @@
 import Foundation
 @testable import NanoTeams
 
-/// Renders the wire payload that production would send to LM Studio on the
-/// FIRST `/api/v1/chat` request for a (team, role) pair — without LM Studio,
-/// without running anything.
+/// Renders the wire payload that production would send on the FIRST chat request
+/// for a (team, role) pair, on the configured provider's wire (LM Studio by
+/// default) — without a server, without running anything.
 ///
 /// Reuses production assembly path (no parallel rendering logic):
 ///   1. `NTMSRepository.openOrCreateWorkFolder` to load the team catalog.
@@ -12,9 +12,9 @@ import Foundation
 ///   3. `filterForDefaultStorage` + `filterForGitAvailability` to mirror
 ///      production's post-resolution tool strip (see `startStepExecution`).
 ///   4. `PromptBuilder.buildChatMessages` for system_prompt + initial input messages.
-///   5. `NativeLMStudioClient.buildRequest` to fuse them into the actual
-///      `NativeChatRequest` shape — same encoder, same field names, same
-///      `system_prompt` += `## Tool Calling` preamble logic.
+///   5. `LLMClientRouter.chatRequestBody` to fuse them into the body the router
+///      would POST for that provider and mode — the client's own builder, same
+///      encoder, same field names, same `## Tool Calling` placement.
 ///
 /// Output is a JSON envelope `{ "wire": {...}, "render_meta": {...} }`:
 ///   - `wire` is char-identical to a record's `.body` field in a real
@@ -216,30 +216,23 @@ enum FirstPromptRenderer {
             messages = [ChatMessage(role: .system, content: systemPrompt)]
         }
 
-        // 7. Fuse into the actual NativeChatRequest via the production builder.
-        //    Every call is stateless → system_prompt is NOT
-        //    omitted, tool schema section IS appended.
-        //    Under `.native` the wire is the OpenAI-shaped request the router sends to
-        //    `/v1/chat/completions` — the one carrying a top-level `tools` array — through
-        //    the same builder production uses; under `.promptTaught` the native endpoint's.
+        // 7. Fuse into the request body the router would POST for this provider and mode —
+        //    `LLMClientRouter.chatRequestBody`, the dispatch's own choice of builder and the
+        //    wire encoder. Every call is stateless → the system prompt is NOT omitted, the tool
+        //    section IS placed. LM Studio under `.native` with tools is the OpenAI-shaped
+        //    `/v1/chat/completions` body with a top-level `tools` array, otherwise its native
+        //    `/api/v1/chat` body; Ollama is `/api/chat`; Splash is `/v1/chat/completions` on
+        //    both protocols (the catalog on `tools` only under `.native`).
+        let provider = config.resolvedProvider
         let llmConfig = LLMConfig(
-            provider: .lmStudio,
-            baseURLString: LLMProvider.lmStudio.defaultBaseURL,
+            provider: provider,
+            baseURLString: provider.defaultBaseURL,
             modelName: config.resolvedModelName,
             temperature: config.temperature,
             toolCallingMode: config.resolvedToolCallingMode
         )
-        let wireData: Data
-        switch config.resolvedToolCallingMode {
-        case .native:
-            wireData = try JSONCoderFactory.makeWireEncoder().encode(
-                OpenAICompatLMStudioClient.buildRequest(
-                    config: llmConfig, messages: messages, tools: toolSchemas))
-        case .promptTaught:
-            wireData = try JSONCoderFactory.makeWireEncoder().encode(
-                NativeLMStudioClient.buildRequest(
-                    config: llmConfig, messages: messages, tools: toolSchemas))
-        }
+        let wireData = try LLMClientRouter.chatRequestBody(
+            config: llmConfig, messages: messages, tools: toolSchemas)
 
         // 8. Encode wire payload, wrap in `{wire, render_meta}` envelope, write
         //    out. Envelope keeps `wire` structurally identical to a real
@@ -252,6 +245,8 @@ enum FirstPromptRenderer {
         }
         let renderMeta = try makeRenderMeta(
             kind: config.resolvedKind,
+            provider: provider,
+            toolCallingMode: config.resolvedToolCallingMode,
             team: team,
             roleDefinition: roleDefinition,
             toolSchemas: toolSchemas,
@@ -336,6 +331,11 @@ enum FirstPromptRenderer {
         }
         /// Which call site was rendered — `step`, `consultation` or `meeting`.
         let kind: String
+        /// Whose wire `wire` is — `lmStudio`, `ollama` or `splash` — and under which tool-calling
+        /// protocol, so a render states the request shape it holds rather than leaving the
+        /// reader to infer it from the keys.
+        let provider: String
+        let tool_calling_mode: String
         let team_id: String
         let team_name: String
         let role_id: String
@@ -355,6 +355,8 @@ enum FirstPromptRenderer {
 
     private static func makeRenderMeta(
         kind: RenderKind,
+        provider: LLMProvider,
+        toolCallingMode: ToolCallingMode,
         team: Team,
         roleDefinition: TeamRoleDefinition,
         toolSchemas: [ToolSchema],
@@ -408,6 +410,8 @@ enum FirstPromptRenderer {
         }
         return RenderMeta(
             kind: kind.rawValue,
+            provider: provider.rawValue,
+            tool_calling_mode: toolCallingMode.rawValue,
             team_id: team.id,
             team_name: team.name,
             role_id: roleDefinition.id,

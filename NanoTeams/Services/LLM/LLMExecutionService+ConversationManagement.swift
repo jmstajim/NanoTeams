@@ -68,7 +68,9 @@ extension LLMExecutionService {
     /// conversation it starts replays under the same protocol (`StepExecution.toolCallingMode`).
     /// Written once, before the first request; a step that already carries a transcript
     /// never reaches this (`replayToolCallingMode` answers for it).
-    func pinToolCallingMode(stepID: String, taskID: Int, mode: ToolCallingMode) async {
+    /// `nil` takes a pin back — what a fresh entry that never got an answer does, so the next
+    /// entry resolves the mode again (`startStepExecution`'s outer `catch`).
+    func pinToolCallingMode(stepID: String, taskID: Int, mode: ToolCallingMode?) async {
         guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
         await delegate.mutateTask(taskID: taskID) { task in
             guard let runIndex = task.runs.indices.last,

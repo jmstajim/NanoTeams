@@ -63,11 +63,14 @@ final class SupervisorInquirySurfacesTests: XCTestCase {
         inquiry: SupervisorInquiry? = nil,
         inquiryAnswer: SupervisorInquiryAnswer? = nil
     ) -> StepExecution {
+        // A step parked on the Supervisor is `.needsSupervisorInput`; `.done` was the fixed status
+        // here until 2026-11-30, when a step that is over stopped owing an answer
+        // (`StepStatus.isTerminal`, CLAUDE.md #421).
         var step = StepExecution(
             id: Role.softwareEngineer.baseID,
             role: .softwareEngineer,
             title: "Engineer",
-            status: .done,
+            status: needsSupervisorInput ? .needsSupervisorInput : .done,
             updatedAt: date(100),
             toolCalls: toolCalls,
             needsSupervisorInput: needsSupervisorInput,

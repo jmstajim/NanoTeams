@@ -187,6 +187,55 @@ final class StepExecutionSupervisorInputTests: XCTestCase {
         XCTAssertNil(step.activeSupervisorQuestionID)
     }
 
+    // MARK: - A step that is over owes nothing (review R4, 2026-11-30)
+
+    /// Finish Role on a step parked on its ask writes `.done` and nothing else, and a step the
+    /// auto-answer's configuration refusal failed keeps its ask's `pending` placeholder — both
+    /// read as waiting, so the inbox, the sidebar count and `conversation_log.md`'s "Pending
+    /// supervisor input" section reported a question no surface can deliver an answer to
+    /// (`acceptsSupervisorAnswer` is false for both statuses). The predicate is the seam: every
+    /// exit that ends a step gets the answer without having to remember it.
+    ///
+    /// RED before the gate: every `.done` / `.failed` row below read as waiting.
+    func testTerminalStep_owesNoSupervisorInput_whateverTheFlagAndTheTrailingAsk() {
+        for status in StepStatus.allCases where status.isTerminal {
+            let parked = makeStep(needsSupervisorInput: true, status: status, toolCalls: [askCall("Q")])
+            XCTAssertFalse(parked.hasActiveSupervisorInput, "\(status): flag + trailing ask")
+            XCTAssertNil(parked.activeSupervisorQuestionID, "\(status): no identity for a dismissal")
+            XCTAssertFalse(parked.canReceiveSupervisorAnswer, "\(status)")
+
+            let placeholder = makeStep(needsSupervisorInput: false, status: status, toolCalls: [formCall("Two decisions")])
+            XCTAssertFalse(placeholder.hasActiveSupervisorInput, "\(status): an ask whose placeholder never resolved")
+            XCTAssertEqual(SupervisorQuestionInbox.pending(taskID: 1, steps: [parked, placeholder]), [], "\(status)")
+
+            let escalation = makeStep(needsSupervisorInput: true, status: status, supervisorQuestion: "Stalled.")
+            XCTAssertFalse(escalation.hasActiveSupervisorInput, "\(status): a flag-only escalation")
+        }
+    }
+
+    /// Every status that is not over still owes what it owed — `.paused` above all, which a
+    /// relaunch writes over a waiting step without clearing its question.
+    func testEveryOtherStatus_stillOwesTheQuestion() {
+        for status in StepStatus.allCases where !status.isTerminal {
+            XCTAssertTrue(makeStep(needsSupervisorInput: false, status: status, toolCalls: [askCall("Q")])
+                .hasActiveSupervisorInput, "\(status): trailing ask")
+            XCTAssertTrue(makeStep(needsSupervisorInput: true, status: status).hasActiveSupervisorInput, "\(status): flag")
+        }
+    }
+
+    func testIsTerminal_isExactlyDoneAndFailed() {
+        XCTAssertEqual(Set(StepStatus.allCases.filter(\.isTerminal)), [.done, .failed])
+    }
+
+    /// The run's count — what the sidebar shows — skips a finished step beside a waiting one.
+    func testRun_countsTheWaitingStep_notTheFinishedOne() {
+        let finished = makeStep(id: "a", needsSupervisorInput: true, status: .done, toolCalls: [askCall("Q1")])
+        let waiting = makeStep(id: "b", needsSupervisorInput: true, status: .needsSupervisorInput, toolCalls: [askCall("Q2")])
+        let run = Run(id: 0, steps: [finished, waiting])
+        XCTAssertEqual(run.activeSupervisorInputCount, 1)
+        XCTAssertEqual(run.activeSupervisorQuestionIDs.count, 1)
+    }
+
     // MARK: - Answer reachability
 
     func testAcceptsSupervisorAnswer_coversParkedAndWaiting() {

@@ -39,6 +39,8 @@ struct LLMModelDetailsCard: View {
             "Sampling parameters live in LM Studio's per-model config and are not reported over its REST API."
         case .ollama:
             nil
+        case .splash:
+            "Splash applies each model family's published sampling defaults. NanoTeams sets none, except temperature 0 for a judge's verdict."
         }
     }
 

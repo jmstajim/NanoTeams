@@ -37,12 +37,21 @@ nonisolated enum ConversationReplay {
 
     /// The conversation to continue from, or `nil` when the step has no history and the
     /// caller should build a fresh prompt.
+    ///
+    /// A display record holding nothing a MODEL produced — no assistant turn, no tool result —
+    /// is no history either: it is what the app wrote before any request was answered (the
+    /// seeded prompt, the role-override pre-flight's note), and a fresh build renders the same
+    /// prompt anew, under a mode resolved for the model the server serves now. Replayed, such a
+    /// record became the whole conversation of a step that failed before its first answer — the
+    /// served-model check right after a pre-flight fallback left the note ALONE on the record,
+    /// and it was sent with no role prompt and no brief, under `.promptTaught` for the life of
+    /// the step (2026-11-30).
     static func resume(from step: StepExecution) -> (messages: [ChatMessage], source: Source)? {
         if !step.wireTranscript.isEmpty {
             return (step.wireTranscript, .wireTranscript)
         }
         let rebuilt = rebuildFromDisplayRecord(step.llmConversation)
-        guard !rebuilt.isEmpty else { return nil }
+        guard rebuilt.contains(where: { $0.role == .assistant || $0.role == .tool }) else { return nil }
         return (rebuilt, .legacyConversation)
     }
 
@@ -50,13 +59,14 @@ nonisolated enum ConversationReplay {
     ///
     /// Display-only entries are dropped — they were never sent, so replaying them would
     /// both mislead the model and guarantee a prefix miss:
-    /// - `.serverError` retry notices (`TaskMutationService.appendOrReplaceRetryNotice`),
-    /// - the delegation Q/A pairs recorded purely for activity-feed visibility,
-    /// - the `.compaction` record. Its wire counterpart is the seed turn
-    ///   `CompactionPolicy` already wrote INTO the transcript, so replaying the record
-    ///   would state the epoch twice — and this rebuild only ever runs for a step whose
-    ///   `wireTranscript` is empty, i.e. one persisted before compaction existed.
-    ///
+    /// - every turn the app wrote for the person alone (`LLMMessage.isForThePersonOnly` — its
+    ///   context's answer, plus the pre-flight's notes an earlier build wrote untagged):
+    ///   the `.serverError` retry notices (`TaskMutationService.appendOrReplaceRetryNotice`),
+    ///   the `.compaction` record (its wire counterpart is the seed turn `CompactionPolicy`
+    ///   already wrote INTO the transcript, so replaying the record would state the epoch
+    ///   twice), the `update_scratchpad` acknowledgement, and the app's notices to the person —
+    ///   the role-override pre-flight's notes, which name an address a model must never read;
+    /// - the delegation Q/A pairs recorded purely for activity-feed visibility.
     /// `.tool` entries keep their `[CALL] … Arguments: … [RESULT] …` composite verbatim.
     /// It is self-describing, so a model reading it recovers which call produced which
     /// result — which matters because `providerID` is nil in essentially all production
@@ -68,8 +78,9 @@ nonisolated enum ConversationReplay {
         while index < conversation.endIndex {
             let message = conversation[index]
             index = conversation.index(after: index)
+            if message.isForThePersonOnly { continue }
             switch message.sourceContext {
-            case .serverError, .delegatedQuestion, .delegationEscalation, .compaction:
+            case .delegatedQuestion, .delegationEscalation:
                 continue
             default:
                 break

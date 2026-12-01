@@ -23,14 +23,14 @@ nonisolated struct NativeToolDeclaration: Encodable, Hashable, Sendable {
         let raw = schema.parameters
         let parameters: JSONSchema =
             (raw.type == "object" && raw.properties == nil)
-            ? JSONSchema(
-                type: raw.type,
-                description: raw.description,
-                properties: [:],
-                required: raw.required,
-                items: raw.items,
-                enumValues: raw.enumValues)
-            : raw
+                ? JSONSchema(
+                    type: raw.type,
+                    description: raw.description,
+                    properties: [:],
+                    required: raw.required,
+                    items: raw.items,
+                    enumValues: raw.enumValues)
+                : raw
         self.function = Function(
             name: schema.name, description: schema.description, parameters: parameters)
     }

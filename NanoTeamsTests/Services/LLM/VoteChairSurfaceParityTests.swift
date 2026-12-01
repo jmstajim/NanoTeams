@@ -119,11 +119,11 @@ final class VoteChairSurfaceParityTests: XCTestCase {
     /// coordinator hint followed the toggle while the tool block followed the stored id.
     func testMeetingPreview_toolsFollowTheChairFlag_notTheStoredCoordinator() {
         guard let team = Team.defaultTeams.first(where: {
-            $0.canHoldMeetings && $0.nonSupervisorRoles.count >= 2
-        }),
-            let coordinatorID = team.meetingCoordinatorID,
-            let coordinator = team.roles.first(where: { $0.id == coordinatorID }),
-            let standIn = team.nonSupervisorRoles.first(where: { $0.id != coordinatorID })
+                  $0.canHoldMeetings && $0.nonSupervisorRoles.count >= 2
+              }),
+              let coordinatorID = team.meetingCoordinatorID,
+              let coordinator = team.roles.first(where: { $0.id == coordinatorID }),
+              let standIn = team.nonSupervisorRoles.first(where: { $0.id != coordinatorID })
         else { return XCTFail("no bundled team with a coordinator and a second role") }
 
         let asChair = PromptBuilder.resolveWirePreviewTools(

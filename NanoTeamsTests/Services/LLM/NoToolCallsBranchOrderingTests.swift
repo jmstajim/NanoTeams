@@ -786,7 +786,7 @@ final class NoToolCallsBranchOrderingTests: XCTestCase {
         )
     }
 
-    /// Reasoning of response 20:26:48, `MeditationApp` task 111 run 2 (2026-09-13).
+    /// Reasoning of the earlier of the two responses in `ConversationRepairServiceTests`, `MeditationApp` task 111 run 2 (2026-09-13).
     private static let functionTagReasoning = """
     Let me look at the MeditationApp directory structure to understand what files exist.
     

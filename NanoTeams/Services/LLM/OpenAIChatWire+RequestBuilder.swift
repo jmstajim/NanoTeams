@@ -2,15 +2,18 @@ import Foundation
 
 // MARK: - Request Building
 
-extension OpenAICompatLMStudioClient {
+nonisolated extension OpenAIChatWire {
 
-    /// Builds one stateless `/v1/chat/completions` request: the full conversation every
-    /// call in the OpenAI message shape, the tool catalog on `tools`.
+    /// Builds one stateless `/v1/chat/completions` request: the full conversation every call in
+    /// the OpenAI message shape. `mode` is the WIRE the request rides, decided by the caller —
+    /// always native for LM Studio's compat endpoint (the router sends it nothing else), and
+    /// `ChatWireProjection.usesNativeWire` for a server whose one endpoint carries both.
     ///
-    /// Mirrors `NativeLMStudioClient.buildRequest` where the two agree — every system message
-    /// joins into one, the tool block auto-appends when the prompt lacks it (here the NATIVE
-    /// block: the one-tool rule and the injection boundary, never the catalog), images ride
-    /// the request — and departs where the endpoint's own shape does:
+    /// **Native** — the tool catalog on `tools`. Mirrors `NativeLMStudioClient.buildRequest`
+    /// where the two agree — every system message joins into one, the tool block auto-appends
+    /// when the prompt lacks it (here the NATIVE block: the one-tool rule and the injection
+    /// boundary, never the catalog), images ride the request — and departs where the
+    /// endpoint's own shape does:
     ///
     /// - Assistant turns carry `tool_calls` as OpenAI objects (`arguments` a string), never
     ///   Harmony text. The streaming path files the calls under `ChatMessage.toolCalls` and
@@ -28,31 +31,55 @@ extension OpenAICompatLMStudioClient {
     ///   (a screenshot result) keeps its text and is followed by a user turn holding only the
     ///   image parts, because the OpenAI tool role takes a string. Position is preserved,
     ///   which is what the single-use image strip depends on.
+    ///
+    /// **Prompt-taught** — no `tools`, no `tool_calls`, no `tool_call_id`, no
+    /// `reasoning_content`: the house `<|call|>` protocol in plain text, as the two other
+    /// builders send it. The turns are `ChatWireProjection.promptTaughtTurns` — tool results
+    /// labelled on the user channel, user-side runs merged, calls re-materialised as Harmony
+    /// text — so a step taught the protocol on one server reads the same conversation on
+    /// another.
     static func buildRequest(
         config: LLMConfig,
         messages: [ChatMessage],
-        tools: [ToolSchema]
+        tools: [ToolSchema],
+        mode: ToolCallingMode
     ) -> ChatCompletionRequest {
-        let systemMessages = messages.filter { $0.role == .system }
-        var systemPrompt = systemMessages.compactMap(\.content).joined(separator: "\n\n")
-        if !tools.isEmpty && !systemPrompt.contains(NativeLMStudioClient.toolBlockMarker) {
-            systemPrompt = TemplateResolver.appendingToolCallingSection(
-                NativeLMStudioClient.buildToolSchemaSection(tools: tools, mode: .native),
-                to: systemPrompt)
-        }
+        let systemPrompt = ChatWireProjection.systemPrompt(messages: messages, tools: tools, mode: mode)
 
         var out: [ChatCompletionRequest.Message] = []
         if !systemPrompt.isEmpty {
             out.append(.init(role: "system", content: .text(systemPrompt)))
         }
 
+        switch mode {
+        case .native:
+            out += nativeTurns(messages)
+        case .promptTaught:
+            out += ChatWireProjection.promptTaughtTurns(messages).map { turn in
+                .init(role: turn.role.rawValue, content: content(text: turn.text, images: turn.images))
+            }
+        }
+
+        return ChatCompletionRequest(
+            model: config.modelName,
+            messages: out,
+            tools: (mode == .native && !tools.isEmpty) ? tools.map(NativeToolDeclaration.init) : nil,
+            stream: true,
+            streamOptions: .init(includeUsage: true),
+            temperature: config.temperature,
+            maxTokens: config.maxOutputTokens
+        )
+    }
+
+    private static func nativeTurns(_ messages: [ChatMessage]) -> [ChatCompletionRequest.Message] {
+        var out: [ChatCompletionRequest.Message] = []
         let pairs = NativeToolTurnPairing.pairs(in: messages)
 
         for (index, msg) in messages.enumerated() {
             let images = msg.imageContent ?? []
             switch msg.role {
             case .system:
-                // Already merged into the first message above.
+                // Already merged into the first message by the caller.
                 continue
             case .user:
                 out.append(.init(role: "user", content: content(text: msg.content ?? "", images: images)))
@@ -75,16 +102,7 @@ extension OpenAICompatLMStudioClient {
                     reasoningContent: msg.reasoning))
             }
         }
-
-        return ChatCompletionRequest(
-            model: config.modelName,
-            messages: out,
-            tools: tools.isEmpty ? nil : tools.map(NativeToolDeclaration.init),
-            stream: true,
-            streamOptions: .init(includeUsage: true),
-            temperature: config.temperature,
-            maxTokens: config.maxOutputTokens
-        )
+        return out
     }
 
     private static func content(

@@ -98,6 +98,8 @@ nonisolated struct TeamMeetingService {
         var content: String
         var thinking: String
         var resolvedToolCalls: [StepToolCall]
+        /// How the stream ended — whether `thinking` may stand in for an empty `content`.
+        var ending: ModelReplyEnding
     }
 
     /// What the coordinator's `conclude_meeting` call carried. Produced by
@@ -158,6 +160,7 @@ nonisolated struct TeamMeetingService {
         speaker: Role,
         content: String,
         thinking: String?,
+        ending: ModelReplyEnding,
         toolSummaries: [MeetingToolSummary]?,
         context: MeetingContext,
         messageType: TeamMessageType? = nil
@@ -171,14 +174,17 @@ nonisolated struct TeamMeetingService {
         let spoken = ModelReplyChannels.answer(
             content: content,
             reasoning: thinking ?? "",
+            ending: ending,
             prepare: { ModelTokenCleaner.clean($0) })
         // Promoted reasoning IS the contribution now; leaving it in the disclosure as well
-        // would render the same text twice in the feed.
+        // would render the same text twice in the feed. Reasoning a CUT turn could not promote
+        // (`ending`) stays the disclosure it is.
+        let promotedReasoning = cleanedContent.isEmpty && !spoken.isEmpty
         let message = TeamMessage(
             role: speaker,
             content: spoken,
             messageType: messageType ?? TeamMessageType.determine(from: spoken),
-            thinking: cleanedContent.isEmpty ? nil : thinking,
+            thinking: promotedReasoning ? nil : thinking,
             toolSummaries: toolSummaries
         )
         meeting.addMessage(message)

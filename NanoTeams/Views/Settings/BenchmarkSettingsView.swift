@@ -70,6 +70,7 @@ struct BenchmarkSettingsView: View {
                         summary: sweep.singleRunSummary,
                         blockReason: blockReason,
                         modePicker: modePicker,
+                        keptTargetProvider: config.unreadableBenchmarkTarget?.providerRawValue,
                         onRun: { sweep.measureOne(target) },
                         onCancel: { sweep.cancel() })
 
@@ -90,6 +91,12 @@ struct BenchmarkSettingsView: View {
                         wireConfig: sweepWireConfig,
                         onSetIncluded: { sweep.setIncluded($1, for: $0) },
                         onSetEndpoint: { sweep.setEndpoint($1, for: $0) },
+                        // Confirmed, then asked: the scan that follows reaches exactly the rows
+                        // that have not answered, which the confirmed one now is.
+                        onConfirmEndpoint: { provider in
+                            sweep.confirmEndpoint(for: provider)
+                            Task { await sweep.scanIfNeeded() }
+                        },
                         onSetSelected: { sweep.setSelected($1, entryID: $0) },
                         onSetAllSelected: { sweep.setAllSelected($0) },
                         onRescan: { Task { await sweep.scan() } },
@@ -117,9 +124,7 @@ struct BenchmarkSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
         .task {
-            if config.benchmarkTarget == nil {
-                config.benchmarkTarget = BenchmarkTarget(seededFrom: config.globalLLMConfig)
-            }
+            config.seedBenchmarkTargetIfNeeded()
             reload()
             // Ask each provider what it has, once per app session unless the user rescans. This is
             // what makes the single Run button honest without a prior press: the servers a run

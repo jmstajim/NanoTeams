@@ -3,7 +3,7 @@ import Foundation
 /// Everything the sweep needs to ask the app's settings, and nothing else.
 ///
 /// A protocol rather than a `StoreConfiguration` reference so the sequencer can be driven in tests
-/// by a struct with four stored properties — and narrow (ISP) so it cannot grow into a second door
+/// by a small fake — and narrow (ISP) so it cannot grow into a second door
 /// onto settings. The sweep asks these questions LIVE, on each target, rather than snapshotting
 /// them at the start: an hour-long sweep will outlast some of the user's edits, and the honest
 /// answer to "how many samples" is the one in force when the sample is taken.
@@ -24,6 +24,13 @@ protocol BenchmarkSweepSettings: AnyObject {
     /// Endpoints the app KNOWS for a provider — never a default standing in for one. What the
     /// sweep seeds its rows from before proposing anything.
     func knownLLMEndpoints(for provider: LLMProvider) -> [String]
+
+    /// Records an address the person confirmed on the sweep, so it is known — and named — from
+    /// then on. The one write the sweep makes to where a provider lives.
+    func confirmLLMEndpoint(_ url: String, for provider: LLMProvider)
+
+    /// The address last confirmed on the sweep for `provider`'s row, or `nil`.
+    func sweepConfirmedEndpoint(for provider: LLMProvider) -> String?
 
     /// Providers switched off for the sweep. Read at seed time and written when the user toggles
     /// one, so the choice survives a relaunch.

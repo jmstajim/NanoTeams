@@ -227,18 +227,26 @@ final class SupervisorInquiryReplyTests: XCTestCase {
     }
 
     /// The arm no prompt edit can reach: the auto-answerer's server was down, its generation
-    /// was empty, or the step index was bad, so `fallbackAnswer` is returned with no model
-    /// having run. It names no `Q<n>:`, so it decides nothing and rides as the note — and the
-    /// asking role reads the absences plus the sentence, instead of a full set of decisions
-    /// attributed to a Supervisor that never answered.
-    func testTheAutoAnswerFallbackDecidesNothingAndRidesAsTheNote() {
+    /// was empty or cut, or the step index was bad, so no answer exists. A form reads that the
+    /// way it reads a person who skipped it — every question marked not answered, under the
+    /// form's own direction — and decides nothing on a Supervisor's behalf.
+    ///
+    /// Until 2026-11-30 the plain ask's `fallbackAnswer` rode as the note ABOVE the pairs, so the
+    /// role read one instruction twice (R4.3.2). RED: compose the fallback text instead of
+    /// `Reply.unavailable.replyText(for:)` → the note is the fallback.
+    func testNoAutoAnswer_reachesAFormAsAllUnanswered_underOneDirection_withNoNote() {
         let form = inquiry([scheme, targets])
         let composed = SupervisorInquiryReply.compose(
-            inquiry: form, reply: SupervisorAutoAnswerService.fallbackAnswer)
+            inquiry: form, reply: SupervisorAutoAnswerService.Reply.unavailable.replyText(for: form))
         XCTAssertEqual(composed.answer?.byQuestionID, [:])
-        XCTAssertEqual(composed.answer?.note, SupervisorAutoAnswerService.fallbackAnswer)
-        XCTAssertTrue(
-            composed.text.contains(SupervisorInquiryRenderer.unansweredDirection), composed.text)
+        XCTAssertNil(composed.answer?.note)
+        XCTAssertFalse(composed.text.contains(SupervisorAutoAnswerService.fallbackAnswer), composed.text)
+        XCTAssertEqual(
+            composed.text.components(separatedBy: SupervisorInquiryRenderer.unansweredDirection).count - 1, 1,
+            composed.text)
+        XCTAssertEqual(
+            composed.text.components(separatedBy: ". \(SupervisorInquiryRenderer.unansweredMarker)").count - 1, 2,
+            "one marked answer line per question: \(composed.text)")
     }
 
     func testAnEmptyAnswerLineIsNotAnAnswer() {

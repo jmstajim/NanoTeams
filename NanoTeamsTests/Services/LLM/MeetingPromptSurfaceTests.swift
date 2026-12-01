@@ -229,7 +229,8 @@ final class MeetingPromptSurfaceTests: XCTestCase {
         let initial = TeamMeetingService.MeetingStreamResult(
             content: "Let me check the files.",
             thinking: "",
-            resolvedToolCalls: [StepToolCall(name: "list_files", argumentsJSON: #"{"path":"."}"#)]
+            resolvedToolCalls: [StepToolCall(name: "list_files", argumentsJSON: #"{"path":"."}"#)],
+            ending: ModelReplyEnding()
         )
         let tools = [ToolSchema(
             name: "list_files", description: "t",

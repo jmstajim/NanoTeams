@@ -30,6 +30,7 @@ nonisolated enum BashExplainService {
 
         var content = ""
         var thinking = ""
+        var ending = ModelReplyEnding()
         do {
             // JudgeConfig.applying, NOT JudgeConfig.forVerdict: this call wants only the
             // judge's model targeting (URL/model override). The verdict
@@ -47,6 +48,7 @@ nonisolated enum BashExplainService {
             for try await event in stream {
                 content += event.contentDelta
                 thinking += event.thinkingDelta
+                guard ending.note(event) else { break }
             }
         } catch {
             return ""   // informational only — fail soft, never block the human
@@ -57,6 +59,7 @@ nonisolated enum BashExplainService {
         let source = ModelReplyChannels.answer(
             content: content,
             reasoning: thinking,
+            ending: ending,
             prepare: { ModelTokenCleaner.clean($0).trimmingCharacters(in: .whitespacesAndNewlines) })
         return unwrapQuotes(source)
     }

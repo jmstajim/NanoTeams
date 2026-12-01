@@ -9,31 +9,40 @@ final class ServerProvenanceRouterTests: XCTestCase {
     private func config(_ provider: LLMProvider) -> LLMConfig {
         LLMConfig(
             provider: provider,
-            baseURLString: provider == .ollama
-                ? "http://127.0.0.1:11434"
-                : "http://127.0.0.1:1234",
+            baseURLString: provider.defaultBaseURL,
             modelName: "m")
     }
 
     func testServerProvenance_dispatchesOnProvider() async {
         let lmStudio = MarkerProbe(marker: "lmstudio")
         let ollama = MarkerProbe(marker: "ollama")
-        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama)
+        let splash = MarkerProbe(marker: "splash")
+        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama, splashProbe: splash)
 
         let lm = await router.serverProvenance(config: config(.lmStudio))
         let oll = await router.serverProvenance(config: config(.ollama))
 
+        let spl = await router.serverProvenance(config: config(.splash))
+
         XCTAssertEqual(lm.version, "lmstudio")
         XCTAssertEqual(oll.version, "ollama")
+        XCTAssertEqual(spl.version, "splash")
     }
 
     func testServerProvenance_neverAsksTheOtherProvider() async {
         let lmStudio = MarkerProbe(marker: "lmstudio")
         let ollama = MarkerProbe(marker: "ollama")
-        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama)
+        let splash = MarkerProbe(marker: "splash")
+        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama, splashProbe: splash)
 
         _ = await router.serverProvenance(config: config(.ollama))
 
+        XCTAssertEqual(ollama.provenanceCalls, 1)
+        XCTAssertEqual(lmStudio.provenanceCalls, 0)
+        XCTAssertEqual(splash.provenanceCalls, 0)
+
+        _ = await router.serverProvenance(config: config(.splash))
+        XCTAssertEqual(splash.provenanceCalls, 1)
         XCTAssertEqual(ollama.provenanceCalls, 1)
         XCTAssertEqual(lmStudio.provenanceCalls, 0)
     }
@@ -41,13 +50,19 @@ final class ServerProvenanceRouterTests: XCTestCase {
     func testProbeServingEngine_dispatchesOnProvider() async {
         let lmStudio = MarkerProbe(marker: "lmstudio")
         let ollama = MarkerProbe(marker: "ollama")
-        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama)
+        let splash = MarkerProbe(marker: "splash")
+        let router = ServerProvenanceRouter(lmStudioProbe: lmStudio, ollamaProbe: ollama, splashProbe: splash)
 
         let engine = await router.probeServingEngine(config: config(.lmStudio))
 
         XCTAssertEqual(engine?.name, "lmstudio")
         XCTAssertEqual(lmStudio.engineCalls, 1)
         XCTAssertEqual(ollama.engineCalls, 0)
+        XCTAssertEqual(splash.engineCalls, 0)
+
+        let splashEngine = await router.probeServingEngine(config: config(.splash))
+        XCTAssertEqual(splashEngine?.name, "splash")
+        XCTAssertEqual(splash.engineCalls, 1)
     }
 }
 

@@ -31,7 +31,7 @@ final class WorkFolderSecondProcessTests: NTMSOrchestratorTestBase, @unchecked S
         otherProcessFD = open(paths.instanceLockFile.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         XCTAssertGreaterThanOrEqual(otherProcessFD, 0)
         XCTAssertEqual(flock(otherProcessFD, LOCK_EX | LOCK_NB), 0)
-        let record = Data(#"{"pid":\#(pid),"since":"2026-11-08T21:32:58Z"}"#.utf8)
+        let record = Data(#"{"pid":\#(pid),"since":"2026-11-08T00:00:00Z"}"#.utf8)
         _ = record.withUnsafeBytes { pwrite(otherProcessFD, $0.baseAddress, record.count, 0) }
     }
 
@@ -89,7 +89,7 @@ final class WorkFolderSecondProcessTests: NTMSOrchestratorTestBase, @unchecked S
         try holdAsAnotherProcess(other, pid: 77)
         XCTAssertThrowsError(try NTMSRepository().updateSettings(at: other, activeTask: nil) { $0.context = "y" }) {
             XCTAssertEqual($0 as? WorkFolderInstanceLock.AcquireError,
-                           .heldByAnotherProcess(.init(pid: 77, since: ISO8601DateFormatter().date(from: "2026-11-08T21:32:58Z"))))
+                           .heldByAnotherProcess(.init(pid: 77, since: ISO8601DateFormatter().date(from: "2026-11-08T00:00:00Z"))))
         }
         XCTAssertThrowsError(try NTMSRepository().resetWorkFolderSettings(at: other))
         XCTAssertTrue(FileManager.default.fileExists(atPath: NTMSPaths(workFolderRoot: other).settingsJSON.path),

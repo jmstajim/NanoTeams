@@ -197,7 +197,7 @@ final class MCPSecretChangePlanTests: XCTestCase {
         let plan = MCPSecretChangePlan.make(stored: stored, saved: saved, edit: MCPServerSecretEdit(
             bearer: "new-host-token",
             headers: [.init(name: "X-Api-Key", originalName: "X-Api-Key")]),
-            held: [stored.bearerSecretKey, stored.secretKey(forHeader: "X-Api-Key")])
+        held: [stored.bearerSecretKey, stored.secretKey(forHeader: "X-Api-Key")])
 
         XCTAssertTrue(plan.isRepoint)
         XCTAssertEqual(deletes(plan), Set(stored.allSecretKeys).union(saved.allSecretKeys))
@@ -226,7 +226,7 @@ final class MCPSecretChangePlanTests: XCTestCase {
         let explicit = try config(url: "https://mcp.example.com:8443/mcp")
         XCTAssertTrue(MCPSecretChangePlan.make(
             stored: explicit, saved: try config(url: "http://mcp.example.com:8443/mcp"), edit: .init()).isRepoint,
-            "the same explicit port under another scheme")
+        "the same explicit port under another scheme")
     }
 
     /// A re-point clears what the Keychain LISTS under the server's prefix — an account no
@@ -270,7 +270,7 @@ final class MCPSecretChangePlanTests: XCTestCase {
             let saved = try config(url: to, headers: ["X-B"], authorization: .staticBearer)
             let plan = MCPSecretChangePlan.make(stored: stored, saved: saved, edit: MCPServerSecretEdit(
                 bearer: "t", headers: [.init(name: "X-B", originalName: "X-A")]),
-                held: stored.allSecretKeys)
+            held: stored.allSecretKeys)
 
             XCTAssertEqual(moves(plan).isEmpty, plan.isRepoint, "\(from) → \(to)")
             for (source, target) in moves(plan) {

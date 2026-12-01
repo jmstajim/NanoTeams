@@ -221,6 +221,58 @@ final class ModelCatalog {
         detailsByKey[k] = fetched
     }
 
+    // MARK: - What a server that chooses its model serves
+
+    /// One server, identified as a slot names it.
+    struct ServerKey: Hashable {
+        let url: String
+        let provider: LLMProvider
+    }
+
+    /// The last reading per server whose model the SERVER chooses (`loadServedModel`).
+    private(set) var servedByServer: [ServerKey: ServedModel] = [:]
+
+    /// What `url`'s server said it serves the last time this catalog asked, or `nil` — never
+    /// asked, nothing learned, another server on the address, or a provider whose request names
+    /// the model. Read by the mismatch row for a slot whose server the status monitor does not
+    /// poll (a role's override on another server, `ServedModelMismatchRow`); the monitor's own
+    /// reading wins wherever it has one.
+    func servedModel(for url: String, provider: LLMProvider) -> ServedModel? {
+        servedByServer[ServerKey(url: Self.normalize(url), provider: provider)]
+    }
+
+    /// Asks a server that chooses its model what it serves (`LLMClient.servedModel(config:)`).
+    /// Re-asked on every call, like `loadDetails`: the model changes whenever the server is
+    /// restarted, and a cached "it serves Y" is exactly the stale row this exists to avoid. A
+    /// reading that learned nothing REPLACES the previous one — no row is drawn from a statement
+    /// the server no longer makes. A provider whose request names the model is asked nothing.
+    func loadServedModel(url: String, provider: LLMProvider) async {
+        let k = ServerKey(url: Self.normalize(url), provider: provider)
+        guard provider.modelChosenByServer, !k.url.isEmpty else { return }
+        let reading = await clientFactory().servedModel(
+            config: LLMConfig(provider: provider, baseURLString: url))
+        servedByServer[k] = reading.model
+    }
+
+    // MARK: - A model field's server
+
+    /// What a model field asks of its server when it appears and when its address is committed:
+    /// the model list (cached, `loadIfNeeded`) and — for a server that chooses its model — what
+    /// it serves now (re-asked, `loadServedModel`), so the field's mismatch row can speak for a
+    /// server the status monitor does not poll. The ONE spelling every model field calls, so the
+    /// second question cannot be forgotten on one of them.
+    func loadModelField(url: String, provider: LLMProvider, visionOnly: Bool = false) async {
+        await loadIfNeeded(url: url, provider: provider, visionOnly: visionOnly)
+        await loadServedModel(url: url, provider: provider)
+    }
+
+    /// The same on the field's Refresh: the list re-fetched (`refresh`), and what the server
+    /// serves asked again.
+    func refreshModelField(url: String, provider: LLMProvider, visionOnly: Bool = false) async {
+        await refresh(url: url, provider: provider, visionOnly: visionOnly)
+        await loadServedModel(url: url, provider: provider)
+    }
+
     private func key(_ url: String, _ provider: LLMProvider, _ visionOnly: Bool) -> CacheKey {
         CacheKey(url: Self.normalize(url), provider: provider, visionOnly: visionOnly)
     }

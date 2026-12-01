@@ -28,7 +28,20 @@ final class BenchmarkWireBodyTests: XCTestCase {
         XCTAssertEqual(body, String(data: expected, encoding: .utf8))
     }
 
-    /// Three of the four facts the sheet states, checked against the bytes on both providers.
+    func testSplashBody_isWhatTheClientWouldBuild_andOneUserTurn() throws {
+        let body = try XCTUnwrap(BenchmarkWireBody.json(config: config(provider: .splash)))
+        let expected = try JSONCoderFactory.makeWireEncoder().encode(
+            SplashClient.buildRequest(
+                config: config(provider: .splash),
+                messages: BenchmarkPrompt.messages(nonce: BenchmarkPrompt.noncePlaceholder),
+                tools: []))
+        XCTAssertEqual(body, String(data: expected, encoding: .utf8))
+        XCTAssertEqual(body.components(separatedBy: "\"role\"").count - 1, 1, body)
+        XCTAssertTrue(body.contains("\"role\":\"user\""), String(body.prefix(200)))
+        XCTAssertTrue(body.contains("\"max_tokens\":\(BenchmarkPrompt.outputCeiling)"), body)
+    }
+
+    /// Three of the four facts the sheet states, checked against the bytes on every provider.
     /// RED: send tools, or let a system prompt in → the benchmark stops measuring the workload it
     /// claims to, and this fires before anyone reads the pane.
     ///

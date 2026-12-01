@@ -46,6 +46,10 @@ struct LLMVisionCard: View {
             footer: "Enables image analysis for roles via analyze_image. "
                 + "Empty fields fall back to the main LLM configuration."
         ) {
+            // A newer build's Vision setup kept on this slot: said before the first change — the
+            // toggle included — replaces it.
+            UnreadableSettingNoticeRow(keptProvider: config.unreadableVisionSlot?.providerRawValue)
+
             Toggle(isOn: Binding(
                 get: { config.visionEnabled },
                 set: { newValue in
@@ -92,7 +96,7 @@ struct LLMVisionCard: View {
                     onTokenSaveError: onTokenSaveError,
                     onTokenLoadError: onTokenLoadError,
                     onURLCommit: {
-                        Task { await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
+                        Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
                     },
                     availableModels: modelCatalog.models(for: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true),
                     isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true),
@@ -101,9 +105,15 @@ struct LLMVisionCard: View {
                         isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true)
                     ),
                     onRefreshModels: {
-                        Task { await modelCatalog.refresh(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
+                        Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
                     }
                 )
+
+                // The model the Vision server CHOSE, when it is not the one `analyze_image`
+                // sends — while Vision names something of its own (`visionModelFieldTarget`).
+                ServedModelMismatchRow(
+                    target: config.visionModelFieldTarget,
+                    onUse: { notice in notice.apply(to: &config.visionModelName) })
             }
         }
         .task(id: config.visionEnabled) {
@@ -112,7 +122,7 @@ struct LLMVisionCard: View {
             // keystroke. The Refresh button + URL field's onCommit are the
             // user-driven re-fetch paths.
             guard config.visionEnabled else { return }
-            await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true)
+            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true)
         }
     }
 }

@@ -381,7 +381,7 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         let paramsObj = rpcRequest.params?.objectValue
         guard let requestedVersion = paramsObj?["protocolVersion"]?.stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              !requestedVersion.isEmpty
+            !requestedVersion.isEmpty
         else {
             return rpcErrorResponse(
                 statusCode: 400,

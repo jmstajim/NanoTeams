@@ -171,7 +171,7 @@ actor XcodeBuildGate {
     /// the queue duration on every path too, which is why this returns a `Result` rather
     /// than throwing: a cancelled wait, a cancelled or timed-out build and a launch failure
     /// all become envelopes in `ToolErrorHandler`, and an envelope built from a thrown
-    /// error had no way to learn how long the call had queued. Until the evening of
+    /// error had no way to learn how long the call had queued. Until
     /// 2026-09-11 every one of those was logged with a wait-inclusive `durationMS` and no
     /// `queuedMS` — the exact misreading `queuedMS` was added to prevent.
     ///

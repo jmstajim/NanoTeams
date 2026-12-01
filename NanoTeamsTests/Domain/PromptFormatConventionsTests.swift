@@ -396,7 +396,7 @@ final class PromptFormatConventionsTests: XCTestCase {
     /// `NTMS-USER-FACING-STRING:` marker carrying a rationale.
     private static let modelFacingConstructions = [
         "makeErrorEnvelope(", "makeErrorResult(", ".deny(reason:",
-        "AutovisorActionResult.failure(", "appendSystemMessage:",
+        "AutovisorActionResult.failure(", "appendNote:",
     ]
 
     /// Assembled at runtime so this test's own prose can't match itself.

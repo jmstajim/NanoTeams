@@ -162,6 +162,7 @@ extension LLMExecutionService {
         do {
             var fullResponse = ""
             var fullThinking = ""
+            var ending = ModelReplyEnding()
             let stream = client.streamChat(
                 config: consultedConfig,
                 messages: chat.messagesToSend(),
@@ -173,6 +174,7 @@ extension LLMExecutionService {
             for try await event in stream {
                 fullResponse += event.contentDelta
                 fullThinking += event.thinkingDelta
+                guard ending.note(event) else { break }
             }
 
             // Prefer the visible content; fall back to the reasoning channel when a
@@ -182,6 +184,7 @@ extension LLMExecutionService {
             let answer = ModelReplyChannels.answer(
                 content: fullResponse,
                 reasoning: fullThinking,
+                ending: ending,
                 prepare: {
                     ModelTokenCleaner.clean(
                         $0.trimmingCharacters(in: .whitespacesAndNewlines))

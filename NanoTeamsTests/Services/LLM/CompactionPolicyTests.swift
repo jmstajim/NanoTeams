@@ -633,3 +633,35 @@ final class CompactionPolicyTests: XCTestCase {
         XCTAssertFalse(labels.contains { $0.isEmpty })
     }
 }
+
+// MARK: - The measured "before" of an epoch
+
+extension CompactionPolicyTests {
+
+    /// RED: return `lastServerPromptTokens` for `.serverRefusedOverflow` too → 2979.
+    func testMeasuredPromptBeforeEpoch_aRefusedPrompt_hasNoMeasuredSize() {
+        XCTAssertNil(CompactionPolicy.measuredPromptBeforeEpoch(
+            reason: .serverRefusedOverflow, lastServerPromptTokens: 2_979, lastFillPromptTokens: 2_900))
+    }
+
+    /// Every other reason follows the last count itself; the fill stands in when no request of
+    /// this entry measured one yet, and nothing at all is `nil`.
+    func testMeasuredPromptBeforeEpoch_otherReasons_readTheLastCount() {
+        for reason in [CompactionPolicy.CompactionReason.manual, .budgetExceeded, .serverTruncation] {
+            XCTAssertEqual(CompactionPolicy.measuredPromptBeforeEpoch(
+                reason: reason, lastServerPromptTokens: 90_000, lastFillPromptTokens: 80_000), 90_000)
+            XCTAssertEqual(CompactionPolicy.measuredPromptBeforeEpoch(
+                reason: reason, lastServerPromptTokens: nil, lastFillPromptTokens: 80_000), 80_000)
+            XCTAssertNil(CompactionPolicy.measuredPromptBeforeEpoch(
+                reason: reason, lastServerPromptTokens: nil, lastFillPromptTokens: nil))
+        }
+    }
+
+    /// The notice without a measured "before" names no figures at all rather than half of them.
+    func testNoticeText_withoutABeforeFigure_namesNoTokenCounts() {
+        let text = CompactionPolicy.noticeText(
+            reason: .serverRefusedOverflow, beforeTokens: nil, afterTokens: 147_000,
+            foldedTurns: 24, seedTurn: "seed")
+        XCTAssertTrue(text.hasPrefix("Compacted 24 turns (server refused the prompt)."), text)
+    }
+}

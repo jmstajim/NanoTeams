@@ -1351,7 +1351,7 @@ extension NTMSOrchestrator {
         let toolName = ExternalAutovisorToolNames.readArtifact
         guard let artifactName = (try? requiredNonEmptyString(args, "name"))?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              !artifactName.isEmpty
+            !artifactName.isEmpty
         else {
             return makeErrorResult(
                 toolName: toolName,

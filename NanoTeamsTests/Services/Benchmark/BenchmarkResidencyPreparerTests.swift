@@ -369,6 +369,176 @@ final class BenchmarkResidencyPreparerTests: XCTestCase {
         report.unloadedModels = ["a", "b"]
         XCTAssertEqual(report.summary, "unloaded 2 models")
     }
+
+    // MARK: - A server that chooses its own model (Splash)
+
+    /// Splash serves ONE model per process and lists it under its own name, while the target may
+    /// be configured under an alias (`--served-model-name`). "Every model except the target" on
+    /// such a server is the target itself, and its only eviction releases the weights the run is
+    /// about to measure. RED: run the own-server eviction loop → `POST /v1/memory/release` on the
+    /// model being benchmarked, and the run measures a cold restore it did not ask for.
+    func testServerChosenModel_isNeverEvictedFromItsOwnServer_evenUnderAnAlias() async {
+        let client = RecordingLifecycleClient(resident: ["org/model:Q4"], aliases: ["org/model:Q4": ["local"]])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "local"), otherServers: [], client: client)
+
+        XCTAssertTrue(client.unloaded.isEmpty, "\(client.unloaded)")
+        XCTAssertTrue(report.unloadedModels.isEmpty)
+        XCTAssertTrue(report.couldInspect)
+        XCTAssertTrue(report.targetWasResident, "the server's one model is resident under the alias the slot uses")
+        XCTAssertEqual(report.targetInstanceID, "org/model:Q4")
+        XCTAssertTrue(client.loaded.isEmpty, "Splash has no load route")
+        XCTAssertNil(report.failure)
+    }
+
+    /// The model's own name resolves as well as an alias.
+    func testServerChosenModel_underItsOwnName_isResident() async {
+        let client = RecordingLifecycleClient(resident: ["org/model:Q4"], aliases: ["org/model:Q4": ["local"]])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "org/model:Q4"), otherServers: [], client: client)
+        XCTAssertTrue(report.targetWasResident)
+        XCTAssertEqual(report.targetInstanceID, "org/model:Q4")
+        XCTAssertTrue(client.unloaded.isEmpty)
+    }
+
+    /// A stale name whose server's listing could NOT be read (`servedModel` nil — the double's
+    /// default) is not rejected: the run proceeds, and its samples are judged by the server's own
+    /// refusal. It must still not record that 'old' was resident under 'new''s instance — false
+    /// facts the history would keep. RED: read "the server holds one model" as "the target is
+    /// resident" → `targetWasResident` true and `targetInstanceID` "new" on a run that measured
+    /// nothing.
+    func testServerChosenModel_staleSlotName_withAnUnreadableListing_isNotResident_andNamesNoInstance() async {
+        let client = RecordingLifecycleClient(resident: ["org/new:Q4"])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "org/old:Q4"), otherServers: [], client: client)
+
+        XCTAssertTrue(report.couldInspect, "the server answered: it serves another model")
+        XCTAssertFalse(report.targetWasResident)
+        XCTAssertNil(report.targetInstanceID)
+        XCTAssertFalse(report.targetResidentAfterPrepare, "no probe may spend a request on a model that is not served")
+        XCTAssertTrue(client.unloaded.isEmpty, "the one resident model is never evicted from its own server")
+        XCTAssertTrue(client.loaded.isEmpty)
+    }
+
+    /// A blank slot name resolves to nothing either, though the server would answer it.
+    func testServerChosenModel_blankSlotName_isNotResident() async {
+        let client = RecordingLifecycleClient(resident: ["org/model:Q4"])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "  "), otherServers: [], client: client)
+        XCTAssertFalse(report.targetWasResident)
+        XCTAssertNil(report.targetInstanceID)
+    }
+
+    /// Released weights: nothing resident, nothing to unload, nothing loadable — the first
+    /// request restores them.
+    func testServerChosenModel_releasedWeights_areReportedNotResident_andNothingIsSent() async {
+        let client = RecordingLifecycleClient(resident: [])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "org/model:Q4"), otherServers: [], client: client)
+
+        XCTAssertTrue(report.couldInspect)
+        XCTAssertFalse(report.targetWasResident)
+        XCTAssertNil(report.targetInstanceID)
+        XCTAssertTrue(client.unloaded.isEmpty)
+        XCTAssertTrue(client.loaded.isEmpty)
+        XCTAssertNil(report.failure)
+    }
+
+    /// The routine state after the person restarts Splash with another model, and the server SAYS
+    /// so: the slot names 'old', the server serves 'new'. Every sample would be refused, so the run
+    /// is rejected before anything is sent to ANY server — the other servers' models stay where
+    /// the person left them. RED: check the target after clearing the others → `unload:` calls
+    /// precede the rejection, and an LM Studio model the person was using is evicted for a run
+    /// that measures nothing.
+    func testServerChosenModel_notServed_isRejectedBeforeAnyReleaseOrUnloadAnywhere() async {
+        let lmStudio = BenchmarkServer(provider: .lmStudio, baseURLString: LLMProvider.lmStudio.defaultBaseURL)
+        let client = RecordingLifecycleClient(
+            resident: ["org/new:Q4"],
+            residentByURL: [LLMProvider.lmStudio.defaultBaseURL: ["qwen3.6"]],
+            served: ServedModel(names: ["org/new:Q4", "local"], contextLength: nil))
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "org/old:Q4"), otherServers: [lmStudio], client: client)
+
+        XCTAssertEqual(client.callOrder, ["served"], "nothing but the one question was sent")
+        XCTAssertTrue(client.unloaded.isEmpty)
+        XCTAssertTrue(client.loaded.isEmpty)
+        XCTAssertEqual(report.targetRefusal, .notServed(ModelNotServed(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL,
+            requested: "org/old:Q4", served: ["org/new:Q4", "local"])))
+        XCTAssertTrue(report.otherServers.isEmpty)
+        XCTAssertFalse(report.couldInspect)
+        XCTAssertFalse(report.targetResidentAfterPrepare)
+        XCTAssertEqual(report.summary, "rejected: the server serves another model")
+    }
+
+    /// A blank target is rejected the same way: the server would answer it under a name nobody
+    /// chose.
+    func testServerChosenModel_blankName_isRejected_whenTheServerSaysWhatItServes() async {
+        let client = RecordingLifecycleClient(
+            resident: ["org/new:Q4"], served: ServedModel(names: ["org/new:Q4"], contextLength: nil))
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: " "), otherServers: [], client: client)
+        guard case .notServed(let mismatch)? = report.targetRefusal else {
+            return XCTFail("expected a not-served refusal, got \(String(describing: report.targetRefusal))")
+        }
+        XCTAssertTrue(mismatch.requestedIsBlank)
+        XCTAssertEqual(client.callOrder, ["served"])
+    }
+
+    /// Another server answering on the target's address — LM Studio on Splash's port — measures
+    /// that server under Splash's name. Rejected the same way, before anything is released.
+    /// RED: read only a listing that names a model (`reading.model?.mismatch`) → the run clears
+    /// the other servers and measures LM Studio as Splash.
+    func testServerChosenModel_anotherServerOnTheAddress_isRejectedBeforeAnyRelease() async {
+        let lmStudio = BenchmarkServer(provider: .lmStudio, baseURLString: LLMProvider.lmStudio.defaultBaseURL)
+        let client = RecordingLifecycleClient(
+            resident: ["qwen3.6"], residentByURL: [LLMProvider.lmStudio.defaultBaseURL: ["qwen3.6"]],
+            answersAsAnotherServer: true)
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "org/m:Q4"), otherServers: [lmStudio], client: client)
+
+        XCTAssertEqual(client.callOrder, ["served"])
+        XCTAssertEqual(report.targetRefusal, .foreignServer(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL))
+        XCTAssertEqual(report.summary, "rejected: another server answered")
+    }
+
+    /// The served model under an alias is the target: nothing is rejected.
+    func testServerChosenModel_servedUnderAnAlias_isNotRejected() async {
+        let client = RecordingLifecycleClient(
+            resident: ["org/new:Q4"], aliases: ["org/new:Q4": ["local"]],
+            served: ServedModel(names: ["org/new:Q4", "local"], contextLength: nil))
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(provider: .splash, model: "local"), otherServers: [], client: client)
+        XCTAssertNil(report.targetRefusal)
+        XCTAssertTrue(report.targetWasResident)
+        XCTAssertEqual(client.callOrder, ["served", "list"])
+    }
+
+    /// Only a server that CHOOSES its model is asked: an LM Studio target is never rejected for
+    /// what a listing says. RED: drop the `modelChosenByServer` guard → LM Studio is asked first.
+    func testProviderThatNamesTheModel_isNeverAskedWhatItServes() async {
+        let client = RecordingLifecycleClient(
+            resident: ["qwen3.6"], served: ServedModel(names: ["other"], contextLength: nil))
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(), otherServers: [], client: client)
+        XCTAssertNil(report.targetRefusal)
+        XCTAssertFalse(client.callOrder.contains("served"))
+    }
+
+    /// A Splash server that is NOT the target is cleared like any other: its release is what
+    /// frees the machine's memory for the measurement.
+    func testServerChosenModel_onAnotherServer_isReleased() async {
+        let splash = BenchmarkServer(provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL)
+        let client = RecordingLifecycleClient(
+            resident: ["qwen3.6"],
+            residentByURL: [LLMProvider.splash.defaultBaseURL: ["org/model:Q4"]])
+        let report = await BenchmarkResidencyPreparer.prepare(
+            target: target(), otherServers: [splash], client: client)
+
+        XCTAssertEqual(report.otherServers.first?.unloadedModels, ["org/model:Q4"])
+        XCTAssertTrue(client.unloaded.contains("org/model:Q4"))
+    }
 }
 
 /// Records the lifecycle calls the preparer makes.
@@ -398,6 +568,11 @@ private final class RecordingLifecycleClient: LLMClient, @unchecked Sendable {
     /// Addresses where nothing is listening: the listing throws, as it does for a port with no
     /// server behind it. The common real case — the user runs one provider.
     private let unansweredURLs: Set<String>
+    /// The other names each listed model answers to, as a server that chooses its own model
+    /// lists them (Splash's `--served-model-name`).
+    private let aliases: [String: [String]]
+    /// What a server that chooses its model says it serves; `.unknown` — unreadable — by default.
+    private let served: ServedModelReading
     /// Every call in order, so a test can pin that other servers are cleared BEFORE the target is
     /// loaded. The three per-kind arrays cannot say that: they are filtered by kind, and order
     /// across kinds is exactly the fact in question.
@@ -407,8 +582,13 @@ private final class RecordingLifecycleClient: LLMClient, @unchecked Sendable {
 
     init(resident: [String], listingFails: Bool = false, unloadFails: Bool = false,
          loadFails: Bool = false, listingUnsupported: Bool = false,
-         residentByURL: [String: [String]] = [:], unansweredURLs: Set<String> = []) {
+         residentByURL: [String: [String]] = [:], unansweredURLs: Set<String> = [],
+         aliases: [String: [String]] = [:], served: ServedModel? = nil,
+         answersAsAnotherServer: Bool = false) {
         self.resident = resident
+        self.aliases = aliases
+        self.served = answersAsAnotherServer
+            ? .foreignServer : (served.map(ServedModelReading.served) ?? .unknown)
         self.listingFails = listingFails
         self.unloadFails = unloadFails
         self.loadFails = loadFails
@@ -427,7 +607,12 @@ private final class RecordingLifecycleClient: LLMClient, @unchecked Sendable {
         if listingFails { throw LLMClientError.missingResponse }
         if listingUnsupported { return .unsupported }
         let names = residentByURL[baseURLString.normalizedBaseURL] ?? resident
-        return .listed(names.map { LoadedModelInstance(modelName: $0, instanceID: $0) })
+        return .listed(names.map { LoadedModelInstance(modelName: $0, instanceID: $0, aliases: aliases[$0] ?? []) })
+    }
+
+    func servedModel(config _: LLMConfig) async -> ServedModelReading {
+        lock.withLock { _callOrder.append("served") }
+        return served
     }
 
     func unloadModel(

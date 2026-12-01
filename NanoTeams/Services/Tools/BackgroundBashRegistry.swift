@@ -186,9 +186,9 @@ nonisolated final class BackgroundBashRegistry: @unchecked Sendable {
                 try process.run()
                 entry.group = CommandProcessGroup(leading: process)
                 entries[id] = entry
-            let snapshot = entries.values.map { (id: $0.id, running: $0.running, seq: $0.seq, taskID: $0.taskID) }
-            let ids = Self.overflowFinishedIDs(
-                entries: snapshot, cap: BashConstants.maxRetainedBackgroundCommands, taskID: taskID)
+                let snapshot = entries.values.map { (id: $0.id, running: $0.running, seq: $0.seq, taskID: $0.taskID) }
+                let ids = Self.overflowFinishedIDs(
+                    entries: snapshot, cap: BashConstants.maxRetainedBackgroundCommands, taskID: taskID)
                 let victims = ids.compactMap { entries[$0] }
                 for id in ids { entries[id] = nil }
                 return victims
@@ -406,7 +406,7 @@ nonisolated final class BackgroundBashRegistry: @unchecked Sendable {
 
     static let sandboxSwitchedOnStopReason =
         "NanoTeams stopped this command: it was started while the bash sandbox was off, and the "
-        + "sandbox is on now. Start it again to run it inside the sandbox."
+            + "sandbox is on now. Start it again to run it inside the sandbox."
 
     /// `SIGKILL` to each entry's group; the ids that received it, sorted. An entry nothing received
     /// it for had already ended on its own — between the scan that claimed it and this signal —

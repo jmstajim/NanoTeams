@@ -181,7 +181,7 @@ extension LLMExecutionService {
         // never received them".
         await warnIfContextBudgetExceeded(
             stepID: stepID, taskID: task.id, client: client, config: config,
-            promptTokens: prefixObservation.totalPromptTokens)
+            promptTokens: prefixObservation.totalPromptTokens, messages: messagesToSend)
 
         let streamResult = try await performStreamingCall(
             stepID: stepID,
@@ -306,6 +306,12 @@ extension LLMExecutionService {
             if let stop = await noteNonProductiveTurn(
                 stepID: stepID, taskID: task.id, roleDefinition: roleDefinition)
             {
+                // Whichever terminal that was, this turn's asks will not run now: concluded as
+                // not run, so none is left owed on a step that finished or parked on its own
+                // question (D3, 2026-11-30).
+                await recordCallsNotRun(
+                    streamResult.resolvedToolCalls, stepID: stepID, taskID: task.id,
+                    conversationMessages: &conversationMessages)
                 return stop
             }
         }
@@ -463,7 +469,7 @@ extension LLMExecutionService {
         // 6b. Handle Supervisor question BEFORE artifact completeness — if the LLM both
         // completed all artifacts AND asked a supervisor question in one batch, the question
         // must not be silently dropped.
-        if let autoAnswerStop = await handleSupervisorAutoAnswer(
+        if let autoAnswerStop = try await handleSupervisorAutoAnswer(
             outcome: outcome,
             stepID: stepID,
             supervisorMode: supervisorMode,
@@ -518,7 +524,8 @@ extension LLMExecutionService {
         taskID: Int,
         client: any LLMClient,
         config: LLMConfig,
-        promptTokens estimate: Int
+        promptTokens estimate: Int,
+        messages: [ChatMessage]
     ) async {
         let stepKey = TaskStepKey(taskID: taskID, stepID: stepID)
         // A missing entry means the step is not executing — `?.` yields nil, which fails
@@ -560,7 +567,10 @@ extension LLMExecutionService {
                 modelName: config.modelName,
                 promptTokens: promptTokens,
                 contextLength: window,
-                provider: config.provider))
+                provider: config.provider,
+                shortening: .of(
+                    messages: messages,
+                    workFolderContext: delegate?.snapshot?.workFolder.settings.context ?? "")))
     }
 
     /// Post-send counterpart to `warnIfContextBudgetExceeded`, for the case that surface is
@@ -597,6 +607,10 @@ extension LLMExecutionService {
         if let serverPromptTokens, serverPromptTokens > 0 {
             executionStates[stepKey]?.lastServerPromptTokens = serverPromptTokens
         }
+
+        // Never on a server that refuses rather than truncates: there a count that did not grow
+        // has another cause, and this banner would name a failure the server cannot have.
+        guard !config.provider.refusesOversizedPrompt else { return }
 
         // Only when the pre-send probe had no answer. A successful probe already owns this case
         // and warns before the tokens are spent, which is strictly better.
@@ -671,6 +685,17 @@ extension LLMExecutionService {
                 nsPerToken: nsPerToken, promptTokens: serverPrefill?.promptTokens ?? 0)
         }
 
+        // The reference the NEXT request of this conversation is judged against
+        // (`PrefixCachePolicy.statedReuse`), from every request that reported a count — exempted
+        // ones included: a boundary's first request is not judged, but the one after it is, and
+        // against this. This request's own reference was read when it was recorded, before the
+        // send, and rides in on `observation`.
+        if let promptTokens = serverPrefill?.promptTokens {
+            await prefixLedger.noteServerPromptTokens(
+                baseURL: config.baseURLString, model: config.modelName,
+                owner: .step(taskID: taskID, stepID: stepID), promptTokens: promptTokens)
+        }
+
         // Exemption 1: the planning-phase boundary sliced the conversation on purpose.
         if state.expectedPrefixResetPending {
             executionStates[stepKey]?.expectedPrefixResetPending = false
@@ -686,11 +711,7 @@ extension LLMExecutionService {
         // Read fail-closed, matching `warnIfContextBudgetExceeded`'s own nil handling.
         if executionStates[stepKey]?.didWarnContextOverflow ?? true { return }
 
-        var server = PrefixCachePolicy.ServerSignals(
-            modelLoadMs: serverPrefill?.modelLoadMs,
-            prefillNsPerToken: serverPrefill?.nsPerToken,
-            promptTokens: serverPrefill?.promptTokens,
-            cachedFraction: serverPrefill?.cachedFraction)
+        var server = PrefixCachePolicy.ServerSignals(report: serverPrefill)
 
         // Exemption 4: the user asked for immediate unload, so a reload is what they configured,
         // not a defect.
@@ -708,6 +729,7 @@ extension LLMExecutionService {
         var verdict = PrefixCachePolicy.resolve(
             structural: observation.structural,
             server: server,
+            previousServerPromptTokens: observation.previousServerPromptTokens,
             locallyReloaded: clientResidency?.appLoadedModelForThisRequest ?? false,
             warmFloorNsPerToken: observation.warmFloorNsPerToken,
             warmFloorPromptTokens: observation.warmFloorPromptTokens,

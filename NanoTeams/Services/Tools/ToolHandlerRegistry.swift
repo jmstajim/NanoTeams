@@ -271,8 +271,7 @@ nonisolated enum ToolHandlerRegistry {
         let internalDir = NTMSPaths(workFolderRoot: workFolderRoot).internalDir
         // `home` is whose credential stores and agent token files the resolver hides —
         // `nil`, this process's own, everywhere but a test that builds a fake one (#376).
-        let resolver = SandboxPathResolver(
-            workFolderRoot: workFolderRoot, internalDir: internalDir, home: home)
+        let resolver = SandboxPathResolver.fileTools(workFolderRoot: workFolderRoot, home: home)
         let deps = ToolHandlerDependencies(
             workFolderRoot: workFolderRoot,
             resolver: resolver,

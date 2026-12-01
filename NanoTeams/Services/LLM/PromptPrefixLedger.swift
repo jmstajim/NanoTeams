@@ -37,6 +37,13 @@ actor PromptPrefixLedger {
         var ownerKey: String
         var chain: [UInt64]
         var seq: UInt64
+        /// The server's own prompt count on the last request of this chain that reported one
+        /// (`noteServerPromptTokens`). Lives beside the chain because it describes the same
+        /// conversation and must die with it: `forgetOwner` drops both, and a request whose chain
+        /// did not hold (`record`) starts it over. Kept across a request that reported nothing —
+        /// one that failed, say — so the retry is still judged against what the server last
+        /// confirmed holding.
+        var serverPromptTokens: Int?
     }
 
     private struct ModelEntry {
@@ -107,6 +114,20 @@ actor PromptPrefixLedger {
         var warmFloorNsPerToken: Double?
         var warmFloorPromptTokens: Int?
         var floorSampleCount: Int
+        /// The server's own prompt count on this owner's PREVIOUS request of the same
+        /// conversation — the reference of `PrefixCachePolicy.statedReuse`. Read here, when the
+        /// request is recorded and before it is sent, so nothing this request causes can have
+        /// replaced it by the time the verdict is taken.
+        ///
+        /// Nil on a first request, and whenever the structural verdict is not `.reused`: a chain
+        /// that did not hold describes a different conversation, and a count of THAT is no
+        /// reference for this one. Which is also why the deliberate resets — the planning
+        /// boundary, a context-compaction epoch, a conversation repair — can never be measured
+        /// against the conversation they replaced: each is a structural miss here, and their
+        /// own request is exempted by `expectedPrefixResetPending` before any verdict is taken.
+        /// Survives a step's re-entry exactly as the chain does, so a resume after a long pause
+        /// is judged.
+        var previousServerPromptTokens: Int?
     }
 
     /// Fingerprint this request, compare it against this owner's previous one, and remember it.
@@ -161,7 +182,8 @@ actor PromptPrefixLedger {
                 appendedTokens: 0,
                 warmFloorNsPerToken: modelEntry.prefillFloorNsPerToken,
                 warmFloorPromptTokens: modelEntry.prefillFloorPromptTokens,
-                floorSampleCount: modelEntry.prefillSampleCount)
+                floorSampleCount: modelEntry.prefillSampleCount,
+                previousServerPromptTokens: nil)
         }
 
         let chain = fused.chain
@@ -173,6 +195,8 @@ actor PromptPrefixLedger {
         var verdict = probe
         var discarded = 0
         var appended = 0
+        // The previous count is a reference only while the chain it was taken on still holds.
+        var heldServerPromptTokens: Int?
         if let diagnosis = probe.diagnosis {
             discarded = PrefixCachePolicy.discardedTokens(
                 messages: messages,
@@ -191,9 +215,12 @@ actor PromptPrefixLedger {
                 messages: messages,
                 toolSchemaText: toolSchemaText,
                 commonSegments: segments)
+            heldServerPromptTokens = previous?.serverPromptTokens
         }
 
-        owners[oKey] = OwnerEntry(ownerKey: owner.key, chain: chain, seq: seq)
+        owners[oKey] = OwnerEntry(
+            ownerKey: owner.key, chain: chain, seq: seq,
+            serverPromptTokens: heldServerPromptTokens)
         pruneOwnersIfNeeded()
 
         return Observation(
@@ -204,7 +231,22 @@ actor PromptPrefixLedger {
             appendedTokens: appended,
             warmFloorNsPerToken: modelEntry.prefillFloorNsPerToken,
             warmFloorPromptTokens: modelEntry.prefillFloorPromptTokens,
-            floorSampleCount: modelEntry.prefillSampleCount)
+            floorSampleCount: modelEntry.prefillSampleCount,
+            previousServerPromptTokens: heldServerPromptTokens)
+    }
+
+    /// Record the server's own prompt count for this owner's LAST recorded request — the
+    /// reference the next request's `Observation.previousServerPromptTokens` carries.
+    ///
+    /// A no-op for an owner with no chain (never recorded, a one-shot, forgotten since): a count
+    /// must not resurrect a conversation `forgetOwner` ended, or the next request would be
+    /// judged against one that no longer exists. A non-positive count is not a count.
+    func noteServerPromptTokens(
+        baseURL: String, model: String, owner: LLMCallOwner, promptTokens: Int
+    ) {
+        guard promptTokens > 0 else { return }
+        let key = Self.ownerKey(baseURL: baseURL, model: model, owner: owner)
+        owners[key]?.serverPromptTokens = promptTokens
     }
 
     /// Most recent caller that is not `excluding`, and — when we have a previous request to

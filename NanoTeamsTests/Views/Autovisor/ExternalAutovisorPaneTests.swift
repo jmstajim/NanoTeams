@@ -306,14 +306,14 @@ final class ExternalAutovisorPaneTests: XCTestCase {
         XCTAssertEqual(messaged.kind, .messaged)
         XCTAssertEqual(messaged.title, "Claude Code → messaged engineer on #4")
         XCTAssertTrue(messaged.isAgentAction)
-        let scheduled = record(ExternalAutovisorToolNames.scheduleTask, args: "task=#4 repeat_daily_at=09:30")
+        let scheduled = record(ExternalAutovisorToolNames.scheduleTask, args: "task=#4 repeat_daily_at=22:30")
         XCTAssertEqual(scheduled.kind, .scheduled)
         XCTAssertEqual(scheduled.title, "Claude Code → scheduled #4")
         XCTAssertTrue(scheduled.isAgentAction)
         XCTAssertNil(scheduled.inlineArgumentsText)
         // The chevron that showed a narrated title's arguments is gone; a row with no full call
         // (recorded before calls were kept) still says its cadence — in the title's tooltip.
-        XCTAssertEqual(scheduled.titleHelpText, "Claude Code → scheduled #4\ntask=#4 repeat_daily_at=09:30")
+        XCTAssertEqual(scheduled.titleHelpText, "Claude Code → scheduled #4\ntask=#4 repeat_daily_at=22:30")
         XCTAssertFalse(scheduled.hasFullCall)
         XCTAssertEqual(record(ExternalAutovisorToolNames.scheduleTask).titleHelpText, "Claude Code → scheduled #4",
                        "no arguments recorded → the title alone")

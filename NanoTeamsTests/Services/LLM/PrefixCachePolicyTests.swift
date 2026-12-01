@@ -81,6 +81,7 @@ final class PrefixCachePolicyTests: XCTestCase {
     private func resolve(
         _ structural: PrefixCachePolicy.Verdict,
         server: PrefixCachePolicy.ServerSignals = .init(),
+        previous: Int? = nil,
         floor: Double? = nil,
         floorPromptTokens: Int? = Bench.warmFloorPromptTokens,
         samples: Int = 0,
@@ -89,7 +90,8 @@ final class PrefixCachePolicyTests: XCTestCase {
         appended: Int = 30
     ) -> PrefixCachePolicy.Verdict {
         PrefixCachePolicy.resolve(
-            structural: structural, server: server, warmFloorNsPerToken: floor,
+            structural: structural, server: server, previousServerPromptTokens: previous,
+            warmFloorNsPerToken: floor,
             warmFloorPromptTokens: floorPromptTokens, floorSampleCount: samples,
             suspect: suspect, totalPromptTokens: tokens, appendedTokens: appended)
     }
@@ -812,5 +814,323 @@ final class PrefixCachePolicyTests: XCTestCase {
         XCTAssertNil(ServerPrefillReport(promptTokens: 0, cachedPromptTokens: 0).cachedFraction)
         XCTAssertFalse(ServerPrefillReport(cachedPromptTokens: 0).isEmpty,
                        "a reported zero is a report — the server said it re-prefilled everything")
+    }
+
+    // MARK: - A COMPLETE cache account (Splash, 2026-11-30)
+
+    /// What Splash's client hands the policy: the count, the prompt and the flag, all from one
+    /// report — the only way production builds the signals.
+    private func complete(prompt: Int, cached: Int) -> PrefixCachePolicy.ServerSignals {
+        .init(report: ServerPrefillReport(
+            promptTokens: prompt, cachedPromptTokens: cached, cacheAccountingIsComplete: true))
+    }
+
+    /// The same numbers from a server whose count is one signal among several (Ollama).
+    private func incomplete(
+        prompt: Int, cached: Int, prefillNs: Double? = nil, loadMs: Double? = nil
+    ) -> PrefixCachePolicy.ServerSignals {
+        .init(report: ServerPrefillReport(
+            modelLoadMs: loadMs, prefillNs: prefillNs, promptTokens: prompt, cachedPromptTokens: cached))
+    }
+
+    private func stated(
+        cached: Int?, prompt: Int?, previous: Int?, lostState: Bool? = nil
+    ) -> PrefixCachePolicy.StatedReuse? {
+        PrefixCachePolicy.statedReuse(
+            cachedTokens: cached, promptTokens: prompt, previousPromptTokens: previous,
+            lostState: lostState)
+    }
+
+    /// Splash's client with the server's own cache statement beside the count.
+    private func complete(prompt: Int, cached: Int, lostState: Bool?) -> PrefixCachePolicy.ServerSignals {
+        .init(report: ServerPrefillReport(
+            promptTokens: prompt, cachedPromptTokens: cached, cacheAccountingIsComplete: true,
+            cacheStatement: ServerCacheStatement(lostState: lostState, reuseEnd: "prefix_end")))
+    }
+
+    /// Measured on Splash 1.7.4, 2026-11-30, synthetic conversations (`cached / previous prompt`):
+    /// warm continuations 320/343, 352/360, 5312/5323, 5312/5340; a recorded tool-loop
+    /// continuation 640/344; a conversation the server did not hold 0, or only the leading
+    /// blocks it shared with one still held — 320 of a 5323-token prompt. Cache block: 32 tokens.
+    private enum SplashBench {
+        static let lowestWarmShare = 320.0 / 343.0
+        static let sharedHeadShare = 320.0 / 5323.0
+        static let blockTokens = 32
+    }
+
+    /// The rule. A server that vouches for its count says how much of what the PREVIOUS request
+    /// left it resumed from; under half is the drop, and its cost is the server's own count of
+    /// what it read again. RED: judge the share of THIS prompt instead → a perfect hit after a
+    /// long tool result reads as a drop.
+    func testStatedReuse_cachedBelowHalfOfThePreviousPrompt_isADrop_costingWhatWasReRead() {
+        XCTAssertEqual(stated(cached: 0, prompt: 12_040, previous: 12_000), .dropped(rereadTokens: 12_000))
+        XCTAssertEqual(stated(cached: 3_000, prompt: 12_040, previous: 12_000), .dropped(rereadTokens: 9_000))
+        XCTAssertEqual(stated(cached: 11_968, prompt: 12_040, previous: 12_000), .held)
+    }
+
+    /// `cached < 0.5 × previous` is a drop; `cached == 0.5 × previous` is not.
+    func testStatedReuse_cachedExactlyHalfOfThePreviousPrompt_isAHold_theInequalityIsStrict() {
+        XCTAssertEqual(stated(cached: 6_000, prompt: 12_040, previous: 12_000), .held)
+        XCTAssertEqual(stated(cached: 5_999, prompt: 12_040, previous: 12_000), .dropped(rereadTokens: 6_001))
+        XCTAssertEqual(stated(cached: 6_001, prompt: 12_040, previous: 12_000), .held)
+    }
+
+    /// The first request of a conversation has nothing to have resumed from.
+    func testStatedReuse_noPreviousCount_isNoStatement() {
+        XCTAssertNil(stated(cached: 0, prompt: 12_040, previous: nil))
+    }
+
+    /// A previous count of zero is no reference: half of nothing cannot be undershot, and a
+    /// server that said "0 tokens" said nothing about a conversation.
+    func testStatedReuse_previousCountZeroOrNegative_isNoStatement() {
+        XCTAssertNil(stated(cached: 0, prompt: 12_040, previous: 0))
+        XCTAssertNil(stated(cached: 0, prompt: 12_040, previous: -1))
+    }
+
+    /// A server that claims to have resumed from more than it was sent is not giving an account
+    /// — no statement, rather than a hold the numbers do not support.
+    func testStatedReuse_cachedAboveThePrompt_isMalformed_andNoStatement() {
+        XCTAssertNil(stated(cached: 12_041, prompt: 12_040, previous: 12_000))
+        XCTAssertNil(stated(cached: 99_999, prompt: 4_000, previous: 12_000))
+        XCTAssertEqual(stated(cached: 12_040, prompt: 12_040, previous: 12_000), .held,
+                       "the whole prompt cached is the boundary of well-formed, not past it")
+    }
+
+    func testStatedReuse_anyMissingOrDegenerateCount_isNoStatement() {
+        XCTAssertNil(stated(cached: nil, prompt: 12_040, previous: 12_000))
+        XCTAssertNil(stated(cached: 0, prompt: nil, previous: 12_000))
+        XCTAssertNil(stated(cached: 0, prompt: 0, previous: 12_000))
+        XCTAssertNil(stated(cached: -1, prompt: 12_040, previous: 12_000))
+    }
+
+    /// A strict PREFIX of the previous request is a full hit (`compare`), and then only its own
+    /// prompt was there to resume. RED: measure against the previous prompt alone → every
+    /// shorter request on an intact cache is a drop.
+    func testStatedReuse_aShorterRequestThanThePrevious_isJudgedAgainstWhatItCouldResume() {
+        XCTAssertEqual(stated(cached: 3_968, prompt: 4_000, previous: 12_000), .held)
+        XCTAssertEqual(stated(cached: 1_000, prompt: 4_000, previous: 12_000), .dropped(rereadTokens: 3_000))
+    }
+
+    /// The recorded continuation: 640 cached against a 344-token previous prompt — the cache
+    /// holds the generated reply too, so a hold can exceed its reference.
+    func testStatedReuse_theRecordedContinuation_isAHold() {
+        XCTAssertEqual(stated(cached: 640, prompt: 719, previous: 344), .held)
+    }
+
+    func testCachedShareOfPreviousPromptForReuse_sitsBetweenTheMeasuredSplashBands() {
+        XCTAssertLessThan(PrefixCachePolicy.cachedShareOfPreviousPromptForReuse, SplashBench.lowestWarmShare * 0.9,
+                          "the lowest measured warm continuation must read as a hold")
+        XCTAssertGreaterThan(PrefixCachePolicy.cachedShareOfPreviousPromptForReuse, SplashBench.sharedHeadShare * 4,
+                             "a conversation that kept only a shared head must read as a drop")
+        XCTAssertEqual(PrefixCachePolicy.cachedShareOfPreviousPromptForReuse, 0.5)
+        XCTAssertGreaterThan(PrefixCachePolicy.materialTokenThreshold, SplashBench.blockTokens - 1,
+                             "a block's rounding alone must never reach a banner")
+    }
+
+    /// A hold is the intact prefix's own reuse; a drop is the server's, with the suspect as a lead.
+    func testStatedReuseVerdict_holdIsAReuse_dropIsTheServersWithItsOwnCost() {
+        XCTAssertEqual(
+            PrefixCachePolicy.StatedReuse.held.verdict(reusing: 7, suspect: "bash judge"),
+            .reused(segments: 7))
+        XCTAssertEqual(
+            PrefixCachePolicy.StatedReuse.dropped(rereadTokens: 9_000).verdict(reusing: 7, suspect: "bash judge"),
+            .missed(.init(
+                cause: .serverDroppedCache(suspect: "bash judge"),
+                commonSegments: 0, previousSegments: 7, discardedTokens: 9_000)))
+    }
+
+    // MARK: resolve, complete account
+
+    /// Splash reports no prefill window, so the rate branch never has a rate there: the count
+    /// is the only evidence, and the server's client vouches for it. RED: leave
+    /// `previousServerPromptTokens` unread → no Splash eviction is ever reported.
+    func testResolve_completeAccount_cachedBelowHalfThePrevious_isTheServerDroppingTheCache() {
+        let verdict = resolve(
+            .reused(segments: 12), server: complete(prompt: 12_040, cached: 0), previous: 12_000,
+            suspect: "bash judge", appended: 40)
+        XCTAssertEqual(verdict.diagnosis?.cause, .serverDroppedCache(suspect: "bash judge"))
+        XCTAssertEqual(verdict.diagnosis?.discardedTokens, 12_000,
+                       "the server's count of what it re-read — not the 12927-token estimate of the whole request")
+        XCTAssertEqual(verdict.diagnosis?.previousSegments, 12)
+        XCTAssertEqual(verdict.diagnosis?.commonSegments, 0)
+    }
+
+    /// The case a share of THIS prompt gets wrong: a long tool result appended to an intact
+    /// cache. 992 of 13000 is 8 % of the prompt and 99 % of what was there to resume.
+    func testResolve_completeAccount_longAppendOnAnIntactCache_isNotAMiss() {
+        let verdict = resolve(
+            .reused(segments: 4), server: complete(prompt: 13_000, cached: 992), previous: 1_000,
+            appended: 12_000)
+        XCTAssertNil(verdict.diagnosis)
+        XCTAssertEqual(verdict, .reused(segments: 4))
+    }
+
+    /// …and when the cache WAS lost under a long append, the miss is reported at what was lost
+    /// — the previous prompt — not at the appended tail, which no cache could have held.
+    func testResolve_completeAccount_longAppendWithTheCacheGone_costsOnlyWhatWasThere() {
+        let verdict = resolve(
+            .reused(segments: 4), server: complete(prompt: 18_000, cached: 0), previous: 6_000,
+            appended: 12_000)
+        XCTAssertEqual(verdict.diagnosis?.cause, .serverDroppedCache(suspect: nil))
+        XCTAssertEqual(verdict.diagnosis?.discardedTokens, 6_000)
+    }
+
+    /// The first request of a step — and the first after any deliberate reset, where the ledger
+    /// hands no previous count — is never a miss, whatever the count says.
+    func testResolve_completeAccount_noPreviousRequest_isNeverAMiss() {
+        XCTAssertNil(resolve(.reused(segments: 3), server: complete(prompt: 12_040, cached: 0), previous: nil).diagnosis)
+        XCTAssertEqual(
+            resolve(.firstRequestForOwner, server: complete(prompt: 12_040, cached: 0), previous: 12_000),
+            .firstRequestForOwner, "a fresh conversation is never judged")
+    }
+
+    func testResolve_completeAccount_previousCountZero_isNeverAMiss() {
+        XCTAssertNil(resolve(.reused(segments: 3), server: complete(prompt: 12_040, cached: 0), previous: 0).diagnosis)
+    }
+
+    /// `cached == 0.5 × previous` is NOT a miss; one token under is.
+    func testResolve_completeAccount_cachedExactlyHalfThePrevious_isNotAMiss_oneUnderIs() {
+        XCTAssertNil(resolve(.reused(segments: 3), server: complete(prompt: 10_040, cached: 5_000), previous: 10_000).diagnosis)
+        XCTAssertEqual(
+            resolve(.reused(segments: 3), server: complete(prompt: 10_040, cached: 4_999), previous: 10_000)
+                .diagnosis?.cause,
+            .serverDroppedCache(suspect: nil))
+    }
+
+    /// A malformed report — more cached than prompt — is never a miss.
+    func testResolve_completeAccount_cachedAboveThePrompt_isNeverAMiss() {
+        XCTAssertNil(resolve(.reused(segments: 3), server: complete(prompt: 4_000, cached: 4_100), previous: 12_000).diagnosis)
+    }
+
+    /// The flag, not the shape: the same low count against the same previous prompt from a
+    /// server that does NOT vouch for it changes nothing on any branch — the previous count is
+    /// read for a complete account alone. RED: drop the `cacheAccountingIsComplete` condition →
+    /// every Ollama turn whose count dips below half reports a miss.
+    func testResolve_incompleteAccount_thePreviousCountChangesNothing() {
+        let signals: [PrefixCachePolicy.ServerSignals] = [
+            incomplete(prompt: 12_040, cached: 0),
+            incomplete(prompt: 12_960, cached: 0, prefillNs: Bench.warmFloorNsPerToken * 12_960),
+            incomplete(prompt: 12_927, cached: 4, prefillNs: Bench.coldPrefillNsPerToken * 12_927),
+            incomplete(prompt: 12_927, cached: 0, loadMs: Bench.coldLoadMs),
+        ]
+        for server in signals {
+            XCTAssertEqual(
+                resolve(.reused(segments: 12), server: server, previous: 12_000,
+                        floor: Bench.warmFloorNsPerToken, samples: 3, suspect: "judge"),
+                resolve(.reused(segments: 12), server: server, previous: nil,
+                        floor: Bench.warmFloorNsPerToken, samples: 3, suspect: "judge"),
+                "\(server)")
+        }
+        XCTAssertNil(
+            resolve(.reused(segments: 12), server: incomplete(prompt: 12_040, cached: 0), previous: 12_000).diagnosis,
+            "a low count alone from an incomplete account is still not a miss")
+    }
+
+    /// What we did ourselves dominates, and a reload is the more specific cause of the same empty
+    /// cache — on either evidence channel.
+    func testResolve_completeAccount_aStructuralMissOrAReloadStillOutranksTheStatedDrop() {
+        let structural = PrefixCachePolicy.Verdict.missed(.init(
+            cause: .conversationRewritten(atSegment: 2),
+            commonSegments: 2, previousSegments: 9, discardedTokens: 8000))
+        XCTAssertEqual(
+            resolve(structural, server: complete(prompt: 12_040, cached: 0), previous: 12_000), structural)
+
+        let loaded = PrefixCachePolicy.ServerSignals(report: ServerPrefillReport(
+            modelLoadMs: Bench.coldLoadMs, promptTokens: 12_040, cachedPromptTokens: 0,
+            cacheAccountingIsComplete: true))
+        XCTAssertEqual(
+            resolve(.reused(segments: 3), server: loaded, previous: 12_000).diagnosis?.cause, .modelReloaded)
+        XCTAssertEqual(
+            PrefixCachePolicy.resolve(
+                structural: .reused(segments: 3), server: complete(prompt: 12_040, cached: 0),
+                previousServerPromptTokens: 12_000, locallyReloaded: true,
+                warmFloorNsPerToken: nil, warmFloorPromptTokens: nil, floorSampleCount: 0,
+                suspect: nil, totalPromptTokens: 12_927, appendedTokens: 40).diagnosis?.cause,
+            .modelReloaded)
+    }
+
+    // MARK: The server's own statement of a loss (`lost_state`)
+
+    /// The server SAYS it lost reuse it had: a drop, even where the share threshold would call
+    /// the count a hold — the statement outranks the inference.
+    ///
+    /// RED: drop the `lostState == true` branch from `statedReuse` → 7000 of 12000 is above half,
+    /// `.held`, and this fails.
+    func testStatedReuse_aStatedLoss_isADrop_whateverTheShare() {
+        XCTAssertEqual(
+            stated(cached: 7_000, prompt: 12_040, previous: 12_000, lostState: true),
+            .dropped(rereadTokens: 5_000))
+        XCTAssertEqual(
+            stated(cached: 0, prompt: 12_040, previous: 12_000, lostState: true),
+            .dropped(rereadTokens: 12_000))
+    }
+
+    /// `false` is not a statement that the prefix was reused (evicted KV ends the match as
+    /// `prefix_end` with `lost_state` false), so the threshold still decides — both ways.
+    func testStatedReuse_noStatedLoss_leavesTheThresholdToDecide() {
+        XCTAssertEqual(stated(cached: 0, prompt: 12_040, previous: 12_000, lostState: false),
+                       .dropped(rereadTokens: 12_000))
+        XCTAssertEqual(stated(cached: 11_968, prompt: 12_040, previous: 12_000, lostState: false), .held)
+        XCTAssertEqual(stated(cached: 11_968, prompt: 12_040, previous: 12_000, lostState: nil), .held)
+    }
+
+    /// A stated loss that re-read nothing of what could be resumed is no drop.
+    func testStatedReuse_aStatedLossThatCostNothing_isAHold() {
+        XCTAssertEqual(stated(cached: 12_000, prompt: 12_040, previous: 12_000, lostState: true), .held)
+    }
+
+    /// The statement does not lift the guards: no previous count, or a malformed one, is still
+    /// no statement at all.
+    func testStatedReuse_aStatedLoss_withoutAPreviousCount_isNoStatement() {
+        XCTAssertNil(stated(cached: 0, prompt: 12_040, previous: nil, lostState: true))
+        XCTAssertNil(stated(cached: 13_000, prompt: 12_040, previous: 12_000, lostState: true))
+    }
+
+    /// Through `resolve`: the report's statement reaches the verdict, costed at what was re-read.
+    ///
+    /// RED: build `ServerSignals` without `cacheLostState` → the 0.58 share reads as a hold and
+    /// no miss is reported.
+    func testResolve_completeAccount_aStatedLoss_isTheServerDroppingTheCache() {
+        let verdict = resolve(
+            .reused(segments: 12), server: complete(prompt: 12_040, cached: 7_000, lostState: true),
+            previous: 12_000, suspect: "bash judge", appended: 40)
+        XCTAssertEqual(verdict.diagnosis?.cause, .serverDroppedCache(suspect: "bash judge"))
+        XCTAssertEqual(verdict.diagnosis?.discardedTokens, 5_000)
+        XCTAssertNil(
+            resolve(.reused(segments: 12), server: complete(prompt: 12_040, cached: 7_000, lostState: false),
+                    previous: 12_000).diagnosis,
+            "without the statement the same count is above the threshold — a hold")
+    }
+
+    /// An INCOMPLETE account's statement is not read: the branch belongs to a server whose client
+    /// vouches for its count.
+    func testResolve_incompleteAccount_aStatedLossChangesNothing() {
+        let server = PrefixCachePolicy.ServerSignals(report: ServerPrefillReport(
+            promptTokens: 12_040, cachedPromptTokens: 7_000,
+            cacheStatement: ServerCacheStatement(lostState: true, reuseEnd: nil)))
+        XCTAssertNil(resolve(.reused(segments: 12), server: server, previous: 12_000).diagnosis)
+    }
+
+    /// The wire to the policy: the step loop hands the report's count and flag through. RED:
+    /// build the signals without either → the fields are set by Splash's client and read by nobody.
+    func testServerSignals_carryTheReportsCountAndAccountingFlag() {
+        let report = ServerPrefillReport(promptTokens: 344, cachedPromptTokens: 0, cacheAccountingIsComplete: true)
+        let signals = PrefixCachePolicy.ServerSignals(report: report)
+        XCTAssertTrue(signals.cacheAccountingIsComplete)
+        XCTAssertEqual(signals.cachedPromptTokens, 0)
+        XCTAssertEqual(signals.promptTokens, 344)
+        XCTAssertEqual(signals.cachedFraction, 0)
+        XCTAssertFalse(PrefixCachePolicy.ServerSignals(report: ServerPrefillReport(
+            promptTokens: 344, cachedPromptTokens: 0)).cacheAccountingIsComplete)
+        XCTAssertEqual(
+            PrefixCachePolicy.ServerSignals(report: ServerPrefillReport(
+                promptTokens: 344, cachedPromptTokens: 0, cacheAccountingIsComplete: true,
+                cacheStatement: ServerCacheStatement(lostState: true, reuseEnd: "prefix_end"))).cacheLostState,
+            true)
+        let none = PrefixCachePolicy.ServerSignals(report: nil)
+        XCTAssertNil(none.cacheLostState)
+        XCTAssertFalse(none.cacheAccountingIsComplete)
+        XCTAssertNil(none.cachedFraction)
+        XCTAssertNil(none.cachedPromptTokens)
     }
 }

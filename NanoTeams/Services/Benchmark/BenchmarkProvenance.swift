@@ -54,7 +54,7 @@ nonisolated enum BenchmarkProvenance {
     /// different facts about a measurement, and only one of them means the figure is trustworthy.
     ///
     /// `Residency` describes the TARGET's server and always has. The second key is what stops that
-    /// from reading as a statement about the machine: on a Mac both providers draw from the same
+    /// from reading as a statement about the machine: on a Mac every provider draws from the same
     /// unified memory, so a row whose target server was spotless can still have been measured
     /// beside a 21 GB model on the other one. Present only when the run named another server at
     /// all — an absent key means nothing was claimed, which is honest; an "n/a" would be a claim.
@@ -98,6 +98,9 @@ nonisolated enum BenchmarkProvenance {
         var out: [String: String] = [:]
         if let build = provenance.build, !build.isEmpty {
             out["Server build"] = build
+        }
+        for (label, value) in provenance.details where !value.isEmpty {
+            out[label] = value
         }
         if !provenance.installedEngines.isEmpty {
             out["Engines installed"] = provenance.installedEngines

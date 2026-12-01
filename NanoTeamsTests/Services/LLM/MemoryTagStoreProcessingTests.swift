@@ -606,8 +606,8 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
     }
 
     /// `write_file` takes its line count from the ARGUMENTS. When the key is
-    /// absent the content is the empty string, which counts as one line.
-    func testProcessWrite_missingContentArgument_rendersOneLine() throws {
+    /// absent the content is the empty string, which has no lines (`TextLines`).
+    func testProcessWrite_missingContentArgument_rendersZeroLines() throws {
         let result = ToolExecutionResult(
             toolName: ToolNames.writeFile,
             argumentsJSON: "{\"path\":\"A.swift\"}",
@@ -616,8 +616,23 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
         let (content, _) = try tagged(sut.processToolResult(result))
 
         let obj = try jsonObject(content)
-        XCTAssertEqual(obj["lines"] as? Int, 1)
+        XCTAssertEqual(obj["lines"] as? Int, 0)
         XCTAssertEqual(obj["status"] as? String, "success")
+    }
+
+    /// The 2026-11-30 Splash run (pt1): `"alpha\nbeta\ngamma\n"` answered `"lines":4`, and the
+    /// model wrote `4` into `count.txt`.
+    ///
+    /// RED: count LF bytes plus one in `processWrite` → this reads 4.
+    func testProcessWrite_aFinalNewline_endsTheLastLine() throws {
+        let result = ToolExecutionResult(
+            toolName: ToolNames.writeFile,
+            argumentsJSON: #"{"path":"notes.txt","content":"alpha\nbeta\ngamma\n"}"#,
+            outputJSON: "{\"ok\":true,\"data\":{\"path\":\"notes.txt\",\"status\":\"success\"}}",
+            isError: false)
+        let (content, _) = try tagged(sut.processToolResult(result))
+
+        XCTAssertEqual(try jsonObject(content)["lines"] as? Int, 3)
     }
 
     func testProcessWrite_multilineContent_reportsLineCount() throws {

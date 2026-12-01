@@ -37,11 +37,23 @@ nonisolated extension StepExecution {
     /// MESSAGE precedes the iter-N+1 call, so the new call reads unanswered. A
     /// `supervisorAnswer == nil` guard would misclassify that window (see
     /// `LLMExecutionService+StepLifecycle.swift`).
+    ///
+    /// A step that is OVER owes nothing (`StepStatus.isTerminal`), whatever its flag and its
+    /// trailing call say: nothing can deliver an answer into it (`acceptsSupervisorAnswer`), so
+    /// a question shown for it is one nobody can answer. Two exits left both standing until
+    /// 2026-11-30 — Finish Role on a step parked on its ask (`finishAdvisoryRoleAwaiting` writes
+    /// `.done` and nothing else), and a step failed by the auto-answer's configuration refusal
+    /// with its ask's `pending` placeholder in place — and the inbox, the sidebar count and the
+    /// "Pending supervisor input" section of `conversation_log.md` reported each. The gate is
+    /// read here, once, rather than by every exit that ends a step: an exit added later cannot
+    /// forget it (CLAUDE.md #421). A failed step revived by Resume is `.running` again and owes
+    /// what it owed.
     var hasActiveSupervisorInput: Bool {
+        guard !status.isTerminal else { return false }
         // The O(1) flag first: `activeAskCall` still walks the conversation TAIL
         // after the trailing ask, and this predicate runs per step per recompute
         // tick (fingerprint key, emitItems, the composer-chip guard).
-        needsSupervisorInput || activeAskCall != nil
+        return needsSupervisorInput || activeAskCall != nil
     }
 
     /// The trailing `ask_supervisor` call while it is still unanswered — the
@@ -64,7 +76,11 @@ nonisolated extension StepExecution {
         // not take that park's identity. The walk is O(refused asks at the tail) — zero on
         // every step but the one mid-repair (MeditationApp task 52 run 9, 2026-09-11: the
         // composer showed a chip for ~8 s after each refusal, on a `.running` step).
-        guard let last = toolCalls.last(where: { !$0.isRefusedAsk }),
+        //
+        // A step that is over has no active ask (see `hasActiveSupervisorInput`), so it hands no
+        // identity to a Watchtower dismissal either.
+        guard !status.isTerminal,
+              let last = toolCalls.last(where: { !$0.isRefusedAsk }),
               last.isSupervisorAsk
         else { return nil }
         // REVERSE, stopping at the first message not newer than the ask.
@@ -173,6 +189,13 @@ nonisolated extension StepStatus {
     /// queued Quick Capture message after a relaunch.
     var acceptsSupervisorAnswer: Bool {
         self == .needsSupervisorInput || self == .paused
+    }
+
+    /// The step is over: it finished (`.done`) or failed (`.failed`) and runs again only if
+    /// something revives it. Such a step owes no Supervisor input
+    /// (`StepExecution.hasActiveSupervisorInput`).
+    var isTerminal: Bool {
+        self == .done || self == .failed
     }
 }
 

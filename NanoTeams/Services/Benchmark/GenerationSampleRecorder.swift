@@ -54,8 +54,8 @@ nonisolated struct GenerationSampleRecorder {
     private(set) var usage: TokenUsage?
     private(set) var serverPrefillNs: Double?
     private(set) var serverGenerationNs: Double?
-    /// LM Studio states the same fact as a rate rather than a window; both are kept as sent and
-    /// reconciled by `BenchmarkMetricsPolicy`, never converted into one another here (#80).
+    /// LM Studio and Splash state the same fact as a rate rather than a window; both are kept as
+    /// sent and reconciled by `BenchmarkMetricsPolicy`, never converted into one another here (#80).
     private(set) var serverGenerationTokensPerSecond: Double?
     private(set) var reasoningOutputTokens: Int?
     private(set) var modelLoadMs: Double?
@@ -226,6 +226,17 @@ nonisolated enum BenchmarkVoidClassifier {
                 return (.httpError, "HTTP \(code)")
             case .rateLimited:
                 return (.httpError, "HTTP 429")
+            case .serverRefused(let refusal):
+                // A refusal with a status is an HTTP error and says which; one that arrived as
+                // a frame on an open 200 has no status to name, and is what the stream died of.
+                guard let status = refusal.status else {
+                    return (.transportError, clientError.errorDescription)
+                }
+                return (.httpError, ["HTTP \(status)", refusal.code].compactMap { $0 }.joined(separator: " "))
+            case .modelNotServed(let mismatch):
+                // A named model the server refused is an HTTP refusal; a blank name was never
+                // sent, so no status exists to report.
+                return (mismatch.requestedIsBlank ? .transportError : .httpError, clientError.errorDescription)
             default:
                 return (.transportError, clientError.errorDescription)
             }

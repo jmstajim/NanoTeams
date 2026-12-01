@@ -241,7 +241,7 @@ nonisolated enum AutovisorTaskTranscript {
         case .supervisorFeedback: .supervisorFeedback
         case .consultation, .meeting, .changeRequest, .delegatedQuestion, .delegationEscalation,
              .serverError, .loopCorrection, .retryNudge, .toolAcknowledgement, .runtimeWarning,
-             .autovisorEvent, .screenDescription, .compaction, .questionnaireRequest:
+             .autovisorEvent, .screenDescription, .compaction, .questionnaireRequest, .personNotice:
             nil
         }
     }

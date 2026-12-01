@@ -184,7 +184,8 @@ final class LocalModelReloadSignalTests: XCTestCase {
         let reused = PrefixCachePolicy.Verdict.reused(segments: 4)
 
         let local = PrefixCachePolicy.resolve(
-            structural: reused, server: .init(modelLoadMs: 0), locallyReloaded: true,
+            structural: reused, server: .init(modelLoadMs: 0), previousServerPromptTokens: nil,
+            locallyReloaded: true,
             warmFloorNsPerToken: nil, warmFloorPromptTokens: nil, floorSampleCount: 0,
             suspect: nil, totalPromptTokens: 12_927, appendedTokens: 30)
         XCTAssertEqual(local.diagnosis?.cause, .modelReloaded)
@@ -193,7 +194,8 @@ final class LocalModelReloadSignalTests: XCTestCase {
             "a reload costs the whole prompt, same as the server-reported channel")
 
         let none = PrefixCachePolicy.resolve(
-            structural: reused, server: .init(modelLoadMs: 0), locallyReloaded: false,
+            structural: reused, server: .init(modelLoadMs: 0), previousServerPromptTokens: nil,
+            locallyReloaded: false,
             warmFloorNsPerToken: nil, warmFloorPromptTokens: nil, floorSampleCount: 0,
             suspect: nil, totalPromptTokens: 12_927, appendedTokens: 30)
         XCTAssertEqual(none, reused)
@@ -203,6 +205,7 @@ final class LocalModelReloadSignalTests: XCTestCase {
         XCTAssertEqual(
             PrefixCachePolicy.resolve(
                 structural: .reused(segments: 2), server: .init(modelLoadMs: 0),
+                previousServerPromptTokens: nil,
                 warmFloorNsPerToken: nil, warmFloorPromptTokens: nil, floorSampleCount: 0,
                 suspect: nil, totalPromptTokens: 5000, appendedTokens: 10),
             .reused(segments: 2))

@@ -81,7 +81,7 @@ final class BenchmarkHistoryStoreTests: XCTestCase {
     func testLegacyRowWithoutOptionalKeys_decodes_andVersionIsRaised() throws {
         let legacy = """
         {"id":"\(UUID().uuidString)","runID":"\(UUID().uuidString)",\
-        "recordedAt":"2026-08-18T21:00:00.000Z","phase":"measured","sampleIndex":0,\
+        "recordedAt":"2026-08-18T22:00:00.000Z","phase":"measured","sampleIndex":0,\
         "outputTokens":401,"generationMs":10000}
         """
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -102,7 +102,7 @@ final class BenchmarkHistoryStoreTests: XCTestCase {
         let future = GenerationBenchmarkSample.currentSchemaVersion + 5
         let line = """
         {"schemaVersion":\(future),"id":"\(UUID().uuidString)","runID":"\(UUID().uuidString)",\
-        "recordedAt":"2026-08-18T21:00:00.000Z","phase":"measured","sampleIndex":0}
+        "recordedAt":"2026-08-18T22:00:00.000Z","phase":"measured","sampleIndex":0}
         """
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try (line + "\n").data(using: .utf8)!.write(to: sut.samplesURL)
@@ -127,6 +127,63 @@ final class BenchmarkHistoryStoreTests: XCTestCase {
         let keptIDs = Set(sut.loadRuns().map(\.id))
         XCTAssertEqual(sut.loadSamples().count, 2)
         XCTAssertTrue(sut.loadSamples().allSatisfy { keptIDs.contains($0.runID) })
+    }
+
+    /// A run recorded by a newer build against a provider this build does not know is a line
+    /// this build cannot decode — and so is a line torn by a crash. A prune keeps both where they
+    /// are, byte for byte, and keeps the unknown run's samples, which it CAN read.
+    ///
+    /// RED: decode, keep the newest rows and re-encode them (the shape before 2026-11-30) → both
+    /// lines are gone from the runs file, and the unknown run's samples are dropped as unowned.
+    func testPrune_keepsLinesItCannotDecode_inPlace_andTheirSamples() throws {
+        let old = makeRun(model: "old", startedAt: Date(timeIntervalSince1970: 1000))
+        let future = makeRun(model: "future", startedAt: Date(timeIntervalSince1970: 1001))
+        let newer = makeRun(model: "newer", startedAt: Date(timeIntervalSince1970: 1002))
+        let newest = makeRun(model: "newest", startedAt: Date(timeIntervalSince1970: 1003))
+        sut.append(run: old)
+        let futureLine = try XCTUnwrap(
+            String(data: try JSONCoderFactory.makeJSONLEncoder().encode(future), encoding: .utf8)?
+                .replacingOccurrences(of: #""provider":"lmStudio""#, with: #""provider":"warpdrive""#))
+        XCTAssertTrue(futureLine.contains("warpdrive"), "the premise: the provider key is spelled as above")
+        try Data((futureLine + "\n").utf8).append(to: sut.runsURL)
+        let torn = #"{"id":"torn","startedAt":"#
+        try Data((torn + "\n").utf8).append(to: sut.runsURL)
+        sut.append(run: newer)
+        sut.append(run: newest)
+        for run in [old, future, newer, newest] {
+            sut.append(samples: [makeSample(runID: run.id, index: 0)])
+        }
+        XCTAssertEqual(sut.loadRuns().count, 3, "the premise: neither line decodes")
+
+        sut.prune(limit: 2)
+
+        XCTAssertEqual(sut.loadRuns().map(\.modelName), ["newer", "newest"], "the oldest readable run was evicted")
+        let lines = try String(contentsOf: sut.runsURL, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 4, "\(lines)")
+        XCTAssertEqual(lines.first, futureLine, "the unknown provider's run, byte for byte, where it was")
+        XCTAssertEqual(lines.dropFirst().first, torn, "the torn line, byte for byte, after it")
+        XCTAssertEqual(
+            Set(sut.loadSamples().map(\.runID)), [future.id, newer.id, newest.id],
+            "only the evicted run's sample goes — the unknown run keeps its own")
+    }
+
+    /// Lines this build cannot read are not ranked, so they do not push a readable run out:
+    /// two of them beside two readable runs and a limit of two leave all four.
+    ///
+    /// RED: count every line against the limit → a readable run is evicted to make room for
+    /// lines no eviction can date.
+    func testPrune_doesNotCountUnreadableLinesAgainstTheLimit() throws {
+        sut.append(run: makeRun(model: "a", startedAt: Date(timeIntervalSince1970: 1000)))
+        try Data("{ not json\n".utf8).append(to: sut.runsURL)
+        try Data("also not json\n".utf8).append(to: sut.runsURL)
+        sut.append(run: makeRun(model: "b", startedAt: Date(timeIntervalSince1970: 1001)))
+        let before = try fileIdentity(of: sut.runsURL)
+
+        sut.prune(limit: 2)
+
+        XCTAssertEqual(sut.loadRuns().map(\.modelName), ["a", "b"])
+        XCTAssertEqual(try fileIdentity(of: sut.runsURL), before, "nothing to evict, nothing rewritten")
     }
 
     /// RED: dropping the `count > limit` guard → rewrites a file that did not need it, paying the

@@ -15,18 +15,21 @@ final class DownloadedModelStoreRouterTests: XCTestCase {
 
     private var lmStudio: RecordingDownloadedModelStore!
     private var ollama: RecordingDownloadedModelStore!
+    private var splash: RecordingDownloadedModelStore!
     private var sut: DownloadedModelStoreRouter!
 
     override func setUp() {
         super.setUp()
         lmStudio = RecordingDownloadedModelStore(tag: "lmstudio")
         ollama = RecordingDownloadedModelStore(tag: "ollama")
-        sut = DownloadedModelStoreRouter(lmStudioStore: lmStudio, ollamaStore: ollama)
+        splash = RecordingDownloadedModelStore(tag: "splash")
+        sut = DownloadedModelStoreRouter(lmStudioStore: lmStudio, ollamaStore: ollama, splashStore: splash)
     }
 
     override func tearDown() {
         lmStudio = nil
         ollama = nil
+        splash = nil
         sut = nil
         super.tearDown()
     }
@@ -39,16 +42,22 @@ final class DownloadedModelStoreRouterTests: XCTestCase {
         let viaLMStudio = try await sut.listDownloaded(config: config(.lmStudio)).map(\.id)
         let viaOllama = try await sut.listDownloaded(config: config(.ollama)).map(\.id)
 
+        let viaSplash = try await sut.listDownloaded(config: config(.splash)).map(\.id)
+
         XCTAssertEqual(viaLMStudio, ["lmstudio"])
         XCTAssertEqual(viaOllama, ["ollama"])
+        XCTAssertEqual(viaSplash, ["splash"])
     }
 
     func testDeletionCapability_dispatchesByProvider() async {
         let viaLMStudio = await sut.deletionCapability(config: config(.lmStudio))
         let viaOllama = await sut.deletionCapability(config: config(.ollama))
 
+        let viaSplash = await sut.deletionCapability(config: config(.splash))
+
         XCTAssertEqual(viaLMStudio, .unavailable(reason: "lmstudio"))
         XCTAssertEqual(viaOllama, .unavailable(reason: "ollama"))
+        XCTAssertEqual(viaSplash, .unavailable(reason: "splash"))
     }
 
     func testDelete_reachesOnlyTheMatchingStore() async throws {
@@ -58,14 +67,23 @@ final class DownloadedModelStoreRouterTests: XCTestCase {
         XCTAssertTrue(
             lmStudio.deleted.isEmpty,
             "An Ollama delete must never reach LM Studio's filesystem store")
+        XCTAssertTrue(splash.deleted.isEmpty)
+
+        try await sut.delete(modelID: "y", config: config(.splash))
+        XCTAssertEqual(splash.deleted, ["y"])
+        XCTAssertEqual(ollama.deleted, ["x"], "a Splash delete reaches no other store")
+        XCTAssertTrue(lmStudio.deleted.isEmpty)
     }
 
     func testStorageLocation_dispatchesByProvider() async {
         let viaLMStudio = await sut.storageLocationDescription(config: config(.lmStudio))
         let viaOllama = await sut.storageLocationDescription(config: config(.ollama))
 
+        let viaSplash = await sut.storageLocationDescription(config: config(.splash))
+
         XCTAssertEqual(viaLMStudio, "lmstudio")
         XCTAssertEqual(viaOllama, "ollama")
+        XCTAssertEqual(viaSplash, "splash")
     }
 
     /// Every provider must have a store — a `default:`-free switch means a new

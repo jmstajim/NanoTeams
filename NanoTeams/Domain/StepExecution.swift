@@ -8,6 +8,22 @@ nonisolated struct StepExecution: Codable, Identifiable, Hashable {
     /// without a drifting literal.
     static let llmErrorNotePrefix = "LLM error"
 
+    /// The reason the step failed, read back out of its last `llmErrorNotePrefix` note
+    /// (`completeStepFailure` writes it — the LLM-error, tool-failure and supervisor-persist-failure
+    /// paths all share the prefix), prefix stripped; `nil` when no such note exists.
+    ///
+    /// The DURABLE record of a failure: the failed-step bubble reads it, and so does the headless
+    /// runner's result, which until 2026-11-30 read `NTMSOrchestrator.lastErrorMessage` — a
+    /// single-shot slot (CLAUDE.md Swift Style #5) that held nothing ("Engine failed") or an
+    /// earlier, unrelated banner.
+    var failureReason: String? {
+        let prefix = "\(Self.llmErrorNotePrefix): "
+        guard let note = messages.last(where: { $0.content.hasPrefix(prefix) }) else { return nil }
+        let reason = String(note.content.dropFirst(prefix.count))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty ? nil : reason
+    }
+
     /// The role ID that owns this step (e.g., "faang_team_software_engineer").
     var id: String
     var role: Role

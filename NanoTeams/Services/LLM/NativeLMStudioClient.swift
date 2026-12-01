@@ -111,7 +111,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+                    request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
                     // Reasoning/MoE models can spend minutes producing the first token on
                     // large prompts. URLRequest's 60s default would otherwise cause the
                     // request to time out before any content arrives. 0 = wait indefinitely.
@@ -306,7 +306,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         guard let (data, response) = try? await session.sessionData(for: request),
               let http = response as? HTTPURLResponse,
@@ -336,7 +336,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         guard let (data, response) = try? await session.sessionData(for: request),
               let http = response as? HTTPURLResponse,
@@ -370,7 +370,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         guard let (data, response) = try? await session.sessionData(for: request),
               let http = response as? HTTPURLResponse,
@@ -440,7 +440,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
 
         let (data, response) = try await self.session.sessionData(for: request)
 
@@ -513,7 +513,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
         request.timeoutInterval = 600
         request.httpBody = body
 
@@ -563,7 +563,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
         request.timeoutInterval = 30
         request.httpBody = body
 
@@ -619,7 +619,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 5
-        request.applyLMStudioBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
 
         let (data, response) = try await self.session.sessionData(for: request)
         guard let http = response as? HTTPURLResponse else {

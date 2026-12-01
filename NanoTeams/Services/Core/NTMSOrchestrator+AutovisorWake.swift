@@ -179,6 +179,18 @@ extension NTMSOrchestrator {
         }
     }
 
+    /// The served-model row's action on the manager's model field (`ServedModelMismatchRow` in
+    /// the Autovisor's Model card): the override's model becomes the one the server serves,
+    /// through the field's own setter — its address and provider stay as they are, and no other
+    /// slot moves.
+    func useServedModelForAutovisorManager(_ notice: ServedModelMismatch.Notice) async {
+        let current = autovisorRole?.llmOverride
+        var model = current?.modelName ?? ""
+        notice.apply(to: &model)
+        await setAutovisorLLMOverride(
+            baseURL: current?.baseURLString, model: model, provider: current?.provider)
+    }
+
     /// Wakes the manager when a folder task needs it, per the activation triggers.
     /// Called both as an immediate event-wake (engine-state observer) and as a
     /// level-triggered backstop from the poll loop. No throttle — two delivery shapes:
@@ -724,10 +736,12 @@ extension NTMSOrchestrator {
     /// `status == .running` vetoes the DURABLE arm, and only that arm.
     /// `hasActiveSupervisorInput` is `needsSupervisorInput || activeAskCall != nil`, so the
     /// durable fact flips true when the `ask_supervisor` CALL lands in `step.toolCalls` —
-    /// sub-second before `setNeedsSupervisorInput` writes the park — and it stays true on a
-    /// chat-mode step auto-finished carrying an unanswered trailing ask (which derives
-    /// `.running` through the chat-mode override). `answer_task_question` matches the STORED
-    /// flag, so waking for either shape buys a pass that cannot answer anything. The veto
+    /// sub-second before `setNeedsSupervisorInput` writes the park. (A chat-mode step
+    /// auto-finished carrying an unanswered trailing ask was a second such shape, deriving
+    /// `.running` through the chat-mode override; since 2026-11-30 a step that is over owes
+    /// nothing — `StepStatus.isTerminal` — and the cap's last ask is concluded as not run.)
+    /// `answer_task_question` matches the STORED flag, so waking for that window buys a pass
+    /// that cannot answer anything. The veto
     /// costs no real wake: every ANSWERABLE shape derives something else — a parked step
     /// derives `.needsSupervisorInput` and a restart-recovered one `.paused`, both
     /// outranking `hasRunning` in `Run.derivedTaskStatus()`. Status is read only to VETO,

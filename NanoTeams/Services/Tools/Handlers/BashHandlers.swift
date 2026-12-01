@@ -323,9 +323,9 @@ nonisolated struct BashTool: ToolHandler {
     /// down, and the deny is what keeps `snapshots.git` and `teams.json` from a role.
     static let internalDenialWarning =
         "\(NTMSPaths.internalRelativePath) is NanoTeams' own and closed to commands, so a command "
-        + "that walks into it reports it and exits non-zero after doing the rest — its other output "
-        + "stands. Leave it out: grep -r --exclude-dir=.nanoteams, "
-        + "find . -path ./.nanoteams -prune -o -print, or run on a subdirectory."
+            + "that walks into it reports it and exits non-zero after doing the rest — its other output "
+            + "stands. Leave it out: grep -r --exclude-dir=.nanoteams, "
+            + "find . -path ./.nanoteams -prune -o -print, or run on a subdirectory."
 
     static func sandboxDenialWarnings(
         ranSandboxed: Bool, isPlanningPhase: Bool, exitCode: Int32, stderr: String,

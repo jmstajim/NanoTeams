@@ -154,6 +154,22 @@ nonisolated protocol LLMClient: Sendable {
     /// model not listed). Purely informational — nothing routes on it.
     func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails?
 
+    /// What the server at `config.baseURLString` serves right now, when the SERVER chooses the
+    /// model (`LLMProvider.modelChosenByServer`) — every name a request may give it, and the
+    /// context it serves it with (`.served`); `.foreignServer` when the address answers with
+    /// another server's listing; `.unknown` when nothing was learned (unreachable, a refusal, a
+    /// listing that could not be read) and for every provider whose request names the model:
+    /// there is no "served model" to state.
+    ///
+    /// The question the step loop asks BEFORE it pins a tool-calling mode
+    /// (`LLMExecutionService.servedModelRefusal`): a name the server does not list makes
+    /// `toolCallingSupport` answer `nil`, the resolver fall closed to prompt-taught, and that
+    /// mode would then be pinned for the step — so a routine model switch on the server would
+    /// silently pin the wrong mode instead of failing with the one error that names the fix.
+    /// `.unknown` is never read as a refusal: the request then goes, and the server's own
+    /// refusal decides.
+    func servedModel(config: LLMConfig) async -> ServedModelReading
+
     // Facts about the SERVER PROCESS rather than about a model on it — its version, its build,
     // its engines — deliberately do not live here. Every member above is keyed by
     // `config.modelName` and answered by the model endpoints; those are keyed by nothing, are
@@ -182,6 +198,11 @@ nonisolated extension LLMClient {
     /// Default: no load-details surface — test doubles inherit this; the
     /// Model Details card renders its empty state.
     func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? { nil }
+
+    /// Default: undeterminable — what every client whose provider's request names the model
+    /// answers, and what test doubles inherit. `SplashClient` implements it; `LLMClientRouter`
+    /// forwards on `config.provider`.
+    func servedModel(config: LLMConfig) async -> ServedModelReading { .unknown }
 }
 
 /// Server-side record of a loaded model instance. Returned by
@@ -196,6 +217,25 @@ nonisolated struct LoadedModelInstance: Sendable, Equatable {
     /// `unloadModel(instanceID:)`. Equals `modelName` for the first
     /// loaded instance; `\(modelName):N` for duplicate-loads.
     let instanceID: String
+
+    /// Other names a request may give this same instance by, as the server lists them —
+    /// Splash's `--served-model-name` aliases (`root` naming `modelName`). Empty on LM Studio
+    /// and Ollama, whose names are their models.
+    let aliases: [String]
+
+    init(modelName: String, instanceID: String, aliases: [String] = []) {
+        self.modelName = modelName
+        self.instanceID = instanceID
+        self.aliases = aliases
+    }
+
+    /// Whether a request naming `name` is answered by this instance — its own name or one of
+    /// its aliases, exactly; a blank name is answered by none.
+    func answers(to name: String) -> Bool {
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return false }
+        return modelName == wanted || aliases.contains(wanted)
+    }
 }
 
 /// What a server said when asked what it currently has loaded.

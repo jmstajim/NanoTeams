@@ -3,7 +3,7 @@ import XCTest
 @testable import NanoTeams
 
 /// The class of defect that cost a round trip in the `qwen3.8:27b-mlx` MeditationApp run
-/// (`network_log.json`, 2026-08-15, 07:58:25): **the model finished a complete call, then
+/// (`network_log.json`, 2026-08-15): **the model finished a complete call, then
 /// emitted junk instead of the last closing brace.**
 ///
 /// The observed payload ended

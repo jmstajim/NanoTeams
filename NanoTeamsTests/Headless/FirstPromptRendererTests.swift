@@ -500,4 +500,95 @@ final class FirstPromptRendererTests: XCTestCase {
         try FirstPromptRenderer.run(config: startupSWEConfig(workfolder: workfolder, outputPath: taughtPath))
         XCTAssertTrue(try readWireSystemPrompt(at: taughtPath).contains(NativeLMStudioClient.harmonyBodyMarker))
     }
+
+    // MARK: - `--provider` (2026-11-30)
+
+    private func render(
+        provider: LLMProvider?, mode: ToolCallingMode?, in workfolder: URL, name: String
+    ) throws -> (wire: [String: Any], meta: [String: Any]) {
+        let path = workfolder.appendingPathComponent(name).path
+        var config = FirstPromptRendererConfig(
+            projectPath: workfolder.path,
+            target: ResolutionTarget(team: .name("Startup"), role: .name("Software Engineer")),
+            supervisorTaskBrief: "Build a calculator",
+            outputPath: path,
+            modelName: "org/model:Q4", temperature: nil, globalContext: nil,
+            selectedScheme: nil, visionConfigured: nil, computerUseMode: nil, bashMode: nil,
+            kind: nil, toolCallingMode: mode)
+        config.provider = provider
+        try FirstPromptRenderer.run(config: config)
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return (try XCTUnwrap(parsed["wire"] as? [String: Any]), try XCTUnwrap(parsed["render_meta"] as? [String: Any]))
+    }
+
+    /// A Splash config renders the body Splash is sent — the OpenAI chat request on
+    /// `/v1/chat/completions` — on BOTH protocols, because its one endpoint carries both.
+    /// RED: keep the renderer's hard-coded LM Studio builders → a Splash prompt-taught render
+    /// is LM Studio's `/api/v1/chat` body (`system_prompt` + `input`), which Splash never sees.
+    func testRender_splash_isTheOpenAIChatBody_onBothProtocols() throws {
+        let (workfolder, _) = try makeIsolatedWorkfolder()
+        defer { try? FileManager.default.removeItem(at: workfolder) }
+
+        let taught = try render(provider: .splash, mode: .promptTaught, in: workfolder, name: "s-taught.json")
+        XCTAssertNil(taught.wire["system_prompt"], "not LM Studio's native body")
+        XCTAssertNil(taught.wire["input"])
+        XCTAssertNil(taught.wire["tools"], "prompt-taught: the catalog rides the system prompt")
+        XCTAssertEqual(taught.wire["model"] as? String, "org/model:Q4", "the configured name is sent verbatim")
+        XCTAssertEqual((taught.wire["stream_options"] as? [String: Any])?["include_usage"] as? Bool, true)
+        let taughtMessages = try XCTUnwrap(taught.wire["messages"] as? [[String: Any]])
+        let taughtSystem = try XCTUnwrap(taughtMessages.first?["content"] as? String)
+        XCTAssertEqual(taughtMessages.first?["role"] as? String, "system")
+        XCTAssertTrue(taughtSystem.contains(NativeLMStudioClient.harmonyBodyMarker), "the lesson is in text")
+        XCTAssertEqual(taught.meta["provider"] as? String, "splash")
+        XCTAssertEqual(taught.meta["tool_calling_mode"] as? String, "promptTaught")
+        XCTAssertGreaterThan((taught.meta["sizes"] as? [String: Any])?["system_prompt_chars"] as? Int ?? 0, 0)
+
+        let native = try render(provider: .splash, mode: .native, in: workfolder, name: "s-native.json")
+        let tools = try XCTUnwrap(native.wire["tools"] as? [[String: Any]])
+        XCTAssertFalse(tools.isEmpty)
+        let nativeSystem = try XCTUnwrap((native.wire["messages"] as? [[String: Any]])?.first?["content"] as? String)
+        XCTAssertFalse(nativeSystem.contains(NativeLMStudioClient.harmonyBodyMarker), "no lesson under native")
+        XCTAssertEqual(native.meta["tool_calling_mode"] as? String, "native")
+    }
+
+    /// An Ollama config renders Ollama's own `/api/chat` body.
+    func testRender_ollama_isItsOwnChatBody() throws {
+        let (workfolder, _) = try makeIsolatedWorkfolder()
+        defer { try? FileManager.default.removeItem(at: workfolder) }
+        let ollama = try render(provider: .ollama, mode: .promptTaught, in: workfolder, name: "o.json")
+        XCTAssertNil(ollama.wire["system_prompt"])
+        XCTAssertNil(ollama.wire["stream_options"], "an OpenAI-only member")
+        let messages = try XCTUnwrap(ollama.wire["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.first?["role"] as? String, "system")
+        XCTAssertEqual(ollama.meta["provider"] as? String, "ollama")
+    }
+
+    /// No provider is LM Studio — every render numbered before the field existed — and the
+    /// body is byte-for-byte the one an explicit `lmStudio` renders.
+    func testRender_noProvider_isLMStudio() throws {
+        let (workfolder, _) = try makeIsolatedWorkfolder()
+        defer { try? FileManager.default.removeItem(at: workfolder) }
+        let implicit = try render(provider: nil, mode: .promptTaught, in: workfolder, name: "i.json")
+        let explicit = try render(provider: .lmStudio, mode: .promptTaught, in: workfolder, name: "e.json")
+        XCTAssertNotNil(implicit.wire["system_prompt"], "LM Studio's native body")
+        XCTAssertEqual(implicit.meta["provider"] as? String, "lmStudio")
+        XCTAssertEqual(
+            try JSONSerialization.data(withJSONObject: implicit.wire, options: .sortedKeys),
+            try JSONSerialization.data(withJSONObject: explicit.wire, options: .sortedKeys))
+    }
+
+    /// The provider decodes by raw value and a typo fails the load.
+    func testConfig_decodesProviderByRawValue_andRefusesATypo() throws {
+        func decode(_ provider: String) throws -> FirstPromptRendererConfig {
+            let json = """
+            {"projectPath":"/tmp/x","target":{"team":{"name":"Startup"},"role":{"name":"Software Engineer"}},
+             "supervisorTaskBrief":"b","outputPath":"/tmp/o.json","provider":"\(provider)"}
+            """
+            return try JSONCoderFactory.makeWireDecoder().decode(FirstPromptRendererConfig.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try decode("splash").resolvedProvider, .splash)
+        XCTAssertEqual(try decode("ollama").resolvedProvider, .ollama)
+        XCTAssertThrowsError(try decode("Splash"), "a typo fails the load, not the render")
+    }
 }

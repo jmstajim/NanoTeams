@@ -115,7 +115,7 @@ nonisolated final class LoopbackPortReservations: @unchecked Sendable {
 
     /// The port an outgoing request to `url` uses when it lands on this machine, reserved
     /// (`reserve(_:)`) — what every request to an LLM server calls before its first byte goes out
-    /// (`URLRequest.applyLMStudioBearer`). A remote URL reserves nothing.
+    /// (`URLRequest.applyLLMServerBearer`). A remote URL reserves nothing.
     func reserve(forRequestTo url: URL?) {
         guard let url, let port = SeatbeltSandbox.loopbackPort(of: url) else { return }
         reserve([port])

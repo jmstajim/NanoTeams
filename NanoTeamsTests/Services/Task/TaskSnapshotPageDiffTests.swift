@@ -70,7 +70,7 @@ final class TaskSnapshotPageDiffTests: XCTestCase {
             "diff --git a/x.png b/x.png\nindex 1..2 100644\nBinary files a/x.png and b/x.png differ\n"))
         XCTAssertFalse(TaskSnapshotService.isBinaryDiff(
             "diff --git a/n.txt b/n.txt\n@@ -1 +1 @@\nBinary files a/fake and b/fake differ\n"),
-            "a line of the file's own text that looks like git's verdict is text")
+        "a line of the file's own text that looks like git's verdict is text")
         XCTAssertFalse(TaskSnapshotService.isBinaryDiff(""))
     }
 

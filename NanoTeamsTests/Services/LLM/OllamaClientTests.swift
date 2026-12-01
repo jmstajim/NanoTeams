@@ -402,7 +402,7 @@ final class OllamaClientTests: XCTestCase {
 
     func testModelLoadDetails_loadedModel_mergesShowAndPS() async {
         let show = #"{"details":{"parameter_size":"20.9B","quantization_level":"MXFP4","family":"gptoss","format":"gguf"},"capabilities":["completion","tools","thinking"],"model_info":{"gptoss.context_length":131072},"parameters":"num_ctx 8192"}"#
-        let ps = #"{"models":[{"name":"gpt-oss:20b","model":"gpt-oss:20b","size_vram":13600000000,"expires_at":"2026-07-23T21:00:00Z"}]}"#
+        let ps = #"{"models":[{"name":"gpt-oss:20b","model":"gpt-oss:20b","size_vram":13600000000,"expires_at":"2026-07-23T22:00:00Z"}]}"#
         let session = RoutingOllamaNetworkSession(routes: [
             "/api/show": .fixed(show),
             "/api/ps": .fixed(ps),
@@ -418,7 +418,7 @@ final class OllamaClientTests: XCTestCase {
             details?.fields.first { $0.label == label }?.value
         }
         XCTAssertEqual(value("VRAM"), "13.6 GB")
-        XCTAssertEqual(value("Keep-alive until"), "2026-07-23T21:00:00Z")
+        XCTAssertEqual(value("Keep-alive until"), "2026-07-23T22:00:00Z")
         XCTAssertEqual(value("Context length (num_ctx)"), "8192")
         XCTAssertEqual(value("Max context length"), "131072")
         XCTAssertEqual(value("Parameters"), "20.9B")
@@ -442,7 +442,7 @@ final class OllamaClientTests: XCTestCase {
     /// uniqueness assertion fails.
     func testModelLoadDetails_fieldIDsAreUniqueAndDerivedFromTheLabel() async {
         let show = #"{"details":{"parameter_size":"20.9B","quantization_level":"MXFP4","family":"gptoss","format":"gguf"},"capabilities":["completion","tools","thinking"],"model_info":{"gptoss.context_length":131072},"parameters":"num_ctx 8192"}"#
-        let ps = #"{"models":[{"name":"gpt-oss:20b","model":"gpt-oss:20b","size_vram":13600000000,"expires_at":"2026-07-23T21:00:00Z"}]}"#
+        let ps = #"{"models":[{"name":"gpt-oss:20b","model":"gpt-oss:20b","size_vram":13600000000,"expires_at":"2026-07-23T22:00:00Z"}]}"#
         let client = OllamaClient(
             session: RoutingOllamaNetworkSession(routes: [
                 "/api/show": .fixed(show), "/api/ps": .fixed(ps),

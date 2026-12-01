@@ -55,11 +55,11 @@ final class PreflightInvalidBaseURLTests: XCTestCase {
             globalConfig: globalConfig,
             session: session,
             resolver: StubLLMTokenResolver([:]),
-            appendSystemMessage: { await collector.add($0) }
+            appendNote: { await collector.add($0.text) }
         )
 
         XCTAssertEqual(
-            result.baseURLString, badOverride.baseURLString,
+            result.config.baseURLString, badOverride.baseURLString,
             "Invalid override URL must be kept (so the user sees the validation error), not silently fall back to global."
         )
         XCTAssertFalse(
@@ -103,11 +103,11 @@ final class PreflightInvalidBaseURLTests: XCTestCase {
             globalConfig: globalConfig,
             session: FailingSession(),
             resolver: StubLLMTokenResolver([:]),
-            appendSystemMessage: { await collector.add($0) }
+            appendNote: { await collector.add($0.text) }
         )
 
         XCTAssertEqual(
-            result.baseURLString, globalConfig.baseURLString,
+            result.config.baseURLString, globalConfig.baseURLString,
             "Transient transport failures must still fall back to global so the run isn't wedged."
         )
         let messages = await collector.messages

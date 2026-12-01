@@ -1102,7 +1102,7 @@ private struct BashApprovalCard: View {
                 onAllow: { resolve(.allow) },
                 onDeny: { resolve(.deny) },
                 onAlways: { resolve(.alwaysAllow) })
-            .id(request.createdAt)
+                .id(request.createdAt)
         }
         .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)

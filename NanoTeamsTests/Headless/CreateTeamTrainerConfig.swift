@@ -5,6 +5,7 @@ import Foundation
 struct CreateTeamTrainerConfig: Codable {
     // MARK: - LLM
 
+    /// `"lmStudio"`, `"ollama"` or `"splash"` (`LLMProvider` raw values); omitted ⇒ `.lmStudio`.
     /// Decoded directly so typos like `"lmstdio"` fail at config load instead of
     /// silently falling back to the default 20 minutes into a run.
     var provider: LLMProvider?
@@ -12,6 +13,8 @@ struct CreateTeamTrainerConfig: Codable {
     /// e.g. `"http://127.0.0.1:1234"`.
     var baseURL: String?
 
+    /// Omitted ⇒ the provider's default model — and Splash has none: its server serves the one
+    /// model it was started with, so a Splash config names that model verbatim.
     var model: String?
 
     var temperature: Double?

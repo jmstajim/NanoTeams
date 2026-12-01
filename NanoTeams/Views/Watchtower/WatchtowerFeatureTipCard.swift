@@ -86,7 +86,7 @@ struct WatchtowerFeatureTipCard: View {
             WatchtowerFeatureTipCard(
                 icon: "brain.head.profile",
                 title: "LLM",
-                description: "Connect to an LM Studio server and pick a model — every role uses it.",
+                description: WatchtowerSetupSection.copy(for: .llm).description,
                 tint: Colors.accent,
                 action: {},
                 onDismiss: {}

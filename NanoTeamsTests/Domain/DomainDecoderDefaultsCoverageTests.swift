@@ -405,9 +405,9 @@ final class DomainDecoderDefaultsCoverageTests: XCTestCase {
     /// `failedTokenAlsoInMap` if it overlaps `tokenMap`).
     func testVocabVectorIndexMeta_legacyMetaWithoutFailedTokens_readsAsNoFailures() throws {
         let json = """
-        {"version":1,"generatedAt":"2026-01-02T21:04:05.123Z","modelName":"nomic-embed",
+        {"version":1,"generatedAt":"2026-01-02T22:04:05.123Z","modelName":"nomic-embed",
          "dims":4,
-         "indexSignature":{"fileCount":2,"maxMTime":"2026-01-02T21:04:05.123Z","totalSize":99},
+         "indexSignature":{"fileCount":2,"maxMTime":"2026-01-02T22:04:05.123Z","totalSize":99},
          "tokenMap":{"alpha":0,"beta":1}}
         """
         let meta = try JSONCoderFactory.makeDateDecoder()

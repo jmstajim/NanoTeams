@@ -13,16 +13,16 @@ import Foundation
 /// cost is a linear scan of a string the tool has just read and written in full, so the O(n)
 /// is already paid.
 ///
-/// **Why the line model is `.newlines` and not `"\n"`.** The number exists to be usable: a
-/// human reads it and opens that line, and a model would pass it to `read_lines`. Those
-/// read `components(separatedBy: .newlines)` (`FileReadHandlers`), which splits on all seven
-/// Unicode line separators, whereas `EditFileTool`'s own internal line arrays split on
-/// `"\n"` alone and carry `\r` as a trailing character. Measured on macOS 26, the two
-/// disagree on any file that is not pure-LF — for `"a\r\nb\r\nc"`, `.newlines` yields five
-/// components and `"\n"` yields three, and bare `\r`, U+2028 and U+0085 split under one and
-/// not the other. Counting in the handler's model would therefore print a number that lands
-/// on the wrong line in the very tool the reader would use next, so this counts separators
-/// the `.newlines` way and is pinned against `read_lines` on a CRLF fixture.
+/// **Why the line model is `TextLines` and not `"\n"`.** The number exists to be usable: a
+/// human reads it and opens that line, and a model would pass it to `read_lines`. Those number by
+/// `TextLines` — every `Character.isNewline` separator, CR-LF as one — whereas `EditFileTool`'s
+/// own internal line arrays split on `"\n"` alone and carry `\r` as a trailing character. The two
+/// disagree on bare `\r`, U+2028 and U+0085, which split under one and not the other, so counting
+/// in the handler's model would print a number that lands on the wrong line in the very tool the
+/// reader would use next. This counts `TextLines`' terminators and is pinned against `read_lines`
+/// on a CRLF fixture. (Until 2026-11-30 both sides counted the `components(separatedBy:
+/// .newlines)` way, where CR-LF is two separators; they agreed with each other and with no
+/// editor.)
 ///
 /// **Known limit, deliberately not special-cased.** `EditFileTool` reads raw UTF-8, while
 /// `read_lines` routes `.rtf`/`.rtfd` through `DocumentTextExtractor` — so for those the
@@ -93,32 +93,12 @@ nonisolated enum EditedLineRange {
         return Span(startLine: startLine, endLine: endLine)
     }
 
-    /// Separator count in the `components(separatedBy: .newlines)` sense, plus whether the
-    /// region ends on one. Counted over unicode scalars rather than by splitting — the
-    /// prefix can be the whole file, and splitting it would allocate one String per line
-    /// just to produce an integer.
-    ///
-    /// Scalar-wise counting matches Foundation exactly, CRLF included: `.newlines` treats
-    /// CR and LF as two separators (measured — `"a\r\nb"` yields three components), so
-    /// counting both scalars reproduces the same total. `CharacterSet.newlines` is consulted
-    /// directly rather than an inlined scalar switch: a hand-written set is faster and can
-    /// silently drift from what `read_lines` splits on, which is the one defect this type
-    /// exists to prevent.
+    /// Terminator count in the `TextLines` sense, plus whether the region ends on one. Counted
+    /// rather than split — the prefix can be the whole file, and splitting it would allocate one
+    /// String per line just to produce an integer. The prefix and suffix walks above step by
+    /// CHARACTER, so a region never starts or ends inside a CR-LF.
     private static func measure(_ text: Substring) -> (separators: Int, endsWithSeparator: Bool) {
-        var separators = 0
-        var endsWithSeparator = false
-        for scalar in text.unicodeScalars {
-            if newlines.contains(scalar) {
-                separators += 1
-                endsWithSeparator = true
-            } else {
-                endsWithSeparator = false
-            }
-        }
-        return (separators, endsWithSeparator)
+        let measured = TextLines.terminators(in: text)
+        return (measured.count, measured.endsWithTerminator)
     }
-
-    /// Stored once — `CharacterSet.newlines` is a computed property and this is consulted
-    /// per scalar of a potentially whole-file prefix.
-    private static let newlines = CharacterSet.newlines
 }

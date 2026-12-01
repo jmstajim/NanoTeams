@@ -31,7 +31,7 @@ nonisolated protocol WebSocketChannel: Sendable {
 /// Opens channels. The DIP seam: production connects a real socket, tests script frames.
 ///
 /// Takes a whole `URLRequest` rather than a `URL` for the same reason `NetworkSession` does — it
-/// is what `URLRequest.applyLMStudioBearer` mutates, so authentication stays one story across both
+/// is what `URLRequest.applyLLMServerBearer` mutates, so authentication stays one story across both
 /// transports instead of two.
 nonisolated protocol WebSocketConnecting: Sendable {
     func connect(_ request: URLRequest) async throws -> any WebSocketChannel

@@ -760,6 +760,73 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
                        "Only the instance a slot referenced is adopted, so only it is reclaimed")
     }
 
+    /// LM Studio's residency listing goes only to the servers a slot speaks to AS LM Studio: an
+    /// Ollama Vision server and a Splash team-generation override are referenced, and neither is
+    /// asked for LM Studio's `/api/v0/models` (Splash answered it 404 until 2026-11-30). A judge
+    /// override on a second LM Studio address, inheriting the global provider, still is.
+    /// RED: list every referenced address → the two foreign servers appear in the listings.
+    func testAdopt_listsOnlyTheServersASlotSpeaksToAsLMStudio() async {
+        let client = RecordingLLMClient()
+        client.listLoadedInstancesResults = resident(["chat-model"])
+        sut.configuration.llmBaseURLString = baseURL
+        sut.configuration.llmModelName = "chat-model"
+        sut.configuration.visionEnabled = true
+        sut.configuration.visionProvider = .ollama
+        sut.configuration.visionBaseURLString = "http://127.0.0.1:11434"
+        sut.configuration.visionModelName = "llava"
+        sut.configuration.teamGenLLMOverride = LLMOverride(
+            baseURLString: "http://127.0.0.1:8000", modelName: "org/m:Q4", provider: .splash)
+        sut.configuration.bashMode = .manual
+        sut.configuration.bashRestrictionLevel = .standard
+        sut.configuration.bashJudgeLLMOverride = LLMOverride(
+            baseURLString: "http://127.0.0.1:1235", modelName: "judge-model")
+
+        await sut.adoptResidentReferencedModels(client: client, ensurer: ChatModelEnsurer())
+
+        let listed = Set(client.calls.compactMap {
+            if case .listLoadedInstances(let url) = $0 { return url.normalizedBaseURL } else { return nil }
+        })
+        XCTAssertFalse(listed.contains("http://127.0.0.1:11434"), "\(listed)")
+        XCTAssertFalse(listed.contains("http://127.0.0.1:8000"), "\(listed)")
+        XCTAssertTrue(listed.contains(baseURL), "\(listed)")
+        XCTAssertTrue(listed.contains("http://127.0.0.1:1235"), "\(listed)")
+        XCTAssertEqual(
+            Set(sut.referencedResidencyServerURLs.map(\.normalizedBaseURL)), listed,
+            "the listings are exactly the referenced LM Studio servers")
+    }
+
+    /// The global slot on a provider that keeps its own residency is not an LM Studio server
+    /// either: with Splash global and nothing else on LM Studio, nothing is listed — the embedding
+    /// slot's default is LM Studio's own address, and with exploratory search off no setting names
+    /// it (rule #411). Switched on, embeddings are LM Studio's whatever the global provider, and
+    /// that address is listed.
+    ///
+    /// RED: list `referencedModelSlots` (which always holds the embedding default) → a Splash
+    /// install asks LM Studio's default address for `/api/v0/models` on every reconcile, and the
+    /// request reserves its port from every role's `bash`.
+    func testAdopt_aSplashGlobalSlot_isNotListedAsLMStudio() async {
+        let client = RecordingLLMClient()
+        sut.configuration.llmProvider = .splash
+        sut.configuration.llmBaseURLString = "http://127.0.0.1:8000"
+        sut.configuration.llmModelName = "org/m:Q4"
+        XCTAssertFalse(sut.configuration.exploratorySearchEnabled, "the premise")
+
+        await sut.adoptResidentReferencedModels(client: client, ensurer: ChatModelEnsurer())
+
+        func listed() -> [String] {
+            client.calls.compactMap {
+                if case .listLoadedInstances(let url) = $0 { return url.normalizedBaseURL } else { return nil }
+            }
+        }
+        XCTAssertEqual(listed(), [], "nothing on this install speaks LM Studio")
+
+        sut.configuration.exploratorySearchEnabled = true
+        await sut.adoptResidentReferencedModels(client: client, ensurer: ChatModelEnsurer())
+        XCTAssertEqual(
+            listed(), [sut.configuration.effectiveEmbeddingConfig.baseURLString.normalizedBaseURL],
+            "embeddings are LM Studio's whatever the global provider, once a setting names them")
+    }
+
     // MARK: - Review regressions (each of these shipped broken once)
 
     /// BLOCKER, found in review. The server-URL field is bound to a LIVE

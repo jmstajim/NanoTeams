@@ -48,6 +48,13 @@ nonisolated enum BenchmarkResidencyPreparer {
         /// order they were cleared. Empty means the caller named none — never that none were
         /// found, which is what `couldInspect == false` on an entry says.
         var otherServers: [OtherServerReport] = []
+        /// Set when the target's server CHOSE another model (`LLMProvider.modelChosenByServer`)
+        /// and said so — or when another server answered on the target's address: every sample
+        /// would be refused or measure that other server, so the run was REJECTED before anything
+        /// was sent to any server — no listing of the others, no release, no unload, no load —
+        /// and every other field keeps its default because nothing was asked. The runner records
+        /// no run for it and fails with its `userDescription`.
+        var targetRefusal: ServedModelRefusal?
 
         /// Whether the target is known to be in memory now — the precondition for any probe that
         /// spends a request. Deliberately requires `couldInspect`: "we could not look" is not
@@ -58,6 +65,11 @@ nonisolated enum BenchmarkResidencyPreparer {
         }
 
         var summary: String {
+            switch targetRefusal {
+            case .notServed?: return "rejected: the server serves another model"
+            case .foreignServer?: return "rejected: another server answered"
+            case nil: break
+            }
             guard couldInspect else { return "not verified" }
             if unloadedModels.isEmpty {
                 return targetWasResident ? "already alone, resident" : "already alone"
@@ -110,12 +122,28 @@ nonisolated enum BenchmarkResidencyPreparer {
     /// An entry naming the target's own address is skipped, not deduplicated by provider: two
     /// providers configured at one address is a misconfiguration, and treating them as two
     /// machines would empty the one the target lives on.
+    ///
+    /// The target is checked FIRST when its server chooses its model: a server serving another
+    /// one refuses every sample, and a run that would measure nothing must not first empty the
+    /// machine of models the person is using. Only a server that SAID what it serves rejects, or
+    /// an address answered by another server — one whose listing cannot be read proceeds, and its
+    /// samples are judged by its own refusal.
     static func prepare(
         target: BenchmarkTarget,
         otherServers: [BenchmarkServer],
         client: any LLMClient
     ) async -> Report {
         var report = Report()
+
+        if target.provider.modelChosenByServer {
+            let config = LLMConfig(
+                provider: target.provider, baseURLString: target.baseURLString,
+                modelName: target.modelName)
+            if let refusal = await client.servedModel(config: config).refusal(for: config) {
+                report.targetRefusal = refusal
+                return report
+            }
+        }
 
         var visited: Set<String> = [target.server.baseURLString.normalizedBaseURL]
         for server in otherServers {
@@ -144,6 +172,22 @@ nonisolated enum BenchmarkResidencyPreparer {
         case .unsupported, nil: return report
         }
         report.couldInspect = true
+
+        // A server that chooses its own model (Splash) holds exactly ONE, under its own name,
+        // while the slot may name it by an alias. "Every model except the target" there is the
+        // target itself, and its one eviction releases the weights about to be measured. So
+        // nothing is evicted from it — and the target is resident only if the slot's name
+        // RESOLVES to that model (its name or an alias). A stale name — the routine state after
+        // the person restarts the server with another model — was rejected above when the server
+        // said what it serves; one that reaches here did so because that reading failed, and it
+        // is not resident either: the run must not record that the slot's model was resident
+        // under the other model's instance (until 2026-11-30 it did).
+        if target.provider.modelChosenByServer {
+            let served = resident.first { $0.answers(to: target.modelName) }
+            report.targetWasResident = served != nil
+            report.targetInstanceID = served?.instanceID
+            return report
+        }
 
         let wanted = target.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         for instance in resident where instance.modelName != wanted {

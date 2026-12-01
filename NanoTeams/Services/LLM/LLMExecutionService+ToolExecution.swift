@@ -374,8 +374,8 @@ extension LLMExecutionService {
         /// The executor's lowercase error code for this reason — the ONE spelling both
         /// `makeUnavailableToolResult` (which writes it) and `ToolErrorNotePolicy.direction`
         /// (which chooses the remedy by it) read, and what `RuntimePromptRegistry` iterates
-        /// so every envelope AND every direction rides the runtime fingerprint. Until the
-        /// evening of 2026-09-11 the codes were literals in two switches and in neither
+        /// so every envelope AND every direction rides the runtime fingerprint. Until
+        /// 2026-09-11 the codes were literals in two switches and in neither
         /// registry loop: the wave's central model-facing rewrite shipped under an
         /// unchanged `runtimePromptVersion` (DEBTS D-B11, closed).
         ///
@@ -541,7 +541,7 @@ extension LLMExecutionService {
     /// real tool this role was not issued (`.notInRoleConfig` — the gap it leaves is what
     /// gets recorded). `allSchemas` is the one registry both the resolver and the executor
     /// read, so "not in it" is the same fact the schema builder acted on. Read by the
-    /// classifier's tail and by `MeetingToolExecutor`, which until the evening of
+    /// classifier's tail and by `MeetingToolExecutor`, which until
     /// 2026-09-11 handed every rejected meeting call `.notInRoleConfig` — and so told a
     /// participant that `submit_vote` "did not run and returned nothing".
     /// - Parameter dynamicKnownNames: names that ARE tools without being in
@@ -852,7 +852,8 @@ extension LLMExecutionService {
         return ToolExecutionResult.synthetic(
             for: call,
             outputJSON: makeExecutorErrorEnvelope(
-                error: "identical_write_loop", message: msg, extra: ["path": path]),
+                error: ToolCallTracker.identicalWriteLoopErrorCode, message: msg,
+                extra: ["path": path]),
             isError: true
         )
     }

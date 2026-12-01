@@ -18,6 +18,11 @@ nonisolated struct BenchmarkRunOutcome: Equatable, Sendable {
     /// Nil with a nil `run` is not success: it is the cancelled-at-the-door case, which recorded
     /// nothing and therefore has nothing to report either way. `recorded` is what tells the two
     /// apart, and callers must ask it rather than reading a nil `failure` as "fine".
+    ///
+    /// Non-nil with a nil `run` is a run REJECTED before it measured anything — the target's
+    /// server serves another model, or another server answers on its address
+    /// (`BenchmarkResidencyPreparer.Report.targetRefusal`) — and is
+    /// a failure like any other: callers read `failure` first.
     var failure: String?
 
     /// Nothing reached the history: the run was cancelled before it measured anything, or it was

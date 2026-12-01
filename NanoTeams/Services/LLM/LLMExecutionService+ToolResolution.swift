@@ -53,20 +53,40 @@ extension LLMExecutionService {
 
     // MARK: - Effective Config Resolution
 
+    /// A resolved config and the settings slot it was configured in — the slot a person's remedy
+    /// names when the server refuses it (`ModelNotServed.remedy(slot:)`). Carried from the two
+    /// seams that decide which config won — the override resolution and the pre-flight — so the
+    /// step never re-derives it from the config's contents.
+    nonisolated struct SlottedLLMConfig: Equatable {
+        var config: LLMConfig
+        var slot: ModelNotServed.Slot
+    }
+
     /// Builds the effective LLM config for a role, applying per-role overrides to the global config.
     ///
     /// Synchronous and PURE — it copies `toolCallingMode` through and never decides it: the
     /// mode is a network probe's answer (`resolveToolCallingMode`), resolved by the caller AFTER
     /// this and after `preflightCheck`, on whichever config those two settled on.
-    static func buildEffectiveConfig(
+    nonisolated static func buildEffectiveConfig(
         globalConfig: LLMConfig,
         roleOverride: LLMOverride?
     ) -> LLMConfig {
-        guard let override = roleOverride, !override.isEmpty else {
-            return globalConfig
+        resolveEffectiveConfig(globalConfig: globalConfig, roleOverride: roleOverride).config
+    }
+
+    /// `buildEffectiveConfig`, with the slot the result came from: `.roleOverride` whenever the
+    /// override was applied — even one that only moved the URL and inherits the global model name,
+    /// because the override's own LLM tab is then where that role's model is fixed — `.global`
+    /// otherwise.
+    nonisolated static func resolveEffectiveConfig(
+        globalConfig: LLMConfig,
+        roleOverride: LLMOverride?
+    ) -> SlottedLLMConfig {
+        guard let override = roleOverride, !override.overridesNothing else {
+            return SlottedLLMConfig(config: globalConfig, slot: .global)
         }
 
-        return LLMConfig(
+        let config = LLMConfig(
             // Override provider wins when set (the override URL may point at a
             // different provider's server); otherwise the global provider
             // flows through — hardcoding `.lmStudio` here would silently talk
@@ -86,17 +106,23 @@ extension LLMExecutionService {
             // re-resolves the mode for it once the config is final.
             toolCallingMode: globalConfig.toolCallingMode
         )
+        return SlottedLLMConfig(config: config, slot: .roleOverride)
     }
 
     // MARK: - LLM Override Pre-flight
 
-    /// Pre-flight check — verifies LM Studio server reachability before use.
+    /// How long the pre-flight waits for the override's server — the probe Test Connection uses,
+    /// at the timeout this seam always had.
+    nonisolated static let preflightProbeTimeout: TimeInterval = 5
+
+    /// Pre-flight check — verifies the override server's reachability, on its provider's own
+    /// probe path and by its provider's own reading of the answer, before use.
     /// On auth failure (401/403) the override is **kept** rather than silently
     /// falling back to the global config — that would mask "user enabled auth
     /// on this server but didn't add a token", which is the exact situation
-    /// the user needs to know about. Transport / non-auth HTTP errors still
-    /// fall back to the global config so the run isn't wedged by a momentarily
-    /// unreachable override server.
+    /// the user needs to know about. Transport / non-auth HTTP errors and another
+    /// server's answer still fall back to the global config so the run isn't wedged
+    /// by a momentarily unreachable override server.
     static func preflightCheck(
         effectiveConfig: LLMConfig,
         globalConfig: LLMConfig,
@@ -105,82 +131,138 @@ extension LLMExecutionService {
         service: LLMExecutionService,
         session: any NetworkSession = URLSession.shared,
         resolver: any LLMTokenResolver = DefaultLLMTokenResolver()
-    ) async -> LLMConfig {
+    ) async -> SlottedLLMConfig {
         await preflightDecision(
             effectiveConfig: effectiveConfig,
             globalConfig: globalConfig,
             session: session,
             resolver: resolver,
-            appendSystemMessage: { content in
-                await service.appendLLMMessage(stepID: stepID, taskID: taskID, role: .system, content: content)
+            appendNote: { note in
+                await service.appendLLMMessage(
+                    stepID: stepID, taskID: taskID, role: .system, content: note.text,
+                    sourceContext: note.sourceContext)
             }
         )
+    }
+
+    /// What the pre-flight writes into the step's record, and for whom.
+    nonisolated enum PreflightNote: Equatable, Sendable {
+        /// For the PERSON: the override's server was skipped, or its address is not a URL. Names
+        /// the address, so it is tagged `.personNotice` — the feed draws it, and no reader hands
+        /// it to a model (`MessageSourceContext.isForThePersonOnly`).
+        case forThePerson(String)
+        /// For the MODEL, read on the degraded replay: a credential refusal, in the
+        /// model-facing renderer's words (`LLMAuthErrorClassifier.modelFacingMessage`).
+        case forTheModel(String)
+
+        var text: String {
+            switch self {
+            case .forThePerson(let text), .forTheModel(let text): text
+            }
+        }
+
+        var sourceContext: MessageSourceContext? {
+            switch self {
+            case .forThePerson: .personNotice
+            case .forTheModel: nil
+            }
+        }
     }
 
     /// Pure decision-with-callback variant — tests inject a `NetworkSession`
     /// returning the desired status and capture the system messages via the
     /// closure. Not constructing a real `LLMExecutionService` keeps preflight
     /// tests independent of the orchestrator + repository scaffolding.
+    ///
+    /// `effectiveConfig` is the role override's; the result says which config won and so which
+    /// slot it was configured in. The probe and its reading are `LLMConnectionChecker`'s — the
+    /// one implementation Test Connection and the status monitor run too — so this seam decides
+    /// only what each outcome means for a STEP: a credential refusal or a malformed address keeps
+    /// the override (falling back would hide the misconfiguration), every other failure — another
+    /// server answering, a non-credential refusal, no answer — runs the step on the global config.
     static func preflightDecision(
         effectiveConfig: LLMConfig,
         globalConfig: LLMConfig,
         session: any NetworkSession,
         resolver: any LLMTokenResolver,
-        appendSystemMessage: (String) async -> Void
-    ) async -> LLMConfig {
-        do {
-            guard let checkURL = URL(string: effectiveConfig.baseURLString)?
-                .appendingPathComponent(effectiveConfig.provider.reachabilityProbePath) else {
-                throw LLMClientError.invalidBaseURL(effectiveConfig.baseURLString)
+        appendNote: (PreflightNote) async -> Void
+    ) async -> SlottedLLMConfig {
+        let kept = SlottedLLMConfig(config: effectiveConfig, slot: .roleOverride)
+        let outcome = await LLMConnectionChecker.probeOutcome(
+            baseURL: effectiveConfig.baseURLString,
+            provider: effectiveConfig.provider,
+            timeout: preflightProbeTimeout,
+            session: session,
+            resolver: resolver)
+        switch outcome {
+        case .http:
+            return kept
+        case .invalidURL:
+            // Not a transient transport failure — the override URL itself is malformed.
+            // Falling back to the global would mask the misconfig (every subsequent
+            // role-override request would also fail). Keep the override and surface the
+            // validation error so the user fixes the URL instead of wondering why their
+            // override silently runs on the global.
+            //
+            // The note is the PERSON's: it names the address, so it is tagged `.personNotice` —
+            // the activity feed draws it, and neither reader that hands a model the display
+            // record keeps it (DEBTS D-B42, closed 2026-11-30).
+            await appendNote(.forThePerson(preflightInvalidURLNote(baseURL: effectiveConfig.baseURLString)))
+            return kept
+        case .refused(_, let failure):
+            // A credential failure, read by the provider's own rules (on Splash a 403 is a
+            // refused Host, not a credential — `LLMProvider.probeFailure`): keep the override and
+            // let the LLM call surface it. Falling back to global would hide the misconfig.
+            // Model-facing renderer: the degraded replay reads this turn (it is untagged), so it
+            // must not name a pane the model cannot open.
+            if let status = failure.authFailureStatus {
+                await appendNote(.forTheModel(LLMAuthErrorClassifier.modelFacingMessage(forStatus: status)))
+                return kept
             }
-            var request = URLRequest(url: checkURL)
-            request.timeoutInterval = 5
-            request.applyLMStudioBearer(baseURL: effectiveConfig.baseURLString, resolver: resolver)
-            let (_, response) = try await session.sessionData(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw LLMClientError.badHTTPStatus(0, nil)
-            }
-            if !(200..<300).contains(http.statusCode) {
-                // 401/403: keep the override and let the LLM call surface the
-                // auth failure. Falling back to global would hide the misconfig.
-                if LLMAuthErrorClassifier.authFailureKind(status: http.statusCode) != nil {
-                    // Model-facing renderer: this lands in the conversation, not in a
-                    // settings card, so it must not name a pane the model cannot open.
-                    await appendSystemMessage(
-                        LLMAuthErrorClassifier.modelFacingMessage(forStatus: http.statusCode)
-                    )
-                    return effectiveConfig
-                }
-                throw LLMClientError.badHTTPStatus(http.statusCode, nil)
-            }
-            return effectiveConfig
-        } catch let error as LLMClientError {
-            // `invalidBaseURL` is not a transient transport failure — the
-            // override URL itself is malformed. Falling back to the global
-            // would mask the misconfig (every subsequent role-override
-            // request would also fail). Keep the override and surface the
-            // validation error so the user fixes the URL instead of
-            // wondering why their override silently runs on the global.
-            if case .invalidBaseURL = error {
-                // `appendSystemMessage` is model-read (it lands in `step.llmConversation`
-                // as a `.system` turn with a nil `sourceContext`, which the degraded
-                // replay path keeps), so it states the condition rather than a Settings path.
-                await appendSystemMessage(
-                    "LLM override URL is invalid: \(effectiveConfig.baseURLString). "
-                        + "This role is running against a misconfigured endpoint; only the supervisor can correct it."
-                )
-                return effectiveConfig
-            }
-            await appendSystemMessage(
-                "LLM server (\(effectiveConfig.baseURLString)) unavailable, using default."
-            )
-            return globalConfig
-        } catch {
-            await appendSystemMessage(
-                "LLM server (\(effectiveConfig.baseURLString)) unavailable, using default."
-            )
-            return globalConfig
+        case .foreignServer, .dnsLookupFailed, .connectionRefused, .timedOut, .offline, .otherTransport:
+            // A 2xx from another server on the override's address (Splash's probe path is one
+            // LM Studio and Ollama answer too) is not the server the override names: the role
+            // would run against it under the wrong provider's wire. Unreachable, like a dead one
+            // — and like the non-credential refusal above, it falls back below.
+            break
         }
+        await appendNote(.forThePerson(preflightFallbackNote(baseURL: effectiveConfig.baseURLString)))
+        return SlottedLLMConfig(config: globalConfig, slot: .global)
+    }
+
+    /// The pre-flight's note to the person when the override's address is not a URL. Written for
+    /// the person alone (`.personNotice`), so it may name the address and the place it is fixed;
+    /// until 2026-11-30 a model read it on the degraded replay, which is why it addressed the
+    /// reader in the third person ("only the supervisor can correct it").
+    nonisolated static func preflightInvalidURLNote(baseURL: String) -> String {
+        PreflightNoteWords.invalidURLLead + "\(baseURL). "
+            + "This role runs against a misconfigured endpoint until it is corrected in the role's LLM tab."
+    }
+
+    /// The pre-flight's note to the person when the override's server did not answer as itself
+    /// and the step runs on the global config (`.personNotice`).
+    nonisolated static func preflightFallbackNote(baseURL: String) -> String {
+        PreflightNoteWords.fallbackLead + baseURL + PreflightNoteWords.fallbackTail
+    }
+
+    /// The fixed words of the two pre-flight notes — the builders above write them, and
+    /// `isPreflightNoteText` recognises a note by them.
+    ///
+    /// Recognition exists for the notes EARLIER builds wrote: untagged `.system` turns (the tag
+    /// arrived 2026-11-30, DEBTS D-B42), in exactly the steps the degraded replay reads — those
+    /// persisted before the wire transcript (2026-07-25). Both notes have carried these words
+    /// since bearer auth arrived (`0efe954a`); only the invalid-address note's second sentence
+    /// changed, which is why that one is recognised by its lead alone.
+    nonisolated enum PreflightNoteWords {
+        static let fallbackLead = "LLM server ("
+        static let fallbackTail = ") unavailable, using default."
+        static let invalidURLLead = "LLM override URL is invalid: "
+    }
+
+    /// Whether `text` is one of the pre-flight's notes, whichever build wrote it.
+    nonisolated static func isPreflightNoteText(_ text: String) -> Bool {
+        text.hasPrefix(PreflightNoteWords.invalidURLLead)
+            || (text.hasPrefix(PreflightNoteWords.fallbackLead) && text.hasSuffix(PreflightNoteWords.fallbackTail))
     }
 
     // MARK: - Tool Definitions
@@ -267,7 +349,7 @@ extension LLMExecutionService {
     /// ships no runners), and the executor's per-iteration withhold
     /// (`ToolUnavailabilityReason.workSuperseded`) for the case this was written for —
     /// the status flips from INSIDE the requester's own loop, after entry resolved the
-    /// schema, and until the evening of 2026-09-11 nothing re-read it, so the runners
+    /// schema, and until 2026-09-11 nothing re-read it, so the runners
     /// stayed for the whole of the step the approval reply promised they were gone from.
     nonisolated static func supersededRunnerStrip(
         _ schemas: [ToolSchema], workSuperseded: Bool
@@ -814,5 +896,22 @@ extension LLMExecutionService {
         if isGitRepository(at: workFolderRoot, fileManager: fileManager) { return tools }
         let gitTools = ToolHandlerRegistry.gitReadTools.union(ToolHandlerRegistry.gitWriteTools)
         return tools.filter { !gitTools.contains($0.name) }
+    }
+}
+
+// MARK: - Turns for the person alone
+
+nonisolated extension LLMMessage {
+    /// Whether this turn was written for the PERSON alone — never sent, and never to be handed to
+    /// a model by a reader of the display record (`ConversationReplay.rebuildFromDisplayRecord`,
+    /// `DelegatedSupervisorAnswerService.buildSeed`).
+    ///
+    /// The context's own answer (`MessageSourceContext.isForThePersonOnly`), plus the pre-flight's
+    /// notes an earlier build wrote untagged — a `.system` turn in the pre-flight's own words
+    /// (`LLMExecutionService.isPreflightNoteText`). Until 2026-11-30 those reached a model on the
+    /// degraded replay, address and all, although the tag's closure said no reader did.
+    var isForThePersonOnly: Bool {
+        if let sourceContext { return sourceContext.isForThePersonOnly }
+        return role == .system && LLMExecutionService.isPreflightNoteText(content)
     }
 }

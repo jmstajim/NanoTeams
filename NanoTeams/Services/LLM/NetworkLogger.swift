@@ -67,6 +67,12 @@ nonisolated struct NetworkLogRecord: Codable, Hashable {
     /// '.cachedPromptTokens / .inputTokens'` over a run reads the reuse rate per request with
     /// no floor to calibrate. Nil on LM Studio and on Ollama builds that do not report it.
     var cachedPromptTokens: Int?
+    /// What the server SAID about its cache beyond the count, VERBATIM — Splash's
+    /// `prompt_tokens_details.lost_state` and `.reuse_end` (`ServerCacheStatement`). Until
+    /// 2026-11-30 neither was decoded, so a live run could not tell a prefix the server LOST
+    /// from one it never held (DEBTS.md D-B39): `jq 'select(.cacheLostState == true)'` now can.
+    var cacheLostState: Bool?
+    var cacheReuseEnd: String?
     /// How the SERVER says the generation ended, VERBATIM — Ollama `done_reason`
     /// (`stop` / `length`), the OpenAI-compat route's `finish_reason` (`stop` / `tool_calls` /
     /// `length`). The stream event carried it since the native tool-calling wave, but the log
@@ -385,6 +391,8 @@ nonisolated final class NetworkLogger: @unchecked Sendable {
             modelLoadMs: serverPrefill?.modelLoadMs,
             appModelLoadMs: clientResidency?.appModelLoadMs,
             cachedPromptTokens: serverPrefill?.cachedPromptTokens,
+            cacheLostState: serverPrefill?.cacheStatement?.lostState,
+            cacheReuseEnd: serverPrefill?.cacheStatement?.reuseEnd,
             doneReason: doneReason
         )
     }

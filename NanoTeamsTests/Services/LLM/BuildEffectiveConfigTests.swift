@@ -177,4 +177,19 @@ final class BuildEffectiveConfigTests: XCTestCase {
                 globalConfig: makeGlobalConfig(), roleOverride: LLMOverride(modelName: "m")).toolCallingMode,
             .promptTaught)
     }
+
+    // MARK: - An override a newer build wrote
+
+    /// The role runs on the global config whole, and its failures name the global slot.
+    ///
+    /// RED: resolve on `isEmpty` → the slot reads `.roleOverride`, and a mismatch tells the person
+    /// to fix the role's LLM tab, which shows no override.
+    func testResolveEffectiveConfig_anUnreadableOverride_isTheGlobalSlot() throws {
+        let json = #"{"baseURLString":"http://127.0.0.1:9100","modelName":"m","provider":"futureProvider"}"#
+        let override = try JSONDecoder().decode(LLMOverride.self, from: Data(json.utf8))
+        let global = LLMConfig(provider: .ollama, baseURLString: "http://127.0.0.1:11434", modelName: "g")
+        let resolved = LLMExecutionService.resolveEffectiveConfig(globalConfig: global, roleOverride: override)
+        XCTAssertEqual(resolved.config, global)
+        XCTAssertEqual(resolved.slot, .global)
+    }
 }

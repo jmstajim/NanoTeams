@@ -5,7 +5,6 @@ import SwiftUI
 /// and an optional dedicated LLM model.
 struct AutovisorSettingsView: View {
     @Environment(NTMSOrchestrator.self) var store
-    @Environment(ModelCatalog.self) private var modelCatalog
     @Environment(\.openWindow) private var openWindow
 
     @State private var goalDraft = ""
@@ -13,9 +12,6 @@ struct AutovisorSettingsView: View {
     @State private var activation = AutovisorActivation.default
     @State private var tuning = AutovisorTuning.default
     @State private var intervalMinutes = Int(AutovisorConstants.defaultScheduleIntervalSeconds / 60)
-    /// Per-server bearer token for the manager's LLM override. `LLMTokenField`
-    /// (inside `LLMEndpointEditor`) owns the load/save lifecycle keyed by the URL.
-    @State private var managerApiToken = ""
 
     @State private var goalSaveTask: Task<Void, Never>?
     @State private var memorySaveTask: Task<Void, Never>?
@@ -75,7 +71,16 @@ struct AutovisorSettingsView: View {
                 limitsCard
                 stuckCard
                 if driverPresentation.showsModelCard {
-                    modelCard
+                    AutovisorModelCard(
+                        configuration: store.configuration,
+                        managerOverride: store.autovisorRole?.llmOverride,
+                        onSetOverride: { url, model, provider in
+                            Task { await store.setAutovisorLLMOverride(baseURL: url, model: model, provider: provider) }
+                        },
+                        onUseServedModel: { notice in
+                            Task { await store.useServedModelForAutovisorManager(notice) }
+                        },
+                        onTokenError: { store.lastErrorMessage = $0.localizedDescription })
                 }
             }
             .padding(Spacing.xl)
@@ -553,7 +558,7 @@ struct AutovisorSettingsView: View {
     }
 
     /// Persists immediately (no debounced draft — it's a plain flag) via the
-    /// orchestrator setter, mirroring the Model card's `baseURLBinding` pattern.
+    /// orchestrator setter, mirroring `AutovisorModelCard`'s `baseURLBinding` pattern.
     private var allowTeamGenerationBinding: Binding<Bool> {
         Binding(
             get: { store.workFolder?.settings.autovisorAllowTeamGeneration ?? true },
@@ -689,110 +694,6 @@ struct AutovisorSettingsView: View {
         Binding(
             get: { max(1, Int((tuning.stuckLoopRecencySeconds / 60).rounded())) },
             set: { tuning.stuckLoopRecencySeconds = TimeInterval($0 * 60) }
-        )
-    }
-
-    // MARK: - Model
-
-    /// Same endpoint editor the Vision / Generate-Team cards use — URL + inherited
-    /// token + model picker with Refresh. Empty fields fall back to the global LLM
-    /// (placeholders surface the live defaults). Backed by the Manager role's
-    /// `llmOverride` rather than a `StoreConfiguration` field.
-    private var modelCard: some View {
-        SettingsCard(
-            header: "Model"
-        ) {
-            // The manager's model can live on a different provider than the
-            // global chat LLM — pin its wire format here (`nil` = inherit).
-            LLMProviderOverridePicker(selection: managerProviderBinding)
-
-            LLMEndpointEditor(
-                baseURL: baseURLBinding,
-                modelName: modelNameBinding,
-                apiToken: $managerApiToken,
-                urlPrompt: inheritedURLPrompt,
-                emptyModelLabel: emptyModelLabel,
-                onTokenSaveError: { store.lastErrorMessage = $0.localizedDescription },
-                onTokenLoadError: { store.lastErrorMessage = $0.localizedDescription },
-                onURLCommit: {
-                    Task { await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: effectiveFetchProvider) }
-                },
-                availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
-                status: EndpointStatus.resolve(
-                    fetchError: modelCatalog.error(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                    isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
-                ),
-                onRefreshModels: {
-                    Task { await modelCatalog.refresh(url: effectiveFetchURL, provider: effectiveFetchProvider) }
-                }
-            )
-        }
-        .task {
-            // First-appear populate. URL edits re-fetch via onURLCommit / Refresh.
-            await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: effectiveFetchProvider)
-        }
-    }
-
-    // MARK: - LLM override helpers (mirror GenerateTeamLLMOverrideCard)
-
-    private var managerOverride: LLMOverride? { store.autovisorRole?.llmOverride }
-
-    private var globalURL: String {
-        store.configuration.llmBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var inheritedURLPrompt: String {
-        globalURL.isEmpty ? effectiveFetchProvider.defaultBaseURL : globalURL
-    }
-
-    private var emptyModelLabel: String {
-        let g = store.configuration.llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return g.isEmpty ? "Use global model" : "Use global: \(g)"
-    }
-
-    /// URL the picker reads from — override URL when typed, else the global LLM URL.
-    private var effectiveFetchURL: String {
-        let custom = (managerOverride?.baseURLString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return custom.isEmpty ? globalURL : custom
-    }
-
-    /// Provider for the model-list fetch — the override's provider when set
-    /// (matches `buildEffectiveConfig` resolution), else the global one.
-    private var effectiveFetchProvider: LLMProvider {
-        managerOverride?.provider ?? store.configuration.llmProvider
-    }
-
-    private var baseURLBinding: Binding<String> {
-        Binding(
-            get: { managerOverride?.baseURLString ?? "" },
-            set: { newURL in
-                let model = managerOverride?.modelName
-                let provider = managerOverride?.provider
-                Task { await store.setAutovisorLLMOverride(baseURL: newURL, model: model, provider: provider) }
-            }
-        )
-    }
-
-    private var managerProviderBinding: Binding<LLMProvider?> {
-        Binding(
-            get: { managerOverride?.provider },
-            set: { newProvider in
-                let url = managerOverride?.baseURLString
-                let model = managerOverride?.modelName
-                Task { await store.setAutovisorLLMOverride(baseURL: url, model: model, provider: newProvider) }
-            }
-        )
-    }
-
-    private var modelNameBinding: Binding<String> {
-        Binding(
-            get: { managerOverride?.modelName ?? "" },
-            set: { newModel in
-                let url = managerOverride?.baseURLString
-                let provider = managerOverride?.provider
-                Task { await store.setAutovisorLLMOverride(baseURL: url, model: newModel, provider: provider) }
-            }
         )
     }
 

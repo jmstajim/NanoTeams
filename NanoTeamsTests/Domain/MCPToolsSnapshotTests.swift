@@ -128,9 +128,9 @@ final class MCPToolsSnapshotTests: XCTestCase {
     func testWithoutAHumanTheSplitIsPerToolNotPerServer() throws {
         let snapshot = MCPToolsSnapshot(entries: [
             try Self.makeEntry(slug: "trade_room", tool: "place_order", serverID: Self.investID,
-                      approvalMode: .semiAutomatic, serverTrusted: true),
+                               approvalMode: .semiAutomatic, serverTrusted: true),
             try Self.makeEntry(slug: "trade_room", tool: "get_quote", serverID: Self.investID,
-                      approvalMode: .semiAutomatic, serverTrusted: true, runsUnattended: true),
+                               approvalMode: .semiAutomatic, serverTrusted: true, runsUnattended: true),
         ])
         let resolved = snapshot.resolved(humanPresent: false)
         XCTAssertEqual(resolved.shippedNames, ["mcp__trade_room__get_quote"])

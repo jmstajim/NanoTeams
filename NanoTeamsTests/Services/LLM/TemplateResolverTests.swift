@@ -613,4 +613,60 @@ final class TemplateResolverTests: XCTestCase {
             TemplateResolver.resolveSystemPrompt(template, placeholders: placeholders,
                                                  globalContext: "ctx", roleSkills: ""))
     }
+
+    // MARK: - The Final-reminder cut, shared with the attributed preview (2026-11-30)
+
+    private func split(_ text: String) -> (head: String, tail: String)? {
+        TemplateResolver.finalReminderSplit(in: text).map {
+            (String(text.unicodeScalars[$0.head]), String(text[$0.tailStart...]))
+        }
+    }
+
+    func testFinalReminderSplit_trimsTheHead_andStartsTheTailAtTheHeading() {
+        let cut = split("  Intro.\n\n## Rules\nx\n\n\n## Final reminder\nEnd.")
+        XCTAssertEqual(cut?.head, "Intro.\n\n## Rules\nx")
+        XCTAssertEqual(cut?.tail, "## Final reminder\nEnd.")
+    }
+
+    func testFinalReminderSplit_edges() {
+        XCTAssertNil(split("No reminder here."))
+        XCTAssertNil(split(""))
+        XCTAssertNil(split("Mentions ## Final reminder mid-line."), "not a heading")
+        XCTAssertEqual(split("## Final reminder\nEnd.")?.head, "", "at the very start: an empty head")
+        XCTAssertEqual(split(" \n\n## Final reminder\nEnd.")?.head, "", "only whitespace before it")
+        XCTAssertEqual(
+            split("A\n## Final reminder\nold\n## Final reminder\nnew")?.tail, "## Final reminder\nnew",
+            "the LAST heading is the cut")
+    }
+
+    /// The splice is unchanged by being built on the split: head, block, tail, blank lines.
+    func testAppendingToolCallingSection_splicesOnTheSplit() {
+        XCTAssertEqual(
+            TemplateResolver.appendingToolCallingSection("## Tool Calling\nT", to: "Intro.\n\n## Final reminder\nEnd."),
+            "Intro.\n\n## Tool Calling\nT\n\n## Final reminder\nEnd.")
+        XCTAssertEqual(
+            TemplateResolver.appendingToolCallingSection("## Tool Calling\nT", to: "Intro."),
+            "Intro.\n\n## Tool Calling\nT")
+        XCTAssertEqual(TemplateResolver.appendingToolCallingSection("S", to: ""), "S")
+    }
+
+    func testSectionsBlock_dropsEmptyBodies_andIsNilWhenNothingIsLeft() {
+        XCTAssertEqual(
+            TemplateResolver.sectionsBlock([("## Skills", "  s  "), ("## Global guidance", "g")]),
+            "## Skills\n\ns\n\n## Global guidance\n\ng")
+        XCTAssertEqual(TemplateResolver.sectionsBlock([("## Skills", " "), ("## Global guidance", "g")]),
+                       "## Global guidance\n\ng")
+        XCTAssertNil(TemplateResolver.sectionsBlock([("## Skills", ""), ("## Global guidance", "\n")]))
+        XCTAssertNil(TemplateResolver.sectionsBlock([]))
+    }
+
+    func testChipLessFallbackSections_followTheTemplatesChips_inTemplateOrder() {
+        func headers(_ template: String) -> [String] {
+            TemplateResolver.chipLessFallbackSections(template: template, globalContext: "g", roleSkills: "s").map(\.header)
+        }
+        XCTAssertEqual(headers("plain"), ["## Skills", "## Global guidance"])
+        XCTAssertEqual(headers("{roleSkills}"), ["## Global guidance"])
+        XCTAssertEqual(headers("{globalContext}"), ["## Skills"])
+        XCTAssertEqual(headers("{roleSkills}{globalContext}"), [])
+    }
 }

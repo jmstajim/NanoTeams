@@ -111,7 +111,7 @@ nonisolated enum AutovisorToolDecoding {
                 let title: String = {
                     if let explicit = (args["title"] as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines),
-                        !explicit.isEmpty { return explicit }
+                       !explicit.isEmpty { return explicit }
                     let firstLine = brief.components(separatedBy: .newlines)[0]
                     let truncated = firstLine.prefix(30)
                     return truncated.count < firstLine.count ? String(truncated) + "…" : String(truncated)

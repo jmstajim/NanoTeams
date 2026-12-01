@@ -1013,7 +1013,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             session: session, resolver: StubLLMTokenResolver())
 
         XCTAssertEqual(
-            result.modelName, "override-m",
+            result.config.modelName, "override-m",
             "A malformed override URL is a misconfiguration to SURFACE, not to silently paper over")
         XCTAssertNil(session.capturedRequest, "A URL that won't parse never reaches the network")
 
@@ -1037,7 +1037,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             session: session, resolver: StubLLMTokenResolver())
 
         XCTAssertEqual(
-            result.modelName, "global-m",
+            result.config.modelName, "global-m",
             "A momentarily unreachable override server must not wedge the step")
         let systemNotes = currentStep()?.llmConversation.filter { $0.role == .system } ?? []
         XCTAssertEqual(systemNotes.count, 1)
@@ -1058,9 +1058,9 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         let result = await LLMExecutionService.preflightDecision(
             effectiveConfig: override, globalConfig: global,
             session: session, resolver: StubLLMTokenResolver(),
-            appendSystemMessage: { await collector.add($0) })
+            appendNote: { await collector.add($0.text) })
 
-        XCTAssertEqual(result.modelName, "global-m")
+        XCTAssertEqual(result.config.modelName, "global-m")
         let messages = await collector.messages
         XCTAssertEqual(messages.count, 1)
     }
@@ -1531,47 +1531,47 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
     func testGenerateAnswer_returnsTheTrimmedStreamedDecision() async {
         let client = CapturingChatClient(chunks: ["  Use ", "SwiftUI.  "])
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which UI framework?",
             task: autoAnswerTask(), runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
 
-        XCTAssertEqual(answer, "Use SwiftUI.")
+        XCTAssertEqual(answer, .answered("Use SwiftUI."))
     }
 
     func testGenerateAnswer_emptyStream_returnsTheFallback() async {
         let client = CapturingChatClient(chunks: [])
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which UI framework?",
             task: autoAnswerTask(), runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_whitespaceOnlyStream_returnsTheFallback() async {
         let client = CapturingChatClient(chunks: ["   ", "\n\t"])
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which UI framework?",
             task: autoAnswerTask(), runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
 
         XCTAssertEqual(
-            answer, SupervisorAutoAnswerService.fallbackAnswer,
+            answer, .unavailable,
             "A blank reply must not be delivered to the blocked role as a decision")
     }
 
     func testGenerateAnswer_streamFailure_returnsTheFallback() async {
         let client = ThrowingChatClient()
 
-        let answer = await SupervisorAutoAnswerService.generateAnswer(
+        let answer = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which UI framework?",
             task: autoAnswerTask(), runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
 
-        XCTAssertEqual(answer, SupervisorAutoAnswerService.fallbackAnswer)
+        XCTAssertEqual(answer, .unavailable)
     }
 
     func testGenerateAnswer_userTurnPutsTheQuestionAndOutputContractLast() async {
@@ -1579,7 +1579,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         // not sit between the question and the tail.
         let client = CapturingChatClient(chunks: ["ok"])
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Which UI framework?",
             task: autoAnswerTask(priorQuestion: "CTX-SENTINEL"),
             runIndex: 0, stepIndex: 1,
@@ -1596,7 +1596,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         XCTAssertTrue(user.contains("## Supervisor Task\nBuild a calculator"))
         XCTAssertTrue(user.contains("## Current role\n\(Role.softwareEngineer.displayName)"))
         guard let contextRange = user.range(of: "CTX-SENTINEL"),
-              let questionRange = user.range(of: "## Question\nWhich UI framework?")
+              let questionRange = user.range(of: "## The role's message\nWhich UI framework?")
         else {
             return XCTFail("Both the pipeline context and the question must be present:\n\(user)")
         }
@@ -1604,14 +1604,14 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             contextRange.upperBound < questionRange.lowerBound,
             "The context blob must precede the question, never split it from the tail")
         XCTAssertTrue(
-            user.hasSuffix("If information is missing, make a reasonable assumption and state it."),
+            user.hasSuffix(SupervisorAutoAnswerService.answerTail),
             "The output contract is the last thing the model reads")
     }
 
     func testGenerateAnswer_blankSupervisorBrief_omitsTheBriefLineEntirely() async {
         let client = CapturingChatClient(chunks: ["ok"])
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Q?", task: autoAnswerTask(brief: "   \n  "),
             runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
@@ -1625,7 +1625,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
     func testGenerateAnswer_firstStep_sendsNoContextSection() async {
         let client = CapturingChatClient(chunks: ["ok"])
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Q?", task: autoAnswerTask(priorQuestion: "CTX-SENTINEL"),
             runIndex: 0, stepIndex: 0,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
@@ -1639,7 +1639,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         let filler = String(repeating: "a", count: ArtifactConstants.maxDescriptionChars + 500)
         let client = CapturingChatClient(chunks: ["ok"])
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Q?",
             task: autoAnswerTask(priorQuestion: filler + "TAIL-SENTINEL"),
             runIndex: 0, stepIndex: 1,
@@ -1650,14 +1650,14 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             user.contains("TAIL-SENTINEL"),
             "The context blob is capped at ArtifactConstants.maxDescriptionChars")
         XCTAssertTrue(user.contains("(earlier context truncated)"), "…and the cut is marked, not silent")
-        XCTAssertTrue(user.contains("## Question\nQ?"), "The question always survives the cut")
+        XCTAssertTrue(user.contains("## The role's message\nQ?"), "The message always survives the cut")
     }
 
     func testGenerateAnswer_advertisesNoTools() async {
         // A one-shot side call must never hand the model a toolset it cannot use.
         let client = CapturingChatClient(chunks: ["ok"])
 
-        _ = await SupervisorAutoAnswerService.generateAnswer(
+        _ = try? await SupervisorAutoAnswerService.generateAnswer(
             question: "Q?", task: autoAnswerTask(), runIndex: 0, stepIndex: 1,
             client: client, config: LLMConfig(), artifactReader: { _ in nil })
 

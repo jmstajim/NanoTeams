@@ -660,7 +660,8 @@ final class TeamMeetingServiceTests: XCTestCase {
         let result = TeamMeetingService.MeetingStreamResult(
             content: "",
             thinking: "",
-            resolvedToolCalls: []
+            resolvedToolCalls: [],
+            ending: ModelReplyEnding()
         )
 
         XCTAssertTrue(result.content.isEmpty)
@@ -677,7 +678,8 @@ final class TeamMeetingServiceTests: XCTestCase {
         let result = TeamMeetingService.MeetingStreamResult(
             content: "Based on my analysis...",
             thinking: "Let me consider the options",
-            resolvedToolCalls: [toolCall]
+            resolvedToolCalls: [toolCall],
+            ending: ModelReplyEnding()
         )
 
         XCTAssertEqual(result.content, "Based on my analysis...")
@@ -711,7 +713,7 @@ final class TeamMeetingServiceTests: XCTestCase {
             meeting: &meeting,
             speaker: .softwareEngineer,
             content: "After reviewing the code...",
-            thinking: "I should check the implementation",
+            thinking: "I should check the implementation", ending: ModelReplyEnding(),
             toolSummaries: toolSummaries,
             context: context
         )
@@ -746,7 +748,7 @@ final class TeamMeetingServiceTests: XCTestCase {
             meeting: &meeting,
             speaker: .uxDesigner,
             content: "Simple response",
-            thinking: nil,
+            thinking: nil, ending: ModelReplyEnding(),
             toolSummaries: nil,
             context: context
         )

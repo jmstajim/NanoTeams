@@ -4,8 +4,8 @@ nonisolated extension URLRequest {
     /// Sets `Authorization: Bearer <token>` if the resolver has a token for this
     /// base URL. Whitespace-only / nil tokens are treated as "no token" so an
     /// accidental empty Keychain read can't break unauthenticated servers.
-    mutating func applyLMStudioBearer(baseURL: String, resolver: any LLMTokenResolver) {
-        applyLMStudioBearer(literal: resolver.token(forBaseURL: baseURL))
+    mutating func applyLLMServerBearer(baseURL: String, resolver: any LLMTokenResolver) {
+        applyLLMServerBearer(literal: resolver.token(forBaseURL: baseURL))
     }
 
     /// Used by UI surfaces (Test Connection / Fetch Models) where the user has
@@ -19,7 +19,7 @@ nonisolated extension URLRequest {
     /// receive the token and the prompt. Until 2026-11-08 only a step's own requests reserved it,
     /// at step entry; the status monitor's poll, Test Connection, embeddings, the judges, vision
     /// and the benchmark did not (review 2026-11-08).
-    mutating func applyLMStudioBearer(literal token: String?) {
+    mutating func applyLLMServerBearer(literal token: String?) {
         LoopbackPortReservations.shared.reserve(forRequestTo: url)
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else { return }

@@ -183,6 +183,15 @@ final class BenchmarkDeletionTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(partial).contains("disk full"), partial ?? "")
     }
 
+    /// The history has two places (DEBTS Q-20); a delete that landed in one and not the other is a
+    /// third state, and says so with the store's reason. RED: render it as "Nothing was deleted".
+    func testFailureMessage_namesRunsLeftBehind() throws {
+        let some = try XCTUnwrap(BenchmarkDeletion.failureMessage(.runsLeftBehind(reason: "disk full")))
+        XCTAssertTrue(some.contains("Some of the runs could not be deleted"), some)
+        XCTAssertTrue(some.contains("disk full"), some)
+        XCTAssertNotEqual(some, BenchmarkDeletion.failureMessage(.nothingWritten(reason: "disk full")))
+    }
+
     /// RED: tell the user to "delete again" → after a row delete that row is gone from the table,
     /// so the instruction names a button that is no longer on screen.
     func testFailureMessage_pointsAtSomethingStillClickable() {

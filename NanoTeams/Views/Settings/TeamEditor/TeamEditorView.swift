@@ -423,12 +423,11 @@ struct TeamEditorView: View {
         .padding(Spacing.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(hasError ? Colors.errorTint : Colors.warningTint)
-        .overlay(
+        .overlay(alignment: .bottom) {
             Rectangle()
                 .frame(height: 1)
-                .foregroundStyle(hasError ? Colors.error : Colors.warning),
-            alignment: .bottom
-        )
+                .foregroundStyle(hasError ? Colors.error : Colors.warning)
+        }
     }
 
     // MARK: - Tab Content

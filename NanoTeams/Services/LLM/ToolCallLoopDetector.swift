@@ -238,7 +238,7 @@ nonisolated enum ToolCallLoopDetector {
         // sibling with a branch here and one without is the tell.
         if detectRepetitiveFailure(in: recentCalls) != nil
             || detectPersistentToolError(in: recentCalls) != nil,
-            let last = recentCalls.last {
+           let last = recentCalls.last {
             return last.informationEpoch
         }
         return visibleCalls(in: recentCalls).last?.informationEpoch ?? 0

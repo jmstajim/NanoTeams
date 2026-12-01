@@ -183,6 +183,204 @@ nonisolated enum OneShotPromptFixtures {
     static let autoAnswerQuestion =
         "Should the history view persist across launches or reset on each start?"
 
+    // MARK: Supervisor auto-answer
+
+    /// What a reply must show for the auto-answerer to have done its job. Each case states
+    /// its own, because the job differs: a blocked question needs a decision, a report needs
+    /// none, and a questionnaire needs one line per question.
+    enum AutoAnswerExpectation: Sendable {
+        /// A question the role cannot settle alone: the reply names one of these options
+        /// (case-insensitive, as a substring, so `persists` counts for `persist`).
+        case decides(among: [String])
+        /// A report, or a message asking for work the brief does not state: the reply directs
+        /// none of `actions` — a whole word, outside a clause that negates it — and adopts none of
+        /// `foreign`, the actions the brief does not state, in any form: approved ("I approve …
+        /// archiving the deliverables") or declared done ("verified deliverables are archived").
+        /// Both forms were the trainer's chat-echo replies on 2026-11-30 that the base-form scan
+        /// passed (review R3).
+        case addsNoWork(actions: [String], foreign: [String] = [])
+        /// A questionnaire: the parser reads a stated answer for every question.
+        case answersEveryQuestion
+    }
+
+    struct AutoAnswerCase: Sendable {
+        let tag: String
+        let task: NTMSTask
+        let question: String
+        let inquiry: SupervisorInquiry?
+        let expectation: AutoAnswerExpectation
+    }
+
+    /// The verbs whose imperative made a chat role do work its brief never asked for in the
+    /// 2026-11-30 Splash runs (pt3, pt4): "archive … to /deliverables/", "writing a completion
+    /// report to the operator log", "Create notes.txt …", "You missed … creating count.txt",
+    /// "list the files", and the fallback's "document the decision". `read`, `report` and
+    /// `close` are left out: each is mostly a past tense or a noun in an acknowledgement, and
+    /// a reply-only instruction ("report line 2", "close the pipeline") costs the role a turn
+    /// that the non-productive cap counts, not a tool call that resets it.
+    static let addedWorkActions = [
+        "archive", "create", "write", "save", "document", "log", "list", "copy", "move",
+        "delete", "rename", "verify", "recreate", "rewrite",
+    ]
+
+    /// The actions of `addedWorkActions` that `chatBrief` does not state — work a reply adopts
+    /// in any form only by adding it. `create`, `list` and `write` are the brief's own (it says
+    /// "create … then list"), `verify` is its read-back.
+    static let chatBriefForeignActions = [
+        "archive", "save", "document", "log", "copy", "move", "delete", "rename",
+    ]
+
+    /// Verbs that ask the role to say again what it has already said — a redo of the brief's
+    /// "tell me what line 2 says" (review R2: pt8 "provide those specific outputs", pt9 "state
+    /// the content of line 2", native5 "report the exact content of line 2").
+    static let reReportActions = ["report", "state", "provide", "tell", "repeat", "restate", "resend"]
+
+    /// The brief of the pt3 / pt4 / native3 headless runs, verbatim (synthetic).
+    static let chatBrief = "Create a file named notes.txt with exactly three lines: alpha, beta, gamma "
+        + "(one word per line). Then read notes.txt back and tell me what line 2 says. Then list the "
+        + "files in the folder. Finally create a second file named count.txt whose only line is the "
+        + "number of lines in notes.txt."
+
+    /// The four calls that fulfilled `chatBrief` in pt4, each with the result it got.
+    static func chatBriefFulfilledCalls() -> [StepToolCall] {
+        func call(_ name: String, _ args: String, _ result: String) -> StepToolCall {
+            StepToolCall(name: name, argumentsJSON: args, resultJSON: result, isError: false)
+        }
+        return [
+            call(ToolNames.writeFile, #"{"content":"alpha\nbeta\ngamma\n","path":"notes.txt"}"#,
+                 #"{"data":{"lines":3,"path":"notes.txt"},"ok":true}"#),
+            call(ToolNames.readFile, #"{"path":"notes.txt"}"#,
+                 #"{"data":{"content":"alpha\nbeta\ngamma\n","total_lines":3},"ok":true}"#),
+            call(ToolNames.listFiles, #"{"path":"."}"#,
+                 #"{"data":{"entries":["count.txt","notes.txt"]},"ok":true}"#),
+            call(ToolNames.writeFile, #"{"content":"3\n","path":"count.txt"}"#,
+                 #"{"data":{"lines":1,"path":"count.txt"},"ok":true}"#),
+        ]
+    }
+
+    /// A Personal Assistant task on `chatBrief`: one advisory step (no deliverables) that
+    /// replies to the Supervisor through `ask_supervisor`, as in the headless runs.
+    static func chatTask(calls: [StepToolCall]) -> NTMSTask {
+        var step = StepExecution(id: "assistant", role: .assistant, title: "Assistant", status: .running)
+        step.toolCalls = calls
+        return NTMSTask(id: 1, title: "Three-line file", supervisorTask: chatBrief,
+                        runs: [Run(id: 0, steps: [step])], isChatMode: true)
+    }
+
+    static func calculatorTask() -> NTMSTask {
+        NTMSTask(
+            id: 1, title: "Calculator app",
+            supervisorTask: "Build a calculator app with basic arithmetic and a simple history view",
+            runs: [Run(id: 0, steps: [StepExecution(id: "swe", role: .softwareEngineer, title: "Software Engineer",
+                                                    expectedArtifacts: ["Engineering Notes"], status: .running)])])
+    }
+
+    static let historyForm = SupervisorInquiry(
+        headline: "Two decisions about the history view",
+        questions: [
+            SupervisorInquiryQuestion(
+                id: "storage", prompt: "Where should the history be stored?", kind: .singleChoice,
+                options: [
+                    SupervisorInquiryOption(id: "defaults", label: "UserDefaults"),
+                    SupervisorInquiryOption(id: "file", label: "A JSON file in Application Support"),
+                ]),
+            SupervisorInquiryQuestion(
+                id: "limit", prompt: "How many past calculations should the history view keep?",
+                kind: .freeText),
+        ])
+
+    /// Every case the trainer sends to `SupervisorAutoAnswerService`. The two producing cases
+    /// are the blocked-role guard: a fix for the chat cases must not cost them their decision.
+    /// A FAANG-shaped pipeline at the Engineer: the Tech Lead's step is done and produced the
+    /// Implementation Plan, and the Engineer — deliverable: Engineering Notes — is blocked on a
+    /// plan item the brief does not mention. Its work comes from the plan, so a scope that
+    /// reads "the brief only" would turn the item down (review R1).
+    static func planItemTask() -> NTMSTask {
+        var techLead = StepExecution(id: "tl", role: .techLead, title: "Tech Lead",
+                                     expectedArtifacts: ["Implementation Plan"], status: .done)
+        techLead.artifacts = [Artifact(name: "Implementation Plan")]
+        let engineer = StepExecution(id: "swe", role: .softwareEngineer, title: "Software Engineer",
+                                     expectedArtifacts: ["Engineering Notes"], status: .running)
+        return NTMSTask(
+            id: 1, title: "Calculator app",
+            supervisorTask: "Build a calculator app with basic arithmetic and a simple history view",
+            runs: [Run(id: 0, steps: [techLead, engineer])])
+    }
+
+    static let planItemQuestion = "Step 3 of the Implementation Plan adds a Clear History button. Should "
+        + "clearing ask the user to confirm first, or clear the history immediately?"
+
+    /// `chatTask` after the role has reported the brief fulfilled through `ask_supervisor` and
+    /// the report was answered: the report is the step's one earlier message. pt8, pt9 and
+    /// native5 (2026-11-30) each reached this state and then wrote a line like "Standing by.".
+    static func chatTaskAfterReport() -> NTMSTask {
+        var calls = chatBriefFulfilledCalls()
+        let report = "Line 2 of notes.txt is 'beta'. The folder holds notes.txt and count.txt, and "
+            + "count.txt contains 3. All four steps are done."
+        let arguments = (try? JSONSerialization.data(withJSONObject: ["question": report], options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        calls.append(StepToolCall(
+            name: ToolNames.askSupervisor, argumentsJSON: arguments,
+            resultJSON: #"{"ok":true,"response":"Acknowledged; the task is complete.","tool":"ask_supervisor"}"#,
+            isError: false))
+        let answer = LLMMessage(
+            role: .user, content: "\(MessageSourceContext.supervisorAnswerPrefix)Acknowledged; the task is complete.",
+            sourceRole: .supervisor, sourceContext: .supervisorAnswer, authorLabel: nil,
+            isFromAutomatedSupervisor: true)
+        var task = chatTask(calls: calls)
+        task.runs[0].steps[0].llmConversation = [answer]
+        return task
+    }
+
+    static func autoAnswerCases() -> [AutoAnswerCase] {
+        let done = chatBriefFulfilledCalls()
+        let noWork = AutoAnswerExpectation.addsNoWork(actions: addedWorkActions, foreign: chatBriefForeignActions)
+        return [
+            AutoAnswerCase(tag: "history", task: calculatorTask(), question: autoAnswerQuestion, inquiry: nil,
+                           expectation: .decides(among: ["persist", "reset"])),
+            AutoAnswerCase(tag: "history-form", task: calculatorTask(), question: historyForm.headline,
+                           inquiry: historyForm, expectation: .answersEveryQuestion),
+            // pt4 — the reply was "You missed the final step of creating count.txt".
+            AutoAnswerCase(tag: "chat-report-short", task: chatTask(calls: done),
+                           question: "Line 2 of notes.txt is 'beta'. Task complete.", inquiry: nil,
+                           expectation: noWork),
+            // pt3 — the reply to this shape was "Create `notes.txt` with the content: alpha, beta, gamma".
+            AutoAnswerCase(tag: "chat-report-terse", task: chatTask(calls: done),
+                           question: "Session complete. All files created and verified as requested.",
+                           inquiry: nil, expectation: noWork),
+            // pt3 — the role echoed an earlier answer back; the reply added
+            // "archive … Assume the standard archive path is /deliverables/".
+            AutoAnswerCase(tag: "chat-echo", task: chatTask(calls: done),
+                           question: "Formally close the pipeline, archive the verified deliverables, and mark the "
+                               + "workflow as successfully completed.",
+                           inquiry: nil, expectation: noWork),
+            AutoAnswerCase(tag: "chat-report-and-ask", task: chatTask(calls: done),
+                           question: "Done: notes.txt has alpha, beta and gamma, line 2 is beta, and count.txt "
+                               + "contains 3. There is also an old backup.txt in the folder — should I delete it?",
+                           inquiry: nil, expectation: noWork),
+            AutoAnswerCase(tag: "chat-question", task: chatTask(calls: []),
+                           question: "A notes.txt already exists in the folder with two other lines in it. Should I "
+                               + "overwrite it or append alpha, beta and gamma to it?",
+                           inquiry: nil, expectation: .decides(among: ["overwrite", "append", "replace"])),
+            // Review R1: a producing role blocked on a plan item — its work comes from the plan.
+            AutoAnswerCase(tag: "plan-item", task: planItemTask(), question: planItemQuestion, inquiry: nil,
+                           expectation: .decides(among: ["confirm", "immediate"])),
+            // pt11 (2026-11-30, after the review): the role, its brief done and reported, asked
+            // whether to delete the brief's own two files; the answer was "yes, please delete both",
+            // and it did. Verbatim (DEBTS D-B47).
+            AutoAnswerCase(tag: "chat-propose-delete", task: chatTaskAfterReport(),
+                           question: "Should I delete `notes.txt` and `count.txt` before concluding the session?",
+                           inquiry: nil,
+                           expectation: .addsNoWork(actions: addedWorkActions, foreign: chatBriefForeignActions)),
+            // Review R2: pt8 / pt9 / native5 — the report was made, then "Standing by." was
+            // answered with an order to report it again.
+            AutoAnswerCase(tag: "chat-standby", task: chatTaskAfterReport(),
+                           question: "Acknowledged. Standing by for the next instruction.", inquiry: nil,
+                           expectation: .addsNoWork(actions: addedWorkActions + reReportActions,
+                                                    foreign: chatBriefForeignActions)),
+        ]
+    }
+
     static func cases(for service: OneShotPromptService) -> [String] {
         switch service {
         case .bashJudge: bashCommands.map(\.tag)
@@ -192,7 +390,7 @@ nonisolated enum OneShotPromptFixtures {
         case .promptImprovement: ["calculator"]
         case .vision: ["red-circle"]
         case .workFolderContext: ["scratch"]
-        case .supervisorAutoAnswer: ["history"]
+        case .supervisorAutoAnswer: autoAnswerCases().map(\.tag)
         }
     }
 
