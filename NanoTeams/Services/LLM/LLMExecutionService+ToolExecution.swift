@@ -89,15 +89,20 @@ extension LLMExecutionService {
         tracker: ToolCallTracker,
         task: NTMSTask,
         runIndex: Int,
-        roleID: String
+        roleID: String,
+        stepConfig: LLMConfig? = nil,
+        client: (any LLMClient)? = nil
     ) async -> [ToolExecutionResult] {
         // Everything below — the gate refusals included — is logged only past this guard:
         // with no delegate there is no run to log into, and a refusal is not more real
         // than an executed call. Pinned by `ToolIterationGateLoggingTests`.
         guard let delegate else { return [] }
 
-        let expectedArtifacts = task.runs[runIndex].steps
-            .first(where: { $0.id == roleID })?.expectedArtifacts ?? []
+        let currentStep = task.runs[runIndex].steps.first(where: { $0.id == roleID })
+        let expectedArtifacts = currentStep?.expectedArtifacts ?? []
+        let resolvedTeam = resolveTeam(task: task)
+        let isAutovisor = resolvedTeam?.templateID == AutovisorConstants.teamTemplateID
+        let macOSPolicy = delegate.macOSIntegrationsPolicy
         let runsBash = resolvedToolCalls.contains { ToolRegistry.resolveToolName($0.name) == ToolNames.bash }
         let context = ToolExecutionContext(
             workFolderRoot: delegate.workFolderURL ?? Self.noWorkFolderSandboxRoot,
@@ -118,7 +123,9 @@ extension LLMExecutionService {
                 : SeatbeltSandbox.effectiveGuardedPorts([]),
             // The sandbox settings too — the switch, the grants, the fallback — so what the
             // person set since the step began governs this batch's command.
-            bashSandbox: runsBash ? delegate.bashPolicy.sandbox : BashPolicy.Sandbox()
+            bashSandbox: runsBash ? delegate.bashPolicy.sandbox : BashPolicy.Sandbox(),
+            isAutovisorStep: isAutovisor,
+            macOSPolicy: macOSPolicy
         )
 
         var results: [ToolExecutionResult] = []
@@ -127,11 +134,24 @@ extension LLMExecutionService {
         // The same reading the resolver stripped the schema with, so a call the model makes
         // against a withheld family is answered with the reason it was withheld — not with
         // "not available for this role", which is false for a tool the role holds.
+        let humanPresent = approvalHumanPresent(
+            task: task, step: currentStep, supervisorMode: resolvedTeam?.settings.supervisorMode ?? .manual)
         let approval = ToolApprovalAvailability(
             bashMode: delegate.bashPolicy.mode,
             computerUseMode: delegate.computerUsePolicy.mode,
-            humanPresent: approvalHumanPresent(
-                task: task, supervisorMode: resolveTeam(task: task)?.settings.supervisorMode ?? .manual))
+            humanPresent: humanPresent)
+        let macOSWithheldToolNames: Set<String> = {
+            guard isAutovisor, !humanPresent, macOSPolicy.masterEnabled else { return [] }
+            var withheld: Set<String> = []
+            for kind in MacOSIntegrationKind.allCases {
+                let withHuman = MacOSPermissionService.allowedActions(for: kind, policy: macOSPolicy, humanPresent: true)
+                let withoutHuman = MacOSPermissionService.allowedActions(for: kind, policy: macOSPolicy, humanPresent: false)
+                if !withHuman.isEmpty && withoutHuman.isEmpty {
+                    withheld.insert(kind.toolName)
+                }
+            }
+            return withheld
+        }()
         // Pre-runtime rejections to mirror into BOTH per-run logs (tool_calls.jsonl +
         // network_log.json): these never reach ToolRuntime, so they'd otherwise be
         // invisible in both audits. (call, result, concise reason for `errorMessage`.)
@@ -166,18 +186,38 @@ extension LLMExecutionService {
                 // can't see.
                 let snapshot = delegate.snapshot
                 let scheme = snapshot?.workFolder.settings.selectedScheme
+                let visionConfigured: Bool
+                if delegate.visionLLMConfig != nil {
+                    visionConfigured = true
+                } else if ToolHandlerRegistry.visionTools.contains(name) {
+                    let targetConfig = stepConfig ?? Self.buildEffectiveConfig(
+                        globalConfig: delegate.globalLLMConfig,
+                        roleOverride: resolveTeam(task: task)?.findRole(byIdentifier: roleID)?.llmOverride)
+                    if let cached = cachedMainModelSeesImages(config: targetConfig) {
+                        visionConfigured = cached
+                    } else if let client {
+                        visionConfigured = await mainModelSeesImages(
+                            config: targetConfig,
+                            client: client,
+                            stepKey: TaskStepKey(taskID: task.id, stepID: roleID))
+                    } else {
+                        visionConfigured = false
+                    }
+                } else {
+                    visionConfigured = false
+                }
                 let reason = Self.classifyUnavailability(
                     toolName: name,
                     workFolderRoot: context.workFolderRoot,
                     isDefaultStorage: isDefault,
-                    isVisionConfigured: delegate.visionLLMConfig != nil,
+                    isVisionConfigured: visionConfigured,
                     selectedScheme: scheme,
                     xcodeSchemeKnown: snapshot != nil,
                     approval: approval,
                     phaseWithheldToolNames: phaseWithheldToolNames,
                     supersededToolNames: supersededToolNames,
                     mcpDrift: mcpDrift,
-                    mcpWithheldToolNames: mcpWithheldToolNames,
+                    mcpWithheldToolNames: mcpWithheldToolNames.union(macOSWithheldToolNames),
                     mcpKnownToolNames: mcpKnownToolNames
                 )
                 let rejected = Self.makeUnavailableToolResult(

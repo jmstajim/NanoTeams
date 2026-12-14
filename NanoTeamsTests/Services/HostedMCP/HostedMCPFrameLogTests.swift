@@ -11,7 +11,7 @@ import XCTest
 /// behind for good, so an unauthenticated client could grow the log's state without bound.
 final class HostedMCPFrameLogTests: XCTestCase {
 
-    private static let base = Date(timeIntervalSince1970: 1_759_971_200)
+    private static let base = Date(timeIntervalSince1970: 1_760_048_000)
 
     private func refuse(
         _ log: HostedMCPFrameLog,

@@ -70,7 +70,7 @@ nonisolated struct CreateManagedTaskTool: ToolHandler {
 
     private static let baseDescription = """
     Create and start a new top-level task in this folder. It runs independently \
-    — you do NOT block waiting for it; check back on its status later.
+    — you do not block waiting for it; check back on its status later.
     """
 
     private static let parameterSchema = parameters(allowGeneration: true, omitIsViable: true)
@@ -143,7 +143,7 @@ nonisolated struct CreateManagedTaskTool: ToolHandler {
         if policy.blockingNarrowedCatalog(in: allTeams), lines.isEmpty {
             catalog += "(none — every team in this folder is excluded from Autovisor task creation"
                 + (policy.allowGeneration ? "" : ", and team generation is off")
-                + "). Report this to your Supervisor and carry on with the rest of the pass."
+                + "). Skip creating new tasks and continue with the rest of the pass."
         }
         return ToolSchema(
             name: TN.createManagedTask,
@@ -183,12 +183,15 @@ nonisolated struct ControlTaskTool: ToolHandler {
             properties: [
                 "task_id": JS.integer("The task's id."),
                 "action": JS.string("The lifecycle action.", enumValues: verbs),
-                "arg": JS.string("The new title for rename; the timeout in seconds for set_timeout, 0 to clear it."),
+                "arg": JS.string("The new title for rename; the per-run watchdog timeout in seconds for set_timeout (0 clears), measured from run start — a run still going (running, waiting for an answer, or paused) refuses a value at or below its elapsed time, and the reply's timeout carries deadline_at and remaining."),
             ],
             required: ["task_id", "action"]
         )
     )
     static let category: ToolCategory = .collaboration
+    static let undeclaredArguments: [String: UndeclaredArgument] = [
+        "timeout_seconds": .alias(of: "arg"),
+    ]
     static let excludedInMeetings = true
 
     static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
@@ -292,7 +295,7 @@ nonisolated struct ScheduleTaskTool: ToolHandler {
         parameters: JS.object(
             properties: [
                 "task_id": JS.integer("The task's id."),
-                "interval_minutes": JS.integer("Interval in minutes between runs; 0 clears the schedule."),
+                "interval_minutes": JS.integer("Interval in minutes between runs; 0 clears the schedule.", minimum: 0),
             ],
             required: ["task_id", "interval_minutes"]
         )

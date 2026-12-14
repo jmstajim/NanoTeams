@@ -230,7 +230,7 @@ extension NTMSOrchestrator {
             ),
             llm: LLMInfo(
                 provider: globalLLMConfig.provider.rawValue,
-                model: globalLLMConfig.modelName,
+                model: effectiveModel(of: nil),
                 reachable: llmStatus.reachable,
                 checked_at: llmStatus.checkedAt.map { ISO8601DateFormatter().string(from: $0) }
             ),
@@ -331,7 +331,7 @@ extension NTMSOrchestrator {
                     team: team,
                     allTeams: snap.workFolder.teams,
                     selectedScheme: snap.workFolder.settings.selectedScheme,
-                    isVisionConfigured: visionLLMConfig != nil,
+                    isVisionConfigured: cachedVisionAvailable(for: role.llmOverride),
                     approval: approvalAvailability,
                     autovisorTeamPolicy: policy,
                     mcpTools: mcpTools
@@ -341,7 +341,7 @@ extension NTMSOrchestrator {
                     id: role.id,
                     name: roleName,
                     kind: role.completionType.rawValue,
-                    model: (roleModel != teamModel) ? roleModel : nil,
+                    model: (!roleModel.isEmpty && roleModel != teamModel) ? roleModel : nil,
                     tools: toolNames
                 )
             }
@@ -1912,9 +1912,18 @@ extension NTMSOrchestrator {
     /// override's model when it names one, else the folder's. `list_teams` and `task_status`
     /// both answer through it, so the two cannot name different models for one role.
     func effectiveModel(of role: TeamRoleDefinition?) -> String {
-        LLMExecutionService.buildEffectiveConfig(
+        let effective = LLMExecutionService.buildEffectiveConfig(
             globalConfig: globalLLMConfig, roleOverride: role?.llmOverride
-        ).modelName
+        )
+        if effective.provider.modelChosenByServer {
+            if let served = llmExecutionService.notedServedModels[effective.baseURLString.normalizedBaseURL] {
+                return served.resolvedModelName(for: effective.modelName)
+            }
+            if effective.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return ""
+            }
+        }
+        return effective.modelName
     }
 
     /// What the model server last failed with, while the step retries the request: its latest

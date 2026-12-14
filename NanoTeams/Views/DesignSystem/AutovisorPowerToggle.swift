@@ -1,38 +1,45 @@
 import SwiftUI
 
-/// Squared on/off control for the Autovisor. Green filled tile with a power
-/// glyph when on (glowing while a review is running), dim outlined tile when
-/// off. Was circular pre-Pass 18 — switched to a squircle to match the DS
-/// sharp-corners rule (radius ≤ 4pt). The "power button" affordance still
-/// reads through the `power` SF Symbol + green/dim color contrast.
+/// Flat square on/off control for the Autovisor. Crisp tiling tile with a
+/// power glyph when on, dim outlined tile when off — zero glow or scale bounce.
 struct AutovisorPowerToggle: View {
     let isOn: Bool
     let isRunning: Bool
     let action: () -> Void
 
-    @ScaledMetric(relativeTo: .title2) private var size: CGFloat = 46
+    private let size: CGFloat = 46
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle.squircle(CornerRadius.large)
-                    .fill(isOn ? Colors.success : Colors.surfaceElevated)
+                RoundedRectangle.squircle(CornerRadius.small)
+                    .fill(isOn ? Colors.success : (isHovered ? Colors.surfaceHover : Colors.surfaceElevated))
                     .overlay(
-                        RoundedRectangle.squircle(CornerRadius.large)
-                            .strokeBorder(isOn ? Color.clear : Colors.borderSubtle, lineWidth: 1)
+                        RoundedRectangle.squircle(CornerRadius.small)
+                            .strokeBorder(
+                                isOn
+                                    ? Colors.success
+                                    : (isHovered ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55)),
+                                lineWidth: Spacing.hairline
+                            )
                     )
                 Image(systemName: "power")
-                    .font(.system(size: size * 0.42, weight: .bold))
-                    .foregroundStyle(isOn ? Colors.surfaceBackground : Colors.textSecondary)
+                    .font(Typography.termXl.weight(.bold))
+                    .foregroundStyle(
+                        isOn
+                            ? Colors.textOnAccent
+                            : (isHovered ? Colors.textPrimary : Colors.textSecondary)
+                    )
             }
             .frame(width: size, height: size)
-            .shadow(color: (isOn && isRunning) ? Colors.success : .clear, radius: 9)
-            .scaleEffect((isOn && isRunning) ? 1.05 : 1.0)
-            .animationWithReduceMotion(Animations.spring, value: isOn)
-            .animationWithReduceMotion(Animations.spring, value: isRunning)
-            .contentShape(RoundedRectangle.squircle(CornerRadius.large))
+            .opacity(isOn && isHovered ? 0.90 : 1)
+            .animationWithReduceMotion(Animations.quick, value: isOn)
+            .animationWithReduceMotion(Animations.quick, value: isHovered)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .trackHover($isHovered)
         .accessibilityLabel(isOn ? "Autovisor is on" : "Autovisor is off")
         .accessibilityHint("Turns the per-folder automated supervisor on or off")
     }

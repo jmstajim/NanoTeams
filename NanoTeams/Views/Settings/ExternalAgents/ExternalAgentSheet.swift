@@ -344,7 +344,7 @@ struct ExternalAgentSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.l) {
+                VStack(alignment: .leading, spacing: Spacing.s) {
                     if let errorMessage { errorBanner(errorMessage) }
                     switch stage {
                     case .add: addForm
@@ -353,12 +353,14 @@ struct ExternalAgentSheet: View {
                     case .connection(let row): connection(row)
                     }
                 }
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 620, minHeight: 360)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         // In the hand-over, no system dismissal may bypass `closeGuarded`: Escape is taken by the
         // hidden button below, and this keeps the sheet's own Escape handling out of it.
         .interactiveDismissDisabled(isRevealing)
@@ -383,7 +385,7 @@ struct ExternalAgentSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.m) {
-            MonoLabel(text: title, marker: true)
+            MonoLabel(text: title, rule: true)
             Spacer()
             switch stage {
             case .add:
@@ -410,8 +412,8 @@ struct ExternalAgentSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
     }
 
     private var isRevealing: Bool {
@@ -432,7 +434,7 @@ struct ExternalAgentSheet: View {
     private var addForm: some View {
         let duplicate = ExternalAgentsSettingsPresentation.duplicateLabel(
             Self.effectiveName(draft: nameDraft), among: existingAgents)
-        return VStack(alignment: .leading, spacing: Spacing.m) {
+        return VStack(alignment: .leading, spacing: Spacing.s) {
             labelled("Name") {
                 // The placeholder is the name Add will use when the field is left alone. No
                 // `onSubmit`: Return reaches the header's default button (as in
@@ -459,7 +461,7 @@ struct ExternalAgentSheet: View {
     // MARK: - Reissue
 
     private func reissueConfirmation(_ target: ReissueTarget) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             Text(target.title)
                 .font(Typography.subheadlineSemibold)
                 .foregroundStyle(Colors.textPrimary)
@@ -474,7 +476,7 @@ struct ExternalAgentSheet: View {
         let presentation = Self.issuedPresentation(
             tokens: tokens, isReissue: isReissue, port: port, executablePath: executablePath, home: clientHome,
             rolesAreRunning: rolesAreRunning)
-        return VStack(alignment: .leading, spacing: Spacing.l) {
+        return VStack(alignment: .leading, spacing: Spacing.m) {
             if let text = presentation.banner {
                 banner(text, glyph: TerminalGlyph.review, tint: Colors.warningTint, ink: Colors.warning)
             }
@@ -494,7 +496,7 @@ struct ExternalAgentSheet: View {
     }
 
     private func handoffView(_ block: HandoffBlock, isReissue: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             ForEach(Self.parts(of: block, isReissue: isReissue), id: \.self) { part in
                 switch part {
                 case .name:
@@ -538,7 +540,7 @@ struct ExternalAgentSheet: View {
     // MARK: - Connection
 
     private func connection(_ row: ExternalAgentRow) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.m) {
             ForEach(Self.connectionParts, id: \.self) { part in
                 switch part {
                 case .setupPrompt:
@@ -590,12 +592,20 @@ struct ExternalAgentSheet: View {
                     .textSelection(.enabled)
                     .padding(Spacing.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
+                    .background(Colors.surfaceElevated)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+                    )
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceCard))
+        .background(Colors.surfaceCard)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+        )
     }
 
     /// The facts for a client set up by hand, folded: its two routes each under its own line,
@@ -605,9 +615,9 @@ struct ExternalAgentSheet: View {
         SettingsDisclosureRow(
             title: Self.byHandTitle, icon: "wrench.and.screwdriver", isExpanded: areFactsShown(owner)
         ) {
-            VStack(alignment: .leading, spacing: Spacing.l) {
+            VStack(alignment: .leading, spacing: Spacing.m) {
                 ForEach(Facts.groups(fields)) { group in
-                    VStack(alignment: .leading, spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.s) {
                         MonoLabel(text: group.title, rule: true)
                         ForEach(group.fields) { field in
                             let key = "\(owner.uuidString)/\(field.id)"
@@ -672,9 +682,13 @@ struct ExternalAgentSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(tint))
+        .background(tint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(ink.opacity(0.45), lineWidth: Spacing.hairline)
+        )
     }
 
     // MARK: - Actions

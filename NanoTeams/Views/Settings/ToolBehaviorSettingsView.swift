@@ -7,11 +7,11 @@ struct ToolBehaviorSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 readFileCard
                 searchCard
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -24,22 +24,14 @@ struct ToolBehaviorSettingsView: View {
         return SettingsCard(
             header: "File reads"
         ) {
-            VStack(spacing: 0) {
-                SettingsStepperRow(
-                    title: "Line limit",
-                    icon: "doc.text",
-                    value: $config.readFileMaxLines,
-                    range: AppDefaults.readFileMaxLinesMin...AppDefaults.readFileMaxLinesMax,
-                    step: 25
-                )
-
-                Text("Caps the number of lines a single `read_file` or `read_lines` call can return. `read_file` rejects oversized files with a hint pointing the LLM at `read_lines`; `read_lines` silently truncates oversized ranges (the LLM paginates via `start_line`). Set to 0 (Unlimited) to disable the cap.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
-            }
+            SettingsStepperRow(
+                title: "Line limit",
+                icon: "doc.text",
+                value: $config.readFileMaxLines,
+                range: AppDefaults.readFileMaxLinesMin...AppDefaults.readFileMaxLinesMax,
+                step: 25,
+                info: "Caps the number of lines a single `read_file` or `read_lines` call can return. `read_file` rejects oversized files with a hint pointing the LLM at `read_lines`; `read_lines` silently truncates oversized ranges (the LLM paginates via `start_line`). Set to 0 (Unlimited) to disable the cap."
+            )
         }
     }
 
@@ -48,23 +40,17 @@ struct ToolBehaviorSettingsView: View {
     private var searchCard: some View {
         @Bindable var config = config
         return SettingsCard(
-            header: "`search`"
+            header: "Search"
         ) {
-            VStack(spacing: 0) {
+            VStack(spacing: Spacing.xsPlus) {
                 SettingsStepperRow(
                     title: "Page size",
                     icon: "list.number",
                     value: $config.searchMaxResults,
                     range: AppDefaults.searchMaxResultsMin...AppDefaults.searchMaxResultsMax,
-                    step: 5
+                    step: 5,
+                    info: "Matches returned per page when the LLM doesn't pass `max_results`. This is the only limit on how many hits come back — the LLM pages through the rest with `offset`. It can override per-call, up to \(AppDefaults.searchMaxResultsMax)."
                 )
-
-                Text("Matches returned per page when the LLM doesn't pass `max_results`. This is the only limit on how many hits come back — the LLM pages through the rest with `offset`. It can override per-call, up to \(AppDefaults.searchMaxResultsMax).")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
 
                 SettingsStepperRow(
                     title: "Context lines before",
@@ -72,15 +58,9 @@ struct ToolBehaviorSettingsView: View {
                     value: $config.searchContextBefore,
                     range: AppDefaults.searchContextMin...AppDefaults.searchContextMax,
                     step: 1,
-                    zeroLabel: nil
+                    zeroLabel: nil,
+                    info: "Source lines included before each match when the LLM doesn't pass `context_before`. Zero returns just the matching line, like `grep`; the LLM asks for context when it needs it. Does not affect how many matches are returned."
                 )
-
-                Text("Source lines included before each match when the LLM doesn't pass `context_before`. Zero returns just the matching line, like `grep`; the LLM asks for context when it needs it. Does not affect how many matches are returned.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
 
                 SettingsStepperRow(
                     title: "Context lines after",
@@ -88,15 +68,9 @@ struct ToolBehaviorSettingsView: View {
                     value: $config.searchContextAfter,
                     range: AppDefaults.searchContextMin...AppDefaults.searchContextMax,
                     step: 1,
-                    zeroLabel: nil
+                    zeroLabel: nil,
+                    info: "Source lines included after each match when the LLM doesn't pass `context_after`."
                 )
-
-                Text("Source lines included after each match when the LLM doesn't pass `context_after`.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
             }
         }
     }

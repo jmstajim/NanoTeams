@@ -145,8 +145,12 @@ final class MessageLoopDetectorTests: XCTestCase {
             let k = Int.random(in: 0...n, using: &rng)
 
             var ring = ConversationRepairService.recentNoToolAssistantContents(in: Array(wire[..<k]))
-            for message in wire[k...] where ConversationRepairService.qualifiesForMessageLoop(message) {
-                ConversationRepairService.pushMessageLoopContent(message.content!, into: &ring)
+            for message in wire[k...] {
+                if message.role == .assistant, !(message.toolCalls?.isEmpty ?? true) {
+                    ring = []
+                } else if ConversationRepairService.qualifiesForMessageLoop(message) {
+                    ConversationRepairService.pushMessageLoopContent(message.content!, into: &ring)
+                }
             }
 
             let dump = wire.map { message in
@@ -215,8 +219,9 @@ final class MessageLoopDetectorTests: XCTestCase {
     }
 
     func testDetect_ignoresAssistantToolCallMessages() {
-        // An assistant message with toolCalls doesn't count as a text-only response,
-        // so a single interspersed tool call should break the loop.
+        // Playbook REC.7 / P0.5: a refusal loop requires CONSECUTIVE no-tool assistant
+        // turns. An interspersed assistant turn that calls a tool breaks the run so
+        // earlier refusals before the tool call do not falsely trigger escalation.
         let toolCall = ChatToolCall(id: "x", name: "read_file", argumentsJSON: "{}")
         let messages: [ChatMessage] = [
             .init(role: .assistant, content: "I'm sorry, I can't."),
@@ -227,14 +232,27 @@ final class MessageLoopDetectorTests: XCTestCase {
             .init(role: .user, content: "try again"),
             .init(role: .assistant, content: "I'm sorry, I can't."),
         ]
-        // The detector walks back; it will collect: the last 3 text-only assistants.
-        // Those are the 3 refusals (the tool-call assistant is skipped). So this IS
-        // still a refusalLoop — which is correct: the model resumed its refusal
-        // pattern after a tool attempt.
         let outcome = ConversationRepairService.detectMessageLoop(conversationMessages: messages)
-        if case .refusalLoop = outcome { /* ok */ } else {
-            XCTFail("Expected refusalLoop; refusals are counted across tool-call-interleaved turns. Got \(outcome)")
+        XCTAssertEqual(outcome, .noLoop,
+                       "A tool-calling assistant turn must break the consecutive no-tool refusal run. Got \(outcome)")
+    }
+
+    func testDetect_threeConsecutiveRefusalsAfterAToolCall_stillFiresRefusalLoop() {
+        let toolCall = ChatToolCall(id: "x", name: "read_file", argumentsJSON: "{}")
+        let messages: [ChatMessage] = [
+            .init(role: .assistant, content: nil, toolCallID: nil, toolCalls: [toolCall]),
+            .init(role: .tool, content: "result"),
+            .init(role: .assistant, content: "I'm sorry, I can't."),
+            .init(role: .user, content: "try again"),
+            .init(role: .assistant, content: "I'm sorry, I can't."),
+            .init(role: .user, content: "try again"),
+            .init(role: .assistant, content: "I'm sorry, I can't."),
+        ]
+        let outcome = ConversationRepairService.detectMessageLoop(conversationMessages: messages)
+        guard case .refusalLoop(let count, _) = outcome else {
+            return XCTFail("Three consecutive refusals after a tool call must still fire. Got \(outcome)")
         }
+        XCTAssertEqual(count, 3)
     }
 
     // MARK: - Fingerprint normalization

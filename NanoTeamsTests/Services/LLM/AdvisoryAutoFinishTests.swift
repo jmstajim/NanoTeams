@@ -967,7 +967,7 @@ final class AdvisoryAutoFinishTests: XCTestCase {
     func testAutovisorPromptBlock_withMemory_emitsMemoryOnly_noGoal() {
         mockDelegate.snapshot = makeManagerSnapshot(goal: "Ship the parser", memory: "Reviewed 3 tasks.")
         let block = service.autovisorPromptBlock()
-        XCTAssertTrue(block.contains("## Current Memory"))
+        XCTAssertTrue(block.contains("### Current memory"))
         XCTAssertTrue(block.contains("Reviewed 3 tasks."))
         XCTAssertFalse(block.contains("Goal"), "the goal lives in the brief (## Supervisor Goal), never duplicated here")
         XCTAssertFalse(block.contains("Ship the parser"))

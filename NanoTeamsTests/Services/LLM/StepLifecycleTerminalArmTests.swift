@@ -320,6 +320,122 @@ final class StepLifecycleTerminalArmTests: XCTestCase {
                        "the repair note blames the call's arguments — false for an anchor that was not found")
     }
 
+    // MARK: - HTTP 400 unrepaired fail-fast, non-LocalizedError fallback, custom-role fallback, and Autovisor vision refresh
+
+    func testBadHTTP400OnCleanConversation_failsImmediatelyWithoutRetrying() async throws {
+        seed(producesArtifacts: [], extraTools: [ToolNames.askSupervisor])
+        let client = ScriptedToolCallClient(script: [
+            .error(LLMClientError.badHTTPStatus(400, "invalid schema")),
+            .text("should never be reached"),
+        ])
+        attach(client)
+
+        service.startStepExecution(
+            stepID: stepID, taskID: taskID, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0)
+        try await waitUntil { self.step()?.status == .failed }
+
+        XCTAssertEqual(client.callCount, 1,
+                       "unrepairable HTTP 400 must throw immediately rather than retrying an unchanged wire")
+        let failureNotes = (step()?.messages.map(\.content) ?? []).joined(separator: "\n")
+        XCTAssertTrue(failureNotes.contains("400"),
+                      "expected HTTP 400 failure note, got: \(failureNotes)")
+    }
+
+    func testNonLocalizedError_usesLocalizedDescriptionFallback_andUnknownCustomRoleUsesFallbackTools() async throws {
+        // Custom role absent from the team and not in `SystemTemplates.fallbackToolIDs` exercises
+        // `fallbackCustomRoleToolIDs` in `resolveStepRuntime`, while a non-`LocalizedError` failure
+        // exercises the `error.localizedDescription` fallback in `startStepExecution`'s catch block.
+        let customRoleID = "custom_unlisted_specialist"
+        let team = Team(
+            name: "Pipeline", roles: [], artifacts: [],
+            settings: TeamSettings(supervisorMode: .manual), graphLayout: TeamGraphLayout())
+        let customStep = StepExecution(
+            id: customRoleID,
+            role: .custom(id: customRoleID),
+            title: "Specialist",
+            status: .running,
+            llmConversation: [LLMMessage(role: .system, content: "System prompt")])
+        var task = NTMSTask(
+            id: taskID, title: "T", supervisorTask: "Do work",
+            runs: [Run(id: 0, steps: [customStep])])
+        task.preferredTeamID = team.id
+        mockDelegate.taskToMutate = task
+        mockDelegate.maxLLMRetries = 1
+        mockDelegate.snapshot = WorkFolderContext(
+            projection: WorkFolderProjection(
+                state: WorkFolderState(name: "T", activeTeamID: team.id),
+                settings: .defaults, teams: [team]),
+            tasksIndex: TasksIndex(), toolDefinitions: [],
+            activeTaskID: taskID, activeTask: task)
+
+        let client = ScriptedToolCallClient(script: [
+            .error(PlainNonLocalizedError()),
+            .error(PlainNonLocalizedError()),
+        ])
+        attach(client)
+
+        service.startStepExecution(
+            stepID: customRoleID, taskID: taskID, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0)
+        try await waitUntil(timeout: 8) {
+            self.mockDelegate.taskToMutate?.runs.last?.steps.first { $0.id == customRoleID }?.status == .failed
+        }
+
+        let failedStep = mockDelegate.taskToMutate?.runs.last?.steps.first { $0.id == customRoleID }
+        XCTAssertEqual(failedStep?.status, .failed)
+        XCTAssertTrue(
+            failedStep?.messages.contains { $0.content.hasPrefix(StepExecution.llmErrorNotePrefix) } == true,
+            "expected LLM error note from non-LocalizedError fallback")
+    }
+
+    func testAutovisorVisionProbeFlip_refreshesToolsAndSnapshot() async throws {
+        var team = TeamTemplateFactory.autovisor()
+        if let idx = team.roles.firstIndex(where: { $0.id == "autovisor" }),
+           !team.roles[idx].toolIDs.contains(ToolNames.analyzeImage)
+        {
+            team.roles[idx].toolIDs.append(ToolNames.analyzeImage)
+        }
+        let managerStep = StepExecution(
+            id: "autovisor", role: .autovisor, title: "Manager",
+            status: .running,
+            llmConversation: [LLMMessage(role: .system, content: "Manager prompt")])
+        var task = NTMSTask(
+            id: taskID, title: "Autovisor", supervisorTask: "Monitor",
+            runs: [Run(id: 0, steps: [managerStep])])
+        task.preferredTeamID = team.id
+        mockDelegate.visionLLMConfig = nil
+        mockDelegate.taskToMutate = task
+        mockDelegate.snapshot = WorkFolderContext(
+            projection: WorkFolderProjection(
+                state: WorkFolderState(name: "T", activeTeamID: team.id),
+                settings: .defaults, teams: [team]),
+            tasksIndex: TasksIndex(), toolDefinitions: [],
+            activeTaskID: taskID, activeTask: task)
+
+        // Main model reports vision support while `visionLLMConfig == nil` and cache is cold,
+        // flipping `visionAvailable` from false → true and refreshing `autovisorToolsSnapshot`.
+        let visionClient = VisionProbingScriptedClient(
+            inner: ScriptedToolCallClient(script: [
+                .error(LLMClientError.badHTTPStatus(400, "stop after probe")),
+            ]),
+            supportsVision: true)
+        service = LLMExecutionService(repository: NTMSRepository(), clientFactory: { visionClient })
+        service.retryDelaySeconds = 1
+        service.attach(delegate: mockDelegate)
+
+        service.startStepExecution(
+            stepID: "autovisor", taskID: taskID, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0)
+        try await waitUntil {
+            self.mockDelegate.taskToMutate?.runs.last?.steps.first { $0.id == "autovisor" }?.status == .failed
+        }
+
+        XCTAssertTrue(
+            visionClient.receivedToolNames.contains(ToolNames.analyzeImage),
+            "after main-model vision probe flips true, analyze_image must be resolved into step tools")
+    }
+
     // MARK: - Fixtures
 
     private func step() -> StepExecution? {
@@ -407,6 +523,40 @@ private final class RequestRecordingClient: LLMClient, @unchecked Sendable {
         roleName: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         lock.withLock { _requests.append(messages) }
+        return inner.streamChat(
+            config: config, messages: messages, tools: tools,
+            logger: logger, stepID: stepID, roleName: roleName)
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+}
+
+private struct PlainNonLocalizedError: Error {}
+
+private final class VisionProbingScriptedClient: LLMClient, @unchecked Sendable {
+    private let inner: ScriptedToolCallClient
+    private let supportsVision: Bool
+    private let lock = NSLock()
+    private var _receivedToolNames: Set<String> = []
+
+    init(inner: ScriptedToolCallClient, supportsVision: Bool) {
+        self.inner = inner
+        self.supportsVision = supportsVision
+    }
+
+    var receivedToolNames: Set<String> { lock.withLock { _receivedToolNames } }
+
+    func modelSupportsVision(config _: LLMConfig) async -> Bool? { supportsVision }
+
+    func streamChat(
+        config: LLMConfig,
+        messages: [ChatMessage],
+        tools: [ToolSchema],
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _receivedToolNames.formUnion(tools.map(\.name)) }
         return inner.streamChat(
             config: config, messages: messages, tools: tools,
             logger: logger, stepID: stepID, roleName: roleName)

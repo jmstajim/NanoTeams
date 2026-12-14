@@ -79,7 +79,7 @@ nonisolated struct OpenAICompatLMStudioClient: LLMClient, OpenAIChatStreamPolicy
     /// Explicit adopt-or-load through the NATIVE client — the instance it loads is the one
     /// this route is served by, and JIT-loading here would let LM Studio auto-evict it
     /// (`NativeLMStudioClient.streamChat` says why).
-    func prepareServer(config: LLMConfig) async throws -> ClientResidencyFacts? {
+    func prepareServer(config: inout LLMConfig) async throws -> ClientResidencyFacts? {
         let ensureStart = Date()
         let ensureOutcome = try await native.modelEnsurer.ensureLoaded(
             modelName: config.modelName,
@@ -103,6 +103,12 @@ nonisolated struct OpenAICompatLMStudioClient: LLMClient, OpenAIChatStreamPolicy
             return LLMClientError.rateLimited(retryAfter: failure.retryAfterSeconds)
         }
         return LLMClientError.badHTTPStatus(failure.status, failure.body)
+    }
+
+    func fallbackConfig(
+        afterHTTP _: OpenAIChatHTTPFailure, mappedError _: Error, config _: LLMConfig
+    ) -> LLMConfig? {
+        nil
     }
 
     /// Same rule as the Ollama client: a rejection of the model's own call is the model's

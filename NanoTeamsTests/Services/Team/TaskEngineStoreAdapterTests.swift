@@ -135,4 +135,13 @@ final class TaskEngineStoreAdapterTests: XCTestCase {
         XCTAssertFalse(result.contains("B"))
         XCTAssertTrue(result.contains("C"))
     }
+
+    func testFallbackRevisionComment_carriesNoPolitenessToken() {
+        let comment = TaskEngineStoreAdapter.fallbackRevisionComment
+        XCTAssertFalse(comment.isEmpty)
+        let lower = comment.lowercased()
+        XCTAssertFalse(lower.contains("please"), "R4.3.1: no politeness token: \(comment)")
+        XCTAssertFalse(lower.contains("kindly"), "R4.3.1: no politeness token: \(comment)")
+        XCTAssertEqual(comment, "Revise your work based on the requested changes.")
+    }
 }

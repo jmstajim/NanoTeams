@@ -129,8 +129,22 @@ struct EditableMessageTextView: NSViewRepresentable {
             textStorage: storage,
             width: interior
         )
-        let minHeight = Self.height(lines: minLineCount, font: textView.font ?? Self.defaultFont)
-        let clamped = min(max(usedHeight + insetY, minHeight), maxHeight)
+        let font = textView.font ?? Self.defaultFont
+        let minHeight = Self.height(lines: minLineCount, font: font)
+        let naturalHeight = max(usedHeight + insetY, minHeight)
+        let clamped: CGFloat
+        if naturalHeight > maxHeight {
+            let actualLineHeight = textView.layoutManager?.defaultLineHeight(for: font)
+                ?? (font.ascender - font.descender + 2)
+            clamped = Self.snappedOverflowHeight(
+                maxHeight: maxHeight,
+                minLineCount: minLineCount,
+                lineHeight: actualLineHeight,
+                topInset: textView.textContainerInset.height
+            )
+        } else {
+            clamped = naturalHeight
+        }
         return CGSize(width: width, height: clamped)
     }
 
@@ -155,6 +169,26 @@ struct EditableMessageTextView: NSViewRepresentable {
         let lineHeight = font.ascender - font.descender + 2
         return lineHeight * CGFloat(max(lines, 1))
             + InputSurface.Density.editor.verticalInset * 2
+    }
+
+    /// Snaps an overflowing viewport height down to `topInset + wholeLines * lineHeight`
+    /// so line `wholeLines + 1` begins strictly below the clip rect instead of slicing
+    /// mid-glyph. The bottom `textContainerInset` lives at the end of the document, not
+    /// pinned to the viewport bottom, so including a second inset while overflowing would
+    /// expose the top ascenders of the next line at `origin.y == 0`.
+    nonisolated static func snappedOverflowHeight(
+        maxHeight: CGFloat,
+        minLineCount: Int,
+        lineHeight: CGFloat,
+        topInset: CGFloat
+    ) -> CGFloat {
+        guard maxHeight.isFinite, lineHeight > 0 else { return maxHeight }
+        let availableForLines = max(0, maxHeight - topInset)
+        let wholeLines = Int(floor(availableForLines / lineHeight))
+        let minimumLines = max(minLineCount, 1)
+        let fittingLines = wholeLines >= minimumLines ? wholeLines : max(1, wholeLines)
+        let snapped = topInset + floor(lineHeight * CGFloat(fittingLines))
+        return min(snapped, maxHeight)
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {

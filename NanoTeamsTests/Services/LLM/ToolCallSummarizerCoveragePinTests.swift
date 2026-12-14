@@ -122,7 +122,7 @@ nonisolated final class ToolCallSummarizerCoveragePinTests: XCTestCase {
     /// assertion above becomes trivially true.
     func testTheScanActuallyCoveredTheRoster() {
         XCTAssertEqual(
-            ToolNames.allNames.count, 51,
+            ToolNames.allNames.count, 54,
             "roster size changed — update this pin deliberately, and check the new tool has a summary")
         let summarized = ToolNames.allNames.filter { ToolCallSummarizer.hasArgumentSummarizer(for: $0) }
         XCTAssertGreaterThan(
@@ -144,6 +144,9 @@ nonisolated final class ToolCallSummarizerCoveragePinTests: XCTestCase {
             (TN.controlTask, #"{"task_id":7,"action":"pause"}"#, "#7 pause"),
             (TN.createManagedTask, #"{"title":"Fix the parser","brief":"…"}"#, "Fix the parser"),
             (TN.gitLog, #"{"max":20,"oneline":true,"paths":["core/"]}"#, "-20 oneline core/"),
+            (TN.macOSCalendar, #"{"action":"list_events","calendar_name":"Work"}"#, "list_events Work"),
+            (TN.macOSReminders, #"{"action":"create_reminder","title":"Buy milk"}"#, "create_reminder Buy milk"),
+            (TN.macOSContacts, #"{"action":"search_contacts","query":"Ada"}"#, "search_contacts Ada"),
         ]
         for (tool, json, expected) in cases {
             XCTAssertEqual(

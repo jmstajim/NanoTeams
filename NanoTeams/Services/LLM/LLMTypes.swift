@@ -37,9 +37,8 @@ nonisolated enum LLMProvider: String, Codable, Hashable, CaseIterable, Identifia
         switch self {
         case .lmStudio: "openai/gpt-oss-20b"
         case .ollama: "gpt-oss:20b"
-        // No name is a default here: the server serves whatever it was started with, and a
-        // name it does not serve is refused. Blank is "nothing selected yet" — the request is
-        // refused before it is sent (`ModelNotServed`) and Settings offers the served model.
+        // No fixed default: the server serves whatever it was started with. Starts blank until
+        // the server is queried, then NanoTeams automatically selects the currently served model.
         case .splash: ""
         }
     }
@@ -220,6 +219,12 @@ nonisolated struct LLMConfig: Hashable {
     /// synchronous config resolver — therefore copies it through rather than deciding it.
     /// Both request builders and `LLMClientRouter` read it; nothing else should.
     var toolCallingMode: ToolCallingMode
+    /// Whether a server-chosen provider (`LLMProvider.modelChosenByServer`) may transparently
+    /// resolve a blank `modelName` or retry once on HTTP `404 model_not_found` using the model
+    /// currently listed at `/v1/models`. `true` for normal work; `false` for benchmark requests
+    /// (`BenchmarkTarget.llmConfig`), so a restart mid-measurement never mixes samples from two
+    /// different models under one row.
+    var allowsServedModelFallback: Bool
 
     init(
         provider: LLMProvider = .lmStudio,
@@ -229,7 +234,8 @@ nonisolated struct LLMConfig: Hashable {
         maxOutputTokens: Int? = nil,
         requestTimeoutSeconds: Int? = nil,
         keepAliveSeconds: Int? = nil,
-        toolCallingMode: ToolCallingMode = .promptTaught
+        toolCallingMode: ToolCallingMode = .promptTaught,
+        allowsServedModelFallback: Bool = true
     ) {
         self.provider = provider
         self.baseURLString = baseURLString ?? provider.defaultBaseURL
@@ -239,6 +245,7 @@ nonisolated struct LLMConfig: Hashable {
         self.requestTimeoutSeconds = requestTimeoutSeconds ?? LLMConstants.defaultLLMRequestTimeoutSeconds
         self.keepAliveSeconds = keepAliveSeconds
         self.toolCallingMode = toolCallingMode
+        self.allowsServedModelFallback = allowsServedModelFallback
     }
 }
 
@@ -324,6 +331,10 @@ nonisolated struct StreamEvent: Hashable {
     /// values; a server that adds a third would be flattened into "not length" by a Bool, and the
     /// string costs nothing to keep.
     var serverDoneReason: String?
+    /// Non-nil when the provider client resolved or replaced `config.modelName` before opening the
+    /// 2xx stream (e.g. a blank Splash slot resolved via `/v1/models`, or a one-shot retry after
+    /// HTTP `404 model_not_found` when `splash serve` restarted mid-step).
+    var resolvedModelName: String?
 
     /// The `done_reason` / `finish_reason` both providers use for "something stopped this before
     /// the model was finished" — Ollama and the OpenAI shape agree on the word.
@@ -345,7 +356,8 @@ nonisolated struct StreamEvent: Hashable {
         serverGenerationTokensPerSecond: Double? = nil,
         serverReasoningOutputTokens: Int? = nil,
         serverTotalNs: Double? = nil,
-        serverDoneReason: String? = nil
+        serverDoneReason: String? = nil,
+        resolvedModelName: String? = nil
     ) {
         self.contentDelta = contentDelta
         self.thinkingDelta = thinkingDelta
@@ -359,6 +371,7 @@ nonisolated struct StreamEvent: Hashable {
         self.serverReasoningOutputTokens = serverReasoningOutputTokens
         self.serverTotalNs = serverTotalNs
         self.serverDoneReason = serverDoneReason
+        self.resolvedModelName = resolvedModelName
     }
 
     var isEmpty: Bool {
@@ -366,7 +379,7 @@ nonisolated struct StreamEvent: Hashable {
             && tokenUsage == nil && processingProgress == nil && serverPrefill == nil
             && clientResidency == nil && serverGenerationNs == nil
             && serverGenerationTokensPerSecond == nil && serverReasoningOutputTokens == nil
-            && serverTotalNs == nil && serverDoneReason == nil
+            && serverTotalNs == nil && serverDoneReason == nil && resolvedModelName == nil
     }
 
     struct ToolCallDelta: Hashable {

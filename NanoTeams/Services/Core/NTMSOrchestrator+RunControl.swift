@@ -86,6 +86,7 @@ extension NTMSOrchestrator {
         guard engineState.beginRunStart(taskID) else { return nil }
         let generation = (runStartGeneration[taskID] ?? 0) + 1
         runStartGeneration[taskID] = generation
+        notifyQuickCaptureStateChanged()
         return RunStartClaim(generation: generation, lifecycle: lifecycle)
     }
 
@@ -102,6 +103,7 @@ extension NTMSOrchestrator {
     func releaseRunStart(taskID: Int, claim: RunStartClaim) {
         guard runStartGeneration[taskID] == claim.generation else { return }
         engineState.endRunStart(taskID)
+        notifyQuickCaptureStateChanged()
     }
 
     /// Abandons an in-flight run start and reports whether there was one. The one verb that
@@ -128,6 +130,7 @@ extension NTMSOrchestrator {
         runStartGeneration[taskID] = (runStartGeneration[taskID] ?? 0) + 1
         cancelRunStartLaunch(taskID: taskID)
         engineState.endRunStart(taskID)
+        notifyQuickCaptureStateChanged()
         return true
     }
 

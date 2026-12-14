@@ -51,7 +51,7 @@ struct TeamSettingsDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 generalSection
                 // The managed singleton (Autovisor) hides settings it can't honor:
                 // acceptance/supervisor-mode are forced for the autonomous chat-mode
@@ -68,7 +68,7 @@ struct TeamSettingsDetailView: View {
                     TeamSettingsLimitsSection(limits: $limits)
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -114,7 +114,7 @@ struct TeamSettingsDetailView: View {
 
     private var generalSection: some View {
         SettingsCard(header: "General") {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 TextField("Team Name", text: $draftName)
                     .textFieldStyle(.plain)
                     .terminalField()
@@ -140,21 +140,19 @@ struct TeamSettingsDetailView: View {
     private var acceptanceSection: some View {
         SettingsCard(
             header: "Acceptance & Review",
-            footer: "Controls when the Supervisor reviews and approves team output."
+            info: "Controls when the Supervisor reviews and approves team output."
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
-                HStack {
+                HStack(spacing: Spacing.xs) {
                     Text("Mode")
+                    InfoTip(acceptanceMode.description, accessibilityLabel: "About acceptance mode")
                     Spacer()
                     TerminalPicker(
                         selection: $acceptanceMode,
                         options: AcceptanceMode.allCases.map { (value: $0, label: $0.displayName) }
                     )
                 }
-
-                Text(acceptanceMode.description)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
+                .infoTipHoverScope()
 
                 if acceptanceMode == .customCheckpoints {
                     VStack(alignment: .leading, spacing: Spacing.s) {
@@ -186,21 +184,21 @@ struct TeamSettingsDetailView: View {
     private var supervisorModeSection: some View {
         SettingsCard(
             header: "Ask Supervisor",
-            footer: "Controls how the team handles questions to the Supervisor."
+            info: "Controls how the team handles questions to the Supervisor."
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
-                HStack {
+                HStack(spacing: Spacing.xs) {
                     Text("Mode")
+                    InfoTip(supervisorMode.description, accessibilityLabel: "About supervisor mode")
                     Spacer()
                     TerminalSegmentedPicker(
                         selection: $supervisorMode,
                         options: SupervisorModePickerLogic.options(isChatMode: team.isChatMode)
-                            .map { (value: $0, label: $0.displayName) }
+                            .map { (value: $0, label: $0.displayName) },
+                        fillsWidth: false
                     )
                 }
-                Text(supervisorMode.description)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
+                .infoTipHoverScope()
                 if team.isChatMode {
                     Text("Chat-mode teams reply through ask_supervisor, so Off is unavailable here.")
                         .font(Typography.caption)

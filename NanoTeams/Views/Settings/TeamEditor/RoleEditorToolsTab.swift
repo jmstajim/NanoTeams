@@ -21,6 +21,11 @@ struct RoleEditorToolsTab: View {
     /// The MCP catalogue, read once by `RoleEditorSheet`. Empty for the Autovisor manager,
     /// whose toolset is template-owned — and which gets no MCP by design.
     var mcpGrants: MCPGrantCatalogue = .empty
+    /// True when editing the managed singleton's (Autovisor's) Manager role.
+    /// Enables the read-only `MACOS INTEGRATIONS` section and Autovisor-specific hints.
+    var isManagedSingletonRole: Bool = false
+    /// App-level native macOS integrations policy, read once by `RoleEditorSheet`.
+    var macOSPolicy: MacOSIntegrationPolicy = .default
     @Environment(StoreConfiguration.self) private var config
 
     /// Hint text describing the delegation configuration. Surfaces target count
@@ -43,13 +48,15 @@ struct RoleEditorToolsTab: View {
         ToolSelectionView(
             selectedTools: $editorState.selectedTools,
             producedArtifacts: editorState.producedArtifacts,
-            isVisionConfigured: config.isVisionConfigured,
+            isVisionConfigured: config.isVisionAvailable(for: editorState.draftLLMOverride),
             approval: approval,
             autoInjectedTools: autoInjectedTools,
             delegationHint: delegationHint,
             lockedTools: lockedTools,
             restrictToTools: restrictToTools,
-            mcpGrants: mcpGrants
+            mcpGrants: mcpGrants,
+            isManagedSingletonRole: isManagedSingletonRole,
+            macOSPolicy: macOSPolicy
         )
         .onAppear {
             // Safety: ensure the mandatory tools are always selected (persisted to

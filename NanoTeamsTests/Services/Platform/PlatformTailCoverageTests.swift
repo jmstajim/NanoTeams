@@ -743,7 +743,7 @@ final class GPlatAppUpdateLastCheckedTests: XCTestCase {
                        "a check recorded after construction must be visible — the value is "
                            + "owned by the configuration, not snapshotted at init")
 
-        let second = Date(timeIntervalSince1970: 1_799_971_200)
+        let second = Date(timeIntervalSince1970: 1_800_050_400)
         config.lastAppUpdateCheckAt = second
         XCTAssertEqual(sut.lastCheckedAt, second,
                        "and every subsequent check must move it, or the Updates tab shows "
@@ -758,7 +758,7 @@ final class GPlatAppUpdateLastCheckedTests: XCTestCase {
     /// `didSet` → the rehydrated configuration reports nil and this fails.
     func testLastCheckedAt_survivesReconstructionOverTheSameStorage() async {
         let storage = InMemoryConfigurationStorage()
-        let stamp = Date(timeIntervalSince1970: 1_649_982_000)
+        let stamp = Date(timeIntervalSince1970: 1_650_061_200)
 
         let first = StoreConfiguration(storage: storage)
         first.lastAppUpdateCheckAt = stamp

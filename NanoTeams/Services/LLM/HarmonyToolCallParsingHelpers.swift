@@ -872,7 +872,9 @@ nonisolated enum ToolCallParsingHelpers {
     /// layer as well it can count twice — acceptable imprecision for a diagnostics
     /// counter (the regex chain cannot fire twice: its repairs are idempotent, so
     /// `parseAfterRepair` on already-repaired bytes returns nil).
-    static func parseAfterRepairAndRewalk(_ rawBody: String) -> StepToolCall? {
+    static func parseAfterRepairAndRewalk(
+        _ rawBody: String, knownNames: Set<String> = ToolNames.allNames
+    ) -> StepToolCall? {
         let sanitized = JSONUtilities.sanitizeJSONControlCharacters(rawBody)
         let (repaired, _) = appliedRepairs(to: sanitized)
         guard repaired != sanitized else { return nil }
@@ -882,7 +884,7 @@ nonisolated enum ToolCallParsingHelpers {
         guard let (span, _, _) = extractCallObject(
             in: sub, from: start, endMarker: CallMarkerStrategy.endMarker)
         else { return nil }
-        guard let call = parseToolCallFromJSON(span) else { return nil }
+        guard let call = parseToolCallFromJSON(span, knownNames: knownNames) else { return nil }
         // Deliberately note-LESS, though `appliedRepairs` above knows what it changed: those
         // notes describe the whole `<|end|>`-bounded body, while `span` is only its first
         // balanced object. Reaching this arm needs a defect INSIDE the call (so the raw walk
@@ -1440,8 +1442,10 @@ nonisolated enum ToolCallParsingHelpers {
     /// isn't one. Gated on the registry so a hallucinated name is never echoed back as though
     /// the call was nearly right — that lands in `.missingToolName`'s arm, which exists to
     /// say so.
-    static func intendedToolName(in text: String) -> String? {
-        let text = HarmonySentinelNormalizer.normalize(text)
+    static func intendedToolName(
+        in text: String, knownNames: Set<String> = ToolNames.allNames
+    ) -> String? {
+        let text = HarmonySentinelNormalizer.normalize(text, knownNames: knownNames)
         guard case .extracted(let body) = postCallJSON(in: text) else { return nil }
         guard let range = body.range(of: "\"name\"") else { return nil }
         let tail = body[range.upperBound...]
@@ -1451,7 +1455,7 @@ nonisolated enum ToolCallParsingHelpers {
         let valueStart = afterColon.index(after: open)
         guard let close = afterColon[valueStart...].firstIndex(of: "\"") else { return nil }
         let name = String(afterColon[valueStart..<close])
-        return ToolHandlerRegistry.schema(named: name) != nil ? name : nil
+        return (knownNames.contains(name) || ToolHandlerRegistry.schema(named: name) != nil) ? name : nil
     }
 
     /// Names a JSON DOCUMENT written into a string argument and never closed.

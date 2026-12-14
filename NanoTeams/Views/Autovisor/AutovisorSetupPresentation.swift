@@ -1,8 +1,9 @@
 import Foundation
 
 /// What the Autovisor's start page shows around the goal editor: the chosen driver, what it
-/// means, and — for an external agent — whether one can connect yet. Pure: `AutovisorSetupView`
-/// builds it from the store, the previews from mocked facts.
+/// means, and — per driver — either simplified macOS integrations (built-in model) or whether
+/// an external agent can connect yet. Pure: `AutovisorSetupView` builds it from the store,
+/// the previews from mocked facts.
 nonisolated struct AutovisorSetupPresentation: Equatable, Sendable {
 
     /// Whether an external agent can reach this folder now — one line beside the button that
@@ -13,11 +14,54 @@ nonisolated struct AutovisorSetupPresentation: Equatable, Sendable {
         let isReady: Bool
     }
 
+    /// One row in the simplified macOS Integrations checklist on the built-in Setup screen.
+    nonisolated struct MacOSIntegrationRow: Equatable, Hashable, Identifiable, Sendable {
+        let kind: MacOSIntegrationKind
+        let access: MacOSIntegrationQuickAccess
+        let permissionStatus: MacOSPermissionStatus
+        let hasEmptyAllowlist: Bool
+        let isRequestingPermission: Bool
+
+        var id: MacOSIntegrationKind { kind }
+        var isEnabled: Bool { access.isEnabled }
+        var needsPermissionAttention: Bool { isEnabled && permissionStatus != .authorized }
+    }
+
+    /// Simplified macOS Integrations section shown only under `.builtInModel`.
+    nonisolated struct MacOSIntegrationsSectionState: Equatable, Sendable {
+        let rows: [MacOSIntegrationRow]
+
+        static func make(
+            policy: MacOSIntegrationPolicy,
+            permissionStatuses: [MacOSIntegrationKind: MacOSPermissionStatus] = [:],
+            requestingKinds: Set<MacOSIntegrationKind> = []
+        ) -> MacOSIntegrationsSectionState {
+            let rows = MacOSIntegrationKind.allCases.map { kind in
+                let access = policy.quickAccess(for: kind)
+                let rule = policy.rule(for: kind)
+                let hasEmptyAllowlist = access.isEnabled
+                    && kind.supportsAllowlist
+                    && rule.allowlistScope == .selectedOnly
+                    && rule.allowedNames.isEmpty
+                return MacOSIntegrationRow(
+                    kind: kind,
+                    access: access,
+                    permissionStatus: permissionStatuses[kind] ?? .notDetermined,
+                    hasEmptyAllowlist: hasEmptyAllowlist,
+                    isRequestingPermission: requestingKinds.contains(kind)
+                )
+            }
+            return MacOSIntegrationsSectionState(rows: rows)
+        }
+    }
+
     let driver: AutovisorDriver
     /// The saved goal — the editor's first text (`initialGoalDraft`).
     let persistedGoal: String
     /// `nil` under the built-in driver, which needs no server.
     let externalAgents: ExternalAgentsLine?
+    /// `nil` under the external driver, which never receives native macOS integration tools.
+    let macOSIntegrations: MacOSIntegrationsSectionState?
 
     var driverCaption: String { AutovisorDriverPicker.caption(for: driver) }
 
@@ -43,7 +87,10 @@ nonisolated struct AutovisorSetupPresentation: Equatable, Sendable {
         externalAgentsEnabled: Bool,
         listenerState: HostedMCPListenerState,
         configuredPort: UInt16,
-        agentCount: Int
+        agentCount: Int,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
+        macOSPermissionStatuses: [MacOSIntegrationKind: MacOSPermissionStatus] = [:],
+        requestingMacOSPermissions: Set<MacOSIntegrationKind> = []
     ) -> AutovisorSetupPresentation {
         AutovisorSetupPresentation(
             driver: driver,
@@ -54,6 +101,12 @@ nonisolated struct AutovisorSetupPresentation: Equatable, Sendable {
                     listenerState: listenerState,
                     configuredPort: configuredPort,
                     agentCount: agentCount)
+                : nil,
+            macOSIntegrations: driver == .builtInModel
+                ? MacOSIntegrationsSectionState.make(
+                    policy: macOSPolicy,
+                    permissionStatuses: macOSPermissionStatuses,
+                    requestingKinds: requestingMacOSPermissions)
                 : nil)
     }
 

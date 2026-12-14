@@ -57,7 +57,14 @@ nonisolated enum JudgeCall {
         logger: NetworkLogger?
     ) async -> Outcome {
         var messages = opening
-        let verdictConfig = JudgeConfig.forVerdict(config, override: override)
+        if Task.isCancelled { return .cancelled }
+        let verdictConfig: LLMConfig
+        do {
+            verdictConfig = try await client.resolvingServedModel(
+                for: JudgeConfig.forVerdict(config, override: override))
+        } catch {
+            return Self.failureOutcome(for: error)
+        }
         // Strip the model's `<|…|>` tokens, then trim with the SAME predicate the parser uses
         // (`Character.isWhitespace`) and nothing else, so an invisible character the parser must
         // reject (a zero-width space padding the object) reaches it. `ModelTokenCleaner.clean`
@@ -76,8 +83,7 @@ nonisolated enum JudgeCall {
             do {
                 reply = try await collect(client: client, config: verdictConfig, messages: messages, logger: logger)
             } catch {
-                if Task.isCancelled || CancellationClassifier.isCancellation(error) { return .cancelled }
-                return .callFailed(message: ToolErrorHandler.classify(error).message)
+                return Self.failureOutcome(for: error)
             }
             // A cancelled consumer does not see a throw: `AsyncThrowingStream` ends its
             // iteration quietly, so what arrived so far is an empty or partial reply that the
@@ -119,23 +125,36 @@ nonisolated enum JudgeCall {
         }
     }
 
-    /// One streamed call, both channels collected whole — or up to the point where the
-    /// reasoning started repeating itself (`ModelReplyEnding`), which ends the request.
+    static func failureOutcome(for error: Error) -> Outcome {
+        if Task.isCancelled || CancellationClassifier.isCancellation(error) { return .cancelled }
+        return .callFailed(message: ToolErrorHandler.classify(error).message)
+    }
+
+    /// One streamed call, both channels collected whole — or up to the point where either
+    /// reasoning (`ModelReplyEnding`) or visible content (`OneShotContentLoopGuard`) starts
+    /// repeating itself, which ends the request without imposing a `maxOutputTokens` cap.
     static func collect(
         client: any LLMClient, config: LLMConfig, messages: [ChatMessage], logger: NetworkLogger?
     ) async throws -> (content: String, thinking: String, ending: ModelReplyEnding) {
         var content = ""
         var thinking = ""
         var ending = ModelReplyEnding()
+        var contentLoop = OneShotContentLoopGuard()
         // prefix-cache-owner: registered by the caller — each gate notes its judge as a
         // `.oneShot` through `askApprovalJudge` (`LLMExecutionService+BashGate` "bash judge",
         // `+ComputerUseGate` "computer-use judge"), `NTMSOrchestrator+BashAdvice` "bash advice",
         // before `run`; `collect` is its transport, called at most twice per verdict.
         let stream = client.streamChat(config: config, messages: messages, tools: [], logger: logger, stepID: nil)
         for try await event in stream {
+            guard ending.note(event), contentLoop.note(event.contentDelta) else {
+                if contentLoop.hasLoop {
+                    content = ""
+                    thinking = ""
+                }
+                break
+            }
             content += event.contentDelta
             thinking += event.thinkingDelta
-            guard ending.note(event) else { break }
         }
         return (content, thinking, ending)
     }

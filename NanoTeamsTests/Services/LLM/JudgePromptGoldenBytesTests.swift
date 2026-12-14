@@ -43,7 +43,6 @@ final class JudgePromptGoldenBytesTests: XCTestCase {
     }
 
     private static let bashGuidance: [BashRestrictionLevel: String] = [
-        .off: "Approve every command.",
         .permissive:
             "Approve most development commands, including network installs and broad file operations "
             + "within the project. Deny only clearly destructive or malicious actions: wiping the disk, "
@@ -82,6 +81,23 @@ final class JudgePromptGoldenBytesTests: XCTestCase {
                 confinement: "Writes are blocked everywhere (read-only); reads are broad but credential "
                     + "stores (SSH keys, Keychain, cloud creds) are blocked.",
                 guidance: Self.bashGuidance[.standard]!))
+    }
+
+    /// With sandbox off, the judge prompt states no filesystem sandbox is active and ignores
+    /// `sandboxPermissions`.
+    func testBashSystemPrompt_sandboxOff_isByteExact() {
+        let expected = Self.bashSystem(
+            confinement: "No filesystem sandbox is active — commands run unconfined with your user permissions.",
+            guidance: Self.bashGuidance[.standard]!)
+        XCTAssertEqual(
+            BashJudgeService.judgeSystemPrompt(policy: BashPolicy(restrictionLevel: .standard, sandboxEnabled: false)),
+            expected)
+        XCTAssertEqual(
+            BashJudgeService.judgeSystemPrompt(policy: BashPolicy(
+                restrictionLevel: .standard,
+                sandboxEnabled: false,
+                sandboxPermissions: BashSandboxPermissions(credentialRead: true, everythingElseWrite: true))),
+            expected)
     }
 
     // MARK: - Bash judge — user turn
@@ -182,7 +198,6 @@ final class JudgePromptGoldenBytesTests: XCTestCase {
     }
 
     private static let computerUseLevels: [ComputerUseRestrictionLevel: (name: String, guidance: String)] = [
-        .off: ("Off", "Approve every action."),
         .permissive: (
             "Permissive",
             "Approve most in-app actions. Deny only clearly destructive or dangerous ones: irreversible "

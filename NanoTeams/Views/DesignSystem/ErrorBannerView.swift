@@ -8,6 +8,7 @@ struct ErrorBannerView: View {
     let message: String
     var style: Style = .error
     var onDismiss: () -> Void = {}
+    @State private var isHovered = false
 
     enum Style {
         case error, info
@@ -39,6 +40,12 @@ struct ErrorBannerView: View {
             case .info: Colors.neutralBorder
             }
         }
+        var barColor: Color {
+            switch self {
+            case .error: Colors.error
+            case .info: Colors.accent
+            }
+        }
     }
 
     var body: some View {
@@ -46,23 +53,36 @@ struct ErrorBannerView: View {
             Image(systemName: style.icon)
                 .font(Typography.termBase.weight(.semibold))
                 .foregroundStyle(style.iconColor)
+                .accessibilityHidden(true)
 
             Text(message)
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.textPrimary)
                 .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Image(systemName: "xmark")
+                .font(Typography.termXs.weight(.semibold))
+                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
+                .padding(.leading, Spacing.xs)
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.large)
-                .fill(style.fill)
-        )
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
+        .frame(maxWidth: 560)
+        .background(style.fill, ignoresSafeAreaEdges: [])
+        .background(Colors.surfaceCard, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(style.barColor)
+                .frame(width: 2)
+        }
         .overlay {
-            RoundedRectangle.squircle(CornerRadius.large)
-                .strokeBorder(style.border, lineWidth: 1)
+            Rectangle()
+                .strokeBorder(isHovered ? style.barColor : style.border, lineWidth: Spacing.hairline)
         }
-        .shadow(.banner)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .onTapGesture { onDismiss() }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(style == .error ? "Error: " : "")\(message)")
@@ -74,9 +94,10 @@ struct ErrorBannerView: View {
 // MARK: - Error Banner Modifier
 
 /// ViewModifier that observes `NTMSOrchestrator.lastErrorMessage` and shows a floating
-/// error banner at the top center with auto-dismiss.
+/// error banner at the top of the window with auto-dismiss.
 struct ErrorBannerModifier: ViewModifier {
     @Environment(NTMSOrchestrator.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var displayedMessage: String?
     @State private var displayedStyle: ErrorBannerView.Style = .error
@@ -92,10 +113,11 @@ struct ErrorBannerModifier: ViewModifier {
                         dismiss()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, Spacing.l)
+                    .padding(.top, Spacing.s)
+                    .padding(.horizontal, Spacing.m)
                 }
             }
-            .animation(Animations.spring, value: displayedMessage)
+            .animation(reduceMotion ? nil : Animations.quick, value: displayedMessage)
             .onChange(of: store.lastErrorMessage) { _, newValue in
                 guard let newValue, !newValue.isEmpty else { return }
                 store.lastErrorMessage = nil
@@ -132,4 +154,15 @@ extension View {
     func errorBanner() -> some View {
         modifier(ErrorBannerModifier())
     }
+}
+
+#Preview("Error & Info Banners") {
+    VStack(spacing: Spacing.m) {
+        ErrorBannerView(message: "Could not open storage folder", style: .error)
+        ErrorBannerView(message: "Search index rebuilt in 0.4s", style: .info)
+    }
+    .padding(Spacing.l)
+    .frame(width: 480)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

@@ -188,16 +188,26 @@ struct MessageBubbleView: View {
     /// What the header states about where the turn came from: the `(context)` word and the
     /// author's agent mark (`LLMMessage.SourceAttribution`). A collapsed system notice already
     /// spells its kind out in the row (`system: retry`), so repeating it beside the role name
-    /// says the same thing twice — both halves are suppressed by this one gate. Suppressed HERE
-    /// rather than in `LLMMessage.sourceAttribution` because `ConversationTranscriptRenderer`
-    /// reads the same value (joined) for `conversation_log.md`, where the label is the only
-    /// attribution there is. `nonisolated static` (pure) so the rule is pinned against the
-    /// PRODUCTION symbol — same pattern as `isThinkingStreaming` above.
+    /// says the same thing twice — both halves are suppressed by this one gate. Supervisor
+    /// utterance bubbles (`rendersAsSupervisorUtterance`) suppress the `(context)` word here
+    /// while preserving `author`, so `.supervisorAnswer` renders with the same clean
+    /// `› Supervisor` header as `.supervisorMessage`, `.supervisorFeedback`, and the initial
+    /// task card. Suppressed HERE rather than in `LLMMessage.sourceAttribution` because
+    /// `ConversationTranscriptRenderer` reads the same value (joined) for
+    /// `conversation_log.md`, where the label is the only attribution there is.
+    /// `nonisolated static` (pure) so the rule is pinned against the PRODUCTION symbol —
+    /// same pattern as `isThinkingStreaming` above.
     nonisolated static func headerAttribution(
         for message: LLMMessage,
+        role: Role = .supervisor,
         isSystemNotice: Bool
     ) -> LLMMessage.SourceAttribution {
-        isSystemNotice ? .none : message.sourceAttribution
+        if isSystemNotice { return .none }
+        let attribution = message.sourceAttribution
+        if role == .supervisor, message.sourceContext?.rendersAsSupervisorUtterance == true {
+            return LLMMessage.SourceAttribution(context: nil, author: attribution.author)
+        }
+        return attribution
     }
 
     // MARK: - Body
@@ -219,170 +229,173 @@ struct MessageBubbleView: View {
         let systemNotice = SystemNoticePresentation.resolve(
             context: message.sourceContext, content: content
         )
+        let isSupervisorUtterance = role == .supervisor
+            && message.sourceContext?.rendersAsSupervisorUtterance == true
 
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
+        // `spacing: 0` — every gap in this stack is stated by the child that
+        // needs it. A uniform gap made the `Thinking` row float: it sat the
+        // same distance from the message it describes as from whatever was
+        // above, so the reasoning read as belonging to the wrong item.
+        // Status rows now take `statusRowTopSpacing` above and nothing
+        // below, which attaches them to their own content.
+        VStack(alignment: .leading, spacing: 0) {
             if showHeader {
-                ActivityFeedRoleAvatar(role: role, roleDefinition: roleDefinition, onTap: onAvatarTap)
-            } else {
-                // Preserve horizontal alignment without inflating row height
-                Color.clear
-                    .frame(width: ActivityCardTokens.avatarSize, height: 0)
+                let attribution = Self.headerAttribution(
+                    for: message, role: role, isSystemNotice: systemNotice != nil
+                )
+                MessageBubbleHeader(
+                    roleName: roleName,
+                    teamSuffix: roleTeamSuffix,
+                    tintColor: tintColor,
+                    role: role,
+                    roleDefinition: roleDefinition,
+                    onAvatarTap: onAvatarTap,
+                    contextLabel: attribution.context,
+                    authorLabel: attribution.author,
+                    timestamp: message.createdAt,
+                    isStreaming: isStreaming,
+                    showsPromptMarker: isSupervisorUtterance
+                )
             }
 
-            // `spacing: 0` — every gap in this stack is stated by the child that
-            // needs it. A uniform gap made the `Thinking` row float: it sat the
-            // same distance from the message it describes as from whatever was
-            // above, so the reasoning read as belonging to the wrong item.
-            // Status rows now take `statusRowTopSpacing` above and nothing
-            // below, which attaches them to their own content.
-            VStack(alignment: .leading, spacing: 0) {
-                if showHeader {
-                    let attribution = Self.headerAttribution(
-                        for: message, isSystemNotice: systemNotice != nil
-                    )
-                    MessageBubbleHeader(
-                        roleName: roleName,
-                        teamSuffix: roleTeamSuffix,
-                        tintColor: tintColor,
-                        contextLabel: attribution.context,
-                        authorLabel: attribution.author,
-                        timestamp: message.createdAt,
-                        isStreaming: isStreaming
-                    )
-                }
+            if hasThinkingContent, let thinking {
+                // Top section animates only while reasoning is the live
+                // tail (no content yet). Once prose exists, any further
+                // live thinking (tool-call envelope assembly) is
+                // chronologically AFTER the content — the trailing row
+                // below carries the animation instead.
+                MessageThinkingSection(
+                    thinking: thinking,
+                    messageID: message.id,
+                    roleName: roleName,
+                    isStreaming: Self.topThinkingRowAnimates(
+                        isStreaming: isStreaming,
+                        hasMessageContent: hasMessageContent,
+                        isStreamingToolCall: isStreamingToolCall
+                    ),
+                    isCompacting: isCompacting
+                )
+                // Only the header can precede the top thinking row.
+                .padding(.top, Self.statusRowTopSpacing(hasRowAbove: showHeader))
+            }
 
-                if hasThinkingContent, let thinking {
-                    // Top section animates only while reasoning is the live
-                    // tail (no content yet). Once prose exists, any further
-                    // live thinking (tool-call envelope assembly) is
-                    // chronologically AFTER the content — the trailing row
-                    // below carries the animation instead.
-                    MessageThinkingSection(
-                        thinking: thinking,
-                        messageID: message.id,
-                        roleName: roleName,
-                        isStreaming: Self.topThinkingRowAnimates(
-                            isStreaming: isStreaming,
-                            hasMessageContent: hasMessageContent,
-                            isStreamingToolCall: isStreamingToolCall
-                        ),
-                        isCompacting: isCompacting
-                    )
-                    // Only the header can precede the top thinking row.
-                    .padding(.top, Self.statusRowTopSpacing(hasRowAbove: showHeader))
-                }
-
-                if hasMessageContent {
-                    // A Supervisor utterance matches the Supervisor's other
-                    // feed turns (initial-task-brief styling). See
-                    // `SelectableMessageText` for streaming/append-only
-                    // and `LazyVStack` height-stability rationale.
-                    let contentText = SelectableMessageText(content: content)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Group {
-                        if let systemNotice {
-                            // The runtime talking to the model on the user's behalf.
-                            // Collapsed to a dim one-liner that opens the full text
-                            // in a window — including in debug mode, where the only
-                            // extra turns are context-LESS ones, which resolve to
-                            // nil and keep rendering as prose.
-                            //
-                            // `.serverError` used to be a full-width red card here;
-                            // its urgency now lives in this row's red label, and the
-                            // row stays live because in-place content rewrites fail
-                            // `MessageBubbleView.==` and force a re-render.
-                            SystemNoticeRow(
-                                notice: systemNotice,
-                                messageID: message.id,
-                                fullText: content
+            if hasMessageContent {
+                // A Supervisor utterance matches the Supervisor's other
+                // feed turns (initial-task-brief styling). See
+                // `SelectableMessageText` for streaming/append-only
+                // and `LazyVStack` height-stability rationale.
+                let contentText = SelectableMessageText(content: content)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if let systemNotice {
+                        // The runtime talking to the model on the user's behalf.
+                        // Collapsed to a dim one-liner that opens the full text
+                        // in a window — including in debug mode, where the only
+                        // extra turns are context-LESS ones, which resolve to
+                        // nil and keep rendering as prose.
+                        //
+                        // `.serverError` used to be a full-width red card here;
+                        // its urgency now lives in this row's red label, and the
+                        // row stays live because in-place content rewrites fail
+                        // `MessageBubbleView.==` and force a re-render.
+                        SystemNoticeRow(
+                            notice: systemNotice,
+                            messageID: message.id,
+                            fullText: content
+                        )
+                    } else if isSupervisorUtterance {
+                        contentText
+                            .padding(.vertical, Spacing.xsPlus)
+                            .padding(.leading, Spacing.s)
+                            .padding(.trailing, Spacing.xs)
+                            .background(
+                                Rectangle()
+                                    .fill(Colors.surfaceElevatedSubtle)
                             )
-                        } else if message.sourceContext?.rendersAsSupervisorUtterance == true {
-                            contentText
-                                .padding(ActivityCardTokens.cardPadding)
-                                .background(
-                                    RoundedRectangle.squircle(ActivityCardTokens.cornerRadius)
-                                        .fill(Colors.surfaceElevated)
-                                )
-                        } else {
-                            contentText
-                        }
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Colors.accent)
+                                    .frame(width: 2)
+                            }
+                    } else {
+                        contentText
                     }
-                    // Zero above the content when a thinking row precedes it —
-                    // that pairing is the whole point of the status row's
-                    // asymmetric spacing. With no thinking row the content
-                    // takes the ordinary gap under the header instead.
-                    .padding(.top, hasThinkingContent ? 0 : (showHeader ? Spacing.xs : 0))
                 }
+                // Zero above the content when a thinking row precedes it —
+                // that pairing is the whole point of the status row's
+                // asymmetric spacing. With no thinking row the content
+                // takes the ordinary gap under the header instead.
+                .padding(.top, hasThinkingContent ? 0 : (showHeader ? Spacing.xs : 0))
+            }
 
-                if Self.showsTrailingThinkingRow(
-                    isStreaming: isStreaming,
-                    hasMessageContent: hasMessageContent,
-                    isStreamingToolCall: isStreamingToolCall,
-                    hasThinkingContent: hasThinkingContent
-                ), let thinking {
-                    // Trailing live row: the tool-call envelope is being typed
-                    // into the thinking preview after the prose froze at the
-                    // marker. Same tap target as the top section (same
-                    // `detailWindow` value — dedupKey focuses one window, never
-                    // two). Unreachable for an epoch, which has no prose.
-                    MessageThinkingSection(
-                        thinking: thinking,
-                        messageID: message.id,
-                        roleName: roleName,
-                        isStreaming: true,
-                        isCompacting: isCompacting
-                    )
-                    // Always below the content, so always something above it.
-                    .padding(.top, Self.statusRowTopSpacing(hasRowAbove: true))
-                }
-
-                // Gated on `rendersRow`: this view is instantiated on every
-                // bubble and renders `EmptyView` most of the time, so an
-                // unconditional padding would leave a permanent strip under
-                // every quiet message. Same rule as the thinking row above —
-                // they occupy the same slot and must not differ, or the line
-                // moves each time the status changes.
-                let indicatorHasRow = MessageBubbleStreamingIndicator.rendersRow(
-                    isStreaming: isStreaming,
-                    isImplicitStreamTarget: isImplicitStreamTarget,
-                    hasMessageContent: hasMessageContent,
-                    hasThinkingContent: hasThinkingContent,
-                    processingStatus: processingStatus,
-                    hasStreamActivity: hasStreamActivity,
-                    isStreamingToolCall: isStreamingToolCall,
+            if Self.showsTrailingThinkingRow(
+                isStreaming: isStreaming,
+                hasMessageContent: hasMessageContent,
+                isStreamingToolCall: isStreamingToolCall,
+                hasThinkingContent: hasThinkingContent
+            ), let thinking {
+                // Trailing live row: the tool-call envelope is being typed
+                // into the thinking preview after the prose froze at the
+                // marker. Same tap target as the top section (same
+                // `detailWindow` value — dedupKey focuses one window, never
+                // two). Unreachable for an epoch, which has no prose.
+                MessageThinkingSection(
+                    thinking: thinking,
+                    messageID: message.id,
+                    roleName: roleName,
+                    isStreaming: true,
                     isCompacting: isCompacting
                 )
-                let indicatorTop = indicatorHasRow
-                    ? Self.statusRowTopSpacing(hasRowAbove: showHeader || hasThinkingContent || hasMessageContent)
-                    : 0
+                // Always below the content, so always something above it.
+                .padding(.top, Self.statusRowTopSpacing(hasRowAbove: true))
+            }
 
-                MessageBubbleStreamingIndicator(
-                    isStreaming: isStreaming,
-                    isImplicitStreamTarget: isImplicitStreamTarget,
-                    hasMessageContent: hasMessageContent,
-                    hasThinkingContent: hasThinkingContent,
-                    processingStatus: processingStatus,
-                    hasStreamActivity: hasStreamActivity,
-                    isStreamingToolCall: isStreamingToolCall,
-                    isCompacting: isCompacting
+            // Gated on `rendersRow`: this view is instantiated on every
+            // bubble and renders `EmptyView` most of the time, so an
+            // unconditional padding would leave a permanent strip under
+            // every quiet message. Same rule as the thinking row above —
+            // they occupy the same slot and must not differ, or the line
+            // moves each time the status changes.
+            let indicatorHasRow = MessageBubbleStreamingIndicator.rendersRow(
+                isStreaming: isStreaming,
+                isImplicitStreamTarget: isImplicitStreamTarget,
+                hasMessageContent: hasMessageContent,
+                hasThinkingContent: hasThinkingContent,
+                processingStatus: processingStatus,
+                hasStreamActivity: hasStreamActivity,
+                isStreamingToolCall: isStreamingToolCall,
+                isCompacting: isCompacting
+            )
+            let indicatorTop = indicatorHasRow
+                ? Self.statusRowTopSpacing(hasRowAbove: showHeader || hasThinkingContent || hasMessageContent)
+                : 0
+
+            MessageBubbleStreamingIndicator(
+                isStreaming: isStreaming,
+                isImplicitStreamTarget: isImplicitStreamTarget,
+                hasMessageContent: hasMessageContent,
+                hasThinkingContent: hasThinkingContent,
+                processingStatus: processingStatus,
+                hasStreamActivity: hasStreamActivity,
+                isStreamingToolCall: isStreamingToolCall,
+                isCompacting: isCompacting
+            )
+            // Load-bearing: skips this subtree on streaming ticks when
+            // its stored inputs are unchanged (Waiting/Generating/
+            // Processing steady state). Drift-guarded by
+            // `MessageBubbleStreamingIndicatorEquatableTests`.
+            .equatable()
+            .padding(.top, indicatorTop)
+
+            if !attachmentPaths.isEmpty || !clippedTexts.isEmpty {
+                ReadOnlyAttachmentGrid(
+                    attachmentPaths: attachmentPaths,
+                    clippedTexts: clippedTexts,
+                    clipSeed: "message-\(message.id.uuidString)",
+                    workFolderURL: workFolderURL
                 )
-                // Load-bearing: skips this subtree on streaming ticks when
-                // its stored inputs are unchanged (Waiting/Generating/
-                // Processing steady state). Drift-guarded by
-                // `MessageBubbleStreamingIndicatorEquatableTests`.
-                .equatable()
-                .padding(.top, indicatorTop)
-
-                if !attachmentPaths.isEmpty || !clippedTexts.isEmpty {
-                    ReadOnlyAttachmentGrid(
-                        attachmentPaths: attachmentPaths,
-                        clippedTexts: clippedTexts,
-                        clipSeed: "message-\(message.id.uuidString)",
-                        workFolderURL: workFolderURL
-                    )
-                    .padding(.top, Spacing.xs)
-                }
+                .padding(.top, Spacing.xs)
             }
         }
     }

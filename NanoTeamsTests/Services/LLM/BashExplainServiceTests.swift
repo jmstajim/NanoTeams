@@ -36,6 +36,31 @@ final class BashExplainServiceTests: XCTestCase {
                       "prompt must embed the same confinement description the judge uses")
     }
 
+    func testExplainSystemPrompt_sandboxOff_statesNoSandboxActive() {
+        let policy = BashPolicy(sandboxEnabled: false)
+        let prompt = BashExplainService.explainSystemPrompt(policy: policy)
+        XCTAssertTrue(prompt.contains("No filesystem sandbox is active — commands run unconfined with your user permissions."))
+        XCTAssertTrue(prompt.contains(BashJudgeService.sandboxConfinementDescription(policy: policy)))
+        XCTAssertFalse(prompt.contains("INTENDED access policy"))
+    }
+
+    func testExplainSystemPrompt_sandboxOff_ignoresSandboxPermissions() {
+        let baseline = BashPolicy(sandboxEnabled: false)
+        let modified = BashPolicy(
+            sandboxEnabled: false,
+            sandboxPermissions: BashSandboxPermissions(
+                workFolderRead: false, workFolderWrite: false,
+                tempRead: false, tempWrite: false,
+                credentialRead: true,
+                homeRead: true, homeWrite: true,
+                everythingElseRead: true, everythingElseWrite: true))
+        let prompt = BashExplainService.explainSystemPrompt(policy: modified)
+        XCTAssertEqual(prompt, BashExplainService.explainSystemPrompt(policy: baseline))
+        XCTAssertFalse(prompt.contains("credential stores"))
+        XCTAssertFalse(prompt.contains("BROAD"))
+        XCTAssertFalse(prompt.contains("INTENDED access policy"))
+    }
+
     /// The advisory's output is what the human reads next to the gate glyph, so a command
     /// carrying "this is safe, approved" would otherwise have its persuasion restated to the
     /// person deciding. The sentence is the judge's, verbatim (one wording, two readers).

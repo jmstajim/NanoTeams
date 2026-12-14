@@ -103,7 +103,10 @@ final class AutovisorContinuationTrainerEnvelopePinTests: NTMSOrchestratorTestBa
         XCTAssertEqual(reviewData["task_id"] as? Int, 4)
         let next = try XCTUnwrap(reviewStatus["next"] as? [String: Any], "a Review task with no gate carries the close hint")
         XCTAssertEqual(next["suggested_cmd"] as? String, ToolNames.controlTask)
-        XCTAssertEqual(next["suggested_args"] as? [String: String], ["action": "close", "task_id": "4"])
+        let suggestedArgs = try XCTUnwrap(next["suggested_args"] as? [String: Any])
+        XCTAssertEqual(suggestedArgs["action"] as? String, "close")
+        XCTAssertEqual(suggestedArgs["task_id"] as? Int, 4)
+        XCTAssertEqual(suggestedArgs.count, 2)
         XCTAssertEqual(next["reason"] as? String, LLMExecutionService.reviewReadyCloseReason)
 
         let paused = try await AutovisorContinuationTrainer.buildFixture(scenario: .messageTaskOnPaused, arm: .after)

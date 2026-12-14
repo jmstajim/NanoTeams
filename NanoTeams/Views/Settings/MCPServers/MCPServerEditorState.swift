@@ -99,9 +99,10 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
     var isEnabled: Bool = true { didSet { noteEdit(isEnabled != oldValue) } }
     var isTrusted: Bool = false { didSet { noteEdit(isTrusted != oldValue) } }
     var approvalMode: MCPApprovalMode = .manual { didSet { noteEdit(approvalMode != oldValue) } }
+    var judgeEnabled: Bool = true { didSet { noteEdit(judgeEnabled != oldValue) } }
     var judgeStrictness: MCPJudgeStrictness = .standard { didSet { noteEdit(judgeStrictness != oldValue) } }
 
-    var showsJudgeControls: Bool { approvalMode == .auto }
+    var showsJudgeControls: Bool { judgeEnabled }
 
     var serverID: UUID? { original?.id }
 
@@ -128,6 +129,7 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
         state.isEnabled = config.isEnabled
         state.isTrusted = config.isTrusted
         state.approvalMode = config.approvalMode
+        state.judgeEnabled = config.judgeEnabled
         state.judgeStrictness = config.judgeStrictness
         state.isEdited = false
         return state
@@ -331,7 +333,7 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
             return MCPServerConfig(
                 id: newServerID, slug: slug, displayName: displayName, transport: .http(http),
                 isEnabled: isEnabled, isTrusted: isTrusted, approvalMode: approvalMode,
-                judgeStrictness: judgeStrictness)
+                judgeEnabled: judgeEnabled, judgeStrictness: judgeStrictness)
         }
         config.slug = slug
         config.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -339,6 +341,7 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
         config.isEnabled = isEnabled
         config.isTrusted = isTrusted
         config.approvalMode = approvalMode
+        config.judgeEnabled = judgeEnabled
         config.judgeStrictness = judgeStrictness
         return config
     }

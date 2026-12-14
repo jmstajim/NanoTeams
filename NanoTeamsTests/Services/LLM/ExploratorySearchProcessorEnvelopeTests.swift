@@ -320,13 +320,13 @@ final class ExploratorySearchProcessorEnvelopeTests: XCTestCase {
                       "the grep must treat `.transientError` terms the same as `.expanded`")
     }
 
-    // MARK: - B1: search_error surfaces executor throws
+    // MARK: - B1 / P0.4 / T7: executor throw with zero matches emits `ok: false` error envelope
 
     /// When `SearchExecutor.run` throws (e.g. sandbox-reject of an absolute
-    /// path), the envelope must NOT silently collapse to an empty result —
-    /// the LLM needs a `search_error` field so it can distinguish "no
-    /// matches" from "the search engine couldn't run".
-    func testDisabled_executorThrow_surfacesSearchError() async throws {
+    /// path) and zero matches were produced, the finalizer must emit an `ok: false`
+    /// error envelope (classified via R1.8.2), mark `isError == true` on the return
+    /// value and tracker, and never mask the failure under `ok: true`.
+    func testDisabled_executorThrow_emitsErrorEnvelopeAndReturnsIsError() async throws {
         service._testRegisterStepTask(stepID: "step1", taskID: 1)
         mock.exploratorySearchEnabled = false  // disabled → plain-executor branch
 
@@ -348,21 +348,25 @@ final class ExploratorySearchProcessorEnvelopeTests: XCTestCase {
             signal: .exploratorySearch(payload)
         )
 
+        let tracker = ToolCallTracker()
         var convo: [ChatMessage] = []
-        await service.appendExploratorySearchResult(
+        let isError = await service.appendExploratorySearchResult(
             result: result,
             toolCallID: UUID(),
             stepID: "step1",
             taskID: 1,
-            conversationMessages: &convo
+            conversationMessages: &convo,
+            tracker: tracker
         )
 
+        XCTAssertTrue(isError, "Executor throw with zero matches must return isError == true")
         let env = convo.first?.content ?? ""
-        XCTAssertTrue(env.contains("\"search_error\":"),
-                      "Executor throw must surface a `search_error` field. Envelope: \(env)")
+        XCTAssertTrue(env.contains("\"ok\":false"), "Expected ok:false error envelope: \(env)")
+        XCTAssertTrue(env.contains("\"INVALID_ARGS\""), "Sandbox escape must classify as INVALID_ARGS: \(env)")
+        XCTAssertEqual(tracker.recentCalls(limit: 10).first?.wasSuccessful, false)
     }
 
-    func testIndexUnavailable_executorThrow_surfacesSearchError() async throws {
+    func testIndexUnavailable_executorThrow_emitsErrorEnvelopeAndReturnsIsError() async throws {
         service._testRegisterStepTask(stepID: "step1", taskID: 1)
         mock.exploratorySearchEnabled = true
         mock.scriptedSearchIndex = nil  // awaitSearchIndex → nil → fall-back path
@@ -385,18 +389,21 @@ final class ExploratorySearchProcessorEnvelopeTests: XCTestCase {
             signal: .exploratorySearch(payload)
         )
 
+        let tracker = ToolCallTracker()
         var convo: [ChatMessage] = []
-        await service.appendExploratorySearchResult(
+        let isError = await service.appendExploratorySearchResult(
             result: result,
             toolCallID: UUID(),
             stepID: "step1",
             taskID: 1,
-            conversationMessages: &convo
+            conversationMessages: &convo,
+            tracker: tracker
         )
 
+        XCTAssertTrue(isError, "Executor throw in fall-back path must return isError == true")
         let env = convo.first?.content ?? ""
-        XCTAssertTrue(env.contains("\"search_error\":"),
-                      "Executor throw in fall-back path must also surface `search_error`. Envelope: \(env)")
+        XCTAssertTrue(env.contains("\"ok\":false"), "Expected ok:false error envelope: \(env)")
+        XCTAssertEqual(tracker.recentCalls(limit: 10).first?.wasSuccessful, false)
     }
 
     // MARK: - B4: distinct `index_unavailable` causes
@@ -857,6 +864,269 @@ final class ExploratorySearchProcessorEnvelopeTests: XCTestCase {
         let kinds = Set(decoded.data.filename_matches.map(\.matched_on))
         XCTAssertTrue(kinds.contains(.basename))
         XCTAssertTrue(kinds.contains(.path))
+    }
+
+    // MARK: - T7 + T11: unified SearchData, disabled warning, matchNames scope, regex escaping, tokens
+
+    func testDisabled_addsActionableWarningToMetaWarnings() async {
+        service._testRegisterStepTask(stepID: "step1", taskID: 1)
+        mock.exploratorySearchEnabled = false
+
+        var convo: [ChatMessage] = []
+        let isError = await service.appendExploratorySearchResult(
+            result: makeExploratorySearchToolResult(),
+            toolCallID: UUID(),
+            stepID: "step1",
+            taskID: 1,
+            conversationMessages: &convo
+        )
+
+        XCTAssertFalse(isError)
+        let json = (try? JSONSerialization.jsonObject(with: Data((convo.first?.content ?? "").utf8))) as? [String: Any]
+        let warnings = (json?["meta"] as? [String: Any])?["warnings"] as? [String] ?? []
+        XCTAssertTrue(warnings.contains(ExploratorySearchEnvelope.disabledWarning),
+                      "Disabled branch must append disabled warning to meta.warnings; got: \(warnings)")
+    }
+
+    func testUnifiedSearchData_preservesGroupedMatchesAndPaginationFields() async throws {
+        service._testRegisterStepTask(stepID: "step1", taskID: 1)
+        mock.exploratorySearchEnabled = false
+        try "alpha one\nalpha two\nalpha three\n".write(
+            to: tempDir.appendingPathComponent("Notes.swift"), atomically: true, encoding: .utf8)
+
+        let payload = try ExploratorySearchPayload(
+            query: "alpha",
+            mode: .substring,
+            paths: nil,
+            fileGlob: nil,
+            contextBefore: 0,
+            contextAfter: 0,
+            maxResults: 1,
+            offset: 1
+        )
+        let result = ToolExecutionResult(
+            providerID: "call_page",
+            toolName: ToolNames.search,
+            argumentsJSON: "{}",
+            outputJSON: "",
+            isError: false,
+            signal: .exploratorySearch(payload)
+        )
+
+        var convo: [ChatMessage] = []
+        await service.appendExploratorySearchResult(
+            result: result, toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &convo)
+
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data((convo.first?.content ?? "").utf8)) as? [String: Any])
+        let data = try XCTUnwrap(json["data"] as? [String: Any])
+        XCTAssertEqual(data["count"] as? Int, 1)
+        XCTAssertEqual(data["offset"] as? Int, 1)
+        XCTAssertEqual(data["has_more"] as? Bool, true)
+        XCTAssertEqual(data["next_offset"] as? Int, 2)
+        XCTAssertNil(data["total_matches"],
+                     "Truncated pages stop early so total_matches is intentionally omitted (T8)")
+        let groups = try XCTUnwrap(data["matches"] as? [[String: Any]])
+        XCTAssertEqual(groups.first?["file"] as? String, "Notes.swift")
+        XCTAssertEqual(groups.first?["hits"] as? [Int], [2])
+
+        // Non-truncated page reports exact `total_matches` and omits `has_more` / `next_offset`.
+        let fullPayload = try ExploratorySearchPayload(
+            query: "alpha", mode: .substring, paths: nil, fileGlob: nil,
+            contextBefore: 0, contextAfter: 0, maxResults: 10, offset: 0)
+        var fullConvo: [ChatMessage] = []
+        await service.appendExploratorySearchResult(
+            result: ToolExecutionResult(
+                providerID: "call_full", toolName: ToolNames.search,
+                argumentsJSON: "{}", outputJSON: "", isError: false,
+                signal: .exploratorySearch(fullPayload)),
+            toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &fullConvo)
+        let fullJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data((fullConvo.first?.content ?? "").utf8)) as? [String: Any])
+        let fullData = try XCTUnwrap(fullJSON["data"] as? [String: Any])
+        XCTAssertNil(fullData["has_more"])
+        XCTAssertEqual(fullData["total_matches"] as? Int, 3)
+    }
+
+    func testMatchNames_filtersByPathsAndFileGlob_andSupportsRegexQueryZero() async {
+        let index = SearchIndex(
+            generatedAt: Date(),
+            files: [
+                IndexedFile(path: "Sources/AuthController.swift", mTime: Date(), size: 1),
+                IndexedFile(path: "Sources/AuthNotes.md", mTime: Date(), size: 1),
+                IndexedFile(path: "Sources/AuthRaw.txt", mTime: Date(), size: 1),
+                IndexedFile(path: "Tests/AuthControllerTests.swift", mTime: Date(), size: 1),
+            ],
+            vocabulary: [])
+
+        let filtered = await LLMExecutionService.matchNames(
+            index: index,
+            unionTerms: ["^Auth.*Controller\\.swift$", "Notes"],
+            limit: 10,
+            paths: ["Sources"],
+            fileGlob: "*.{swift,md}",
+            mode: .regex)
+
+        let matchedPaths = Set(filtered.map(\.path))
+        XCTAssertEqual(matchedPaths, ["Sources/AuthController.swift", "Sources/AuthNotes.md"],
+                       "paths, fileGlob, regex query 0, and literal expanded terms must all apply")
+    }
+
+    func testRegexModeWithExpandedTerms_escapesRegexMetacharactersInVocabTerms() async throws {
+        service._testRegisterStepTask(stepID: "step1", taskID: 1)
+        mock.exploratorySearchEnabled = true
+        mock.scriptedSearchIndex = SearchIndex(
+            generatedAt: Date(),
+            files: [IndexedFile(path: "Parser.swift", mTime: Date(), size: 1)],
+            vocabulary: [])
+        // Metacharacters like `[unclosed` would fail NSRegularExpression compilation if not escaped.
+        mock.scriptedExpansion = .expanded(terms: ["items[0]", "a(b"])
+        try "let x = items[0]\nlet y = foo42\n".write(
+            to: tempDir.appendingPathComponent("Parser.swift"), atomically: true, encoding: .utf8)
+
+        let payload = try ExploratorySearchPayload(
+            query: "foo\\d+",
+            mode: .regex,
+            paths: nil,
+            fileGlob: nil,
+            contextBefore: 0,
+            contextAfter: 0,
+            maxResults: 20
+        )
+        let result = ToolExecutionResult(
+            providerID: "call_rx",
+            toolName: ToolNames.search,
+            argumentsJSON: "{}",
+            outputJSON: "",
+            isError: false,
+            signal: .exploratorySearch(payload)
+        )
+
+        var convo: [ChatMessage] = []
+        let isError = await service.appendExploratorySearchResult(
+            result: result, toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &convo)
+
+        XCTAssertFalse(isError, "Escaped vocab terms must never fail regex compilation: \(convo.first?.content ?? "")")
+        let env = convo.first?.content ?? ""
+        XCTAssertTrue(env.contains("\"ok\":true"), env)
+        XCTAssertTrue(env.contains("foo42"), env)
+        XCTAssertTrue(env.contains("items[0]"), env)
+    }
+
+    func testExploratoryExtraQueries_appendsMultiWordTokensAfterLiteralQuery() async throws {
+        let query = "payment gateway"
+        let tokens = TokenExtractor.extractTokens(from: query)
+        let extra = LLMExecutionService.exploratoryExtraQueries(
+            query: query, tokens: tokens, expanded: ["stripe", "payment"])
+        XCTAssertEqual(extra, ["gateway", "payment", "stripe"],
+                       "Non-trivial tokens follow literal query, deduplicated before/with expanded terms")
+
+        // End-to-end: file with only one token is found when full phrase is absent, while phrase
+        // hits still rank first when present.
+        service._testRegisterStepTask(stepID: "step1", taskID: 1)
+        mock.exploratorySearchEnabled = true
+        mock.scriptedSearchIndex = SearchIndex(
+            generatedAt: Date(),
+            files: [
+                IndexedFile(path: "A_TokenOnly.swift", mTime: Date(), size: 1),
+                IndexedFile(path: "Z_ExactPhrase.swift", mTime: Date(), size: 1),
+            ],
+            vocabulary: [])
+        mock.scriptedExpansion = .expanded(terms: [])
+        try "let x = gateway\n".write(
+            to: tempDir.appendingPathComponent("A_TokenOnly.swift"), atomically: true, encoding: .utf8)
+        try "let y = \"payment gateway\"\n".write(
+            to: tempDir.appendingPathComponent("Z_ExactPhrase.swift"), atomically: true, encoding: .utf8)
+
+        var convo: [ChatMessage] = []
+        await service.appendExploratorySearchResult(
+            result: makeExploratorySearchToolResult(query: "payment gateway"),
+            toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &convo)
+
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data((convo.first?.content ?? "").utf8)) as? [String: Any])
+        let data = try XCTUnwrap(json["data"] as? [String: Any])
+        let groups = try XCTUnwrap(data["matches"] as? [[String: Any]])
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups.first?["file"] as? String, "Z_ExactPhrase.swift",
+                       "Literal phrase hit must rank before token fallback hit")
+    }
+
+    func testResolveToolSchemas_omitsExploratoryPropertyWhenDisabled() {
+        let role = TeamRoleDefinition(
+            id: "dev", name: "Developer", prompt: "", toolIDs: [ToolNames.search],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: []))
+        let team = Team(
+            id: "t", name: "T", roles: [role], artifacts: [],
+            settings: TeamSettings(), graphLayout: TeamGraphLayout())
+
+        let enabledSchemas = LLMExecutionService.resolveToolSchemas(
+            forDefinition: role, team: team, approval: .available, exploratorySearchEnabled: true)
+        let disabledSchemas = LLMExecutionService.resolveToolSchemas(
+            forDefinition: role, team: team, approval: .available, exploratorySearchEnabled: false)
+
+        let enabledSearch = enabledSchemas.first { $0.name == ToolNames.search }
+        let disabledSearch = disabledSchemas.first { $0.name == ToolNames.search }
+        XCTAssertNotNil(enabledSearch?.parameters.properties?["exploratory"])
+        XCTAssertNil(disabledSearch?.parameters.properties?["exploratory"],
+                     "Segment 0 must not advertise `exploratory` when the feature is off")
+    }
+
+    func testMatchNames_invalidFileGlobReturnsEmpty() async {
+        let index = SearchIndex(
+            generatedAt: Date(),
+            files: [IndexedFile(path: "Sources/AuthController.swift", mTime: Date(), size: 1)],
+            vocabulary: [])
+        let matches = await LLMExecutionService.matchNames(
+            index: index,
+            unionTerms: ["Auth"],
+            limit: 10,
+            fileGlob: CompiledGlob._testUncompilableGlobSentinel)
+        XCTAssertTrue(matches.isEmpty, "uncompilable file_glob must return empty filename matches")
+    }
+
+    func testRunPlainExecutor_classifiesMissingPathsAndInvalidRegexAsErrors() async throws {
+        service._testRegisterStepTask(stepID: "step1", taskID: 1)
+        mock.exploratorySearchEnabled = false
+
+        // 1. Missing relative path inside sandbox → `SearchExecutorError.pathsNotFound` → `FILE_NOT_FOUND`.
+        let missingPayload = try ExploratorySearchPayload(
+            query: "needle", mode: .substring, paths: ["no/such/path.swift"],
+            fileGlob: nil, contextBefore: 0, contextAfter: 0, maxResults: 10)
+        let missingResult = ToolExecutionResult(
+            providerID: "call_missing", toolName: ToolNames.search,
+            argumentsJSON: "{}", outputJSON: "", isError: false,
+            signal: .exploratorySearch(missingPayload))
+        var missingConvo: [ChatMessage] = []
+        let missingIsError = await service.appendExploratorySearchResult(
+            result: missingResult, toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &missingConvo)
+        XCTAssertTrue(missingIsError)
+        let missingEnv = missingConvo.first?.content ?? ""
+        XCTAssertTrue(missingEnv.contains("\"ok\":false"), missingEnv)
+        XCTAssertTrue(missingEnv.contains(ToolErrorCode.fileNotFound.rawValue), missingEnv)
+
+        // 2. Invalid regex pattern → `SearchExecutorError.invalidRegex` → classified error code.
+        let regexPayload = try ExploratorySearchPayload(
+            query: "[unclosed", mode: .regex, paths: nil,
+            fileGlob: nil, contextBefore: 0, contextAfter: 0, maxResults: 10)
+        let regexResult = ToolExecutionResult(
+            providerID: "call_bad_rx", toolName: ToolNames.search,
+            argumentsJSON: "{}", outputJSON: "", isError: false,
+            signal: .exploratorySearch(regexPayload))
+        var regexConvo: [ChatMessage] = []
+        let regexIsError = await service.appendExploratorySearchResult(
+            result: regexResult, toolCallID: UUID(), stepID: "step1", taskID: 1,
+            conversationMessages: &regexConvo)
+        XCTAssertTrue(regexIsError)
+        let regexEnv = regexConvo.first?.content ?? ""
+        XCTAssertTrue(regexEnv.contains("\"ok\":false"), regexEnv)
+        XCTAssertFalse(mock.lastInfoMessages.isEmpty)
     }
 }
 

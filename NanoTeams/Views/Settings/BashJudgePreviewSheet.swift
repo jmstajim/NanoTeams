@@ -23,7 +23,7 @@ struct BashJudgePreviewSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Judge Prompt Preview", marker: true)
+                MonoLabel(text: "Judge Prompt Preview", rule: true)
 
                 Spacer()
 
@@ -34,13 +34,11 @@ struct BashJudgePreviewSheet: View {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(Typography.caption)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
 
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -51,7 +49,7 @@ struct BashJudgePreviewSheet: View {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text("Sample command")
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                     TextField("", text: $sampleCommand)
                         .textFieldStyle(.plain)
                         .terminalField()
@@ -59,7 +57,7 @@ struct BashJudgePreviewSheet: View {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text("Working directory")
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                     TextField("(project root)", text: $workingDirectory)
                         .textFieldStyle(.plain)
                         .terminalField()
@@ -79,5 +77,7 @@ struct BashJudgePreviewSheet: View {
             }
         }
         .frame(minWidth: 640, minHeight: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }

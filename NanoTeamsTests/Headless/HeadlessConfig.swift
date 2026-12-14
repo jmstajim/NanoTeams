@@ -29,9 +29,8 @@ struct HeadlessConfig: Codable {
     var baseURL: String?
 
     /// Model name override (e.g. "openai/gpt-oss-20b"). Omitted ⇒ the provider's default
-    /// model — and on Splash there is none: the server serves the one model it was started
-    /// with, a blank name is refused before anything is sent, and the refusal names what the
-    /// server serves. So a Splash config names its model, the served name verbatim.
+    /// model; on Splash (no fixed default), the runner queries `/v1/models` and automatically
+    /// selects the currently served model (an explicit matching alias is kept verbatim).
     var model: String?
 
     // MARK: - Execution
@@ -69,12 +68,55 @@ struct HeadlessConfig: Codable {
     /// a typo fails at config load, not 15 minutes into the run.
     var bashMode: BashExecutionMode?
 
+    /// Whether the Bash LLM judge is enabled. Omitted ⇒ the fresh-install default
+    /// (`BashConstants.defaultJudgeEnabled`, `true`). Independent of `bashSandboxEnabled`.
+    var bashJudgeEnabled: Bool?
+
+    /// Strictness fed to the Bash LLM judge, by RAW value: `permissive`, `standard`, `strict`
+    /// (`BashRestrictionLevel`). Omitted ⇒ the fresh-install default
+    /// (`BashConstants.defaultRestrictionLevel`, `.standard`). Typed like `provider` and
+    /// `bashMode`: an unrecognised or legacy value (including `"off"`) fails at config load.
+    var bashRestrictionLevel: BashRestrictionLevel?
+
+    /// Whether the macOS Seatbelt sandbox confines Bash commands. Omitted ⇒ the
+    /// fresh-install default (`BashConstants.defaultSandboxEnabled`, `true`). Independent of
+    /// `bashJudgeEnabled`.
+    var bashSandboxEnabled: Bool?
+
+    /// The computer-use execution mode for the run, by RAW value: `off`, `manual`,
+    /// `semiAutomatic`, `auto`. Omitted ⇒ the fresh-install default (`ComputerUseConstants.defaultMode`,
+    /// Manual). Typed like `bashMode`: a typo fails at config load.
+    var computerUseMode: ComputerUseMode?
+
+    /// Whether the Computer Use LLM judge is enabled in Auto mode. Omitted ⇒ the fresh-install
+    /// default (`ComputerUsePolicy.defaultJudgeEnabled`, `true`). Independent of restrictions.
+    var computerUseJudgeEnabled: Bool?
+
+    /// Strictness fed to the Computer Use Auto judge, by RAW value: `permissive`, `standard`,
+    /// `strict` (`ComputerUseRestrictionLevel`). Omitted ⇒ the fresh-install default
+    /// (`ComputerUseConstants.defaultRestrictionLevel`, `.standard`). Typed like
+    /// `bashRestrictionLevel`: an unrecognised or legacy value (including `"off"`) fails at
+    /// config load.
+    var computerUseRestrictionLevel: ComputerUseRestrictionLevel?
+
     /// How tools reach the model for the run, by RAW value: `auto`, `native`, `promptTaught`
     /// (`ToolCallingPreference`). Omitted ⇒ the fresh-install default (`auto`), which follows
     /// the provider's capability report. Stated per config rather than inherited because a
     /// headless run is a MEASUREMENT and the protocol is the axis a before/after compares.
     /// Typed like `provider` and `bashMode`: a typo fails at config load.
     var toolCallingPreference: ToolCallingPreference?
+
+    // MARK: - Native macOS Integrations (Autovisor only)
+
+    /// Master switch for native macOS integrations. Omitted ⇒ fresh-install default (`false`).
+    var macOSIntegrationsEnabled: Bool?
+
+    /// Whether the macOS integration LLM judge is enabled. Omitted ⇒ fresh-install default (`true`).
+    var macOSJudgeEnabled: Bool?
+
+    /// Strictness fed to `MacOSJudgeService`: `permissive`, `standard`, `strict`.
+    /// Omitted ⇒ fresh-install default (`.standard`).
+    var macOSJudgeRestrictionLevel: MacOSJudgeRestrictionLevel?
 
     // MARK: - MCP
 
@@ -113,7 +155,16 @@ struct HeadlessConfig: Codable {
         case workFolderContext
         case visionModel, visionBaseURL, selectedScheme
         case bashMode
+        case bashJudgeEnabled
+        case bashRestrictionLevel
+        case bashSandboxEnabled
+        case computerUseMode
+        case computerUseJudgeEnabled
+        case computerUseRestrictionLevel
         case toolCallingPreference
+        case macOSIntegrationsEnabled
+        case macOSJudgeEnabled
+        case macOSJudgeRestrictionLevel
         case mcpServers
         // Legacy: pre-rename configs used `projectDescription` for the same payload.
         case legacyProjectDescription = "projectDescription"
@@ -158,6 +209,42 @@ struct HeadlessConfig: Codable {
         } else {
             self.bashMode = nil
         }
+        self.bashJudgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .bashJudgeEnabled)
+        if let raw = try c.decodeIfPresent(String.self, forKey: .bashRestrictionLevel) {
+            guard let parsed = BashRestrictionLevel(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .bashRestrictionLevel, in: c,
+                    debugDescription: "Unknown bashRestrictionLevel \"\(raw)\". Valid values: "
+                        + BashRestrictionLevel.allCases.map(\.rawValue).joined(separator: ", "))
+            }
+            self.bashRestrictionLevel = parsed
+        } else {
+            self.bashRestrictionLevel = nil
+        }
+        self.bashSandboxEnabled = try c.decodeIfPresent(Bool.self, forKey: .bashSandboxEnabled)
+        if let raw = try c.decodeIfPresent(String.self, forKey: .computerUseMode) {
+            guard let parsed = ComputerUseMode(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .computerUseMode, in: c,
+                    debugDescription: "Unknown computerUseMode \"\(raw)\". Valid values: "
+                        + ComputerUseMode.allCases.map(\.rawValue).joined(separator: ", "))
+            }
+            self.computerUseMode = parsed
+        } else {
+            self.computerUseMode = nil
+        }
+        self.computerUseJudgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .computerUseJudgeEnabled)
+        if let raw = try c.decodeIfPresent(String.self, forKey: .computerUseRestrictionLevel) {
+            guard let parsed = ComputerUseRestrictionLevel(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .computerUseRestrictionLevel, in: c,
+                    debugDescription: "Unknown computerUseRestrictionLevel \"\(raw)\". Valid values: "
+                        + ComputerUseRestrictionLevel.allCases.map(\.rawValue).joined(separator: ", "))
+            }
+            self.computerUseRestrictionLevel = parsed
+        } else {
+            self.computerUseRestrictionLevel = nil
+        }
         if let raw = try c.decodeIfPresent(String.self, forKey: .toolCallingPreference) {
             guard let parsed = ToolCallingPreference(rawValue: raw) else {
                 throw DecodingError.dataCorruptedError(
@@ -168,6 +255,19 @@ struct HeadlessConfig: Codable {
             self.toolCallingPreference = parsed
         } else {
             self.toolCallingPreference = nil
+        }
+        self.macOSIntegrationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .macOSIntegrationsEnabled)
+        self.macOSJudgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .macOSJudgeEnabled)
+        if let raw = try c.decodeIfPresent(String.self, forKey: .macOSJudgeRestrictionLevel) {
+            guard let parsed = MacOSJudgeRestrictionLevel(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .macOSJudgeRestrictionLevel, in: c,
+                    debugDescription: "Unknown macOSJudgeRestrictionLevel \"\(raw)\". Valid values: "
+                        + MacOSJudgeRestrictionLevel.allCases.map(\.rawValue).joined(separator: ", "))
+            }
+            self.macOSJudgeRestrictionLevel = parsed
+        } else {
+            self.macOSJudgeRestrictionLevel = nil
         }
         self.mcpServers = try c.decodeIfPresent([HeadlessMCPServer].self, forKey: .mcpServers)
     }
@@ -188,7 +288,16 @@ struct HeadlessConfig: Codable {
         try c.encodeIfPresent(visionBaseURL, forKey: .visionBaseURL)
         try c.encodeIfPresent(selectedScheme, forKey: .selectedScheme)
         try c.encodeIfPresent(bashMode, forKey: .bashMode)
+        try c.encodeIfPresent(bashJudgeEnabled, forKey: .bashJudgeEnabled)
+        try c.encodeIfPresent(bashRestrictionLevel, forKey: .bashRestrictionLevel)
+        try c.encodeIfPresent(bashSandboxEnabled, forKey: .bashSandboxEnabled)
+        try c.encodeIfPresent(computerUseMode, forKey: .computerUseMode)
+        try c.encodeIfPresent(computerUseJudgeEnabled, forKey: .computerUseJudgeEnabled)
+        try c.encodeIfPresent(computerUseRestrictionLevel, forKey: .computerUseRestrictionLevel)
         try c.encodeIfPresent(toolCallingPreference, forKey: .toolCallingPreference)
+        try c.encodeIfPresent(macOSIntegrationsEnabled, forKey: .macOSIntegrationsEnabled)
+        try c.encodeIfPresent(macOSJudgeEnabled, forKey: .macOSJudgeEnabled)
+        try c.encodeIfPresent(macOSJudgeRestrictionLevel, forKey: .macOSJudgeRestrictionLevel)
         try c.encodeIfPresent(mcpServers, forKey: .mcpServers)
         // Intentionally NOT writing `legacyProjectDescription` — re-encoding a
         // legacy file completes the migration in-place.

@@ -25,9 +25,9 @@ struct AutovisorGoalPresetPicker: View {
         let selectedID = AutovisorGoalPresets.matching(goalText)?.id
 
         LazyVGrid(columns: [
-            GridItem(.flexible(), spacing: Spacing.m),
-            GridItem(.flexible(), spacing: Spacing.m)
-        ], spacing: Spacing.m) {
+            GridItem(.flexible(), spacing: Spacing.s),
+            GridItem(.flexible(), spacing: Spacing.s)
+        ], spacing: Spacing.s) {
             ForEach(AutovisorGoalPresets.all) { preset in
                 TemplateCard(
                     name: preset.name,
@@ -80,4 +80,5 @@ struct AutovisorGoalPresetPicker: View {
         .padding(Spacing.xl)
         .frame(width: 520)
         .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
 }

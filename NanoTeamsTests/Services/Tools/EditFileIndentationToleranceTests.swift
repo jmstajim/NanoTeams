@@ -208,6 +208,24 @@ final class EditFileIndentationToleranceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
     }
 
+    /// T23: `replace_all: true` hitting Tier-3 ambiguity must not advise making the target unique
+    /// and must never tell the model to copy whitespace byte-for-byte (R1.8.6).
+    func testMultipleIndentationWindows_withReplaceAll_givesReplaceAllAdvice() async throws {
+        let original = "\tgo()\nx\n\t\tgo()\ny\n"
+        let url = try writeFile("g_all.swift", original)
+
+        let result = await runEdit(
+            path: "g_all.swift", oldText: "    go()", newText: "stop()", replaceAll: true)
+
+        XCTAssertTrue(result.isError, result.outputJSON)
+        let text = message(result)
+        XCTAssertTrue(text.contains("ignoring indentation"), text)
+        XCTAssertTrue(text.contains("each occurrence separately"), text)
+        XCTAssertFalse(text.contains("make the target unique"), text)
+        XCTAssertFalse(text.lowercased().contains("byte-for-byte"), text)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
+    }
+
     // MARK: - The not-found diagnoses
 
     /// The anchor's first line is found, then the window breaks. Both sides are named

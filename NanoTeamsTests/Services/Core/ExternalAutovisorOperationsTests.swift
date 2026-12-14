@@ -1124,7 +1124,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:30"],
             ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "23:15", "repeat_weekdays": [1, 3, 5]],
             ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "01:00"],
-            ["folder_id": folderID, "task_id": taskID, "run_once_at": "2030-01-15T01:00:00Z"],
+            ["folder_id": folderID, "task_id": taskID, "run_once_at": "2030-01-15T22:00:00Z"],
             ["folder_id": folderID, "task_id": taskID, "clear": true],
         ]
         for args in validSchedules {
@@ -1747,12 +1747,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let conflictingArgSets: [[String: Any]] = [
             ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "repeat_daily_at": "22:00"],
             ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "repeat_monthly_day": 5],
-            ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "run_once_at": "2030-01-01T01:00:00Z"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:00", "run_once_at": "2030-01-01T01:00:00Z"],
-            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "run_once_at": "2030-01-01T01:00:00Z"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 10, "run_once_at": "2030-01-01T22:00:00Z"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_daily_at": "22:00", "run_once_at": "2030-01-01T22:00:00Z"],
+            ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "run_once_at": "2030-01-01T22:00:00Z"],
             ["folder_id": folderID, "task_id": taskID, "repeat_monthly_day": 15, "repeat_daily_at": "22:00", "repeat_weekdays": [1, 2]],
             ["folder_id": folderID, "task_id": taskID, "clear": true, "repeat_every_minutes": 10],
-            ["folder_id": folderID, "task_id": taskID, "clear": true, "run_once_at": "2030-01-01T01:00:00Z"]
+            ["folder_id": folderID, "task_id": taskID, "clear": true, "run_once_at": "2030-01-01T22:00:00Z"]
         ]
 
         for args in conflictingArgSets {
@@ -1804,7 +1804,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        let pastISO = "2020-01-01T00:00:00Z"
+        let pastISO = "2020-01-01T22:00:00Z"
         let res = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
@@ -2205,7 +2205,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
     func testWave5_folderContext_persistenceFreshnessAndIncludeContextToggle() async throws {
         _ = try await openReadyExternalFolder()
 
-        let updateTimestamp = Date(timeIntervalSince1970: 1729992800)
+        let updateTimestamp = Date(timeIntervalSince1970: 1730068400)
         await sut.mutateWorkFolder { projection in
             projection.settings.context = "Strict guidelines for tests."
             projection.settings.contextUpdatedAt = updateTimestamp
@@ -3969,7 +3969,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         guard case .failure(let failure) = res else {
             return XCTFail("Expected failure for negative interval_minutes, got \(res)")
         }
-        XCTAssertTrue(failure.outputJSON.contains("must be >= 0 minutes"))
+        XCTAssertTrue(failure.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), failure.outputJSON)
+        XCTAssertTrue(failure.outputJSON.contains("`interval_minutes` must be >= 0; received -5."), failure.outputJSON)
     }
 
     func testAutovisorToolDecoding_messageTask_andAnswerQuestion() {
@@ -4411,5 +4412,80 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertNotNil(netURL)
         let avail = sut.runLogAvailability(taskID: 1, runID: 1)
         XCTAssertFalse(avail.conversation)
+    }
+
+    func testNonInjectedInstructions_conversationLogArtifactCache_andScheduleFallbacks() async throws {
+        let folderID = try await openReadyExternalFolder()
+
+        let created = await sut.executeExternalAutovisorTool(
+            name: ExternalAutovisorToolNames.createManagedTask,
+            args: ["folder_id": folderID, "title": "Sched", "brief": "Run daily"],
+            agent: agentA)
+        let createdData = try XCTUnwrap(try parseJSONObject(created.outputJSON)["data"] as? [String: Any])
+        let taskID = try XCTUnwrap(createdData["task_id"] as? Int)
+
+        let missingIntervalReply = await sut.performAutovisorAction(
+            .scheduleTask(taskID: 999_999, intervalMinutes: 15),
+            as: .builtInManager,
+            within: sut.currentFolderLifecycle)
+        XCTAssertFalse(missingIntervalReply.ok)
+
+        // Agent instructions: one non-injected listed file exercises workFolderContextInfo filter.
+        let extra = tempDir.appendingPathComponent("EXTRA.md")
+        try "extra guide".write(to: extra, atomically: true, encoding: .utf8)
+        await sut.addAgentInstructions(urls: [extra])
+        await sut.setAgentInstructionInjected(relativePath: "EXTRA.md", injected: false)
+        let statusRes = await sut.executeExternalAutovisorTool(
+            name: ExternalAutovisorToolNames.folderStatus,
+            args: [:],
+            agent: agentA)
+        XCTAssertFalse(statusRes.isError)
+        await sut.setAgentInstructionInjected(relativePath: "EXTRA.md", injected: true)
+        await sut.removeAgentInstruction(relativePath: "EXTRA.md")
+
+        // renderConversationLog with debugModeEnabled = false and a step holding an artifact.
+        sut.configuration.debugModeEnabled = false
+        sut.configuration.loggingEnabled = true
+        let art = Artifact(name: "Report", mimeType: "text/markdown", relativePath: "report.md")
+        let step = StepExecution(
+            id: "s1", role: .softwareEngineer, title: "SWE",
+            expectedArtifacts: ["Report"], status: .done, artifacts: [art])
+        var task = try XCTUnwrap(sut.loadedTask(taskID))
+        task.runs = [Run(id: 0, steps: [step], roleStatuses: ["s1": .done])]
+        task.streamsHydrated = true
+        sut.refreshBackgroundTaskInMemory(task)
+        let logDir = NTMSPaths(workFolderRoot: tempDir)
+            .conversationLogURL(taskID: taskID, runID: 0, ancestors: [])
+            .deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        sut.renderConversationLog(taskID: taskID)
+        let logDeadline = Date().addingTimeInterval(2.0)
+        while !sut.runLogAvailability(taskID: taskID, runID: 0).conversation, Date() < logDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(sut.runLogAvailability(taskID: taskID, runID: 0).conversation)
+
+        // skillBodies with duplicate skill ID exercises uniquingKeysWith closure.
+        let skillURL = tempDir.appendingPathComponent("SKILL.md")
+        try "# Skill\nBody".write(to: skillURL, atomically: true, encoding: .utf8)
+        let item1 = AgentSkillsSnapshot.Item(
+            id: "dup-skill", name: "Dup", description: "One",
+            agentID: "claude-skill", agentLabel: "Claude Code", kindLabel: "Skill",
+            origin: .project, fileURL: skillURL, displayPath: "SKILL.md")
+        let item2 = AgentSkillsSnapshot.Item(
+            id: "dup-skill", name: "Dup2", description: "Two",
+            agentID: "claude-skill", agentLabel: "Claude Code", kindLabel: "Skill",
+            origin: .project, fileURL: skillURL, displayPath: "SKILL.md")
+        sut.roleSkills = RoleSkillsSnapshot(items: [item1, item2], bodies: [:], unresolvedIDs: [])
+        let bodies = await sut.skillBodies(forIDs: ["dup-skill"])
+        XCTAssertEqual(bodies["dup-skill"]?.isEmpty, false)
+
+        // setWorkFolderContext with no open work folder exercises `.noFolder` reply arm.
+        let closedStore = TestOrchestrator.make()
+        let noFolderReply = await closedStore.performAutovisorAction(
+            .setWorkFolderContext(content: "new", expectedRevision: nil),
+            as: .builtInManager,
+            within: closedStore.currentFolderLifecycle)
+        XCTAssertFalse(noFolderReply.ok)
     }
 }

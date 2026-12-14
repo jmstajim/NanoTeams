@@ -9,7 +9,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
     // MARK: - Header & Offline Waiting Banner
 
     func testOfflineWaitingBanner_shownWhenOwnedTaskHasPendingQuestionAndAgentIsOffline() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
         let identity = AgentIdentity(id: agentID, label: "Claude Code")
         let agentRecord = HostedMCPAgentRecord(
@@ -97,7 +97,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
     // MARK: - Live Conversation Feed Formatting
 
     func testFeedItems_formatsCreateAnswerManageRoleControlTaskWaitAndError() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
 
         let createRecord = ExternalAutovisorActivityRecord(
@@ -190,7 +190,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
         let answerItem = ExternalAutovisorFeedItem.from(record: answerRecord, hasFullCall: false, now: now)
         XCTAssertEqual(answerItem.kind, .answeredQuestion)
         XCTAssertEqual(answerItem.title, "architect asked → Claude Code answered")
-        XCTAssertEqual(answerItem.resultText, "ok (96 B)", "the summary keeps no answer text; the answer opens with the full call")
+        XCTAssertEqual(answerItem.resultText, "96 B", "the summary strips redundant ok and keeps no answer text; the answer opens with the full call")
         XCTAssertEqual(answerItem.taskID, 7)
 
         let acceptItem = ExternalAutovisorFeedItem.from(record: acceptRecord, hasFullCall: false, now: now)
@@ -240,11 +240,12 @@ final class ExternalAutovisorPaneTests: XCTestCase {
 
     // MARK: - One-line feed rows (design review 2026-11-07)
 
-    /// Every record is one line: `title → resultText`. The result is the outcome the service
-    /// recorded, `ok` when it recorded nothing, and for an answer — whose outcome the title
-    /// already quotes — `ok` as well. A failure shows its message, not its code again.
+    /// Every record is one line: `title` plus `→ resultText` ONLY when there is substantive
+    /// outcome detail. Bare `ok` / `error` are omitted (`nil`) because title color (green/red)
+    /// already conveys status; `"ok (N B)"` strips the redundant `"ok"` wrapper to `"N B"`.
+    /// A failure shows its message, not its code again.
     func testFeedRows_resultTextSaysTheOutcomeOnce() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
         func record(
             _ tool: String, ok: Bool = true, errorCode: String? = nil, roleID: String? = nil,
@@ -260,27 +261,29 @@ final class ExternalAutovisorPaneTests: XCTestCase {
                 now: now)
         }
 
-        // A read says what it read.
-        XCTAssertEqual(record(ExternalAutovisorToolNames.folderStatus, outcome: "ok (1261 B)").resultText, "ok (1261 B)")
+        // A read says what it read; redundant "ok (...)" wrapper collapses to its payload.
+        XCTAssertEqual(record(ExternalAutovisorToolNames.folderStatus, outcome: "ok (1261 B)").resultText, "1261 B")
         XCTAssertEqual(record(ExternalAutovisorToolNames.taskLog, outcome: "22 messages (4632 B)").resultText, "22 messages (4632 B)")
-        // Nothing recorded → plain ok.
-        XCTAssertEqual(record(ExternalAutovisorToolNames.controlTask).resultText, "ok")
-        // An answer's outcome is what the service writes — `ok (N B)`, never the answer's text
-        // (the summary line keeps no bodies; the full call does, one tap away). The row says
-        // that and nothing more.
+        // Nothing recorded (or bare "ok") → nil (no trailing `→ ok`, green title conveys success).
+        XCTAssertNil(record(ExternalAutovisorToolNames.controlTask).resultText)
+        XCTAssertNil(record(ExternalAutovisorToolNames.controlTask, outcome: "ok").resultText)
+        // An answer's outcome strips `"ok (...)"` to its byte count, never quoting the answer's text
+        // (the summary line keeps no bodies; the full call does, one tap away).
         let answer = record(ExternalAutovisorToolNames.answerTaskQuestion, roleID: "engineer", outcome: "ok (96 B)")
         XCTAssertEqual(answer.title, "engineer asked → Claude Code answered")
-        XCTAssertEqual(answer.resultText, "ok (96 B)")
-        XCTAssertEqual(record(ExternalAutovisorToolNames.answerTaskQuestion, roleID: "engineer").resultText, "ok")
+        XCTAssertEqual(answer.resultText, "96 B")
+        XCTAssertNil(record(ExternalAutovisorToolNames.answerTaskQuestion, roleID: "engineer").resultText)
         // A wait with no events, timed out — as the service now writes it.
         XCTAssertEqual(record(ExternalAutovisorToolNames.waitForEvents, events: 0, outcome: "no events, timed out").resultText, "no events, timed out")
         // A failure: the title names the code, the result carries the message without it.
         let failed = record(ExternalAutovisorToolNames.manageRole, ok: false, errorCode: "TASK_CLOSED", outcome: "TASK_CLOSED: the task is closed")
         XCTAssertEqual(failed.title, "Claude Code → manage_role on #4 failed (TASK_CLOSED)")
         XCTAssertEqual(failed.resultText, "the task is closed")
-        // A failure that recorded only its code reads `error`, not the code a third time.
-        XCTAssertEqual(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: "ERR", outcome: "ERR").resultText, "error")
-        XCTAssertEqual(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: nil, outcome: "").resultText, "error")
+        // A failure that recorded only its code (or bare "error") omits the tail (`nil`) — red title + code already speak.
+        XCTAssertNil(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: "ERR", outcome: "ERR").resultText)
+        XCTAssertNil(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: "ERR", outcome: "ERR:").resultText)
+        XCTAssertNil(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: nil, outcome: "").resultText)
+        XCTAssertNil(record(ExternalAutovisorToolNames.listTasks, ok: false, errorCode: nil, outcome: "error").resultText)
 
         // A call whose title is just its name puts its arguments on the row
         // (`wait_for_events timeout=50s`, `folder_status`); a title that narrates them
@@ -325,7 +328,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
     /// length in the title's tooltip as a schedule's cadence is, and never its text; a refusal is
     /// drawn as an error, like any other.
     func testAContextWrite_isAnActionRow_withItsLength_andARefusalIsAnError() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
         func item(ok: Bool, errorCode: String? = nil, outcome: String = "") -> ExternalAutovisorFeedItem {
             ExternalAutovisorFeedItem.from(
@@ -345,7 +348,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
         XCTAssertFalse(written.isError)
         XCTAssertNil(written.inlineArgumentsText, "an action's title is a sentence, not `$ tool args`")
         XCTAssertEqual(written.titleHelpText, "Claude Code → replaced the Work Folder Context\ncharacters=412")
-        XCTAssertEqual(written.resultText, "ok")
+        XCTAssertNil(written.resultText)
         XCTAssertNil(written.taskBadgeText, "it is about no one task")
         XCTAssertEqual(ExternalAutovisorActivityRow.glyph(for: written.kind), TerminalGlyph.revision)
 
@@ -364,7 +367,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
     /// pane reads (`ExternalAutovisorActivityLog.fullCallIDs`) — and the window it opens names
     /// the row's own record, tool, outcome and time.
     func testFullCall_aRowOpensOnlyACallThatIsOnDisk() throws {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
         let legacy = ExternalAutovisorActivityRecord(
             createdAt: now.addingTimeInterval(-120), agentID: agentID, agentLabel: "Claude Code",
@@ -399,7 +402,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
 
     /// The agent's label on a task row says WHICH agent — a fact only when there is more than one.
     func testShowsAgentTagOnTaskRows_onlyWhenSeveralAgentsAreRegistered() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         func presentation(agents: [HostedMCPAgentRecord]) -> ExternalAutovisorPanePresentation {
             ExternalAutovisorPanePresentation.build(
                 listenerState: .listening(port: 47321), externalAgentsEnabled: true, configuredPort: 47321,
@@ -435,7 +438,7 @@ final class ExternalAutovisorPaneTests: XCTestCase {
     // MARK: - External Tasks Filtering & Watchtower Card Presentation
 
     func testExternalTasksAndWatchtowerCardPresentation() {
-        let now = Date(timeIntervalSince1970: 1_749_946_000)
+        let now = Date(timeIntervalSince1970: 1_750_026_400)
         let agentID = UUID()
         let identity = AgentIdentity(id: agentID, label: "Cursor Agent")
 
@@ -517,6 +520,26 @@ final class ExternalAutovisorPaneTests: XCTestCase {
         hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(hosting.frame.width, 800)
+    }
+
+    func testExternalAutovisorRows_useToolStatusTokensAndConditionalResultTail() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Autovisor/
+            .deletingLastPathComponent() // Views/
+            .deletingLastPathComponent() // NanoTeamsTests/
+            .deletingLastPathComponent() // repo root
+        let source = try String(
+            contentsOf: repoRoot.appendingPathComponent("NanoTeams/Views/Autovisor/ExternalAutovisorPaneContent.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(source.contains("item.isError ? Colors.toolError : Colors.toolSuccess"),
+                      "ExternalAutovisorActivityRow title must use calibrated toolSuccess / toolError tokens")
+        XCTAssertTrue(source.contains("if let result = item.resultText"),
+                      "ExternalAutovisorActivityRow must omit `→` when resultText is nil")
+        XCTAssertTrue(source.contains("Text(group.toolSummary)") && source.contains(".foregroundStyle(Colors.toolSuccess)"),
+                      "ExternalAutovisorPollGroupRow summary must use calibrated toolSuccess green")
+        XCTAssertTrue(source.contains(".accessibilityValue(statusText)"),
+                      "OpenableRowAccessibility must expose outcome status to VoiceOver")
     }
 
     func testHostedMCPAgentsRevision_incrementsWhenActiveWaiterRegistersAndCancels() async throws {

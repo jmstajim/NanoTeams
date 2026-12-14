@@ -52,6 +52,8 @@ nonisolated enum LineScanner {
         let isASCII: Bool
         /// ASCII-lowercased bytes; empty when `!isASCII`.
         let foldedBytes: [UInt8]
+        /// Exact UTF-8 bytes when `isASCII`; empty when `!isASCII`.
+        let rawBytes: [UInt8]
 
         init(_ query: String) {
             original = query
@@ -59,6 +61,7 @@ nonisolated enum LineScanner {
             isEmpty = utf8.isEmpty
             isASCII = utf8.allSatisfy { $0 < 0x80 }
             foldedBytes = isASCII ? utf8.map { LineScanner.fold($0) } : []
+            rawBytes = isASCII ? utf8 : []
         }
     }
 
@@ -142,17 +145,15 @@ nonisolated enum LineScanner {
         }
     }
 
-    /// Splits `[base, base+count)` into lines using EXACTLY the separator set of
-    /// `CharacterSet.newlines`, which `components(separatedBy:)` used:
+    /// Splits `[base, base+count)` into lines using the exact line model of `TextLines`
+    /// (`Character.isNewline`):
     ///
-    ///   U+000A LF, U+000B VT, U+000C FF, U+000D CR, U+0085 NEL, U+2028 LS, U+2029 PS
+    ///   U+000A LF, U+000B VT, U+000C FF, U+000D CR, CR+LF (`\r\n` as ONE separator),
+    ///   U+0085 NEL, U+2028 LS, U+2029 PS
     ///
-    /// CR and LF are INDEPENDENT separators, so a CRLF pair yields an empty line between them and
-    /// the following line is numbered +2, not +1. A `\n`-only splitter silently renumbers every
-    /// CRLF file — and `SearchMatch.line` is what the model feeds straight into `read_lines`.
-    ///
-    /// A trailing separator therefore produces a final EMPTY line, and empty input is one empty
-    /// line. Both are relied on by the context-window clamping tests.
+    /// A trailing separator ends its line rather than opening a phantom empty line, and empty input
+    /// yields 0 lines — matching `TextLines.split` / `TextLines.count` so `SearchMatch.line` feeds
+    /// straight into `read_lines` even on CRLF files.
     ///
     /// Multi-byte separators can only begin at 0xC2 / 0xE2, and 0x0A–0x0D never appear as a UTF-8
     /// continuation byte, so no split can land mid-scalar: every span is independently valid UTF-8.
@@ -182,9 +183,13 @@ nonisolated enum LineScanner {
             let c = base[i]
             if c < 0x80 {
                 if c >= 0x0A && c <= 0x0D {
-                    // LF / VT / FF / CR — one byte each, each its own separator.
+                    // LF / VT / FF / CR, with CRLF (0x0D 0x0A) treated as ONE separator.
                     closeLine(contentEnd: i)
-                    i += 1
+                    if c == 0x0D, i + 1 < count, base[i + 1] == 0x0A {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
                     lineStart = i
                     continue
                 }
@@ -220,24 +225,28 @@ nonisolated enum LineScanner {
             i += length
         }
 
-        // Final line after the last separator — possibly empty, always present.
-        closeLine(contentEnd: count)
+        // Emit final unterminated line only when bytes remain after the last separator
+        // (empty input -> 0 lines; trailing terminator -> no phantom empty line).
+        if lineStart < count {
+            closeLine(contentEnd: count)
+        }
         return index
     }
 
-    /// Case-insensitive ASCII substring search over raw bytes.
+    /// Case-insensitive ASCII substring search over raw bytes, returning the first matching byte
+    /// offset or `nil`.
     ///
     /// `needle` must already be folded (see `CompiledNeedle.foldedBytes`); the haystack is folded
     /// on the fly. Uses pointer arithmetic rather than `UnsafeBufferPointer` subscripting because
     /// Debug builds compile at `-Onone` (`SWIFT_OPTIMIZATION_LEVEL` in the project), where bounds
     /// checks on the inner loop are not optimised away.
     @inline(__always)
-    static func asciiContains(
+    static func asciiFirstMatchOffset(
         haystack: UnsafePointer<UInt8>, count: Int,
         needle: UnsafePointer<UInt8>, needleCount: Int
-    ) -> Bool {
-        if needleCount == 0 { return false }
-        if count < needleCount { return false }
+    ) -> Int? {
+        if needleCount == 0 { return nil }
+        if count < needleCount { return nil }
         let first = needle[0]
         var i = 0
         let last = count - needleCount
@@ -245,11 +254,54 @@ nonisolated enum LineScanner {
             if fold(haystack[i]) == first {
                 var k = 1
                 while k < needleCount, fold(haystack[i + k]) == needle[k] { k += 1 }
-                if k == needleCount { return true }
+                if k == needleCount { return i }
             }
             i += 1
         }
-        return false
+        return nil
+    }
+
+    /// Case-insensitive ASCII substring search over raw bytes.
+    @inline(__always)
+    static func asciiContains(
+        haystack: UnsafePointer<UInt8>, count: Int,
+        needle: UnsafePointer<UInt8>, needleCount: Int
+    ) -> Bool {
+        asciiFirstMatchOffset(
+            haystack: haystack, count: count, needle: needle, needleCount: needleCount) != nil
+    }
+
+    /// Exact-case ASCII substring search over raw bytes, returning the first matching byte offset
+    /// or `nil`. `needle` carries exact ASCII bytes (`CompiledNeedle.rawBytes`).
+    @inline(__always)
+    static func asciiFirstMatchOffsetExact(
+        haystack: UnsafePointer<UInt8>, count: Int,
+        needle: UnsafePointer<UInt8>, needleCount: Int
+    ) -> Int? {
+        if needleCount == 0 { return nil }
+        if count < needleCount { return nil }
+        let first = needle[0]
+        var i = 0
+        let last = count - needleCount
+        while i <= last {
+            if haystack[i] == first {
+                var k = 1
+                while k < needleCount, haystack[i + k] == needle[k] { k += 1 }
+                if k == needleCount { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// Exact-case ASCII substring search over raw bytes.
+    @inline(__always)
+    static func asciiContainsExact(
+        haystack: UnsafePointer<UInt8>, count: Int,
+        needle: UnsafePointer<UInt8>, needleCount: Int
+    ) -> Bool {
+        asciiFirstMatchOffsetExact(
+            haystack: haystack, count: count, needle: needle, needleCount: needleCount) != nil
     }
 
     /// True when `Locale.current` folds ASCII the same way a plain `A-Z -> a-z` table does.

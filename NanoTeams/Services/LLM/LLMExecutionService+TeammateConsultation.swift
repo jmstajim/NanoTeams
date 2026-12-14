@@ -152,29 +152,61 @@ extension LLMExecutionService {
         // `delegate_to_team` runs children in parallel — interleave into ONE chain and
         // manufacture rewrites out of unrelated conversations, the exact failure per-owner
         // keying exists to prevent.
-        _ = await prefixLedger.record(
-            baseURL: consultedConfig.baseURLString,
-            model: consultedConfig.modelName,
-            owner: .chain(
-                id: "consultation:\(tid):\(task.runs[runIndex].id):\(consultedRoleID)"),
-            messages: chat.messagesToSend(),
-            toolSchemaText: "")
         do {
+            let maxConsultationRetries = 2
+            let consultationRetryDelay = min(retryDelaySeconds, 2)
+            let chatMessages = chat.messagesToSend()
             var fullResponse = ""
             var fullThinking = ""
             var ending = ModelReplyEnding()
-            let stream = client.streamChat(
-                config: consultedConfig,
-                messages: chat.messagesToSend(),
-                tools: [],
-                logger: networkLogger,
-                stepID: nil
-            )
+            var recordedPrefix = false
+            var attempt = 0
+            while true {
+                do {
+                    let resolvedConfig = try await resolvingServedModel(consultedConfig, client: client)
+                    if !recordedPrefix {
+                        _ = await prefixLedger.record(
+                            baseURL: resolvedConfig.baseURLString,
+                            model: resolvedConfig.modelName,
+                            owner: .chain(
+                                id: "consultation:\(tid):\(task.runs[runIndex].id):\(consultedRoleID)"),
+                            messages: chatMessages,
+                            toolSchemaText: "")
+                        recordedPrefix = true
+                    }
+                    fullResponse = ""
+                    fullThinking = ""
+                    ending = ModelReplyEnding()
+                    let stream = client.streamChat(
+                        config: resolvedConfig,
+                        messages: chatMessages,
+                        tools: [],
+                        logger: networkLogger,
+                        stepID: nil
+                    )
 
-            for try await event in stream {
-                fullResponse += event.contentDelta
-                fullThinking += event.thinkingDelta
-                guard ending.note(event) else { break }
+                    for try await event in stream {
+                        fullResponse += event.contentDelta
+                        fullThinking += event.thinkingDelta
+                        guard ending.note(event) else { break }
+                    }
+                    break
+                } catch {
+                    guard attempt < maxConsultationRetries,
+                          !Task.isCancelled,
+                          !CancellationClassifier.isCancellation(error),
+                          LLMRetryPolicy.isRetryable(error) else {
+                        throw error
+                    }
+                    attempt += 1
+                    let delay = LLMRetryPolicy.delaySeconds(
+                        after: error,
+                        attempt: attempt,
+                        default: consultationRetryDelay)
+                    if delay > 0 {
+                        try await Task.sleep(for: .seconds(delay))
+                    }
+                }
             }
 
             // Prefer the visible content; fall back to the reasoning channel when a

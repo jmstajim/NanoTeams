@@ -32,12 +32,14 @@ nonisolated enum BashJudgeService {
     }
 
     /// One sentence describing the ACTUAL filesystem confinement the command runs
-    /// under, derived from the live `BashPolicy` sandbox settings. The judge must
-    /// reason about the real sandbox, not a fixed assumption — a hardcoded "writes
-    /// confined to the project" would under-scrutinize destructive commands exactly
-    /// when the user has loosened the sandbox (broad write / credential reads /
-    /// sandbox off).
+    /// under, derived from the live `BashPolicy` sandbox settings. When the sandbox
+    /// is disabled (`!policy.sandboxEnabled`), the judge evaluates commands purely
+    /// against `restrictionLevel` without consulting `sandboxPermissions`, so the
+    /// description simply states that no filesystem sandbox is active.
     static func sandboxConfinementDescription(policy: BashPolicy) -> String {
+        guard policy.sandboxEnabled else {
+            return "No filesystem sandbox is active — commands run unconfined with your user permissions."
+        }
         let p = policy.sandboxPermissions
         let writeClause: String
         if p.everythingElseWrite {
@@ -76,14 +78,7 @@ nonisolated enum BashJudgeService {
                 ? "reads are blocked everywhere"
                 : "reads are restricted to \(scopes.joined(separator: " and "))"
         }
-        if policy.sandboxEnabled {
-            return "\(writeClause); \(readClause)."
-        }
-        // Sandbox off: nothing ENFORCES these grants, so the command can physically reach
-        // anywhere on disk. Surface the SAME per-folder rules as the user's INTENDED policy and
-        // make acting outside it a deny — a concrete boundary keeps the judge stricter than a
-        // vague "anything goes", and lets the access table drive the judge even with no Seatbelt.
-        return "There is no sandbox enforcing limits, so the command can physically read and write anywhere on this machine. The user's INTENDED access policy is — \(writeClause); \(readClause). Nothing enforces this, so treat any command that would act outside the intended policy as a violation and DENY."
+        return "\(writeClause); \(readClause)."
     }
 
     /// The judge system prompt. Extracted so a test can assert that the schema

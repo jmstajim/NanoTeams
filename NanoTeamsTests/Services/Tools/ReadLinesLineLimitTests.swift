@@ -122,9 +122,18 @@ final class ReadLinesLineLimitTests: XCTestCase {
     func testNextStartLine_presentWhenTheRangeWasCapped() async throws {
         _ = try writeFile(name: "big.txt", lineCount: 40)
 
-        let d = try await rangeData("{\"path\": \"big.txt\", \"start_line\": 1, \"end_line\": 10}")
-        XCTAssertEqual(d["end_line"] as? Int, 10)
-        XCTAssertEqual(d["next_start_line"] as? Int, 11)
+        // Uncapped explicit range (1..10 within default 500-line cap): requested range completed,
+        // so `next_start_line` must be omitted (T15).
+        let uncapped = try await rangeData("{\"path\": \"big.txt\", \"start_line\": 1, \"end_line\": 10}")
+        XCTAssertEqual(uncapped["end_line"] as? Int, 10)
+        XCTAssertNil(uncapped["next_start_line"], "explicit uncapped range must not emit next_start_line")
+
+        // Explicit range 1..30 capped at 10 by `lineLimit`: `actualEndLine < requestedEndLine`,
+        // so `next_start_line` is emitted at 11.
+        let capped = try await rangeData(
+            "{\"path\": \"big.txt\", \"start_line\": 1, \"end_line\": 30}", customLimit: 10)
+        XCTAssertEqual(capped["end_line"] as? Int, 10)
+        XCTAssertEqual(capped["next_start_line"] as? Int, 11)
     }
 
     /// The cap that matters most is the configured line limit, not an explicit `end_line`.
@@ -153,7 +162,7 @@ final class ReadLinesLineLimitTests: XCTestCase {
         var start = 1
         for _ in 0..<30 {
             let d = try await rangeData(
-                "{\"path\": \"walk.txt\", \"start_line\": \(start), \"end_line\": \(start + 6)}")
+                "{\"path\": \"walk.txt\", \"start_line\": \(start)}", customLimit: 7)
             let from = try XCTUnwrap(d["start_line"] as? Int)
             let to = try XCTUnwrap(d["end_line"] as? Int)
             covered += Array(from...to)
@@ -453,10 +462,17 @@ final class ReadLinesLineLimitTests: XCTestCase {
 
         let r = await runReadLines(args: "{\"path\": \"swap.txt\", \"start_line\": 100, \"end_line\": 50}")
 
-        XCTAssertFalse(r.isError, "transposed range must succeed (silent swap). Got: \(r.outputJSON)")
+        XCTAssertFalse(r.isError, "transposed range must succeed (swap + warning). Got: \(r.outputJSON)")
         assertStartLine(r.outputJSON, 50)
         assertEndLine(r.outputJSON, 100)
         assertTotalLines(r.outputJSON, 1000)
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
+        let meta = try XCTUnwrap(obj["meta"] as? [String: Any])
+        let warnings = try XCTUnwrap(meta["warnings"] as? [String])
+        XCTAssertTrue(
+            warnings.contains { $0.contains("swapped to 50\u{2013}100") },
+            "transposed swap must emit a warning note: \(warnings)")
     }
 
     func testTransposedRange_respectsLineLimit() async throws {
@@ -499,7 +515,8 @@ final class ReadLinesLineLimitTests: XCTestCase {
         let r = await runReadLines(args: "{\"path\": \"neg.txt\", \"start_line\": -3, \"end_line\": 10}")
 
         XCTAssertTrue(r.isError, "negative start_line must error even when end_line is valid. Got: \(r.outputJSON)")
-        XCTAssertTrue(r.outputJSON.contains(#"'start_line' must be >= 1"#))
+        XCTAssertTrue(r.outputJSON.contains("start_line") && r.outputJSON.contains("must be >= 1"),
+                      "Got: \(r.outputJSON)")
     }
 
     func testTransposedRange_zeroStartLineWithPositiveEndLine_stillErrors() async throws {
@@ -510,7 +527,8 @@ final class ReadLinesLineLimitTests: XCTestCase {
         let r = await runReadLines(args: "{\"path\": \"zero.txt\", \"start_line\": 0, \"end_line\": 5}")
 
         XCTAssertTrue(r.isError)
-        XCTAssertTrue(r.outputJSON.contains(#"'start_line' must be >= 1"#))
+        XCTAssertTrue(r.outputJSON.contains("start_line") && r.outputJSON.contains("must be >= 1"),
+                      "Got: \(r.outputJSON)")
     }
 
     func testEndLineEqualsStartLine_singleLineRead() async throws {
@@ -627,5 +645,42 @@ final class ReadLinesLineLimitTests: XCTestCase {
         XCTAssertTrue(r.isError, "an uncoercible end_line is a refusal, not a silent read-to-EOF. Got: \(r.outputJSON)")
         XCTAssertTrue(r.outputJSON.contains("INVALID_ARGS"), "Got: \(r.outputJSON)")
         XCTAssertTrue(r.outputJSON.contains("`end_line` must be an integer"), "the refusal names the argument. Got: \(r.outputJSON)")
+    }
+
+    // MARK: - T15 & T17c: NextHint shape, schema bounds, and line-range aliases
+
+    func testOutOfBounds_nextHintUsesNumericStartLineAndOmitsEndLine() async throws {
+        _ = try writeFile(name: "short.txt", lineCount: 10)
+
+        let r = await runReadLines(args: "{\"path\": \"short.txt\", \"start_line\": 999}")
+        XCTAssertTrue(r.isError)
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
+        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
+        XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
+        XCTAssertEqual(suggested["path"] as? String, "short.txt")
+        XCTAssertEqual(suggested["start_line"] as? Int, 1)
+        XCTAssertNil(suggested["end_line"])
+    }
+
+    func testSchema_startLineHasMinimumOne_endLineHasNoMinimum() {
+        let props = ReadLinesTool.schema.parameters.properties
+        XCTAssertEqual(props?["start_line"]?.minimum, 1)
+        XCTAssertNil(props?["end_line"]?.minimum, "end_line <= 0 is the read-to-EOF sentinel and must not declare minimum: 1")
+    }
+
+    func testAliases_fromLineStartToLineEnd_mapThroughRuntime() async throws {
+        _ = try writeFile(name: "aliases.txt", lineCount: 20)
+
+        let fromTo = await runReadLines(args: "{\"path\": \"aliases.txt\", \"from_line\": 3, \"to_line\": 5}")
+        XCTAssertFalse(fromTo.isError, fromTo.outputJSON)
+        assertStartLine(fromTo.outputJSON, 3)
+        assertEndLine(fromTo.outputJSON, 5)
+
+        let startEnd = await runReadLines(args: "{\"path\": \"aliases.txt\", \"start\": 7, \"end\": 9}")
+        XCTAssertFalse(startEnd.isError, startEnd.outputJSON)
+        assertStartLine(startEnd.outputJSON, 7)
+        assertEndLine(startEnd.outputJSON, 9)
     }
 }

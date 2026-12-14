@@ -26,9 +26,20 @@ nonisolated enum ClipCellPresentation {
 /// Shared popover for displaying a clipped text / skill with its header.
 struct ClipPopoverContent: View {
     let text: String
-    @State private var contentHeight: CGFloat = .infinity
+    @State private var contentHeight: CGFloat? = nil
+
+    private static let maxHeight: CGFloat = 200
+
+    private var estimatedInitialHeight: CGFloat {
+        let sample = text.prefix(512)
+        let approxLines = max(1, sample.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { total, line in
+            total + max(1, (line.count + 31) / 32)
+        })
+        return min(max(CGFloat(approxLines) * 18 + Spacing.m * 2 + 24, 48), Self.maxHeight)
+    }
 
     var body: some View {
+        let targetHeight = contentHeight ?? estimatedInitialHeight
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 switch ClipCellPresentation.resolve(text) {
@@ -55,6 +66,8 @@ struct ClipPopoverContent: View {
                     }
                     Text(skill.body)
                         .font(Typography.termBase)
+                        .foregroundStyle(Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 case .sourced(let source, let body):
                     Label(source, systemImage: "doc.text")
@@ -63,10 +76,14 @@ struct ClipPopoverContent: View {
                         .lineLimit(2)
                     Text(body)
                         .font(Typography.termBase)
+                        .foregroundStyle(Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 case .plain(let body):
                     Text(body)
                         .font(Typography.termBase)
+                        .foregroundStyle(Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
             }
@@ -75,38 +92,47 @@ struct ClipPopoverContent: View {
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height
             } action: { newHeight in
-                if abs(newHeight - contentHeight) > 1 { contentHeight = newHeight }
+                guard newHeight.isFinite, newHeight > 0 else { return }
+                if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(contentHeight, 200))
+        .frame(height: min(max(targetHeight, 40), Self.maxHeight))
+        .fontDesign(.monospaced)
     }
 }
 
 // MARK: - Remove Badge Button
 
-/// Shared dismiss badge for attachment/clip cells. Visually distinct from
-/// `CloseButton` (panel close) so the user can tell single-item removal
-/// from closing the surface at a glance: an accent-tinted chip rather than
-/// a neutral chrome tile. Same `xmark` glyph, but white-on-purple at 16×16
-/// keys it as "interactive purple action chip" — the same vocabulary the
-/// panel already uses for `+` and the send button — whereas `CloseButton`
-/// stays in the `surfaceElevated` chrome family.
+/// Shared dismiss badge for attachment/clip cells. Neutral `surfaceElevated`
+/// `14×14pt` square centered inside an `18×18pt` hit target so per-tile remove
+/// buttons never compete visually with the single accent Send CTA; shifts to
+/// `errorTint` / `error` on hover to signal single-item removal.
 struct RemoveBadgeButton: View {
     let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(Typography.term2xs.weight(.bold))
-                .foregroundStyle(Colors.textOnAccent)
-                .frame(width: 16, height: 16)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.accent)
+                .font(Typography.term2xs.weight(.semibold))
+                .foregroundStyle(isHovered ? Colors.error : Colors.textSecondary)
+                .frame(width: 14, height: 14)
+                .background(isHovered ? Colors.errorTint : Color.clear, ignoresSafeAreaEdges: [])
+                .background(Colors.surfaceElevated, ignoresSafeAreaEdges: [])
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isHovered ? Colors.errorBorder : Colors.borderStrong,
+                            lineWidth: Spacing.hairline
+                        )
                 )
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
         .offset(x: 6, y: -6)
+        .accessibilityLabel("Remove attachment")
     }
 }

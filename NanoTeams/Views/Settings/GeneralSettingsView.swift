@@ -4,19 +4,19 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @AppStorage(UserDefaultsKeys.activeTheme) private var activeThemeRaw: String = Theme.defaultTheme.rawValue
-    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var spinnerGlitchEnabled: Bool = true
+    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var spinnerGlitchEnabled: Bool = false
     @Environment(NTMSOrchestrator.self) var store
     @Environment(StoreConfiguration.self) var config
     @State private var isShowingResetAppConfirmation = false
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 inputCard
                 globalContextCard
                 dangerZoneCard
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -29,7 +29,7 @@ struct GeneralSettingsView: View {
                 Task {
                     config.resetToDefaults()
                     activeThemeRaw = Theme.defaultTheme.rawValue
-                    spinnerGlitchEnabled = true
+                    spinnerGlitchEnabled = false
                     await store.resetAllData()
                 }
             }
@@ -48,16 +48,12 @@ struct GeneralSettingsView: View {
         return SettingsCard(
             header: "Input"
         ) {
-            VStack(spacing: 0) {
-                settingsToggleRow("Enter sends message", icon: "return", isOn: $config.enterSendsMessage)
-
-                Text("When enabled, Enter sends the message. Use Shift+Enter for a new line.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
-            }
+            settingsToggleRow(
+                "Enter sends message",
+                icon: "return",
+                isOn: $config.enterSendsMessage,
+                info: "When enabled, Enter sends the message. Use Shift+Enter for a new line."
+            )
         }
     }
 
@@ -74,42 +70,31 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             MonoLabel(text: "Danger Zone", rule: true)
 
-            VStack(alignment: .leading, spacing: Spacing.m) {
-                Button {
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                Button("Reset All Application Settings") {
                     isShowingResetAppConfirmation = true
-                } label: {
-                    HStack(spacing: Spacing.s) {
-                        Image(systemName: "trash")
-                        Text("Reset All Application Settings")
-                    }
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(Colors.error)
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.xs)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.errorTint)
-                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.terminalDanger)
 
                 Text("Removes all settings, closes the work folder, and restores the application to its initial state. Data in work folders is preserved.")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             .padding(Spacing.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(Colors.errorTint)
-            )
+            .background(Colors.errorTint)
         }
     }
 
     // MARK: - Helpers
 
-    private func settingsToggleRow(_ title: String, icon: String, isOn: Binding<Bool>) -> some View {
-        SettingsToggleRow(title: title, icon: icon, isOn: isOn)
+    private func settingsToggleRow(
+        _ title: String,
+        icon: String,
+        isOn: Binding<Bool>,
+        info: String? = nil
+    ) -> some View {
+        SettingsToggleRow(title: title, icon: icon, isOn: isOn, info: info)
     }
 
 }
@@ -120,51 +105,62 @@ struct SettingsToggleRow: View {
     let title: String
     let icon: String
     @Binding var isOn: Bool
+    var info: String? = nil
+    var isMuted: Bool = false
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevated)
-                .frame(width: SettingsLayout.toggleIconSize, height: SettingsLayout.toggleIconSize)
-                .overlay(
-                    Image(systemName: icon)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textSecondary)
-                )
+        HStack(spacing: Spacing.s) {
+            Image(systemName: icon)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 16)
             // First claim on the row's width: an HStack offers its flexible children equal
             // shares, and a title a little longer than its share wrapped beside a wide empty
             // Spacer ("Allowed in this / work folder" under an indented row, 2026-09-24).
-            Text(title)
-                .font(Typography.subheadline)
-                .layoutPriority(1)
+            HStack(spacing: Spacing.xs) {
+                Text(title)
+                    .font(Typography.subheadline)
+                    .foregroundStyle(isMuted ? Colors.textSecondary : Colors.textPrimary)
+                if let info, !info.isEmpty {
+                    InfoTip(info, accessibilityLabel: "About \(title)")
+                }
+            }
+            .layoutPriority(1)
             Spacer()
-            // Terminal toggle propagates through the environment, but a leftover
-            // `.toggleStyle(.switch)` here would override that and re-introduce
-            // the AppKit sliding capsule. Pin `.terminal` explicitly so this
-            // shared settings row never regresses.
+            // Terminal toggle propagates through the environment; pin `.terminal`
+            // explicitly so this shared settings row never falls back to an AppKit capsule.
             Toggle("", isOn: $isOn)
                 .toggleStyle(.terminal)
                 .labelsHidden()
         }
+        .frame(minHeight: Spacing.barHeight)
         .padding(.vertical, Spacing.xs)
-        .padding(.horizontal, Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(isHovered ? Colors.surfaceHover : .clear)
-        )
+        .padding(.horizontal, Spacing.xs)
+        .contentShape(Rectangle())
+        .background(isHovered ? Colors.surfaceHover : .clear)
+        .environment(\.infoTipContainerHovered, isHovered)
         .trackHover($isHovered)
-        .animation(Animations.quick, value: isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
     }
 }
 
 // MARK: - Previews
 
 #Preview("General Settings") {
+    @Previewable @State var previewDefaults: UserDefaults = {
+        let suiteName = "com.nanoteams.preview.general"
+        let storage = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        storage.removePersistentDomain(forName: suiteName)
+        return storage
+    }()
     @Previewable @State var store = PreviewStore.make()
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     GeneralSettingsView()
+        .defaultAppStorage(previewDefaults)
         .environment(store)
         .environment(config)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
         .frame(width: 500, height: 600)
 }

@@ -12,15 +12,14 @@ nonisolated enum EditorTab: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    private static let metadata: [EditorTab: (label: String, icon: String)] = [
-        .team:      ("Settings",  "gearshape"),
-        .prompts:   ("Prompts",   "text.bubble"),
-        .roles:     ("Roles",     "person.text.rectangle"),
-        .artifacts: ("Artifacts", "doc.text"),
-    ]
-
-    var label: String { Self.metadata[self]!.label }
-    var icon: String { Self.metadata[self]!.icon }
+    var label: String {
+        switch self {
+        case .team:      "Settings"
+        case .prompts:   "Prompts"
+        case .roles:     "Roles"
+        case .artifacts: "Artifacts"
+        }
+    }
 }
 
 // MARK: - Tab Visibility Policy (pure, testable)

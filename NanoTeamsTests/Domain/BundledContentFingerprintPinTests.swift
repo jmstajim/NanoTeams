@@ -327,7 +327,39 @@ final class BundledContentFingerprintPinTests: XCTestCase {
     // `tools.json` row until the next bump — the cost of not bumping an unreleased version.
     //   Проверка: `git diff a2cad350 -- NanoTeams/Services/Tools/Handlers/AutovisorHandlers.swift`
     //   shows the `role_id` property; `compute` below matches.
-    private static let expectedFingerprint = "6427949dce43f1c7"
+    // 2.2.0, 2026-12-05 — `6427949dce43f1c7` → `e8151ac1ebff26d5` (landed prior to the 2.2.0
+    // `MARKETING_VERSION` bump in `7604ac20`): `BashTool.schema.description` qualified sandbox
+    // confinement on `"When sandbox confinement is enabled, commands run inside a sandbox that
+    // confines writes to the work folder and temp directories."` so the model is not told `bash`
+    // runs sandboxed when `bashSandboxEnabled == false`.
+    // 2.2.0, 2026-12-06 — `e8151ac1ebff26d5` → `c5b75be7b7b7082c`: added Autovisor-only native
+    // macOS integration tools (`macos_calendar`, `macos_reminders`, `macos_contacts`, 51 → 54),
+    // optional `scope` (`project` | `personal`) on `update_scratchpad`, and Autovisor role prompt
+    // guidance on personal memory isolation, enabled macOS tools, and interactive form choices.
+    // 2.2.0, 2026-12-07 — `c5b75be7b7b7082c` → `87c1f2c17b40377e`: updated `ControlTaskTool.schema`
+    // `parameters["arg"]` to document `set_timeout` measurement from run start, `<= elapsed`
+    // refusal on runs still going, and `deadline_at`/`remaining` telemetry; added
+    // `pause_reason: "timed_out"` / `"by_person"` handling and post-`wait_for_events` state
+    // re-verification to `SystemTemplates.rolePrompts["autovisor"]`.
+    // 2.2.0, 2026-12-07 — `87c1f2c17b40377e` → `9eb1a37961bcc4bf`: updated `autovisorTemplate`
+    // (`## Role` + `## Final reminder`), `rolePrompts["autovisor"]` (6 personal-assistant workflows,
+    // exact section names, positive phrasing, zero `NEVER` / clock-prefix leak in segment 0),
+    // `UpdateScratchpadTool.schema` (`<=12w` description + merge/category guidance on `content` /
+    // `scope`), and `MacOSCalendarTool` / `MacOSRemindersTool` (`Allowed scope` moved to parameter
+    // descriptions).
+    // 2.2.0, 2026-12-13 — `9eb1a37961bcc4bf` → `670e1651cf768a53`: removed Autovisor's separate
+    // personal memory (`UpdateScratchpadTool.schema`, `autovisorTemplate`,
+    // `rolePrompts["autovisor"]`), removed conditionally-stripped tool names from
+    // `rolePrompts["autovisor"]`, added `search.case_sensitive` / `search.count_only` and
+    // schema `minimum`/`maximum` bounds (`read_lines`, `list_files`, `search`, `git_*`, `bash`,
+    // `schedule_task`, `macos_*`), and set `screen_capture` `required: []`.
+    // 2.2.0, 2026-12-13 — `670e1651cf768a53` → `f978f73d0fbce2b9`: removed `EventKit`,
+    // `(Autovisor only)`, and restated defaults from `MacOSCalendarTool`/`MacOSRemindersTool`/
+    // `MacOSContactsTool` schemas and replaced `"do NOT"` → `"do not"` in `CreateManagedTaskTool`.
+    // 2.2.0, 2026-12-14 — `f978f73d0fbce2b9` → `d8658a5cb7133419` (shipped with `MARKETING_VERSION`
+    // 2.2.0): aligned `SystemTemplates.rolePrompts["autovisor"]` error-code token from lowercase
+    // `` `macos_denied` `` to wire code `` `MACOS_DENIED` `` (`ToolErrorCode.macOSDenied`).
+    private static let expectedFingerprint = "d8658a5cb7133419"
     // 2.1.0, 2026-11-30 — bumped WITHOUT moving this value (noted BELOW it: the playbook cites
     // its line, `:330`). Over `52e4397a..HEAD` the input set changed in `FileReadHandlers.swift`
     // alone, in handler BODIES (`TextLines`, an empty file), never a schema or its description.

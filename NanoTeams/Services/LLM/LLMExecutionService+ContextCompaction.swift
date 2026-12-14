@@ -185,9 +185,28 @@ extension LLMExecutionService {
               executionStates[key]?.overflowCompactionsSinceLastResponse == 0
         else { return false }
         executionStates[key]?.overflowCompactionsSinceLastResponse += 1
+        let liveStep = delegate?.loadedTask(taskID)?.runs.last?.steps.first(where: { $0.id == stepID })
+        let notes = step.scratchpad ?? liveStep?.scratchpad
+        let toolCalls = step.toolCalls.isEmpty ? (liveStep?.toolCalls ?? []) : step.toolCalls
+        let fallbackSummary: String?
+        if let plan = CompactionPolicy.plan(for: conversationMessages, retainTail: false) {
+            let discarded = plan.discardedRange(in: conversationMessages)
+            let record = CompactionPolicy.supervisorRecord(
+                in: conversationMessages, discarded: discarded)
+            let hasNotes = !(notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let oversizedTool = CompactionPolicy.largestToolCallName(
+                in: conversationMessages, discarded: discarded, toolCalls: toolCalls)
+            fallbackSummary = CompactionPolicy.overflowFallbackSummary(
+                toolCalls: toolCalls,
+                oversizedToolName: oversizedTool,
+                includeActivityDigest: !hasNotes && record.isEmpty)
+        } else {
+            fallbackSummary = nil
+        }
+
         return await applyEpoch(
             stepID: stepID, taskID: taskID, reason: .serverRefusedOverflow,
-            notes: step.scratchpad, summary: nil,
+            notes: notes, summary: fallbackSummary,
             conversationMessages: &conversationMessages)
     }
 
@@ -216,7 +235,8 @@ extension LLMExecutionService {
         // would replace the system prompt with a summary of itself.
         guard CompactionPolicy.plan(for: conversationMessages, retainTail: false) != nil else {
             recordRefusedEpoch(
-                key: key, reason: reason, notice: CompactionPolicy.nothingToFoldNotice)
+                key: key, reason: reason, notice: CompactionPolicy.nothingToFoldNotice,
+                latchAutomatic: true)
             return false
         }
 
@@ -230,10 +250,12 @@ extension LLMExecutionService {
             delegate?.setContextCompacting(stepID: stepID, taskID: taskID, false)
         }
 
+        let remainingHeadroom = remainingHeadroomTokensForCompaction(
+            key: key, config: config, fallbackFill: nil)
         let outcome = await summarizeWithLiveBubble(
             stepID: stepID, taskID: taskID, epoch: epoch, wire: conversationMessages,
             client: client, config: config, tools: tools, networkLogger: networkLogger,
-            role: roleForMessage)
+            role: roleForMessage, remainingHeadroomTokens: remainingHeadroom)
         // A Pause is not a failure, and neither is a re-entry: leave the conversation
         // exactly as it was found and say nothing.
         guard !outcome.wasCancelled else { return false }
@@ -357,10 +379,13 @@ extension LLMExecutionService {
             return false
         }
 
+        let remainingHeadroom = remainingHeadroomTokensForCompaction(
+            key: key, config: runtime.effectiveConfig, fallbackFill: step.contextFill)
         let outcome = await summarizeWithLiveBubble(
             stepID: stepID, taskID: taskID, epoch: epoch, wire: expected,
             client: runtime.client, config: runtime.effectiveConfig, tools: runtime.tools,
-            networkLogger: runtime.networkLogger, role: runtime.roleForMessage)
+            networkLogger: runtime.networkLogger, role: runtime.roleForMessage,
+            remainingHeadroomTokens: remainingHeadroom)
 
         guard !outcome.wasCancelled, !Task.isCancelled,
               executionStates[key]?.compactionEpochToken == epoch
@@ -398,6 +423,7 @@ extension LLMExecutionService {
 
         // The next request must read as this owner's FIRST, not as a rewrite of a chain
         // that described the conversation just replaced.
+        lastNativeToolsHashByStep.removeValue(forKey: TaskStepKey(taskID: taskID, stepID: stepID))
         await prefixLedger.forgetOwner(.step(taskID: taskID, stepID: stepID))
         publishContextFill(stepID: stepID, taskID: taskID, fill: fill)
         await appendCompactionNotice(
@@ -416,23 +442,23 @@ extension LLMExecutionService {
     /// clear the conversation-scoped latches and baselines, re-seed the message-loop ring
     /// from the array that now exists, and flag the deliberate prefix reset so the cache
     /// detector does not report the epoch as a defect.
-    /// How a REFUSED epoch is recorded — which depends on who asked for it.
+    /// How a REFUSED epoch is recorded — which depends on who asked for it and WHY it refused.
     ///
-    /// The automatic trigger fired on a MEASUREMENT, so its refusal means one pinned head is
-    /// already past the budget: that is permanent, and the latch is what stops the runtime
-    /// spending an LLM call per iteration forever. A human's click means no such thing and can
-    /// land a second before the model's first reply — latching on it would silently disable
-    /// AUTOMATIC compaction for the rest of the step's entry as a punishment for being early.
-    /// The latch has no surface of its own, so this would be invisible. The manual arm
-    /// therefore answers and changes nothing. Reachable since 2026-09-09, when the indicator
-    /// became a control in every state.
+    /// `latchAutomatic` is true ONLY when the pinned head itself is verified past the budget
+    /// (`plan == nil`: nothing beyond the head exists to fold). Transient summary starvation
+    /// (`summary == nil` with no notes or Supervisor record) passes `latchAutomatic: false` so a
+    /// cut or failed one-shot summary call never permanently disables auto-compaction for the rest
+    /// of the step. A human's manual click never latches either — it answers and changes nothing.
     private func recordRefusedEpoch(
         key: TaskStepKey,
         reason: CompactionPolicy.CompactionReason,
-        notice: String
+        notice: String,
+        latchAutomatic: Bool
     ) {
         guard reason == .manual else {
-            executionStates[key]?.autoCompactExhausted = true
+            if latchAutomatic {
+                executionStates[key]?.autoCompactExhausted = true
+            }
             return
         }
         delegate?.setLastInfoMessageForUI(notice)
@@ -450,7 +476,8 @@ extension LLMExecutionService {
         guard let plan = CompactionPolicy.plan(for: conversationMessages, retainTail: false)
         else {
             recordRefusedEpoch(
-                key: key, reason: reason, notice: CompactionPolicy.nothingToFoldNotice)
+                key: key, reason: reason, notice: CompactionPolicy.nothingToFoldNotice,
+                latchAutomatic: true)
             return false
         }
         let discarded = plan.discardedRange(in: conversationMessages)
@@ -458,8 +485,11 @@ extension LLMExecutionService {
             in: conversationMessages, discarded: discarded)
         guard CompactionPolicy.hasSeedMaterial(summary: summary, notes: notes, record: record)
         else {
+            // Transient summary starvation (e.g. output-limit cut before prose) leaves a real
+            // foldable body behind — do not permanently latch `autoCompactExhausted`.
             recordRefusedEpoch(
-                key: key, reason: reason, notice: CompactionPolicy.nothingToSeedNotice)
+                key: key, reason: reason, notice: CompactionPolicy.nothingToSeedNotice,
+                latchAutomatic: false)
             return false
         }
 
@@ -517,7 +547,8 @@ extension LLMExecutionService {
         config: LLMConfig,
         tools: [ToolSchema],
         networkLogger: NetworkLogger?,
-        role: Role
+        role: Role,
+        remainingHeadroomTokens: Int? = nil
     ) async -> ContextCompactionSummaryService.Outcome {
         let key = TaskStepKey(taskID: taskID, stepID: stepID)
         let messageID = UUID()
@@ -537,6 +568,7 @@ extension LLMExecutionService {
             logger: networkLogger,
             stepID: stepID,
             roleName: role.displayName.isEmpty ? nil : role.displayName,
+            remainingHeadroomTokens: remainingHeadroomTokens,
             onDelta: { [weak self] delta in
                 // The gate is the epoch token rather than `isExecutionLive`, which
                 // `performStreamingCall` uses: a parked step's entry is live by that test
@@ -585,6 +617,23 @@ extension LLMExecutionService {
     func publishContextFill(stepID: String, taskID: Int, fill: ContextFill) {
         executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?.lastContextFill = fill
         delegate?.updateContextFill(stepID: stepID, taskID: taskID, fill: fill)
+    }
+
+    /// Remaining context headroom from the server's latest measurement, or `nil` when either
+    /// window or server prompt count is unknown (estimates are ignored to stay language-neutral).
+    private func remainingHeadroomTokensForCompaction(
+        key: TaskStepKey,
+        config: LLMConfig,
+        fallbackFill: ContextFill?
+    ) -> Int? {
+        let fill = executionStates[key]?.lastContextFill ?? fallbackFill
+        let cacheKey = "\(config.baseURLString.normalizedBaseURL)|\(config.modelName)"
+        let cachedWindow = probedContextLengths[cacheKey] ?? nil
+        let window = fill?.window ?? cachedWindow
+        let promptTokens = executionStates[key]?.lastServerPromptTokens
+            ?? (fill?.isEstimate == false ? fill?.promptTokens : nil)
+        guard let window, window > 0, let promptTokens, promptTokens > 0 else { return nil }
+        return max(0, window - promptTokens)
     }
 
     /// The step's window, re-probing at most once per epoch after a response.

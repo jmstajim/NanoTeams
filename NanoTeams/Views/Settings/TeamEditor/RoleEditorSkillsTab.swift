@@ -206,9 +206,7 @@ struct RoleEditorSkillsTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 header
-                TerminalDivider().padding(.horizontal, Spacing.standard)
                 attachedSection
-                TerminalDivider().padding(.horizontal, Spacing.standard)
                 catalogueSection
             }
             .padding(.bottom, Spacing.m)
@@ -244,12 +242,15 @@ struct RoleEditorSkillsTab: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            MonoLabel(text: "Skills", marker: true)
-
-            Text("Attach agent skills to this role. Each attached skill's full text is injected into the role's system prompt on every step — the same skills the composer's `/` picker offers for a single message, made permanent for this role.")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Skills")
+                InfoTip(
+                    "Attach agent skills to this role. Each attached skill's full text is injected into the role's system prompt on every step — the same skills the composer's `/` picker offers for a single message, made permanent for this role.",
+                    accessibilityLabel: "About role skills"
+                )
+                Spacer(minLength: 0)
+            }
+            .infoTipHoverScope()
 
             if !editorState.attachedSkillIDs.isEmpty {
                 costBanner
@@ -269,13 +270,18 @@ struct RoleEditorSkillsTab: View {
             Text(RoleEditorSkillsPolicy.formatTokens(total))
                 .font(Typography.termXs.weight(.medium))
                 .foregroundStyle(Colors.textPrimary)
+                .monospacedDigit()
             Text("added to this role's system prompt on every request")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
         }
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, Spacing.xs)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceCard))
+        .background(Colors.surfaceCard)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+        )
     }
 
     // MARK: - Attached
@@ -292,7 +298,7 @@ struct RoleEditorSkillsTab: View {
             } else {
                 Text("Injected in this order.")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
 
                 ForEach(Array(attachedRows.enumerated()), id: \.element.id) { index, row in
                     attachedRow(row, index: index)
@@ -309,7 +315,8 @@ struct RoleEditorSkillsTab: View {
         HStack(spacing: Spacing.s) {
             Text("\(index + 1).")
                 .font(Typography.termXs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
                 .frame(width: 20, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -325,7 +332,7 @@ struct RoleEditorSkillsTab: View {
                 if let item = row.item {
                     Text(item.displayPath)
                         .font(Typography.caption2)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.head)
                 } else {
@@ -346,7 +353,8 @@ struct RoleEditorSkillsTab: View {
                     RoleEditorSkillsPolicy.estimatedTokens(forBody: body)))
                     .font(Typography.caption2)
                     .lineLimit(1)
-                    .foregroundStyle(Colors.textTertiary)
+                    .monospacedDigit()
+                    .foregroundStyle(Colors.textSecondary)
             }
 
             reorderButtons(row, index: index)
@@ -356,7 +364,7 @@ struct RoleEditorSkillsTab: View {
                     row.id, from: editorState.attachedSkillIDs)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(Typography.termXs.weight(.semibold))
             }
             .buttonStyle(.terminalGhost)
             .help("Detach")
@@ -374,7 +382,7 @@ struct RoleEditorSkillsTab: View {
                 editorState.attachedSkillIDs = RoleEditorSkillsPolicy.movingUp(
                     row.id, in: editorState.attachedSkillIDs)
             } label: {
-                Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold))
+                Image(systemName: "chevron.up").font(Typography.termXs.weight(.semibold))
             }
             .buttonStyle(.terminalGhost)
             .disabled(index == 0)
@@ -384,7 +392,7 @@ struct RoleEditorSkillsTab: View {
                 editorState.attachedSkillIDs = RoleEditorSkillsPolicy.movingDown(
                     row.id, in: editorState.attachedSkillIDs)
             } label: {
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                Image(systemName: "chevron.down").font(Typography.termXs.weight(.semibold))
             }
             .buttonStyle(.terminalGhost)
             .disabled(index == attachedRows.count - 1)
@@ -450,7 +458,7 @@ struct RoleEditorSkillsTab: View {
                         Text(group.section)
                             .font(Typography.caption2.weight(.medium))
                             .lineLimit(1)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .padding(.top, Spacing.xs)
 
                         ForEach(group.items, id: \.id) { item in

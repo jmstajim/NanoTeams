@@ -43,8 +43,8 @@ final class TeamRoleDefinitionDelegationTests: XCTestCase {
             "isSystemRole": false,
             "iconColor": "#FFFFFF",
             "iconBackground": "#007AFF",
-            "createdAt": "2026-01-01T00:00:00Z",
-            "updatedAt": "2026-01-01T00:00:00Z"
+            "createdAt": "2026-01-01T22:00:00Z",
+            "updatedAt": "2026-01-01T22:00:00Z"
         }
         """
         let decoder = JSONCoderFactory.makeDateDecoder()

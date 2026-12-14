@@ -1116,7 +1116,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
         let taskID = try XCTUnwrap(created)
 
         // 1) Acceptance gate: non-chat task with one role at .needsAcceptance and downstream .idle
-        let completedAt = Date(timeIntervalSince1970: 1_700_006_800)
+        let completedAt = Date(timeIntervalSince1970: 1_700_086_000)
         _ = await sut.mutateTask(taskID: taskID) { task in
             task.setStoredChatMode(false)
             task.runs = [Run(
@@ -1150,7 +1150,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
             ]
             task.runs[0].roleStatuses = ["architect": .done, "engineer": .working]
         }
-        let tStuck1 = Date(timeIntervalSince1970: 1_700_096_400)
+        let tStuck1 = Date(timeIntervalSince1970: 1_700_172_000)
         sut.autovisorEventFeed.recordStuckTasks([taskID], now: tStuck1)
 
         let pollStuck1 = await sut.autovisorEventFeed.waitForEvents(
@@ -1210,7 +1210,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
         let taskID = try XCTUnwrap(created)
         await sut.ensureTaskLoaded(taskID)
 
-        let now = Date(timeIntervalSince1970: 1_700_182_000)
+        let now = Date(timeIntervalSince1970: 1_700_258_800)
         // First record a question transition so a `.question` candidate is in the ring.
         _ = await sut.mutateTask(taskID: taskID) { task in
             var step = StepExecution(
@@ -1887,7 +1887,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
                     role: .techLead,
                     title: "Architect",
                     status: .done,
-                    completedAt: Date(timeIntervalSince1970: 1_700_006_800)
+                    completedAt: Date(timeIntervalSince1970: 1_700_086_000)
                 )],
                 roleStatuses: ["architect": .needsAcceptance, "engineer": .idle]
             )]
@@ -1900,7 +1900,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
         let gateRow = try XCTUnwrap(sut.snapshot?.tasksIndex.tasks.first { $0.id == gateTaskID })
         XCTAssertTrue(NTMSOrchestrator.AutovisorAttentionTrigger.acceptanceGate.levelHolds(for: gateRow))
         let otherTriggers: [NTMSOrchestrator.AutovisorAttentionTrigger] = [
-            .completed, .failed, .needsSupervisor, .created, .stuck,
+            .completed, .failed, .needsSupervisor, .created, .stuck, .timedOut,
         ]
         for trigger in otherTriggers {
             XCTAssertFalse(trigger.levelHolds(for: gateRow), "\(trigger)")
@@ -1929,7 +1929,7 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
                     role: .techLead,
                     title: "Architect",
                     status: .done,
-                    completedAt: Date(timeIntervalSince1970: 1_700_013_200)
+                    completedAt: Date(timeIntervalSince1970: 1_700_088_000)
                 )],
                 roleStatuses: ["architect": .needsAcceptance, "engineer": .idle]
             )]

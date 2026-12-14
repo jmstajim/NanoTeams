@@ -366,28 +366,48 @@ final class BashJudgeServiceTests: XCTestCase {
         XCTAssertTrue(d.contains("INCLUDE credential stores"))
     }
 
-    func testSandboxConfinement_sandboxOff_surfacesIntendedPolicyNotUnconstrained() {
+    func testSandboxConfinement_sandboxOff_statesNoSandboxActiveWithoutIntendedPolicy() {
         let p = BashPolicy(sandboxEnabled: false)
         let d = BashJudgeService.sandboxConfinementDescription(policy: p)
-        // No longer the old "judge as if nothing constrains it" pass — with the sandbox off
-        // the per-folder rules are surfaced as the INTENDED policy the judge must deny outside.
-        XCTAssertFalse(d.contains("WITHOUT a sandbox"))
-        XCTAssertTrue(d.contains("Nothing enforces this"))
-        XCTAssertTrue(d.contains("INTENDED access policy"))
-        XCTAssertTrue(d.contains("confined to the project work folder"))
-        XCTAssertTrue(d.lowercased().contains("credential stores"))
-        XCTAssertTrue(d.contains("DENY"))
+        XCTAssertEqual(d, "No filesystem sandbox is active — commands run unconfined with your user permissions.")
+        XCTAssertFalse(d.contains("INTENDED access policy"))
+        XCTAssertFalse(d.contains("Nothing enforces this"))
+        XCTAssertFalse(d.contains("confined to the project work folder"))
+        XCTAssertFalse(d.contains("DENY"))
     }
 
-    func testSandboxConfinement_sandboxOff_credentialReadIsSurfaced() {
-        // With the sandbox off the access table still drives the judge: a credential-read
-        // grant must appear in the intended-policy description, same as it does sandbox-on.
-        let p = BashPolicy(
+    func testSandboxConfinement_sandboxOff_ignoresSandboxPermissions() {
+        // With the sandbox off, changing any sandboxPermissions field must NOT alter
+        // sandboxConfinementDescription or judgeSystemPrompt.
+        let baseline = BashPolicy(sandboxEnabled: false)
+        let permissive = BashPolicy(
             sandboxEnabled: false,
-            sandboxPermissions: BashSandboxPermissions(credentialRead: true))
-        let d = BashJudgeService.sandboxConfinementDescription(policy: p)
-        XCTAssertTrue(d.contains("INCLUDE credential stores"))
-        XCTAssertTrue(d.contains("DENY"))
+            sandboxPermissions: BashSandboxPermissions(
+                workFolderRead: false, workFolderWrite: false,
+                tempRead: false, tempWrite: false,
+                credentialRead: true,
+                homeRead: true, homeWrite: true,
+                everythingElseRead: true, everythingElseWrite: true))
+        let restrictive = BashPolicy(
+            sandboxEnabled: false,
+            sandboxPermissions: BashSandboxPermissions(
+                workFolderRead: false, workFolderWrite: false,
+                tempRead: false, tempWrite: false,
+                credentialRead: false,
+                homeRead: false, homeWrite: false,
+                everythingElseRead: false, everythingElseWrite: false))
+
+        let baselineDesc = BashJudgeService.sandboxConfinementDescription(policy: baseline)
+        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: permissive), baselineDesc)
+        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: restrictive), baselineDesc)
+        XCTAssertEqual(
+            BashJudgeService.judgeSystemPrompt(policy: permissive),
+            BashJudgeService.judgeSystemPrompt(policy: baseline))
+        XCTAssertEqual(
+            BashJudgeService.judgeSystemPrompt(policy: restrictive),
+            BashJudgeService.judgeSystemPrompt(policy: baseline))
+        XCTAssertFalse(baselineDesc.contains("INCLUDE credential stores"))
+        XCTAssertFalse(baselineDesc.contains("BROAD"))
     }
 
     /// The live system prompt must carry the loosened-sandbox warning, not the old

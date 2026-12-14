@@ -15,6 +15,7 @@ struct MCPServerEditorSheet: View {
     let onSave: @MainActor (MCPServerConfig, MCPServerSecretEdit) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var state: MCPServerEditorState
     @State private var saveError: String?
     @State private var isSaving = false
@@ -57,7 +58,7 @@ struct MCPServerEditorSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.xl) {
+                VStack(alignment: .leading, spacing: Spacing.s) {
                     // Above the cards: a Save that did nothing must say why where the eye lands.
                     if state.revealsProblems, !problems.isEmpty { problemsBanner }
                     if let saveError { errorBanner(saveError) }
@@ -65,13 +66,15 @@ struct MCPServerEditorSheet: View {
                     authenticationCard
                     policyCard
                 }
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             }
             .scrollPosition($scrollPosition)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 620, minHeight: 560)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         .sheet(isPresented: $showingJudgePrompt) {
             MCPJudgePreviewSheet(strictness: state.judgeStrictness)
         }
@@ -81,7 +84,7 @@ struct MCPServerEditorSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.m) {
-            MonoLabel(text: isCreating ? "Add MCP server" : "Edit MCP server", marker: true)
+            MonoLabel(text: isCreating ? "Add MCP server" : "Edit MCP server", rule: true)
             Spacer()
             Button("Cancel") { dismiss() }
                 .buttonStyle(.terminalSecondary)
@@ -93,8 +96,8 @@ struct MCPServerEditorSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(isSaving)
         }
-        .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
     }
 
     // MARK: - Cards
@@ -102,12 +105,13 @@ struct MCPServerEditorSheet: View {
     private var identityCard: some View {
         SettingsCard(
             header: "Server",
-            footer: "The short name prefixes every tool the model sees: mcp__<name>__<tool>."
+            info: "The short name prefixes every tool the model sees: mcp__<name>__<tool>."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                SettingsToggleRow(title: "Connect to this server", icon: "power", isOn: $state.isEnabled)
-                caption("Connecting lists its tools for your review. None reaches a prompt until you approve it.")
-            }
+            SettingsToggleRow(
+                title: "Connect to this server",
+                icon: "power",
+                isOn: $state.isEnabled,
+                info: "Connecting lists its tools for your review. None reaches a prompt until you approve it.")
             labelled("Short name") {
                 TextField("my_server", text: $state.slugText)
                     .textFieldStyle(.plain)
@@ -135,7 +139,7 @@ struct MCPServerEditorSheet: View {
     private var authenticationCard: some View {
         SettingsCard(
             header: "Authentication",
-            footer: "Tokens are stored in the macOS Keychain — never in the server list, a log or a URL."
+            info: "Tokens are stored in the macOS Keychain — never in the server list, a log or a URL."
         ) {
             TerminalSegmentedPicker(
                 selection: $state.authorization,
@@ -186,8 +190,8 @@ struct MCPServerEditorSheet: View {
                             state.headers.removeAll { $0.id == header.id }
                         } label: {
                             // The cell is the hit area, not the glyph (CLAUDE.md View Conventions #12).
-                            Image(systemName: "minus.circle")
-                                .foregroundStyle(Colors.textTertiary)
+                            Image(systemName: "minus")
+                                .foregroundStyle(Colors.textSecondary)
                                 .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
@@ -204,27 +208,57 @@ struct MCPServerEditorSheet: View {
     }
 
     private var policyCard: some View {
-        SettingsCard(header: "Approval", footer: state.approvalMode.settingDescription) {
+        SettingsCard(header: "Approval", info: state.approvalMode.settingDescription) {
             TerminalSegmentedPicker(
                 selection: $state.approvalMode,
                 options: MCPApprovalMode.allCases.map { ($0, $0.displayName) })
 
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                SettingsToggleRow(
+                    title: "Enable LLM judge",
+                    icon: "checkmark.seal",
+                    isOn: $state.judgeEnabled,
+                    info: "Applies to Auto verdicts; when enabled, strictness and the Auto judge model also apply to “Ask AI” on held calls.")
+                if !state.judgeEnabled {
+                    warning(state.approvalMode == .auto
+                        ? "LLM judge is off — in Auto mode, pinned tools not marked “always allow” run without AI review."
+                        : "LLM judge is off — on-demand “Ask AI” on held calls still runs using your global model.")
+                }
+            }
+
             if state.showsJudgeControls {
-                labelled("Judge strictness") {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    HStack(spacing: Spacing.xs) {
+                        Text("Judge strictness")
+                            .font(Typography.caption)
+                            .foregroundStyle(Colors.textSecondary)
+                        InfoTip(
+                            state.judgeStrictness.settingDescription,
+                            accessibilityLabel: "About judge strictness")
+                        Spacer(minLength: 0)
+                    }
                     TerminalSegmentedPicker(
                         selection: $state.judgeStrictness,
                         options: MCPJudgeStrictness.allCases.map { ($0, $0.displayName) })
                 }
-                caption(state.judgeStrictness.settingDescription)
+                .infoTipHoverScope()
                 SettingsPillButton(title: "View judge prompt", icon: "doc.text.magnifyingglass") {
                     showingJudgePrompt = true
                 }
             }
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                SettingsToggleRow(title: "Trusted server", icon: "checkmark.shield", isOn: $state.isTrusted)
+                SettingsToggleRow(
+                    title: "Trusted server",
+                    icon: "checkmark.shield",
+                    isOn: $state.isTrusted,
+                    info: state.trustMarkCaption == nil
+                        ? "Its read-only tools may run without asking."
+                        : nil)
                     .disabled(!state.isTrustMarkEditable)
-                caption(state.trustMarkCaption ?? "Its read-only tools may run without asking.")
+                if let trustCaption = state.trustMarkCaption {
+                    caption(trustCaption)
+                }
             }
         }
     }
@@ -250,15 +284,19 @@ struct MCPServerEditorSheet: View {
                 .foregroundStyle(Colors.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(tint))
+        .background(tint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(ink.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+        )
     }
 
     private func caption(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -291,7 +329,7 @@ struct MCPServerEditorSheet: View {
         if outcome.dismissesSheet {
             dismiss()
         } else {
-            withAnimation(Animations.quick) { scrollPosition.scrollTo(edge: .top) }
+            withAnimation(reduceMotion ? nil : Animations.quick) { scrollPosition.scrollTo(edge: .top) }
         }
     }
 

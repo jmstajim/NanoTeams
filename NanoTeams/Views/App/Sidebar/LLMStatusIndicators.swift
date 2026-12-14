@@ -10,6 +10,8 @@ import SwiftUI
 /// is rebuilding the token index or the vocab vector index. Tapping opens
 /// Settings → Exploratory Search.
 struct ExploratorySearchStatusIndicator: View {
+    var compact: Bool = false
+
     @Environment(\.openWindow) private var openWindow
     @Environment(NTMSOrchestrator.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,13 +24,11 @@ struct ExploratorySearchStatusIndicator: View {
     var body: some View {
         // The `.transition` on the pill only animates inside an animation
         // transaction — without `.animation(value:)` driving the appear/disappear
-        // it pops in/out instantly. The deleted `SidebarFooter` had this driver;
-        // re-established here keyed on the build state. (CLAUDE.md observation:
-        // a `.transition` is inert unless the conditional change is animated.)
+        // it pops in/out instantly.
         ZStack {
             if isBuilding { pill }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isBuilding)
+        .animation(reduceMotion ? nil : Animations.quick, value: isBuilding)
     }
 
     private var pill: some View {
@@ -36,31 +36,37 @@ struct ExploratorySearchStatusIndicator: View {
             SettingsNavigation.open(tab: .exploratorySearch, using: openWindow)
         } label: {
             HStack(spacing: Spacing.xs) {
-                NTMSLoader(font: Typography.term2xs, color: Colors.accent)
-                Text("INDEXING")
+                NTMSLoader(font: Typography.term2xs, color: Colors.accent, allowGlitch: false)
+                Text(compact ? "IDX" : "INDEXING")
                     .font(Typography.term2xs)
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.accent)
+                    .foregroundStyle(Colors.textPrimary)
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accentTint)
+            .padding(.horizontal, Spacing.xsPlus)
+            .padding(.vertical, Spacing.xxs)
+            .background(Colors.accentTint, ignoresSafeAreaEdges: [])
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
             )
-            .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .help("Rebuilding exploratory-search index — click to open settings")
         .accessibilityLabel("Exploratory search index rebuilding")
-        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+        .transition(.opacity)
     }
 }
 
 /// LLM reachability indicator. Tapping opens Settings at the LLM tab.
 struct LLMStatusIndicator: View {
+    var compact: Bool = false
+
     @Environment(\.openWindow) private var openWindow
     @Environment(LLMStatusMonitor.self) private var monitor
+    @State private var isHovered = false
 
     var body: some View {
         let isReachable = monitor.isReachable
@@ -68,24 +74,32 @@ struct LLMStatusIndicator: View {
             SettingsNavigation.open(tab: .llm, using: openWindow)
         } label: {
             HStack(spacing: Spacing.xs) {
-                Text("●")
-                    .font(.system(size: 7))
-                    .foregroundStyle(isReachable ? Colors.success : Colors.error)
-                Text(isReachable ? "ONLINE" : "OFFLINE")
-                    .font(Typography.term2xs)
+                if !compact {
+                    Text("LLM")
+                        .font(Typography.term2xs)
+                        .lineLimit(1)
+                        .tracking(Typography.labelTracking)
+                        .foregroundStyle(Colors.textSecondary)
+                }
+                StatusGlyph(
+                    glyph: TerminalGlyph.bullet,
+                    color: isReachable ? Colors.success : Colors.error,
+                    font: Typography.term2xs
+                )
+                Text(isReachable ? "READY" : "OFFLINE")
+                    .font(Typography.term2xs.weight(.medium))
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
                     .foregroundStyle(isReachable ? Colors.success : Colors.error)
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isReachable ? Colors.successTint : Colors.errorTint)
-            )
-            .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, Spacing.xxs)
+            .background(isHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
         .help(Self.tooltip(isReachable: isReachable, lastCheckedAt: monitor.lastCheckedAt))
         .accessibilityLabel("LLM status: \(isReachable ? "Online" : "Offline")")
     }

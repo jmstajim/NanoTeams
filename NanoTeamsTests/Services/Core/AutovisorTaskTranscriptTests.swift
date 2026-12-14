@@ -14,7 +14,7 @@ final class AutovisorTaskTranscriptTests: XCTestCase {
     private typealias Kind = AutovisorTaskTranscript.Kind
 
     private func at(_ offset: TimeInterval) -> Date {
-        Date(timeIntervalSince1970: 1_799_971_200 + offset)
+        Date(timeIntervalSince1970: 1_800_050_400 + offset)
     }
 
     private func step(

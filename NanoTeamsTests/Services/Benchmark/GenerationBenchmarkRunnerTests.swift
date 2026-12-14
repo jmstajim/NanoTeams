@@ -1110,7 +1110,7 @@ private final class SplashReplaySession: NetworkSession, @unchecked Sendable {
 
     private static let models = #"{"object":"list","data":[{"id":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","object":"model","created":0,"owned_by":"splash","max_model_len":131072,"context_length":131072,"vision":true,"reasoning":{"thinks":true,"efforts":[],"default":null}}]}"#
     private static let status = #"{"schema_version":8,"ready":true,"weights":{"idle_release_seconds":600,"released":false,"restoring":false},"instance":{"id":"e50d138dda304882c9f21a32"},"identity":{"cache":{"build_id":"src-d10123a38bc294e8","block_tokens":32}},"memory_plan":{"valid":true,"budget":{"concurrent_requests":1}}}"#
-    private static let head = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795910512,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#  // "created" normalised: 2026-11-29T00:00:00Z + 112 s, keeping the captured 111.67 s after the server's `started_at`
+    private static let head = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795990312,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#
     private static let stream = """
     data: \(head)"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
     

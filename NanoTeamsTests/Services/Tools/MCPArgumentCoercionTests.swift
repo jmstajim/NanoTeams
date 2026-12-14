@@ -784,4 +784,34 @@ final class MCPArgumentCoercionTests: XCTestCase {
             .object(["contradictoryOrder": .int(7), "contradictoryEqual": .int(5)]))
     }
 
+    func testUnknownSchemaTypePassesThrough_andNonNumericValueSkipsNumericBounds() throws {
+        let unknownType = try coerce(
+            ["placeholder": "kept"],
+            ["placeholder": JSONSchemaProperty(type: "null", description: "Unsupported JSON Schema type.")])
+        XCTAssertEqual(unknownType.arguments, .object(["placeholder": .string("kept")]))
+        XCTAssertTrue(unknownType.warnings.isEmpty)
+
+        let rawSchema: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object([
+                "scale": .object([
+                    "type": .string("integer"),
+                    "minimum": .int(1),
+                    "maximum": .int(4),
+                ]),
+            ]),
+        ])
+        let projected = try MCPSchemaProjection.project(rawSchema)
+        let descriptor = MCPToolDescriptor(
+            originalName: "x", modelFacingName: "mcp__folio__x", displayDescription: "x",
+            inputSchema: projected, outputSchema: nil, annotations: .specDefaults,
+            headerParams: [], callShapeDependsOnEra: false,
+            pinHash: "hash", rawTool: .object(["inputSchema": rawSchema]),
+            strippedHiddenCharacters: false)
+
+        // A non-coercible string passes through numeric bounds validation without throwing.
+        let nonNumeric = try MCPArgumentCoercion.coerce(
+            args: ["scale": "not-a-number"], descriptor: descriptor, era: .modern)
+        XCTAssertEqual(nonNumeric.arguments, .object(["scale": .string("not-a-number")]))
+    }
 }

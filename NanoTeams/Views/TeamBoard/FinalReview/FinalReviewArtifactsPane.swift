@@ -17,12 +17,12 @@ struct FinalReviewArtifactsPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Required Artifacts", marker: true)
+                MonoLabel(text: "Required Artifacts")
                 Spacer()
                 Text("\(reviewItems.count)")
                     .font(Typography.term2xs.monospacedDigit())
                     .lineLimit(1)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             .padding(.horizontal, Spacing.m)
             .padding(.vertical, Spacing.s)
@@ -92,7 +92,7 @@ private struct SelectableArtifactReviewRow: View {
             HStack(spacing: Spacing.xsPlus) {
                 StatusGlyph(
                     glyph: item.isReady ? TerminalGlyph.done : TerminalGlyph.idle,
-                    color: item.isReady ? Colors.success : Colors.textTertiary
+                    color: item.isReady ? Colors.success : Colors.textSecondary
                 )
 
                 Text(item.name)
@@ -107,8 +107,13 @@ private struct SelectableArtifactReviewRow: View {
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, Spacing.xs + 1)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(rowBackground, in: RoundedRectangle.squircle(CornerRadius.small))
-        .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+        .background(rowBackground, in: Rectangle())
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(isSelected ? Colors.accent : Color.clear)
+                .frame(width: 2)
+        }
+        .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: onSelect)
         .accessibilityElement(children: .combine)
@@ -120,12 +125,12 @@ private struct SelectableArtifactReviewRow: View {
         if let produced = item.produced {
             Text("by \(roleDefinitions.roleName(for: produced.roleID))")
                 .font(Typography.term2xs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         } else if item.name == SystemTemplates.supervisorTaskArtifactName, item.isReady {
             Text("by Supervisor")
                 .font(Typography.term2xs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         } else {
             Text("not produced")
@@ -174,6 +179,7 @@ private struct SelectableArtifactReviewRow: View {
     )
     .frame(width: 280, height: 340)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 #Preview("No Selection") {
@@ -195,4 +201,5 @@ private struct SelectableArtifactReviewRow: View {
     )
     .frame(width: 280, height: 200)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

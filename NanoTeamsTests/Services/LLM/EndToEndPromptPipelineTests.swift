@@ -165,8 +165,11 @@ final class EndToEndPromptPipelineTests: XCTestCase {
         let schemas = ToolHandlerRegistry.allSchemas
         let scratchpad = schemas.first { $0.name == "update_scratchpad" }
         XCTAssertNotNil(scratchpad)
-        XCTAssertTrue(scratchpad!.description.contains("2 calls per step"),
-                      "update_scratchpad description should contain usage limit")
+        XCTAssertTrue(scratchpad!.description.contains("persistent memory or working scratchpad"),
+                      "update_scratchpad description should explain persistent memory or working scratchpad")
+        let contentDesc = scratchpad!.parameters.properties?["content"]?.description ?? ""
+        XCTAssertTrue(contentDesc.contains("replaces the stored note") && contentDesc.contains("merge"),
+                      "update_scratchpad.content should document merge-preserving replace semantics")
 
         let meeting = schemas.first { $0.name == "request_team_meeting" }
         XCTAssertNotNil(meeting)

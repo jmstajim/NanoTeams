@@ -12,7 +12,7 @@ final class ExternalAutovisorActivitySelectionTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        now = Date(timeIntervalSince1970: 1_749_946_000)
+        now = Date(timeIntervalSince1970: 1_750_026_400)
         agentID = UUID()
     }
 

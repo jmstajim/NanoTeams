@@ -200,8 +200,6 @@ final class AskSupervisorFormTrainerOfflineTests: XCTestCase {
             .deletingLastPathComponent() // repo root
     }
 
-    /// The logs are the field runs' own, except `createdAt`: its wall-clock time was normalised to
-    /// the start of the day plus each record's offset from the log's first one (order and gaps kept).
     private static func fieldLog(_ name: String) throws -> [ToolCallLogRecord] {
         let url = repoRoot
             .appendingPathComponent("NanoTeamsTests/Fixtures/ToolCallLogs")

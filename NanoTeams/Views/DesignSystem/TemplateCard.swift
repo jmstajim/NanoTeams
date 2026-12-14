@@ -17,33 +17,41 @@ struct TemplateCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
-                Image(systemName: icon)
-                    .font(Typography.termXl)
-                    .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                HStack(alignment: .center, spacing: Spacing.xsPlus) {
+                    Image(systemName: icon)
+                        .font(Typography.termMd)
+                        .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
+                        .frame(width: 18)
 
-                Text(name)
-                    .font(Typography.subheadlineMedium)
-                    .foregroundStyle(Colors.textPrimary)
+                    Text(name)
+                        .font(Typography.termSm.weight(.semibold))
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(1)
+                }
 
                 Text(description)
-                    .font(Typography.caption)
+                    .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
                     .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Spacing.m)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(cardBackground)
-            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xsPlus)
+            .background(cardBackground)
             .overlay(
-                RoundedRectangle.squircle(CornerRadius.medium)
+                Rectangle()
                     .strokeBorder(
-                        isSelected ? Colors.accent : Colors.borderSubtle,
-                        lineWidth: isSelected ? 2 : 1
+                        isSelected ? Colors.accentBorder : Colors.borderSubtle,
+                        lineWidth: Spacing.hairline
                     )
             )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
@@ -61,9 +69,9 @@ struct TemplateCard: View {
 
 #Preview("Template Cards") {
     LazyVGrid(columns: [
-        GridItem(.flexible(), spacing: Spacing.m),
-        GridItem(.flexible(), spacing: Spacing.m)
-    ], spacing: Spacing.m) {
+        GridItem(.flexible(), spacing: Spacing.s),
+        GridItem(.flexible(), spacing: Spacing.s)
+    ], spacing: Spacing.s) {
         TemplateCard(
             name: "FAANG",
             icon: "building.2",
@@ -96,4 +104,5 @@ struct TemplateCard: View {
     .padding(Spacing.xl)
     .frame(width: 520)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

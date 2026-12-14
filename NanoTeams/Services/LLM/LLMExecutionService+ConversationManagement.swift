@@ -58,7 +58,8 @@ extension LLMExecutionService {
             globalContext: stepGlobalContext,
             agentInstructions: delegate.agentInstructions,
             attachedSkills: attachedSkills,
-            toolCallingMode: toolCallingMode
+            toolCallingMode: toolCallingMode,
+            autovisorCurrentDate: resolvedTeam?.templateID == AutovisorConstants.teamTemplateID ? Date() : nil
         )
 
         return PromptBuilder.buildChatMessages(context: context, tools: tools)

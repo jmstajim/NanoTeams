@@ -43,7 +43,8 @@ nonisolated struct BenchmarkTarget: Codable, Hashable, Sendable {
             temperature: nil,
             maxOutputTokens: BenchmarkPrompt.outputCeiling,
             requestTimeoutSeconds: requestTimeoutSeconds,
-            keepAliveSeconds: keepAliveSeconds)
+            keepAliveSeconds: keepAliveSeconds,
+            allowsServedModelFallback: false)
     }
 
     var isRunnable: Bool {

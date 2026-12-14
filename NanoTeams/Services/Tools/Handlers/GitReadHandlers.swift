@@ -239,7 +239,7 @@ nonisolated struct GitLogTool: ToolHandler {
         description: "Show git log.",
         parameters: JS.object(
             properties: [
-                "max": JS.integer("Cap on commits returned (20 when omitted)."),
+                "max": JS.integer("Cap on commits returned (20 when omitted).", minimum: 1),
                 "oneline": JS.boolean("Oneline format"),
                 "paths": JS.array(items: JS.string()),
             ]
@@ -268,6 +268,11 @@ nonisolated struct GitLogTool: ToolHandler {
             // not only by the five that take paths (#382).
             if resolver.hidesRoot { throw SandboxPathError.protectedWorkFolder }
             let maxCount = optionalInt(args, "max") ?? 20
+            guard maxCount >= 1 else {
+                throw ToolArgumentError.invalidValue(
+                    key: "max",
+                    detail: "must be >= 1; received \(maxCount). Send a positive integer or omit max.")
+            }
             let oneline = optionalBool(args, "oneline", default: true)
             // Judged, not guessed, and always scoped: `git log` with no pathspec reports the
             // whole REPOSITORY, which encloses the work folder whenever the person opened a
@@ -349,7 +354,7 @@ nonisolated struct GitDiffTool: ToolHandler {
             properties: [
                 "cached": JS.boolean("Show staged changes"),
                 "paths": JS.array(items: JS.string()),
-                "max_lines": JS.integer("Cap on diff lines (400 when omitted)."),
+                "max_lines": JS.integer("Cap on diff lines (400 when omitted).", minimum: 0),
             ]
         )
     )
@@ -377,6 +382,11 @@ nonisolated struct GitDiffTool: ToolHandler {
             // its whole content (#376).
             let paths = try resolver.gitPathspecs(forPaths: optionalStringArray(args, "paths"))
             let maxLines = optionalInt(args, "max_lines") ?? 400
+            guard maxLines >= 0 else {
+                throw ToolArgumentError.invalidValue(
+                    key: "max_lines",
+                    detail: "must be >= 0; received \(maxLines). Send a non-negative integer or omit max_lines.")
+            }
 
             var gitArgs = ["diff"]
             if cached {

@@ -96,9 +96,14 @@ struct ContextFillIndicator: View {
     /// drawn in ink that survives whichever colour that is.
     private func inlay(_ content: some View) -> some View {
         content
-            .padding(.leading, Spacing.xs)
+            .padding(.leading, Spacing.xsPlus)
             .padding(.trailing, Spacing.s - 2)
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isOnAccent ? Colors.themed(\.textOnAccent, alpha: 0.28) : Colors.borderSubtle.opacity(0.55))
+                    .frame(width: Spacing.hairline, height: 10)
+            }
     }
 
     private func bar(value: Double, tint: Color, trackTint: Color) -> some View {
@@ -115,12 +120,15 @@ struct ContextFillIndicator: View {
             .accessibilityHidden(true)
     }
 
-    /// The groove. `Colors.textTertiary`, not the primitive's default `Colors.borderStrong`:
-    /// that one is BYTE-IDENTICAL to `surfaceElevated` — the unselected chip's own fill — in
-    /// `umberDark` and `lilacDark`, and ΔE 1.1 from it in `forestDark`, so the track vanished
-    /// in three themes. `textTertiary` measures ΔE ≥ 13.9 from every ground a chip can have
-    /// and ≥ 15.4 from every ink below, on both grounds.
-    private var trackTint: Color { Colors.textTertiary }
+    /// The groove. On unselected chips, `Colors.textTertiary` avoids `Colors.borderStrong`
+    /// colliding with `surfaceElevated` in `umberDark` / `lilacDark` (`ContextFillBarPaletteTests`).
+    /// On a filled/selected chip (`isOnAccent`), an opaque gray block clashes against tinted fills
+    /// (e.g. `#B32969` Blush magenta and `#A29DCE` Dark lavender); a translucent `textOnAccent`
+    /// groove stays harmonious and clearly separated from both the chip fill and lit `textOnAccent`
+    /// cells.
+    private var trackTint: Color {
+        isOnAccent ? Colors.themed(\.textOnAccent, alpha: 0.28) : Colors.textTertiary
+    }
 
     /// The lit run.
     ///
@@ -143,9 +151,10 @@ struct ContextFillIndicator: View {
     /// "Ink" type is introduced: it would be a clone of `Tier` with one extra case.
     private func fillTint(for state: ContextFillPresentation.State) -> Color {
         switch state {
-        // A uniform quiet grey — near the track on an unselected chip by design: while the
-        // conversation is being rewritten there is no proportion to report.
-        case .compacting: return Colors.textSecondary
+        // A uniform quiet tone — near the track by design: while the conversation is being
+        // rewritten there is no proportion to report.
+        case .compacting:
+            return isOnAccent ? Colors.themed(\.textOnAccent, alpha: 0.55) : Colors.textSecondary
         // No measurement at all: the track is drawn and nothing is lit. A different statement
         // from "the context is empty", and only the tooltip tells the two apart.
         case .unmeasured: return .clear
@@ -193,13 +202,13 @@ struct ContextFillIndicator: View {
                             value: fraction, cells: cells, showsValue: false,
                             tint: onAccent && tint != .clear ? Colors.textOnAccent : tint,
                             font: Typography.termXs,
-                            trackTint: Colors.textTertiary)
+                            trackTint: onAccent ? Colors.themed(\.textOnAccent, alpha: 0.28) : Colors.textTertiary)
                     }
                 }
             }
             .padding()
             .background(onAccent ? Colors.accent : Colors.surfaceElevated)
-            .clipShape(RoundedRectangle.squircle(CornerRadius.small))
+            .clipShape(Rectangle())
         }
     }
     .padding()

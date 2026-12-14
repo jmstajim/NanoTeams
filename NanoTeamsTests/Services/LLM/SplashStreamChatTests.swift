@@ -13,14 +13,19 @@ final class SplashStreamChatTests: XCTestCase {
 
     private final class RoutingSession: NetworkSession, @unchecked Sendable {
         var dataRoutes: [String: (status: Int, body: String)] = [:]
+        var dataTransportError: Error?
+        var onDataRequest: (@Sendable () async throws -> Void)?
         var chatPayload = ""
         var chatStatus = 200
         var chatHeaders: [String: String]?
+        var chatQueue: [(status: Int, payload: String, headers: [String: String]?)] = []
         private(set) var dataRequests: [URLRequest] = []
         private(set) var chatRequests: [URLRequest] = []
 
         func sessionData(for request: URLRequest) async throws -> (Data, URLResponse) {
             dataRequests.append(request)
+            if let onDataRequest { try await onDataRequest() }
+            if let dataTransportError { throw dataTransportError }
             let route = dataRoutes[request.url?.path ?? ""] ?? (status: 404, body: #"{"error":{"message":"not found","type":"invalid_request_error","code":"not_found"}}"#)
             return (Data(route.body.utf8), HTTPURLResponse(
                 url: request.url!, statusCode: route.status, httpVersion: nil, headerFields: nil)!)
@@ -28,10 +33,13 @@ final class SplashStreamChatTests: XCTestCase {
 
         func sessionBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
             chatRequests.append(request)
-            let dataURL = URL(string: "data:text/event-stream;base64," + Data(chatPayload.utf8).base64EncodedString())!
+            let next = chatQueue.isEmpty
+                ? (status: chatStatus, payload: chatPayload, headers: chatHeaders)
+                : chatQueue.removeFirst()
+            let dataURL = URL(string: "data:text/event-stream;base64," + Data(next.payload.utf8).base64EncodedString())!
             let (bytes, _) = try await URLSession.shared.bytes(from: dataURL)
             return (bytes, HTTPURLResponse(
-                url: request.url!, statusCode: chatStatus, httpVersion: nil, headerFields: chatHeaders)!)
+                url: request.url!, statusCode: next.status, httpVersion: nil, headerFields: next.headers)!)
         }
     }
 
@@ -60,8 +68,14 @@ final class SplashStreamChatTests: XCTestCase {
         SplashClient(session: session, tokenResolver: StubLLMTokenResolver(tokens))
     }
 
-    private func config(model: String = SplashStreamChatTests.model, mode: ToolCallingMode = .native) -> LLMConfig {
-        LLMConfig(provider: .splash, baseURLString: Self.base, modelName: model, toolCallingMode: mode)
+    private func config(
+        model: String = SplashStreamChatTests.model,
+        mode: ToolCallingMode = .native,
+        allowsServedModelFallback: Bool = true
+    ) -> LLMConfig {
+        LLMConfig(
+            provider: .splash, baseURLString: Self.base, modelName: model,
+            toolCallingMode: mode, allowsServedModelFallback: allowsServedModelFallback)
     }
 
     private struct Collected {
@@ -70,6 +84,7 @@ final class SplashStreamChatTests: XCTestCase {
         var calls: [StreamEvent.ToolCallDelta] = []
         var terminal: StreamEvent?
         var residency: ClientResidencyFacts?
+        var resolvedModelNames: [String] = []
         var error: Error?
     }
 
@@ -89,6 +104,7 @@ final class SplashStreamChatTests: XCTestCase {
                 out.calls += event.toolCallDeltas
                 if event.tokenUsage != nil || event.serverDoneReason != nil { out.terminal = event }
                 if let residency = event.clientResidency { out.residency = residency }
+                if let resolved = event.resolvedModelName { out.resolvedModelNames.append(resolved) }
             }
         } catch {
             out.error = error
@@ -100,7 +116,7 @@ final class SplashStreamChatTests: XCTestCase {
         String(decoding: try XCTUnwrap(session.chatRequests[index].httpBody), as: UTF8.self)
     }
 
-    private static let head = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795910512,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#  // "created" normalised: 2026-11-29T00:00:00Z + 112 s, keeping the captured 111.67 s after the server's `started_at`
+    private static let head = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795990312,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#
 
     /// Two parallel calls after a stretch of reasoning. Recorded; reasoning shortened.
     private static let toolCallStream = """
@@ -323,19 +339,36 @@ final class SplashStreamChatTests: XCTestCase {
 
     // MARK: - Refusals before the stream
 
-    func testBlankModel_isRefusedBeforeAnythingIsSent_namingWhatIsServed() async {
-        for blank in ["", "   "] {
+    func testBlankModel_autoSelectsTheServedModel_andSendsItsOwnName() async throws {
+        session.chatPayload = Self.continuationStream
+        for (index, blank) in ["", "   "].enumerated() {
             let out = await drain(client(), config: config(model: blank))
-            XCTAssertEqual(out.error as? LLMClientError, .modelNotServed(ModelNotServed(
-                provider: .splash, baseURLString: Self.base, requested: blank, served: [Self.model])))
+            XCTAssertNil(out.error)
+            XCTAssertEqual(out.content, "The README describes a tiny demo.")
+            XCTAssertEqual(out.resolvedModelNames, [Self.model])
+            XCTAssertTrue(
+                try body(index).contains(#""model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M""#),
+                "blank model resolves to the server's served name, never empty string")
         }
-        XCTAssertTrue(session.chatRequests.isEmpty, "an empty name is `the served model` to Splash — it is never sent")
+        XCTAssertEqual(session.chatRequests.count, 2)
+        XCTAssertEqual(session.dataRequests.map { $0.url?.path }, ["/v1/models", "/v1/models"])
     }
 
-    func testStaleModel_404_becomesModelNotServed_withTheServedList() async {
+    func testBlankModel_onForeignServer_isRefusedBeforeAnythingIsSent() async {
+        session.dataRoutes["/v1/models"] = (200, Self.modelsBody(served: "llama", owner: "organization_owner"))
+        let out = await drain(client(), config: config(model: ""))
+        XCTAssertEqual(
+            out.error as? LLMClientError,
+            .providerError(LLMProvider.splash.notThisServerMessage(baseURL: Self.base)))
+        XCTAssertTrue(session.chatRequests.isEmpty)
+    }
+
+    func testStaleModel_404_whenFallbackDisabled_becomesModelNotServed_withTheServedList() async {
         session.chatStatus = 404
         session.chatPayload = #"{"error":{"message":"model prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0 not found","type":"invalid_request_error","code":"model_not_found"}}"#
-        let out = await drain(client(), config: config(model: "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0"))
+        let out = await drain(
+            client(),
+            config: config(model: "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0", allowsServedModelFallback: false))
         let expected = ModelNotServed(
             provider: .splash, baseURLString: Self.base,
             requested: "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0", served: [Self.model])
@@ -345,20 +378,197 @@ final class SplashStreamChatTests: XCTestCase {
             "Splash at http://127.0.0.1:8000 does not serve 'prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0'. "
                 + "It serves 'unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M' now.")
         XCTAssertFalse(LLMRetryPolicy.isRetryable(out.error!))
+        XCTAssertEqual(session.chatRequests.count, 1)
         XCTAssertEqual(session.dataRequests.map { $0.url?.path }, ["/v1/models"])
     }
 
-    /// A blank selection on a server whose listing cannot be read: still refused before any chat
-    /// request, and the mismatch says the list could not be read rather than "it lists nothing".
-    func testBlankModel_withAnUnreadableListing_isRefused_withServedNil() async {
-        session.dataRoutes["/v1/models"] = (503, "down")
-        let out = await drain(client(), config: config(model: ""))
-        XCTAssertEqual(out.error as? LLMClientError, .modelNotServed(ModelNotServed(
-            provider: .splash, baseURLString: Self.base, requested: "", served: nil)))
-        XCTAssertTrue(session.chatRequests.isEmpty)
+    func testStaleModel_404_retriesOnceWithServedModel_closesFirstRequestRecord_andYieldsResolvedModel() async throws {
+        NetworkLogger._testResetProvenanceRegistry()
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("splash-retry-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        let oldModel = "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0"
+        let notFoundBody = #"{"error":{"message":"model \#(oldModel) not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        session.chatQueue = [
+            (status: 404, payload: notFoundBody, headers: nil),
+            (status: 200, payload: Self.continuationStream, headers: nil),
+        ]
+
+        let out = await drain(
+            client(),
+            config: config(model: oldModel),
+            logger: NetworkLogger(logURL: logURL))
+
+        XCTAssertNil(out.error)
+        XCTAssertEqual(out.content, "The README describes a tiny demo.")
+        XCTAssertEqual(out.resolvedModelNames, [Self.model])
+        XCTAssertEqual(session.chatRequests.count, 2)
+        XCTAssertEqual(session.dataRequests.map { $0.url?.path }, ["/v1/models"])
+        XCTAssertTrue(try body(0).contains(#""model":"\#(oldModel)""#))
+        XCTAssertTrue(try body(1).contains(#""model":"\#(Self.model)""#))
+
+        // Rule #331: the first requestRecord must be closed by an error `.response` before the
+        // retry's provenance and request records are appended.
+        let records = try NetworkLogTestReading.strictRecords(at: logURL)
         XCTAssertEqual(
-            (out.error as? LLMClientError)?.errorDescription,
-            "No model is selected for Splash at http://127.0.0.1:8000.")
+            records.map(\.direction),
+            [.provenance, .request, .response, .provenance, .request, .response])
+        XCTAssertEqual(records[2].correlationID, records[1].correlationID)
+        XCTAssertEqual(records[2].statusCode, 404)
+        XCTAssertNotNil(records[2].errorMessage)
+        XCTAssertEqual(records[5].correlationID, records[4].correlationID)
+        XCTAssertEqual(records[5].statusCode, 200)
+        XCTAssertNil(records[5].errorMessage)
+    }
+
+    func testStaleModel_404_stopsAfterOneRetry_whenReplacementAlsoReturns404() async {
+        let notFound = #"{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        session.chatStatus = 404
+        session.chatPayload = notFound
+        let out = await drain(client(), config: config(model: "org/old:Q4"))
+        XCTAssertEqual(session.chatRequests.count, 2, "must retry at most once")
+        XCTAssertTrue(out.resolvedModelNames.isEmpty, "must not claim replacement served when retry returned 404")
+        XCTAssertEqual(
+            out.error as? LLMClientError,
+            .modelNotServed(ModelNotServed(
+                provider: .splash, baseURLString: Self.base,
+                requested: Self.model, served: [Self.model])))
+    }
+
+    func testStaleModel_404_yieldsResolvedModel_whenRetryReturnsNonModelNotFoundError() async {
+        let notFound = #"{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        let overflow = #"{"error":{"message":"prompt exceeds the context window","type":"invalid_request_error","code":"context_length_exceeded"}}"#
+        session.chatQueue = [
+            (status: 404, payload: notFound, headers: nil),
+            (status: 400, payload: overflow, headers: nil),
+        ]
+        let out = await drain(client(), config: config(model: "org/large:Q4"))
+        XCTAssertEqual(out.resolvedModelNames, [Self.model])
+        XCTAssertTrue(ContextOverflowClassifier.isContextOverflow(out.error!))
+
+        // Blank model resolved via `prepareServer` also yields resolvedModelName on non-404 HTTP error.
+        session.chatQueue = [(status: 400, payload: overflow, headers: nil)]
+        let blankOut = await drain(client(), config: config(model: ""))
+        XCTAssertEqual(blankOut.resolvedModelNames, [Self.model])
+        XCTAssertTrue(ContextOverflowClassifier.isContextOverflow(blankOut.error!))
+    }
+
+    func testStaleModel_404_skipsLeadingBlankListingEntry_andRetriesWithFirstValidAlias() async throws {
+        session.dataRoutes["/v1/models"] = (
+            200,
+            #"{"object":"list","data":[{"id":"   ","owned_by":"splash"},{"id":"local","owned_by":"splash","root":"org/m"}]}"#)
+        let notFound = #"{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        session.chatQueue = [
+            (status: 404, payload: notFound, headers: nil),
+            (status: 200, payload: Self.continuationStream, headers: nil),
+        ]
+        let out = await drain(client(), config: config(model: "org/old:Q4"))
+        XCTAssertNil(out.error)
+        XCTAssertEqual(out.resolvedModelNames, ["local"])
+        XCTAssertTrue(try body(1).contains(#""model":"local""#))
+    }
+
+    func testStaleModel_404_cancelledDuringModelsLookup_throwsCancellation_andClosesFirstRecordOnce() async throws {
+        NetworkLogger._testResetProvenanceRegistry()
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("splash-cancel-404-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+
+        let entered = expectation(description: "entered /v1/models lookup")
+        let gate = AsyncStream<Void>.makeStream()
+        session.chatStatus = 404
+        session.chatPayload = #"{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        session.onDataRequest = {
+            entered.fulfill()
+            for await _ in gate.stream { break }
+            try Task.checkCancellation()
+        }
+
+        let logger = NetworkLogger(logURL: logURL)
+        let stream = client().streamChat(
+            config: config(model: "org/old:Q4"),
+            messages: [ChatMessage(role: .user, content: "hi")],
+            tools: [],
+            logger: logger)
+        let consumer = Task<Error?, Never> {
+            do {
+                for try await _ in stream {}
+                return nil
+            } catch {
+                return error
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        consumer.cancel()
+        gate.continuation.finish()
+        let thrown = await consumer.value
+        XCTAssertTrue(thrown == nil || thrown is CancellationError, "must not surface .modelNotServed on cancel: \(String(describing: thrown))")
+        XCTAssertEqual(session.chatRequests.count, 1, "cancelled 404 lookup must not emit a retry request")
+
+        let deadline = Date().addingTimeInterval(2)
+        var records: [NetworkLogRecord] = []
+        while Date() < deadline {
+            records = (try? NetworkLogTestReading.strictRecords(at: logURL)) ?? []
+            if records.count >= 3 { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(records.map(\.direction), [.provenance, .request, .response])
+        XCTAssertEqual(records[2].correlationID, records[1].correlationID)
+    }
+
+    func testStaleModel_404_doesNotRetry_whenServerListsSameModelName() async {
+        session.chatStatus = 404
+        session.chatPayload = #"{"error":{"message":"model not found","type":"invalid_request_error","code":"model_not_found"}}"#
+        let out = await drain(client(), config: config(model: Self.model))
+        XCTAssertEqual(session.chatRequests.count, 1)
+        XCTAssertEqual(
+            out.error as? LLMClientError,
+            .modelNotServed(ModelNotServed(
+                provider: .splash, baseURLString: Self.base,
+                requested: Self.model, served: [Self.model])))
+    }
+
+    /// A blank selection preserves `401`, `403`, retryable `503`, and transport failures from
+    /// `GET /v1/models` instead of flattening them into "no model is selected".
+    func testBlankModel_preservesAuthRefusalAndTransportErrors_andRefusesBlankWhenUnlistedOrDisabled() async {
+        session.dataRoutes["/v1/models"] = (401, #"{"error":{"message":"invalid key","type":"invalid_request_error","code":"authentication_error"}}"#)
+        let unauth = await drain(client(), config: config(model: ""))
+        guard case .badHTTPStatus(401, _)? = unauth.error as? LLMClientError else {
+            return XCTFail("expected 401 badHTTPStatus, got \(String(describing: unauth.error))")
+        }
+
+        session.dataRoutes["/v1/models"] = (403, #"{"error":{"message":"host not allowed","type":"invalid_request_error","code":"forbidden"}}"#)
+        let forbidden = await drain(client(), config: config(model: ""))
+        guard case .serverRefused(let r403)? = forbidden.error as? LLMClientError, r403.status == 403 else {
+            return XCTFail("expected 403 serverRefused, got \(String(describing: forbidden.error))")
+        }
+
+        session.dataRoutes["/v1/models"] = (503, "down")
+        let unavailable = await drain(client(), config: config(model: ""))
+        guard case .serverRefused(let r503)? = unavailable.error as? LLMClientError, r503.status == 503 else {
+            return XCTFail("expected 503 serverRefused, got \(String(describing: unavailable.error))")
+        }
+        XCTAssertTrue(LLMRetryPolicy.isRetryable(unavailable.error!))
+
+        session.dataTransportError = URLError(.cannotConnectToHost)
+        let transport = await drain(client(), config: config(model: ""))
+        XCTAssertEqual((transport.error as? URLError)?.code, .cannotConnectToHost)
+        session.dataTransportError = nil
+
+        // A 200 Splash listing whose entry id is whitespace yields `servedModel == nil` → refused.
+        session.dataRoutes["/v1/models"] = (200, #"{"object":"list","data":[{"id":"   ","owned_by":"splash"}]}"#)
+        let emptyID = await drain(client(), config: config(model: ""))
+        XCTAssertEqual(emptyID.error as? LLMClientError, .modelNotServed(ModelNotServed(
+            provider: .splash, baseURLString: Self.base, requested: "", served: nil)))
+
+        // With `allowsServedModelFallback == false`, a blank model is refused without querying `/v1/models`.
+        let probesBefore = session.dataRequests.count
+        let disabled = await drain(client(), config: config(model: "", allowsServedModelFallback: false))
+        XCTAssertEqual(disabled.error as? LLMClientError, .modelNotServed(ModelNotServed(
+            provider: .splash, baseURLString: Self.base, requested: "", served: nil)))
+        XCTAssertEqual(session.dataRequests.count, probesBefore)
+        XCTAssertTrue(session.chatRequests.isEmpty)
     }
 
     func testStaleModel_withAnUnreadableListing_saysSo() async {

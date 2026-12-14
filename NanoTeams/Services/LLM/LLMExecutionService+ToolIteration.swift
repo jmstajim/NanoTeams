@@ -37,15 +37,20 @@ extension LLMExecutionService {
         memoryStore: MemoryTagStore,
         cumulativeUsage: inout TokenUsage,
         networkLogger: NetworkLogger? = nil,
-        toolObserver: (([StepToolCall], [ToolExecutionResult]) -> Void)? = nil
+        toolObserver: (([StepToolCall], [ToolExecutionResult]) -> Void)? = nil,
+        onResolvedModel: ((String) -> Void)? = nil,
+        mainModelSupportsVision: Bool? = nil,
+        onToolsUpdated: (([ToolSchema]) -> Void)? = nil
     ) async throws -> LLMStepStop {
         guard let delegate else { return .toolFailure(message: "Delegate not available") }
+        var config = config
+        var tools = tools
 
         // Refresh the task snapshot so every downstream read this iteration sees
         // the state just committed through `delegate.mutateTask`.
-        let task = Self.refreshedTaskSnapshot(task, delegate: delegate)
+        var task = Self.refreshedTaskSnapshot(task, delegate: delegate)
         let resolvedTeam = resolveTeam(task: task)
-        let step = task.runs[runIndex].steps[stepIndex]
+        var step = task.runs[runIndex].steps[stepIndex]
         let roleDefinition = resolvedTeam?.findRole(byIdentifier: step.effectiveRoleID)
 
         // 2. Apply the planning phase. It returns an AUTHORIZATION, not a tool
@@ -62,37 +67,6 @@ extension LLMExecutionService {
             conversationMessages: &conversationMessages,
             roleDefinition: roleDefinition
         )
-        // 2-ter. A superseded role's runners, per iteration and by the same mechanism as the
-        // phase: an AUTHORIZATION narrowed at the executor, never a narrowed wire. The
-        // status flips from inside this role's own loop (an approved `request_changes`
-        // marks the requester `.revisionRequested` without cancelling it), so entry-time
-        // resolution cannot see it; read from the snapshot refreshed above, which is the
-        // one fact `resolveStepRuntime`'s entry strip also reads.
-        let supersededToolNames: Set<String> =
-            Self.isWorkSuperseded(run: task.runs[runIndex], roleID: step.effectiveRoleID)
-                ? Set(tools.map(\.name)).intersection(Self.supersededRunners)
-                : []
-        // 2-quater. MCP drift, per iteration and by the same mechanism as the two above: an
-        // AUTHORIZATION narrowed at the executor, never a narrowed wire. The catalogue can
-        // change under a running step — a server reconnects, a `list_changed` arrives, a
-        // TTL expires — and the frozen copy the step resolved against is what the prompt
-        // promised. Re-resolving the schema here would rewrite a prompt the server has
-        // already cached, so the promise is kept honest one call at a time instead.
-        //
-        // This check runs BEFORE the generation, the gate's held cards and the batch's earlier
-        // calls, so it cannot be the last word: the gate re-reads the live catalogue per call
-        // (`gateMCPCalls`), and the invoker refuses a call made against a text its server no
-        // longer publishes as approved (`MCPClientRegistry.callTool`).
-        let liveMCPTools = delegate.mcpTools ?? .empty
-        let mcpDrift = mcpTools.drift(against: liveMCPTools)
-        let allowedToolNames = authorization.allowed
-            .subtracting(supersededToolNames)
-            .subtracting(mcpDrift.names)
-        // What IS a tool on this step, as opposed to what the step may dispatch. The union
-        // with `tools` is the only channel by which an `mcp__…` name reaches a parser:
-        // `ToolNames.allNames` is a compile-time list, and an external server's catalogue
-        // is not.
-        let stepKnownNames = HarmonyToolCallParser.knownNames(advertising: tools)
 
         // 2-bis. Consume a compaction epoch this step owes.
         //
@@ -145,8 +119,83 @@ extension LLMExecutionService {
             // about to decide knowing something no tool call of its own produced, so a
             // repeat that straddles this point is a REACTION, not a loop. The marker
             // rides the next recorded call — see `ToolCallTracker`.
-            if deliveredExternalInformation { tracker.noteExternalInformationArrived() }
+            if deliveredExternalInformation {
+                tracker.noteExternalInformationArrived()
+                // Refresh `task` & `step` so the newly persisted `.supervisorMessage`
+                // is immediately visible to Autovisor live tool refresh, permission gates
+                // (`gateMacOSCalls`), `executeToolCalls`, and `handleSupervisorAutoAnswer`
+                // on this very iteration.
+                let refreshedTask = Self.refreshedTaskSnapshot(task, delegate: delegate)
+                if refreshedTask.runs.indices.contains(runIndex),
+                   refreshedTask.runs[runIndex].steps.indices.contains(stepIndex) {
+                    task = refreshedTask
+                    step = refreshedTask.runs[runIndex].steps[stepIndex]
+                }
+            }
         }
+
+        // 2a-bis. Live Autovisor toolset refresh: a `.running` background Autovisor pass
+        // (`humanPresent == false` at step entry) must unlock `.ask`-gated `macos_*` tools
+        // and `ask_supervisor_form` as soon as a human message arrives mid-pass, and reflect
+        // live `macOSIntegrationsPolicy` edits from Settings or standing grants. Non-Autovisor
+        // steps are completely untouched.
+        if resolvedTeam?.templateID == AutovisorConstants.teamTemplateID {
+            if let refreshedTools = refreshAutovisorToolsIfNeeded(
+                stepID: stepID,
+                task: task,
+                runIndex: runIndex,
+                step: step,
+                roleDefinition: roleDefinition,
+                roleForMessage: roleForMessage,
+                team: resolvedTeam,
+                supervisorMode: supervisorMode,
+                mcpTools: mcpTools,
+                mainModelSupportsVision: mainModelSupportsVision,
+                toolCallingMode: config.toolCallingMode,
+                currentTools: tools,
+                conversationMessages: &conversationMessages
+            ) {
+                tools = refreshedTools
+                onToolsUpdated?(refreshedTools)
+            }
+        }
+
+        // 2-ter. A superseded role's runners, per iteration and by the same mechanism as the
+        // phase: an AUTHORIZATION narrowed at the executor, never a narrowed wire. The
+        // status flips from inside this role's own loop (an approved `request_changes`
+        // marks the requester `.revisionRequested` without cancelling it), so entry-time
+        // resolution cannot see it; read from the snapshot refreshed above, which is the
+        // one fact `resolveStepRuntime`'s entry strip also reads.
+        let supersededToolNames: Set<String> =
+            Self.isWorkSuperseded(run: task.runs[runIndex], roleID: step.effectiveRoleID)
+                ? Set(tools.map(\.name)).intersection(Self.supersededRunners)
+                : []
+        // 2-quater. MCP drift, per iteration and by the same mechanism as the two above: an
+        // AUTHORIZATION narrowed at the executor, never a narrowed wire. The catalogue can
+        // change under a running step — a server reconnects, a `list_changed` arrives, a
+        // TTL expires — and the frozen copy the step resolved against is what the prompt
+        // promised. Re-resolving the schema here would rewrite a prompt the server has
+        // already cached, so the promise is kept honest one call at a time instead.
+        //
+        // This check runs BEFORE the generation, the gate's held cards and the batch's earlier
+        // calls, so it cannot be the last word: the gate re-reads the live catalogue per call
+        // (`gateMCPCalls`), and the invoker refuses a call made against a text its server no
+        // longer publishes as approved (`MCPClientRegistry.callTool`).
+        let liveMCPTools = delegate.mcpTools ?? .empty
+        let mcpDrift = mcpTools.drift(against: liveMCPTools)
+        // Computed AFTER any mid-pass Autovisor tool refresh so newly unlocked tools are
+        // both advertised to the model AND accepted by gates / executor / parser / nudges.
+        let authorizedToolNames: Set<String> = authorization.isPlanningPhase
+            ? authorization.allowed
+            : Set(tools.map(\.name))
+        let allowedToolNames = authorizedToolNames
+            .subtracting(supersededToolNames)
+            .subtracting(mcpDrift.names)
+        // What IS a tool on this step, as opposed to what the step may dispatch. The union
+        // with `tools` is the only channel by which an `mcp__…` name reaches a parser:
+        // `ToolNames.allNames` is a compile-time list, and an external server's catalogue
+        // is not.
+        let stepKnownNames = HarmonyToolCallParser.knownNames(advertising: tools)
 
         // 2b. Stream LLM response. Every call sends the FULL conversation — the
         // provider reuses its prompt-prefix cache on the byte-identical prefix.
@@ -168,12 +217,16 @@ extension LLMExecutionService {
         // server's own numbers only arrive at stream end, and combining the two is what
         // separates "we broke our own prefix" from "the server dropped it". The record also
         // PRICES the request (one fused walk), which is what the budget warning below consumes.
-        let prefixObservation = await prefixLedger.record(
+        var prefixObservation = await prefixLedger.record(
             baseURL: config.baseURLString,
             model: config.modelName,
             owner: .step(taskID: task.id, stepID: stepID),
             messages: messagesToSend,
             toolSchemaText: toolSchemaText)
+        if config.toolCallingMode == .native {
+            lastNativeToolsHashByStep[TaskStepKey(taskID: task.id, stepID: stepID)] =
+                PromptPrefixFingerprint.fold(PromptPrefixFingerprint.fnvOffsetBasis, toolSchemaText)
+        }
 
         // 2b-ter. An overflowing prompt is not rejected — it is truncated from the START,
         // dropping the system prompt and tool catalog, and answered HTTP 200. Warn before
@@ -183,17 +236,58 @@ extension LLMExecutionService {
             stepID: stepID, taskID: task.id, client: client, config: config,
             promptTokens: prefixObservation.totalPromptTokens, messages: messagesToSend)
 
-        let streamResult = try await performStreamingCall(
-            stepID: stepID,
-            taskID: task.id,
-            roleForMessage: roleForMessage,
-            client: client,
-            config: config,
-            tools: tools,
-            conversationMessages: messagesToSend,
-            networkLogger: networkLogger,
-            roleName: roleForMessage.displayName.isEmpty ? nil : roleForMessage.displayName
-        )
+        var midStepResolvedModel: String?
+        let streamResult: StreamingResult
+        do {
+            streamResult = try await performStreamingCall(
+                stepID: stepID,
+                taskID: task.id,
+                roleForMessage: roleForMessage,
+                client: client,
+                config: config,
+                tools: tools,
+                conversationMessages: messagesToSend,
+                networkLogger: networkLogger,
+                roleName: roleForMessage.displayName.isEmpty ? nil : roleForMessage.displayName,
+                onResolvedModel: { [baseConfig = config] resolvedModel in
+                    midStepResolvedModel = resolvedModel
+                    onResolvedModel?(resolvedModel)
+                    var updated = baseConfig
+                    updated.modelName = resolvedModel
+                    self.recordActiveModel(stepID: stepID, taskID: task.id, config: updated)
+                }
+            )
+        } catch {
+            if !Task.isCancelled,
+               !CancellationClassifier.isCancellation(error),
+               let resolvedModel = midStepResolvedModel
+            {
+                var updated = config
+                updated.modelName = resolvedModel
+                await syncMidStepResolvedModel(resolvedModel, config: updated, client: client)
+            }
+            throw error
+        }
+
+        if let resolvedModel = streamResult.resolvedModelName,
+           !resolvedModel.isEmpty,
+           resolvedModel != config.modelName
+        {
+            config.modelName = resolvedModel
+            onResolvedModel?(resolvedModel)
+            self.recordActiveModel(stepID: stepID, taskID: task.id, config: config)
+            // Re-anchor the prompt-prefix ledger on the replacement model so subsequent turns
+            // compare against it, and exempt this cold first turn from a false KV-cache miss.
+            prefixObservation = await prefixLedger.record(
+                baseURL: config.baseURLString,
+                model: resolvedModel,
+                owner: .step(taskID: task.id, stepID: stepID),
+                messages: messagesToSend,
+                toolSchemaText: toolSchemaText)
+            executionStates[TaskStepKey(taskID: task.id, stepID: stepID)]?
+                .expectedPrefixResetPending = true
+            await syncMidStepResolvedModel(resolvedModel, config: config, client: client)
+        }
 
         if let usage = streamResult.tokenUsage { cumulativeUsage.accumulate(usage) }
 
@@ -372,6 +466,21 @@ extension LLMExecutionService {
             config: config,
             networkLogger: networkLogger)
         gateResults.merge(mcpGateResults) { _, mcp in mcp }
+        // 5a-quater. Native macOS integrations gate (fourth pre-pass, Autovisor only):
+        // evaluates `macos_calendar`, `macos_reminders`, and `macos_contacts` against the
+        // live 5-axis matrix, container allowlists, standing grants, and optional LLM judge.
+        let macOSGateResults = await gateMacOSCalls(
+            resolvedToolCalls: streamResult.resolvedToolCalls,
+            allowedToolNames: allowedToolNames,
+            stepID: stepID,
+            taskID: task.id,
+            supervisorMode: supervisorMode,
+            task: task,
+            step: step,
+            client: client,
+            config: config,
+            networkLogger: networkLogger)
+        gateResults.merge(macOSGateResults) { _, macOS in macOS }
         let callsToExecute = streamResult.resolvedToolCalls.enumerated()
             .filter { gateResults[$0.offset] == nil }
             .map(\.element)
@@ -396,7 +505,9 @@ extension LLMExecutionService {
             tracker: tracker,
             task: task,
             runIndex: runIndex,
-            roleID: step.effectiveRoleID
+            roleID: step.effectiveRoleID,
+            stepConfig: config,
+            client: client
         )
         // Merge gate synthetics back into the original emit order so
         // `processToolResults` can `zip(resolvedToolCalls, results)` by index.
@@ -503,6 +614,77 @@ extension LLMExecutionService {
         )
 
         return .continueLoop
+    }
+
+    // MARK: - Live Autovisor Toolset Refresh
+
+    /// Re-resolves an Autovisor step's toolset mid-pass when live approval presence
+    /// (`humanPresent` flipping `false → true` after a mid-pass human message) or
+    /// `delegate.macOSIntegrationsPolicy` changed since the active `tools` array was built.
+    ///
+    /// Returns the replacement `[ToolSchema]` iff the resolved toolset actually changed;
+    /// otherwise returns `nil` without mutating `conversationMessages` or arming a prefix reset.
+    private func refreshAutovisorToolsIfNeeded(
+        stepID: String,
+        task: NTMSTask,
+        runIndex: Int,
+        step: StepExecution,
+        roleDefinition: TeamRoleDefinition?,
+        roleForMessage: Role,
+        team: Team?,
+        supervisorMode: SupervisorMode,
+        mcpTools: MCPResolvedTools,
+        mainModelSupportsVision: Bool?,
+        toolCallingMode: ToolCallingMode,
+        currentTools: [ToolSchema],
+        conversationMessages: inout [ChatMessage]
+    ) -> [ToolSchema]? {
+        guard let delegate else { return nil }
+        let stepKey = TaskStepKey(taskID: task.id, stepID: stepID)
+        let liveHumanPresent = approvalHumanPresent(
+            task: task, step: step, supervisorMode: supervisorMode)
+        let liveMacOSPolicy = delegate.macOSIntegrationsPolicy
+        let liveSnapshot = StepExecutionState.AutovisorToolsSnapshot(
+            humanPresent: liveHumanPresent, macOSPolicy: liveMacOSPolicy)
+
+        // Fast path: neither approval presence nor macOS policy moved since the last
+        // resolution — keep `tools` and `conversationMessages[0]` byte-identical.
+        if executionStates[stepKey]?.autovisorToolsSnapshot == liveSnapshot {
+            return nil
+        }
+
+        let storage = EffectiveToolset.Storage.from(orchestratorURL: delegate.workFolderURL)
+        let workSuperseded = Self.isWorkSuperseded(
+            run: task.runs[runIndex], roleID: step.effectiveRoleID)
+        let refreshedTools = resolveStepTools(
+            roleDefinition: roleDefinition,
+            roleForMessage: roleForMessage,
+            team: team,
+            humanPresent: liveHumanPresent,
+            workSuperseded: workSuperseded,
+            mcpTools: mcpTools,
+            storage: storage,
+            mainModelSupportsVision: mainModelSupportsVision
+        )
+        executionStates[stepKey]?.autovisorToolsSnapshot = liveSnapshot
+
+        guard refreshedTools != currentTools else { return nil }
+
+        let promptChanged = Self.refreshAutovisorSystemPromptTools(
+            in: &conversationMessages, tools: refreshedTools, mode: toolCallingMode)
+        // Arm the one-shot prefix-reset exemption only when the outgoing wire prefix
+        // actually moves: `conversationMessages[0]` changed, `.native` top-level `tools`
+        // changed, or `.promptTaught` auto-appends `buildToolSchemaSection` (no inline
+        // `toolBlockMarker` in `conversationMessages[0]`). A custom `.promptTaught`
+        // template carrying `toolBlockMarker` without a Harmony body sends unchanged
+        // bytes and must not swallow a genuine server-side cache drop.
+        let wireToolsPayloadChanged = toolCallingMode == .native
+            || !ChatWireProjection.joinedSystemPrompt(conversationMessages)
+            .contains(NativeLMStudioClient.toolBlockMarker)
+        if promptChanged || wireToolsPayloadChanged {
+            executionStates[stepKey]?.expectedPrefixResetPending = true
+        }
+        return refreshedTools
     }
 
     // MARK: - Context Budget
@@ -770,5 +952,27 @@ extension LLMExecutionService {
             runID: runID,
             modelName: config.modelName,
             diagnosis: diagnosis))
+    }
+
+    /// Refreshes per-server memos and notifies `onServedModelObserved` when a stream resolved or
+    /// replaced `config.modelName` mid-step (blank Splash lookup or one-shot `404` retry), whether
+    /// that stream succeeded or subsequently threw a non-cancellation error (e.g. `400` overflow
+    /// or retryable `503`).
+    private func syncMidStepResolvedModel(
+        _ resolvedModel: String,
+        config: LLMConfig,
+        client: any LLMClient
+    ) async {
+        let reading = await client.servedModel(config: config)
+        let observed: ServedModel?
+        if case .served(let served) = reading, served.answers(to: resolvedModel) {
+            observed = served
+        } else {
+            observed = ServedModel(names: [resolvedModel], contextLength: nil)
+        }
+        if let observed {
+            noteServedModel(observed, baseURLString: config.baseURLString)
+            onServedModelObserved?(observed, config.baseURLString, config.provider)
+        }
     }
 }

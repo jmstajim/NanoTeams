@@ -18,7 +18,21 @@ struct FailedNotificationCard: View {
             }
             Text("Check role details for more information.")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
     }
+}
+
+#Preview("Failed Notification Card") {
+    VStack(alignment: .leading, spacing: Spacing.m) {
+        FailedNotificationCard(
+            errorMessage: "Model request timed out after 120s while waiting for tool response."
+        )
+        TerminalDivider()
+        FailedNotificationCard(errorMessage: nil)
+    }
+    .padding(Spacing.m)
+    .frame(width: 420)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

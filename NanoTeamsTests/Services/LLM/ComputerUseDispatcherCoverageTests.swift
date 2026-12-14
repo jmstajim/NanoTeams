@@ -366,18 +366,19 @@ final class ComputerUseDispatcherCoverageTests: XCTestCase, @unchecked Sendable 
                        "a capture that never happened must not spend the per-run privacy budget")
     }
 
-    /// Cancellation — Pause, supersede, a work-folder switch — appends NOTHING. Finalizing would
-    /// write a tool result into a conversation nobody is going to send, and on re-entry the step
-    /// would replay a result for a call it is about to make again.
-    ///
-    /// RED: replace `catch is CancellationError { return }` with the generic catch → a tool message
-    /// is appended.
-    func testCapture_whenCancelled_appendsNothing() async {
+    /// P0.4: Cancellation — Pause, supersede, a work-folder switch — appends a paired `CANCELLED`
+    /// `.tool` envelope so `wireTranscript` never carries an orphaned `tool_call` on resume,
+    /// without committing a capture or spending privacy budget.
+    func testCapture_whenCancelled_appendsCancelledToolEnvelope() async {
         env.screen.result = .failure(CancellationError())
 
         let messages = await dispatch(.capture(target: "screen", windowTitle: nil), tool: ToolNames.screenCapture)
 
-        XCTAssertEqual(messages, [])
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.role, .tool)
+        XCTAssertTrue(envelope(messages).contains("\"CANCELLED\""), "got: \(envelope(messages))")
+        XCTAssertTrue(envelope(messages).contains("\"ok\":false"), "got: \(envelope(messages))")
+        XCTAssertNil(sut._testLastComputerUseCapture(stepID: Self.stepID, taskID: Self.taskID))
     }
 
     /// The main model can't see images and no Vision model is configured, so the screenshot has
@@ -392,14 +393,10 @@ final class ComputerUseDispatcherCoverageTests: XCTestCase, @unchecked Sendable 
                      "clicks must keep resolving against the last capture the model actually saw")
     }
 
-    /// Cancellation during the Vision round-trip is the one that is easiest to get wrong: unlike the
-    /// screenshot, this await is not obviously an OS call, and a `catch` that treated it as a
-    /// generic failure would tell the model "the Vision model failed" for a step the user had just
-    /// paused — and append a tool result into a conversation that is being torn down.
-    ///
-    /// RED: remove `catch is CancellationError { return }` from the description path → the envelope
-    /// blames the Vision model.
-    func testCapture_whenTheVisionDescriptionIsCancelled_appendsNothing() async {
+    /// P0.4: Cancellation during the Vision round-trip pairs the wire with a `CANCELLED` `.tool`
+    /// envelope (never blaming the Vision model as a failure) and leaves the click coordinate
+    /// space untouched.
+    func testCapture_whenTheVisionDescriptionIsCancelled_appendsCancelledToolEnvelope() async {
         let delegate = MockLLMExecutionDelegate()
         delegate.visionLLMConfig = LLMConfig(baseURLString: "http://127.0.0.1:1", modelName: "v")
         sut.delegate = delegate
@@ -411,7 +408,11 @@ final class ComputerUseDispatcherCoverageTests: XCTestCase, @unchecked Sendable 
             client: CancellingChatClient(), config: LLMConfig(), networkLogger: nil,
             conversationMessages: &messages, tracker: nil)
 
-        XCTAssertEqual(messages, [])
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.role, .tool)
+        XCTAssertTrue(envelope(messages).contains("\"CANCELLED\""), "got: \(envelope(messages))")
+        XCTAssertFalse(envelope(messages).contains("Vision"),
+                       "cancellation must not blame the Vision model: \(envelope(messages))")
         XCTAssertNil(sut._testLastComputerUseCapture(stepID: Self.stepID, taskID: Self.taskID))
     }
 

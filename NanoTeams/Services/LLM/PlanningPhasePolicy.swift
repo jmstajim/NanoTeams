@@ -128,7 +128,7 @@ nonisolated enum PlanningPhasePolicy {
             PlanningWireScanProbe.noteExamined()
             #endif
             guard message.role == .user, let content = message.content else { return false }
-            return content.contains(briefMarker) || content.contains(legacyBriefMarker)
+            return Self.containsLineAnchoredMarker(briefMarker, in: content) || Self.containsLineAnchoredMarker(legacyBriefMarker, in: content)
         }
     }
 
@@ -142,7 +142,7 @@ nonisolated enum PlanningPhasePolicy {
             PlanningWireScanProbe.noteExamined()
             #endif
             guard message.role == .user, let content = message.content else { return false }
-            return content.contains(closedMarker) || content.contains(legacyClosedMarker)
+            return Self.containsLineAnchoredMarker(closedMarker, in: content) || Self.containsLineAnchoredMarker(legacyClosedMarker, in: content)
         }
     }
 
@@ -538,6 +538,14 @@ nonisolated enum PlanningPhasePolicy {
     // `ScratchpadNotePolicy`: the phase is only one of three writers, and the
     // wording is now display-only for ALL of them — a property that file makes
     // structural rather than incidental.
+
+    /// True iff `marker` appears at the start of `content` or immediately after a line break.
+    /// Rejects deeper headings (`#### Planning phase` inside a compaction seed) and inline quotes.
+    private static func containsLineAnchoredMarker(_ marker: String, in content: String) -> Bool {
+        content.hasPrefix(marker)
+            || content.contains("\n" + marker)
+            || content.contains("\r" + marker)
+    }
 }
 
 #if DEBUG

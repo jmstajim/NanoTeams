@@ -199,15 +199,36 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(errorMessage.contains("empty key"))
     }
 
-    func testInvalidJSONRecoveredViaRawInput() async {
-        // Invalid JSON is recovered — raw string wrapped as __raw_input__ fallback
-        let call = StepToolCall(name: "list_files", argumentsJSON: "{not valid json}")
-        let result = await runtime.executeAll(context: context, toolCalls: [call]).first!
+    func testMalformedJSON_isRefusedAsInvalidArgsNotWrappedAsRawInput() async {
+        // Malformed JSON starting with `{` or `[` must be refused cleanly with INVALID_ARGS
+        // rather than wrapped in `__raw_input__` (T17d / P1.4).
+        for raw in ["{not valid json}", "[unclosed"] {
+            let call = StepToolCall(name: "list_files", argumentsJSON: raw)
+            let result = await runtime.executeAll(context: context, toolCalls: [call]).first!
 
-        // Tool handler receives {"__raw_input__": "{not valid json}"} and proceeds
-        // (ls doesn't require string args via requiredString, so it won't use __raw_input__,
-        // but the point is it doesn't crash with a JSON parse error)
-        XCTAssertFalse(result.outputJSON.contains("isn't in the correct format"))
+            XCTAssertTrue(result.isError, "Malformed JSON must fail: \(raw)")
+            let payload = decodeJSONObject(result.outputJSON)
+            let error = payload["error"] as? [String: Any]
+            XCTAssertEqual(error?["code"] as? String, ToolErrorCode.invalidArgs.rawValue, result.outputJSON)
+            let message = error?["message"] as? String ?? ""
+            XCTAssertTrue(message.contains("fix the JSON syntax"), result.outputJSON)
+            XCTAssertFalse(message.contains("isn't in the correct format"), "No Foundation localizedDescription")
+        }
+    }
+
+    func testBareProse_refusedOnZeroRequiredStringTool_recoveredOnRequiredStringTool() async throws {
+        // `list_files` declares no required string parameter -> bare prose is refused.
+        let listCall = StepToolCall(name: ToolNames.listFiles, argumentsJSON: "some plain prose")
+        let listResult = await runtime.executeAll(context: context, toolCalls: [listCall]).first!
+        XCTAssertTrue(listResult.isError, listResult.outputJSON)
+        let listError = decodeJSONObject(listResult.outputJSON)["error"] as? [String: Any]
+        XCTAssertEqual(listError?["code"] as? String, ToolErrorCode.invalidArgs.rawValue, listResult.outputJSON)
+
+        // `ask_supervisor` declares required string `question` -> bare prose still recovers via `__raw_input__`.
+        let askCall = StepToolCall(name: ToolNames.askSupervisor, argumentsJSON: "Should I proceed?")
+        let askResult = await runtime.executeAll(context: context, toolCalls: [askCall]).first!
+        XCTAssertFalse(askResult.isError, askResult.outputJSON)
+        XCTAssertEqual(askResult.signal, .supervisorQuestion("Should I proceed?"))
     }
 
     func testEmptyJSONObjectIsValid() async {
@@ -372,5 +393,61 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(result.outputJSON.contains("tool_not_found") || result.outputJSON.contains("not_found"),
                       "Should contain tool_not_found error")
         XCTAssertTrue(result.isError)
+    }
+
+    // MARK: - T27: Deferred vs parking signal logging in tool_calls.jsonl
+
+    func testDeferredFinalizedSignals_skipInterimStubInToolCallsJSONL_whileParkingSignalsStillLog() async throws {
+        // Non-parking deferred signal (`task_status`) emits an interim pending stub that finalizers
+        // replace, so `ToolRuntime.executeOne` must NOT write a duplicate stub to `tool_calls.jsonl`.
+        let deferredResult = await executeTool(
+            runtime: runtime, context: context, name: ToolNames.taskStatus, args: ["task_id": 1])
+        XCTAssertFalse(deferredResult.isError, deferredResult.outputJSON)
+        XCTAssertTrue(ToolRuntime.isDeferredFinalizedSignal(deferredResult.signal))
+        XCTAssertFalse(
+            fileManager.fileExists(atPath: logURL.path),
+            "Non-parking deferred signal must not log an interim stub in tool_calls.jsonl")
+
+        // Synchronous validation error on the same tool (`signal == nil`) DOES log immediately.
+        let badResult = await executeTool(
+            runtime: runtime, context: context, name: ToolNames.taskStatus, args: [:])
+        XCTAssertTrue(badResult.isError)
+        XCTAssertEqual(try loggedRecords().count, 1)
+
+        // Parking signals (`ask_supervisor`, `wait_for_events`) STILL log pending immediately.
+        let askResult = await executeTool(
+            runtime: runtime, context: context, name: ToolNames.askSupervisor, args: ["question": "Ready?"])
+        XCTAssertFalse(askResult.isError)
+        XCTAssertFalse(ToolRuntime.isDeferredFinalizedSignal(askResult.signal))
+
+        let waitResult = await executeTool(
+            runtime: runtime, context: context, name: ToolNames.waitForEvents, args: [:])
+        XCTAssertFalse(waitResult.isError)
+        XCTAssertFalse(ToolRuntime.isDeferredFinalizedSignal(waitResult.signal))
+
+        XCTAssertEqual(try loggedRecords().count, 3)
+
+        // `logDeferredCall` writes ONE resolved record with `durationMS`.
+        runtime.logDeferredCall(
+            taskID: context.taskID,
+            runID: context.runID,
+            roleID: context.roleID,
+            toolName: ToolNames.taskStatus,
+            argumentsJSON: #"{"task_id":1}"#,
+            resultJSON: #"{"ok":true,"data":{"status":"running"}}"#,
+            errorMessage: nil,
+            durationMS: 42.5)
+        let records = try loggedRecords()
+        XCTAssertEqual(records.count, 4)
+        XCTAssertEqual(records[3]["toolName"] as? String, ToolNames.taskStatus)
+        XCTAssertEqual(records[3]["durationMS"] as? Double, 42.5)
+    }
+
+    func testUnknownToolHint_usesModeNeutralToolListWording() async {
+        let result = await executeTool(
+            runtime: runtime, context: context, name: "nonexistent_tool_probe", args: [:])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("in your tool list"), result.outputJSON)
+        XCTAssertFalse(result.outputJSON.contains("in your system prompt"), result.outputJSON)
     }
 }

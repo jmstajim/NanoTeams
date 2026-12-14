@@ -31,7 +31,10 @@ extension LLMExecutionService {
         guard let content = await delegate.consumeQueuedSupervisorMessage(
             taskID: taskID, roleID: roleID, stepID: stepID
         ) else { return false }
-        conversationMessages.append(ChatMessage(role: .user, content: content))
+        let wireContent = isAutovisorStep(stepID: stepID, taskID: taskID)
+            ? AutovisorClockContext.prepending(to: content)
+            : content
+        conversationMessages.append(ChatMessage(role: .user, content: wireContent))
         return true
     }
 
@@ -59,7 +62,8 @@ extension LLMExecutionService {
         taskID: Int,
         tracker: ToolCallTracker,
         allowedToolNames: Set<String>,
-        conversationMessages: inout [ChatMessage]
+        conversationMessages: inout [ChatMessage],
+        mode: ToolCallingMode? = nil
     ) async {
         let calls = tracker.recentCalls(limit: ToolCallLoopDetector.windowSize)
         guard let loopDetection = ToolCallLoopDetector.detectLoopPattern(in: calls) else { return }
@@ -73,12 +77,13 @@ extension LLMExecutionService {
         guard executionStates[stepKey]?.warnedLoopSignatures.contains(signature) != true else { return }
         executionStates[stepKey]?.warnedLoopSignatures.insert(signature)
 
+        let resolvedMode = mode
+            ?? delegate?.loadedTask(taskID)?.runs.last?.steps.first(where: { $0.id == stepID })?.replayToolCallingMode
+            ?? .promptTaught
         let warningMessage = Self.loopWarningMessage(
-            loopDetection: loopDetection, allowedToolNames: allowedToolNames
+            loopDetection: loopDetection, allowedToolNames: allowedToolNames, mode: resolvedMode
         )
-        conversationMessages.append(
-            ChatMessage(role: .user, content: warningMessage)
-        )
+        Self.appendLoopWarningToWire(warningMessage, conversationMessages: &conversationMessages)
         // Persist with the SAME role that went over the wire. A `.system` copy
         // (the pre-fix behavior) put a mid-conversation system message into
         // every stateless rebuild (HTTP 400 fallback, resume, revision) —
@@ -139,7 +144,8 @@ extension LLMExecutionService {
     /// Internal (not private) for test pinning.
     nonisolated static func loopWarningMessage(
         loopDetection: LoopDetection,
-        allowedToolNames: Set<String>
+        allowedToolNames: Set<String>,
+        mode: ToolCallingMode = .promptTaught
     ) -> String {
         let escalation = Self.escalationClause(code: nil, tool: nil, allowedToolNames: allowedToolNames)
 
@@ -177,10 +183,9 @@ extension LLMExecutionService {
             let codeClause = code.map { " with the same error (\($0))" } ?? ""
             let directive: String
             if code == "INVALID_ARGS" {
-                // The one code whose cure is fully specified by the schema the role
-                // already has on the wire.
-                directive = "Re-read \(tool)'s parameter list in your instructions and send "
-                    + "every required argument inside the `arguments` object."
+                directive = mode == .native
+                    ? "Check the latest error message for \(tool)'s required parameters and send every required argument with valid values."
+                    : "Check the latest error message for \(tool)'s required parameters and send every required argument inside the `arguments` object."
             } else {
                 directive = "Repeating it cannot succeed — read the error message, change "
                     + "the arguments, or take a different step."
@@ -250,8 +255,9 @@ extension LLMExecutionService {
 
     /// The "stop planning, act" rung, shared by the scratchpad ladder.
     private nonisolated static func executeNowDirective(allowedToolNames: Set<String>) -> String {
-        if allowedToolNames.contains(ToolNames.editFile) {
-            return "Execute step 1 of your plan now — start with edit_file or write_file."
+        let writeTools = [ToolNames.editFile, ToolNames.writeFile].filter(allowedToolNames.contains)
+        if !writeTools.isEmpty {
+            return "Execute step 1 of your plan now — start with \(writeTools.joined(separator: " or "))."
         }
         if allowedToolNames.contains(ToolNames.createArtifact) {
             return "Execute your plan now and submit the deliverable via create_artifact."
@@ -307,15 +313,16 @@ extension LLMExecutionService {
     ///   or more questions, or one with its options enumerated. No default: a default hides
     ///   the axis from every value scan (`Ratchet/NudgeTextPinTests` renders both).
     nonisolated static func noToolCallNudge(
-        allowedToolNames: Set<String>, questionnaire: Bool
+        allowedToolNames: Set<String>, questionnaire: Bool, mode: ToolCallingMode = .promptTaught
     ) -> String {
+        let shape = mode == .promptTaught ? Self.callShapeClause(allowedToolNames: allowedToolNames, mode: .promptTaught) : ""
         // Anchored to the note, never to the reader's present ("You replied…" until
         // 2026-09-07): a nudge is never retired, and after the next tool call the sentence
         // must still name the turn it was about (R3.8.4).
         if allowedToolNames.contains(ToolNames.waitForEvents) {
             return "The turn immediately before this note was text and did not call any tools; "
                 + "the text is recorded. Call the next tool you need, or wait_for_events to go "
-                + "idle for this pass."
+                + "idle for this pass.\(shape)"
         }
         if questionnaire, allowedToolNames.contains(ToolNames.askSupervisorForm) {
             return "The turn immediately before this note was text and did not call any tools, "
@@ -329,10 +336,10 @@ extension LLMExecutionService {
         // These are the words of the step's own `## Final reminder` (`advisoryStepEnding`).
         if allowedToolNames.contains(ToolNames.askSupervisor) {
             return "The turn immediately before this note was text and did not call any tools. "
-                + "Reply by calling ask_supervisor with your full response in its `question` field."
+                + "Reply by calling ask_supervisor with your full response in its `question` field.\(shape)"
         }
         return "The turn immediately before this note was text and did not call any tools. "
-            + "Call the next tool you need to continue."
+            + "Call the next tool you need to continue.\(shape)"
     }
 
     /// runtime-prompt
@@ -349,7 +356,7 @@ extension LLMExecutionService {
     /// - Parameter questionnaire: as in `noToolCallNudge` — the repeated text carried the
     ///   form's shape. Read only inside the ask rung, so the ladder's order is untouched.
     nonisolated static func repetitiveNonToolNudge(
-        count: Int, allowedToolNames: Set<String>, questionnaire: Bool
+        count: Int, allowedToolNames: Set<String>, questionnaire: Bool, mode: ToolCallingMode = .promptTaught
     ) -> String {
         let escalation = allowedToolNames.contains(ToolNames.askSupervisor)
             ? " If you're blocked, call ask_supervisor with a specific question."
@@ -368,13 +375,14 @@ extension LLMExecutionService {
         } else {
             action = "Call the tool that advances your next step."
         }
+        let shape = Self.repetitiveNonToolShapeClause(allowedToolNames: allowedToolNames, questionnaire: questionnaire, mode: mode)
         // Anchored to this note's own position (playbook R3.8.4): the note is never retired,
         // and "your last N responses" stops being true one turn later. The tail names its
         // referent the same way — "the text of those turns", the N turns this note opens with —
         // never "that text", which a model re-binds turns later to the last text it sees
         // (rule #419; it said "that text" until 2026-11-30).
         return "The \(count) turns immediately before this note were near-identical and "
-            + "contained no tool calls. \(action) Do not repeat the text of those turns outside a tool call."
+            + "contained no tool calls. \(action) Do not repeat the text of those turns outside a tool call.\(shape)"
     }
 
     /// Illustrative tool ids for the "missing top-level `name`" explainer, filtered to
@@ -458,6 +466,18 @@ extension LLMExecutionService {
         }
         guard let q = outcome.supervisorQuestion, supervisorMode == .autonomous else { return nil }
         let inquiry = outcome.supervisorInquiry
+        // Interactive Autovisor pass asking the Supervisor via `ask_supervisor_form`:
+        // park for the real Supervisor instead of self-answering in autonomous mode.
+        if inquiry != nil,
+           task.runs.indices.contains(runIndex),
+           task.runs[runIndex].steps.indices.contains(stepIndex),
+           isAutovisorStep(stepID: stepID, taskID: task.id),
+           approvalHumanPresent(
+               task: task,
+               step: task.runs[runIndex].steps[stepIndex],
+               supervisorMode: supervisorMode) {
+            return nil
+        }
 
         // `nil` means CANCELLED, not "no answer". Returning `nil` here leaves the question
         // standing and lets the caller park the step at `.needsSupervisorInput`, which is
@@ -515,5 +535,33 @@ extension LLMExecutionService {
             authorLabel: nil,
             isFromAutomatedSupervisor: true)
         return .continueLoop
+    }
+
+    /// Folds a loop warning onto the trailing unsent `.tool` message when one is present so
+    /// no standalone `.user` turn breaks prefix-cache continuity (Playbook R3.8.3). Leaves
+    /// `carriesErrorDirection` untouched so valid calls are not blamed by HTTP-500 repair.
+    private nonisolated static func appendLoopWarningToWire(
+        _ warningMessage: String, conversationMessages: inout [ChatMessage]
+    ) {
+        if let last = conversationMessages.last, last.role == .tool {
+            conversationMessages[conversationMessages.count - 1].content =
+                Self.appendingDirection(warningMessage, to: last.content ?? "")
+        } else {
+            conversationMessages.append(ChatMessage(role: .user, content: warningMessage))
+        }
+    }
+
+    /// Appends the Harmony call-shape illustration to non-questionnaire `.promptTaught` arms
+    /// of `repetitiveNonToolNudge`. Suppressed on the questionnaire arm so `preferredExampleTools`
+    /// never illustrates `ask_supervisor` beside an `ask_supervisor_form` directive.
+    private nonisolated static func repetitiveNonToolShapeClause(
+        allowedToolNames: Set<String>, questionnaire: Bool, mode: ToolCallingMode
+    ) -> String {
+        guard mode == .promptTaught else { return "" }
+        let isQuestionnaireArm = !allowedToolNames.contains(ToolNames.createArtifact)
+            && !allowedToolNames.contains(ToolNames.waitForEvents)
+            && questionnaire && allowedToolNames.contains(ToolNames.askSupervisorForm)
+        return isQuestionnaireArm
+            ? "" : Self.callShapeClause(allowedToolNames: allowedToolNames, mode: .promptTaught)
     }
 }

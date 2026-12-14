@@ -432,4 +432,40 @@ final class ExternalRunTimeoutContractTests: NTMSOrchestratorTestBase, @unchecke
         XCTAssertEqual(refused["code"] as? String, "INVALID_ARGS")
         XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 60)
     }
+
+    /// An evicted paused task is reloaded before the shared guard checks `elapsed`, so cache
+    /// eviction cannot bypass the `seconds <= elapsed` refusal.
+    func testSetTimeout_onEvictedPausedRun_atOrBelowItsElapsedTime_isRefused() async throws {
+        try await openExternalFolder()
+        let createdTaskID = await sut.createTask(
+            title: "Evicted Paused", supervisorTask: "x", preferredTeamID: team.id, makeActive: false,
+            origin: .externalAgent(agent))
+        let taskID = try XCTUnwrap(createdTaskID)
+        await sut.ensureTaskLoaded(taskID)
+        let now = MonotonicClock.shared.now()
+        _ = await sut.mutateTask(taskID: taskID) { task in
+            var run = Run(
+                id: 0,
+                createdAt: now.addingTimeInterval(-3_600),
+                steps: [StepExecution(id: self.roleA.id, role: Role.fromDefinition(self.roleA),
+                                      title: self.roleA.name, status: .paused)],
+                roleStatuses: [self.roleA.id: .working],
+                round: 1
+            )
+            run.timedOutAt = now.addingTimeInterval(-60)
+            run.timedOutAtLimit = 1_800
+            run.pauseCause = .runTimedOut
+            task.runs = [run]
+            task.runTimeoutSeconds = 1_800
+        }
+        sut.evictLoadedTask(taskID)
+        XCTAssertNil(sut.loadedTask(taskID), "premise: task must be evicted from memory")
+
+        let refused = try refusal(await setTimeout(taskID, 1_800))
+        XCTAssertEqual(refused["code"] as? String, "INVALID_ARGS")
+        let details = try XCTUnwrap(refused["details"] as? [String: Any])
+        let elapsed = try XCTUnwrap(Int(try XCTUnwrap(details["elapsed"] as? String)))
+        XCTAssertGreaterThanOrEqual(elapsed, 3_600)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 1_800, "a refused value changes nothing")
+    }
 }

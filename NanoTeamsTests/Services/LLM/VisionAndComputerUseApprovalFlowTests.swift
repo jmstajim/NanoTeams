@@ -128,6 +128,7 @@ final class VisionAndComputerUseApprovalFlowTests: XCTestCase {
 
     /// Drives the real finalizer and hands back the conversation it built.
     private func runVision(_ result: ToolExecutionResult,
+                           config: LLMConfig = LLMConfig(),
                            allowedToolNames: Set<String> = []) async -> [ChatMessage] {
         var conversation: [ChatMessage] = []
         await service.appendVisionResult(
@@ -136,7 +137,7 @@ final class VisionAndComputerUseApprovalFlowTests: XCTestCase {
             stepID: stepID,
             taskID: taskID, allowedToolNames: allowedToolNames,
             client: client,
-            config: LLMConfig(),
+            config: config,
             networkLogger: nil,
             conversationMessages: &conversation,
             tracker: tracker)
@@ -529,17 +530,22 @@ final class VisionAndComputerUseApprovalFlowTests: XCTestCase {
         XCTAssertEqual(tracker.recentCalls(limit: 10).first?.wasSuccessful, false)
     }
 
-    /// Pause cancels the step mid-analysis. `catch is CancellationError` returns WITHOUT recording
-    /// anything — a paused step must not be left carrying a fabricated failure that the model then
-    /// tries to recover from on resume.
-    func testCancellation_leavesNoRecordAtAll() async {
+    /// P0.4: Pause cancels the step mid-analysis. `catch is CancellationError` pairs the wire
+    /// transcript with a `CANCELLED` `.tool` message (so resume never sends an orphaned
+    /// `tool_call`), while leaving the interim card untouched and recording nothing in the feed
+    /// or loop tracker.
+    func testCancellation_pairsWireWithCancelledToolEnvelope_andPersistsNoError() async {
         delegate.visionLLMConfig = LLMConfig()
         client.failure = CancellationError()
         writeImage("shot.png")
 
         let conversation = await runVision(visionResult(path: "shot.png"))
 
-        XCTAssertTrue(conversation.isEmpty, "a cancelled analysis appends no tool turn")
+        XCTAssertEqual(conversation.count, 1, "a cancelled analysis must pair the wire with one CANCELLED tool turn")
+        XCTAssertEqual(conversation.first?.role, .tool)
+        XCTAssertEqual(conversation.first?.toolCallID, providerID)
+        XCTAssertTrue((conversation.first?.content ?? "").contains("\"CANCELLED\""),
+                      "got: \(conversation.first?.content ?? "nil")")
         XCTAssertTrue(persistedStep?.llmConversation.isEmpty ?? false)
         assertToolCardStillSaysAnalyzing(
             "a cancelled analysis must leave the interim card, not an error")
@@ -639,22 +645,241 @@ final class VisionAndComputerUseApprovalFlowTests: XCTestCase {
                        "the in-chat branch still commits the tool card")
     }
 
-    /// Computer Use off ⇒ the in-chat branch is not even considered, no matter how capable the
-    /// main model is. This is what keeps `analyze_image` unchanged for everyone who never enabled
-    /// the feature.
-    func testInChat_notTakenWhenComputerUseIsOff() async {
+    /// Computer Use off STILL takes the native in-chat branch when the step's own model supports
+    /// vision and `Settings → Vision` is either off (`nil`) or resolves to the same
+    /// `(provider, normalizedBaseURL, model)` triple as the step.
+    func testInChat_takenEvenWhenComputerUseIsOff_whenVisionOffOrSameTriple() async {
         delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
-        delegate.visionLLMConfig = LLMConfig()
         client.visionSupport = true
-        client.reply = "A red button."
+        let bytes = writeImage("shot.png")
+        let stepConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "vlm-main")
+
+        // 1. Settings → Vision disabled (`nil`)
+        delegate.visionLLMConfig = nil
+        let withVisionOff = await runVision(
+            visionResult(path: "shot.png", prompt: "Inspect off"), config: stepConfig)
+        XCTAssertEqual(client.streamChatCallCount, 0, "main model sees images directly with Vision off")
+        XCTAssertEqual(withVisionOff.count, 2)
+        XCTAssertEqual(withVisionOff[1].imageContent?.first?.base64Data, bytes.base64EncodedString())
+
+        // 2. Settings → Vision pointing at the same triple (trailing slash + host/model casing)
+        delegate.visionLLMConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: "HTTP://127.0.0.1:1234/", modelName: " VLM-MAIN ")
+        let withSameTriple = await runVision(
+            visionResult(path: "shot.png", prompt: "Inspect same"), config: stepConfig)
+        XCTAssertEqual(client.streamChatCallCount, 0, "same triple must stay in-chat, no sub-chat")
+        XCTAssertEqual(withSameTriple.count, 2)
+        XCTAssertEqual(withSameTriple[1].imageContent?.first?.base64Data, bytes.base64EncodedString())
+    }
+
+    /// Even when the step's own model supports vision (and Computer Use is on), an explicit
+    /// `Settings → Vision` override pointing to a DIFFERENT model, server, or provider routes to
+    /// the separate `VisionAnalysisService` sub-chat without probing the main model.
+    func testSubModel_takenWhenVisionOverrideDiffersInModelURLOrProvider() async {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .manual)
+        client.visionSupport = true
+        client.reply = "Sub-model description."
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "vlm-main")
+
+        let overrides: [(String, LLMConfig)] = [
+            ("different model", LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "vlm-other")),
+            ("different URL", LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1235", modelName: "vlm-main")),
+            ("distinct loopback spelling", LLMConfig(provider: .lmStudio, baseURLString: "http://localhost:1234", modelName: "vlm-main")),
+            ("different provider", LLMConfig(provider: .ollama, baseURLString: "http://127.0.0.1:1234", modelName: "vlm-main")),
+        ]
+        for (index, (label, overrideConfig)) in overrides.enumerated() {
+            delegate.visionLLMConfig = overrideConfig
+            let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+            XCTAssertEqual(client.streamChatCallCount, index + 1, "\(label) must call sub-model")
+            XCTAssertEqual(conversation.count, 1, "\(label) must not append in-chat image turn")
+            XCTAssertEqual(client.lastConfig?.provider, overrideConfig.provider, label)
+            XCTAssertEqual(client.lastConfig?.baseURLString, overrideConfig.baseURLString, label)
+            XCTAssertEqual(client.lastConfig?.modelName, overrideConfig.modelName, label)
+            XCTAssertEqual(
+                successData(conversation.first?.content)["analysis"] as? String,
+                "Sub-model description.", label)
+        }
+        XCTAssertEqual(client.visionProbeCount, 0, "distinct override must skip main-model vision probe")
+    }
+
+    /// On Splash (`modelChosenByServer == true`), alias, blank (`"Use global"`), and stale Vision
+    /// names on the same server all resolve to the same served model and stay in the main chat
+    /// using the `served.vision` cached by `noteServedModel`.
+    func testInChat_onSplash_matchesAliasBlankAndStaleVisionOverrideOnSameServer() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let served = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4", "local"], contextLength: 65_536, vision: true))
+        client.servedReading = .served(served)
+        client.visionSupport = nil  // proves `noteServedModel` supplies the vision verdict
+        let base = "http://127.0.0.1:8000"
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
         writeImage("shot.png")
 
-        let conversation = await runVision(visionResult(path: "shot.png"))
+        for visionName in ["", "local", "org/old:Q4", "org/vlm:Q4"] {
+            delegate.visionLLMConfig = LLMConfig(
+                provider: .splash, baseURLString: base + "/", modelName: visionName)
+            let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+            XCTAssertEqual(client.streamChatCallCount, 0, "visionName='\(visionName)' must stay in-chat")
+            XCTAssertEqual(conversation.count, 2, "visionName='\(visionName)' must append image turn")
+        }
+        XCTAssertEqual(client.visionProbeCount, 0, "noteServedModel cached served.vision == true")
+    }
 
-        XCTAssertEqual(client.streamChatCallCount, 1, "the sub-model path must still be used")
-        XCTAssertEqual(conversation.count, 1, "no image turn is appended")
-        XCTAssertNil(conversation.first?.imageContent)
-        XCTAssertEqual(successData(conversation.first?.content)["analysis"] as? String, "A red button.")
+    /// On Splash, a Vision override pointing to a DIFFERENT Splash server routes to the sub-chat.
+    func testSubModel_onSplash_differentServerRoutesToSubChat() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let served = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true))
+        service.noteServedModel(served, baseURLString: "http://127.0.0.1:8000")
+        client.servedReading = .served(
+            try XCTUnwrap(ServedModel(names: ["org/dedicated-vl:Q4"], contextLength: 32_768, vision: true)))
+        client.reply = "From dedicated Splash."
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(
+            provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "org/vlm:Q4")
+        delegate.visionLLMConfig = LLMConfig(
+            provider: .splash, baseURLString: "http://127.0.0.1:8001", modelName: "")
+
+        let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(client.streamChatCallCount, 1)
+        XCTAssertEqual(client.lastConfig?.baseURLString, "http://127.0.0.1:8001")
+        XCTAssertEqual(client.lastConfig?.modelName, "org/dedicated-vl:Q4")
+        XCTAssertEqual(
+            successData(conversation.first?.content)["analysis"] as? String,
+            "From dedicated Splash.")
+    }
+
+    /// When `Settings → Vision` is OFF (`nil`) and the main model DOES support vision, an
+    /// unreadable file must report the file error — NEVER the false `"No vision model is configured"`.
+    func testInChat_withVisionOverrideOff_unreadableFileReportsFileErrorNotNotConfigured() async {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        delegate.visionLLMConfig = nil
+        client.visionSupport = true
+
+        let conversation = await runVision(visionResult(path: "missing-native.png"))
+        XCTAssertEqual(conversation.count, 1)
+        let message = errorMessage(conversation.first?.content)
+        XCTAssertTrue(message.contains("Image file not found"), "got: \(message)")
+        XCTAssertTrue(message.contains("missing-native.png"), "got: \(message)")
+        XCTAssertFalse(message.contains("No vision model is configured"), "got: \(message)")
+        XCTAssertEqual(client.streamChatCallCount, 0)
+    }
+
+    /// On Splash with Vision override off and an unreadable listing when Vision was already noted
+    /// as `vision: true`, a blank Vision override on the same server still stays in-chat.
+    func testInChat_onSplash_blankVisionWithUnknownListing_staysInChat() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let base = "http://127.0.0.1:8000"
+        service.noteServedModel(
+            try XCTUnwrap(ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true)),
+            baseURLString: base)
+        client.servedReading = .unknown
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
+        delegate.visionLLMConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "")
+
+        let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(client.streamChatCallCount, 0)
+        XCTAssertEqual(conversation.count, 2)
+        XCTAssertEqual(client.servedModelCallCount, 0,
+                       "already-noted Splash server must not re-fetch /v1/models for blank Vision override")
+    }
+
+    /// On an already-noted Splash server, repeated blank or alias Vision overrides reuse the noted
+    /// reading with zero extra `/v1/models` fetches and zero vision probes.
+    func testInChat_onSplash_alreadyNotedBlankAndAliasVision_skipsRedundantServedModelFetch() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let base = "http://127.0.0.1:8001"
+        let served = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4", "local"], contextLength: 65_536, vision: true))
+        service.noteServedModel(served, baseURLString: base)
+        client.servedReading = .served(served)
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
+
+        for visionName in ["", "   ", "local", "org/vlm:Q4"] {
+            delegate.visionLLMConfig = LLMConfig(
+                provider: .splash, baseURLString: base + "/", modelName: visionName)
+            let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+            XCTAssertEqual(conversation.count, 2, "visionName='\(visionName)' must stay in-chat")
+        }
+        XCTAssertEqual(client.servedModelCallCount, 0)
+        XCTAssertEqual(client.visionProbeCount, 0)
+        XCTAssertEqual(client.streamChatCallCount, 0)
+    }
+
+    /// If Splash restarts mid-step onto another vision model on the same server, resolving a
+    /// Vision override referencing the new model keeps image delivery native in-chat; restarting
+    /// onto a text-only model drops out of in-chat instead of attaching raw pixels to it.
+    func testInChat_onSplash_midStepRestartToVisionStaysInChat_andRestartToTextExitsInChat() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let base = "http://127.0.0.1:8000"
+        service.noteServedModel(
+            try XCTUnwrap(ServedModel(names: ["org/vlm-1:Q4"], contextLength: 65_536, vision: true)),
+            baseURLString: base)
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm-1:Q4")
+
+        // Restart onto a second vision-capable model.
+        client.servedReading = .served(
+            try XCTUnwrap(ServedModel(names: ["org/vlm-2:Q4"], contextLength: 65_536, vision: true)))
+        delegate.visionLLMConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm-2:Q4")
+        let visionRestartConv = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(visionRestartConv.count, 2, "same single-model Splash server must stay native")
+        XCTAssertEqual(client.streamChatCallCount, 0)
+
+        // Restart onto a text-only model — must NOT attach raw image natively.
+        client.servedReading = .served(
+            try XCTUnwrap(ServedModel(names: ["org/text-3:Q4"], contextLength: 65_536, vision: false)))
+        client.reply = "Fallback response."
+        delegate.visionLLMConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/text-3:Q4")
+        let textRestartConv = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(textRestartConv.count, 1, "text-only restarted Splash model must not get raw image")
+        XCTAssertEqual(client.streamChatCallCount, 1)
+    }
+
+    /// A stale Vision model name on an already-noted Splash server (`vision: true`) stays native
+    /// in-chat even if `/v1/models` transiently returns `.unknown`.
+    func testInChat_onSplash_staleVisionNameWithTransientUnknown_staysInChat() async throws {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let base = "http://127.0.0.1:8000"
+        service.noteServedModel(
+            try XCTUnwrap(ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true)),
+            baseURLString: base)
+        client.servedReading = .unknown
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
+        delegate.visionLLMConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/old:Q4")
+
+        let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(client.servedModelCallCount, 1, "unmatched stale name still probes once for foreignServer")
+        XCTAssertEqual(client.streamChatCallCount, 0, "transient .unknown must stay native on noted Splash server")
+        XCTAssertEqual(conversation.count, 2)
+    }
+
+    /// A foreign server answering on a Splash Vision endpoint during resolution surfaces the error.
+    func testSubModel_onSplash_foreignServerOnSameBaseDuringResolution_reportsError() async {
+        delegate.computerUsePolicy = ComputerUsePolicy(mode: .off)
+        let base = "http://127.0.0.1:8000"
+        client.servedReading = .foreignServer
+        writeImage("shot.png")
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
+        delegate.visionLLMConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/old:Q4")
+
+        let conversation = await runVision(visionResult(path: "shot.png"), config: stepConfig)
+        XCTAssertEqual(client.streamChatCallCount, 0)
+        XCTAssertEqual(conversation.count, 1)
+        XCTAssertEqual(errorCode(conversation.first?.content), ToolErrorCode.commandFailed.rawValue)
+        XCTAssertEqual(persistedToolCard?.isError, true)
+        let expected = ToolErrorHandler.classify(
+            LLMClientError.providerError(LLMProvider.splash.notThisServerMessage(baseURL: base))
+        ).message
+        XCTAssertEqual(
+            errorMessage(conversation.first?.content),
+            "Vision analysis failed: \(expected)")
     }
 
     /// An UNDETERMINABLE capability probe (the `LLMClient` default, and what every server without
@@ -998,8 +1223,13 @@ private final class StubVisionClient: LLMClient, @unchecked Sendable {
     var failure: Error?
     /// Answer to `modelSupportsVision`. `nil` mirrors the protocol default (undeterminable).
     var visionSupport: Bool?
+    /// Answer to `servedModel(config:)`. Defaults to `.unknown`.
+    var servedReading: ServedModelReading = .unknown
 
     private(set) var streamChatCallCount = 0
+    private(set) var servedModelCallCount = 0
+    private(set) var visionProbeCount = 0
+    private(set) var lastConfig: LLMConfig?
     private(set) var lastMessages: [ChatMessage] = []
 
     var lastImage: ImageContent? {
@@ -1007,7 +1237,7 @@ private final class StubVisionClient: LLMClient, @unchecked Sendable {
     }
 
     func streamChat(
-        config _: LLMConfig,
+        config: LLMConfig,
         messages: [ChatMessage],
         tools _: [ToolSchema],
         logger _: NetworkLogger?,
@@ -1015,6 +1245,7 @@ private final class StubVisionClient: LLMClient, @unchecked Sendable {
         roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         streamChatCallCount += 1
+        lastConfig = config
         lastMessages = messages
         let text = reply
         let thinking = reasoning
@@ -1032,5 +1263,13 @@ private final class StubVisionClient: LLMClient, @unchecked Sendable {
 
     func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
 
-    func modelSupportsVision(config _: LLMConfig) async -> Bool? { visionSupport }
+    func servedModel(config _: LLMConfig) async -> ServedModelReading {
+        servedModelCallCount += 1
+        return servedReading
+    }
+
+    func modelSupportsVision(config _: LLMConfig) async -> Bool? {
+        visionProbeCount += 1
+        return visionSupport
+    }
 }

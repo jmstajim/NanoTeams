@@ -21,11 +21,12 @@ struct PromptPreviewSheet: View {
     @State private var rendered: WirePreviewRender = .notRendered
     /// Resolved in `.task` for the role's effective config — see `TemplatePreviewSheet`.
     @State private var toolCallingMode: ToolCallingMode = .promptTaught
+    @State private var isVisionAvailable: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Full Prompt Preview", marker: true)
+                MonoLabel(text: "Full Prompt Preview", rule: true)
 
                 Spacer()
 
@@ -38,14 +39,12 @@ struct PromptPreviewSheet: View {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(Typography.caption)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
                 .disabled(rendered.plain == nil)
 
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -62,6 +61,8 @@ struct PromptPreviewSheet: View {
             }
         }
         .frame(minWidth: 640, minHeight: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         // `.task` closure runs outside body-tracking — env reads here do NOT
         // register observation. Refreshes only on sheet appear and on
         // role-identity flips (the only fields that can change while the sheet
@@ -80,7 +81,17 @@ struct PromptPreviewSheet: View {
             await store.refreshAgentSkills()
             let effective = LLMExecutionService.buildEffectiveConfig(
                 globalConfig: store.globalLLMConfig, roleOverride: roleDefinition.llmOverride)
-            toolCallingMode = await store.resolveToolCallingMode(for: effective)
+            if let resolved = try? await store.resolveServedModel(for: effective) {
+                toolCallingMode = await store.resolveToolCallingMode(for: resolved)
+                isVisionAvailable = roleDefinition.toolIDs.contains(ToolNames.analyzeImage)
+                    ? await store.resolveVisionAvailability(for: resolved)
+                    : store.visionLLMConfig != nil
+            } else {
+                // `resolveServedModel` throws only on `.foreignServer` — do not report a stale
+                // cached native-vision verdict from a previous server at this address.
+                toolCallingMode = .promptTaught
+                isVisionAvailable = store.visionLLMConfig != nil
+            }
             rendered = renderFromEnv()
         }
     }
@@ -98,12 +109,13 @@ struct PromptPreviewSheet: View {
             workFolder: workFolder,
             workFolderState: PromptBuilder.WireWorkFolder.from(orchestratorURL: store.workFolderURL),
             selectedScheme: workFolder?.settings.selectedScheme,
-            isVisionConfigured: store.visionLLMConfig != nil,
+            isVisionConfigured: isVisionAvailable,
             approval: ToolApprovalAvailability.forTeam(
                 bashMode: config.bashMode,
                 computerUseMode: config.computerUseMode,
                 team: team,
                 workFolderSettings: workFolder?.settings),
+            macOSPolicy: config.effectiveMacOSIntegrationsPolicy,
             globalContext: config.globalContext,
             agentInstructions: store.agentInstructions,
             attachedSkills: store.roleSkills?.resolve(roleDefinition.attachedSkillIDs) ?? [],
@@ -163,7 +175,7 @@ struct WirePreviewUnavailableView: View {
 
     var body: some View {
         VStack(spacing: Spacing.s) {
-            Image(systemName: "wand.and.stars")
+            Image(systemName: "doc.text")
                 .font(Typography.term3xl)
                 .foregroundStyle(Colors.textSecondary)
             Text("Preview unavailable")

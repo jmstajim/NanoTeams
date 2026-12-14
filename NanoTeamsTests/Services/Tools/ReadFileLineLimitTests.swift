@@ -114,8 +114,10 @@ final class ReadFileLineLimitTests: XCTestCase {
         XCTAssertTrue(json.contains("\(oversizeLines) lines"))
         XCTAssertTrue(json.contains("\(limit)-line read_file limit"))
         XCTAssertTrue(json.contains("read_lines"))
-        XCTAssertTrue(json.contains("\"start_line\" : \"1\"") || json.contains("\"start_line\":\"1\""))
-        XCTAssertTrue(json.contains("\"end_line\" : \"\(limit)\"") || json.contains("\"end_line\":\"\(limit)\""))
+        XCTAssertTrue(json.contains("\"start_line\" : 1") || json.contains("\"start_line\":1"),
+                      "next hint start_line must be numeric 1: \(json)")
+        XCTAssertFalse(json.contains("\"end_line\""),
+                       "next hint omits end_line so read_lines auto-caps cleanly: \(json)")
         // Body content must NOT leak into the error result.
         XCTAssertFalse(json.contains("Line 1\\nLine 2"))
     }
@@ -190,11 +192,11 @@ final class ReadFileLineLimitTests: XCTestCase {
             r.outputJSON)
     }
 
-    // MARK: - Single super-long line (no defensive byte cap)
+    // MARK: - Single long line under byte cap (50_000 < 100_000)
 
     func testReadFile_singleLongLine_readsCompletely() async throws {
-        // Pathological file: one 50_000-char line. total_lines == 1 ≤ limit, so it
-        // succeeds. No byte cap protects here — line semantics is the only contract.
+        // One 50_000-char line: total_lines == 1 ≤ limit and byte count < ToolConstants.readFileMaxBytes (100_000),
+        // so read_file still succeeds in full.
         let oneLine = String(repeating: "x", count: 50_000)
         _ = try writeFile(name: "single.txt", contents: oneLine)
 
@@ -230,9 +232,9 @@ final class ReadFileLineLimitTests: XCTestCase {
     }
 
     func testReadFile_oversizeFile_nextHintTargetsCorrectPath() async throws {
-        // Pins the exact shape of the `next: read_lines` suggestion: path
-        // echoes the rejected file, and `end_line` is the configured cap so
-        // the LLM's retry stays within the limit read_lines itself enforces.
+        // Pins the exact shape of the `next: read_lines` suggestion (T15): path
+        // echoes the rejected file, `start_line` is a numeric integer 1, and
+        // `end_line` is omitted so `read_lines` auto-caps and returns `next_start_line`.
         let limit = AppDefaults.readFileMaxLines
         let body = (1...(limit + 5)).map { "Line \($0)" }.joined(separator: "\n")
         _ = try writeFile(name: "hint.txt", contents: body)
@@ -240,14 +242,65 @@ final class ReadFileLineLimitTests: XCTestCase {
         let r = await runReadFile(args: "{\"path\": \"hint.txt\"}")
 
         XCTAssertTrue(r.isError)
-        let json = r.outputJSON
-        XCTAssertTrue(json.contains("\"suggested_cmd\" : \"read_lines\"")
-            || json.contains("\"suggested_cmd\":\"read_lines\""))
-        XCTAssertTrue(json.contains("\"path\" : \"hint.txt\"")
-            || json.contains("\"path\":\"hint.txt\""),
-            "next-hint args must echo the rejected path")
-        XCTAssertTrue(json.contains("\"end_line\" : \"\(limit)\"")
-            || json.contains("\"end_line\":\"\(limit)\""),
-            "next-hint must bound end_line to the cap")
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
+        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
+        XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
+        XCTAssertEqual(suggested["path"] as? String, "hint.txt")
+        XCTAssertEqual(suggested["start_line"] as? Int, 1)
+        XCTAssertNil(suggested["end_line"], "end_line must be omitted from read_file NextHint")
+    }
+
+    // MARK: - T14: Source-level byte ceiling (readFileMaxBytes = 100_000)
+
+    func testReadFile_multiLineOverByteLimit_rejectsWithInvalidArgsAndReadLinesHint() async throws {
+        // 20 lines × 6_000 bytes = 120_000 bytes > 100_000 while line count (20) <= lineLimit.
+        let line = String(repeating: "a", count: 6_000)
+        let body = Array(repeating: line, count: 20).joined(separator: "\n")
+        _ = try writeFile(name: "wide_multi.txt", contents: body)
+
+        let r = await runReadFile(args: "{\"path\": \"wide_multi.txt\"}")
+
+        XCTAssertTrue(r.isError, "file over readFileMaxBytes must be rejected without truncation")
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
+        let err = try XCTUnwrap(obj["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
+        let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
+        XCTAssertEqual(suggested["path"] as? String, "wide_multi.txt")
+        XCTAssertEqual(suggested["start_line"] as? Int, 1)
+        XCTAssertNil(suggested["end_line"])
+        XCTAssertFalse(r.outputJSON.contains(String(repeating: "a", count: 500)),
+                       "body must not leak into rejection envelope")
+    }
+
+    func testReadFile_singleLineOverByteLimit_rejectsWithSearchHint() async throws {
+        // Single minified 110_000-byte line: read_lines returns full lines, so NextHint routes to search.
+        let body = String(repeating: "z", count: ToolConstants.readFileMaxBytes + 10_000)
+        _ = try writeFile(name: "minified.js", contents: body)
+
+        let r = await runReadFile(args: "{\"path\": \"minified.js\"}")
+
+        XCTAssertTrue(r.isError)
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
+        let err = try XCTUnwrap(obj["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        XCTAssertEqual(next["suggested_cmd"] as? String, "search")
+        let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
+        XCTAssertEqual(suggested["paths"] as? [String], ["minified.js"])
+    }
+
+    func testReadFile_unlimitedSentinel_bypassesByteLimitToo() async throws {
+        let body = String(repeating: "m", count: ToolConstants.readFileMaxBytes + 5_000)
+        _ = try writeFile(name: "unlimited_bytes.txt", contents: body)
+
+        let r = await runReadFile(args: "{\"path\": \"unlimited_bytes.txt\"}", customLimit: 0)
+
+        XCTAssertFalse(r.isError, "lineLimit=0 sentinel must skip both line and byte caps: \(r.outputJSON)")
     }
 }

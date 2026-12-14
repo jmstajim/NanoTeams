@@ -24,8 +24,9 @@ enum MeetingStreamingService {
         // with no taskID/meetingID in scope. `LLMExecutionService+TeamMeeting` records the
         // `.chain(id: "meeting:…")` before the initial stream and hands the same bound recorder
         // to `MeetingToolExecutor` for the follow-ups, so both halves of one turn share a chain.
+        let effectiveConfig = try await client.resolvingServedModel(for: config)
         let stream = client.streamChat(
-            config: config,
+            config: effectiveConfig,
             messages: messages,
             tools: tools.isEmpty ? [] : tools,
             logger: logger,

@@ -7,6 +7,7 @@ final class ComputerUsePermissionServiceTests: XCTestCase {
 
     private func policy(
         mode: ComputerUseMode = .manual,
+        judgeEnabled: Bool = true,
         restriction: ComputerUseRestrictionLevel = .standard,
         allowlist: [String] = [],
         typing: [String] = [],
@@ -14,7 +15,7 @@ final class ComputerUsePermissionServiceTests: XCTestCase {
         gateFirstCaptureOnly: Bool = true
     ) -> ComputerUsePolicy {
         ComputerUsePolicy(
-            mode: mode, restrictionLevel: restriction,
+            mode: mode, judgeEnabled: judgeEnabled, restrictionLevel: restriction,
             targetAppAllowlist: allowlist, blockedTypingPatterns: typing, blockedKeyCombos: keys,
             gateFirstCaptureOnly: gateFirstCaptureOnly)
     }
@@ -259,11 +260,11 @@ final class ComputerUsePermissionServiceTests: XCTestCase {
         XCTAssertFalse(isDeny(ComputerUsePermissionService.evaluate(input(click, allowed: true, bounds: true), policy: policy())))
     }
 
-    // MARK: - Safety = Off (restrictionLevel .off)
+    // MARK: - LLM Judge decoupling (judgeEnabled × restrictions 4-way matrix)
 
-    func testSafetyOff_auto_allowsActionsWithoutReview() {
+    func testJudgeOff_auto_allowsActionsWithoutReview() {
         // Every action kind that would otherwise .ask runs without the judge.
-        let p = policy(mode: .auto, restriction: .off)
+        let p = policy(mode: .auto, judgeEnabled: false)
         let actions: [ComputerUseAction] = [
             .click(x: 10, y: 10, button: "left", double: false, target: nil),
             .typeText(text: "hello", target: nil),
@@ -272,67 +273,70 @@ final class ComputerUsePermissionServiceTests: XCTestCase {
         ]
         for action in actions {
             let d = ComputerUsePermissionService.evaluate(input(action, bounds: true), policy: p)
-            XCTAssertTrue(isAllow(d), "Safety Off in Auto must allow \(action) without review")
+            XCTAssertTrue(isAllow(d), "judgeEnabled=false in Auto must allow \(action) without review")
         }
     }
 
-    func testSafetyOff_manual_stillAsksHuman() {
-        // The safety picker is hidden outside Auto mode — a stored `.off` must
-        // never bypass the human approval Manual mode promises.
+    func testJudgeOff_manualAndSemiAutomatic_stillAskHuman() {
+        // Disabling the Auto judge must never bypass human approval in Manual or Semi-automatic.
         let click = ComputerUseAction.click(x: 10, y: 10, button: "left", double: false, target: nil)
-        let d = ComputerUsePermissionService.evaluate(
-            input(click, bounds: true), policy: policy(mode: .manual, restriction: .off))
-        XCTAssertTrue(isAsk(d), "Manual mode must still ask even with restrictionLevel .off")
+        for mode in [ComputerUseMode.manual, .semiAutomatic] {
+            let d = ComputerUsePermissionService.evaluate(
+                input(click, bounds: true), policy: policy(mode: mode, judgeEnabled: false))
+            XCTAssertTrue(isAsk(d), "\(mode) must still ask even with judgeEnabled=false")
+        }
+        let capture = ComputerUseAction.capture(target: "screen", windowTitle: nil)
+        XCTAssertTrue(isAsk(ComputerUsePermissionService.evaluate(
+            input(capture, captured: false), policy: policy(mode: .manual, judgeEnabled: false))))
     }
 
-    func testSafetyOff_modeOff_stillDeniesAll() {
-        // Master switch (Approval = Off) outranks the safety level.
+    func testJudgeOff_modeOff_stillDeniesAll() {
+        // Master switch (Approval = Off) outranks judgeEnabled.
         let click = ComputerUseAction.click(x: 10, y: 10, button: "left", double: false, target: nil)
         let d = ComputerUsePermissionService.evaluate(
-            input(click, bounds: true), policy: policy(mode: .off, restriction: .off))
+            input(click, bounds: true), policy: policy(mode: .off, judgeEnabled: false))
         XCTAssertTrue(isDeny(d))
     }
 
-    func testSafetyOff_hardDenyRulesStillApply() {
-        let p = policy(mode: .auto, restriction: .off, typing: ["password"], keys: ["cmd\\+q"])
-        // Self-guard.
+    func testFourWayMatrix_autoJudgeAndRestrictionsAreIndependent() {
+        let safeClick = ComputerUseAction.click(x: 10, y: 10, button: "left", double: false, target: "Safari")
+        let blockedType = ComputerUseAction.typeText(text: "my password", target: "Safari")
+        let blockedKey = ComputerUseAction.pressKey(keys: "cmd+q", target: "Safari")
+
+        // 1. Judge on + empty restrictions: mutating action asks judge.
+        XCTAssertTrue(isAsk(ComputerUsePermissionService.evaluate(
+            input(safeClick, bounds: true), policy: policy(mode: .auto, judgeEnabled: true))))
+
+        // 2. Judge off + empty restrictions: mutating action allows without judge.
+        XCTAssertTrue(isAllow(ComputerUsePermissionService.evaluate(
+            input(safeClick, bounds: true), policy: policy(mode: .auto, judgeEnabled: false))))
+
+        // 3. Judge on + restrictions: blocked denies, allowed asks judge.
+        let bothOn = policy(mode: .auto, judgeEnabled: true, allowlist: ["Safari"], typing: ["password"], keys: ["cmd\\+q"])
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(blockedType), policy: bothOn)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(blockedKey), policy: bothOn)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(safeClick, allowed: false, bounds: true), policy: bothOn)))
+        XCTAssertTrue(isAsk(ComputerUsePermissionService.evaluate(input(safeClick, allowed: true, bounds: true), policy: bothOn)))
+
+        // 4. Judge off + restrictions: hard deny rules (self, bounds, typing, keys, allowlist) still deny;
+        // unblocked actions allow without judge.
+        let restrictionsOnly = policy(mode: .auto, judgeEnabled: false, allowlist: ["Safari"], typing: ["password"], keys: ["cmd\\+q"])
         let selfClick = ComputerUseAction.click(x: 1, y: 1, button: "left", double: false, target: "NanoTeams")
-        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(selfClick, isSelf: true), policy: p)))
-        // Out-of-bounds.
-        let oob = ComputerUseAction.click(x: 9999, y: 9999, button: "left", double: false, target: nil)
-        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(oob, bounds: false), policy: p)))
-        // Blocked typing pattern.
-        let type = ComputerUseAction.typeText(text: "my password", target: nil)
-        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(type), policy: p)))
-        // Blocked key combo.
-        let key = ComputerUseAction.pressKey(keys: "cmd+q", target: nil)
-        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(key), policy: p)))
-        // Allowlist violation.
-        let click = ComputerUseAction.click(x: 1, y: 1, button: "left", double: false, target: "SomeApp")
-        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(click, allowed: false, bounds: true), policy: p)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(selfClick, isSelf: true), policy: restrictionsOnly)))
+        let oob = ComputerUseAction.click(x: 9999, y: 9999, button: "left", double: false, target: "Safari")
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(oob, bounds: false), policy: restrictionsOnly)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(blockedType), policy: restrictionsOnly)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(blockedKey), policy: restrictionsOnly)))
+        XCTAssertTrue(isDeny(ComputerUsePermissionService.evaluate(input(safeClick, allowed: false, bounds: true), policy: restrictionsOnly)))
+        XCTAssertTrue(isAllow(ComputerUsePermissionService.evaluate(input(safeClick, allowed: true, bounds: true), policy: restrictionsOnly)))
     }
 
-    func testSafetyOff_manual_firstCapture_stillAsks() {
-        // The capture privacy prompt (step 7) sits ABOVE the Safety=Off rule —
-        // a hidden stored `.off` must not skip the first-capture confirmation
-        // that Manual mode promises.
-        let capture = ComputerUseAction.capture(target: "screen", windowTitle: nil)
-        let d = ComputerUsePermissionService.evaluate(
-            input(capture, captured: false),
-            policy: policy(mode: .manual, restriction: .off))
-        XCTAssertTrue(isAsk(d))
-    }
-
-    func testSafetyOff_auto_capture_allowsEvenWithPerCaptureGating() {
-        // gateFirstCaptureOnly=false makes MANUAL ask on every capture, but in
-        // Auto captures are read-only and always allowed at step 7 — with or
-        // without Safety=Off. Pins the step ordering (7 before 8) so a future
-        // reorder can't route captures to a judge that Safety=Off disabled.
+    func testJudgeOff_auto_capture_allowsEvenWithPerCaptureGating() {
         let capture = ComputerUseAction.capture(target: "screen", windowTitle: nil)
         for captured in [false, true] {
             let d = ComputerUsePermissionService.evaluate(
                 input(capture, captured: captured),
-                policy: policy(mode: .auto, restriction: .off, gateFirstCaptureOnly: false))
+                policy: policy(mode: .auto, judgeEnabled: false, gateFirstCaptureOnly: false))
             XCTAssertTrue(isAllow(d), "auto-mode capture (captured=\(captured)) must allow")
         }
     }
@@ -342,13 +346,16 @@ final class ComputerUsePermissionServiceTests: XCTestCase {
     func testScroll_allowsWithoutReview_inEveryEnabledMode() {
         // A scroll is a read-oriented viewport move — reviewing it burned 2–15 s of judge
         // latency per action for rubber-stamp OKs. Deterministic allow in every enabled
-        // mode (Manual, Semi-automatic, Auto), at every restriction level.
+        // mode (Manual, Semi-automatic, Auto), at every restriction level and judge toggle.
         let scroll = ComputerUseAction.scroll(x: 5, y: 5, dx: 0, dy: -3, target: nil)
         for mode: ComputerUseMode in [.manual, .semiAutomatic, .auto] {
-            for level: ComputerUseRestrictionLevel in [.off, .permissive, .standard, .strict] {
-                let d = ComputerUsePermissionService.evaluate(
-                    input(scroll, bounds: true), policy: policy(mode: mode, restriction: level))
-                XCTAssertTrue(isAllow(d), "scroll must auto-allow in \(mode)/\(level)")
+            for level in ComputerUseRestrictionLevel.allCases {
+                for judgeEnabled in [true, false] {
+                    let d = ComputerUsePermissionService.evaluate(
+                        input(scroll, bounds: true),
+                        policy: policy(mode: mode, judgeEnabled: judgeEnabled, restriction: level))
+                    XCTAssertTrue(isAllow(d), "scroll must auto-allow in \(mode)/\(level)/judge=\(judgeEnabled)")
+                }
             }
         }
     }

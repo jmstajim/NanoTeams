@@ -294,6 +294,23 @@ final class AutovisorTeamTests: XCTestCase {
                        "the tool-inventory phrasing lives on the template, not duplicated in the body")
     }
 
+    /// Playbook R1.1.1 / R1.5.2: `## Guidance` sits ABOVE `## Global guidance` and ABOVE `## Supervisor Goal`
+    /// on the wire, so saying "shown above" / "also above" points in the wrong direction. The role guidance
+    /// must cite the exact section names (`## Supervisor Goal`, `### Current memory`, `## Global guidance`)
+    /// instead of false directional hints — and must not reference the removed `### Personal memory`.
+    func testManagerPrompt_noMisplacedDirectionalHints() {
+        let prompt = SystemTemplates.rolePrompts["autovisor"] ?? ""
+        XCTAssertFalse(prompt.lowercased().contains("shown above"),
+                       "rolePrompts[\"autovisor\"] must not claim ## Supervisor Goal is 'shown above'")
+        XCTAssertFalse(prompt.lowercased().contains("also above"),
+                       "rolePrompts[\"autovisor\"] must not claim memory is 'also above'")
+        XCTAssertTrue(prompt.contains("## Supervisor Goal"))
+        XCTAssertTrue(prompt.contains("### Current memory"))
+        XCTAssertTrue(prompt.contains("## Global guidance"))
+        XCTAssertFalse(prompt.contains("### Personal memory"))
+        XCTAssertFalse(prompt.contains(#"scope: "personal""#))
+    }
+
     /// Steering rule: when the manager needs direction, a product-development idea becomes a task
     /// for the right team (it acts — picking a catalog team or `"generated"`), while anything else
     /// is a question for its Supervisor (it asks, then waits). Pin both branches.
@@ -313,7 +330,7 @@ final class AutovisorTeamTests: XCTestCase {
     func testManagerPrompt_supervisorMessageAndAttachmentsAreDecomposed() {
         let prompt = SystemTemplates.rolePrompts["autovisor"] ?? ""
         func lines(after header: String) -> [String] {
-            guard let r = prompt.range(of: header) else { return [] }
+            guard let r = prompt.range(of: "\n" + header) else { return [] }
             let rest = String(prompt[r.upperBound...])
             let body = rest.range(of: "\n### ").map { String(rest[..<$0.lowerBound]) } ?? rest
             return body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }

@@ -71,6 +71,12 @@ final class JSONCoderFactoryTests: XCTestCase {
         XCTAssertEqual(json, "\"../systems/Foo.js\"", "Forward slash must not be escaped to \\/, got: \(json)")
     }
 
+    func testJSONUtilitiesToolArgs_keepsForwardSlashesLiteral() {
+        let json = JSONUtilities.jsonStringForToolArgs(["path": "a/b/c.swift"])
+        XCTAssertEqual(json, #"{"path":"a/b/c.swift"}"#, "Forward slash must stay literal: \(json)")
+        XCTAssertFalse(json.contains(#"\/"#), json)
+    }
+
     func testWireEncoderStillEscapesLiteralBackslash() throws {
         let encoder = JSONCoderFactory.makeWireEncoder()
         // A path that genuinely contains a backslash must round-trip intact.

@@ -11,7 +11,7 @@ struct RevisionSheet: View {
     @Environment(DictationService.self) private var dictation
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             SheetHeader(
                 title: "Request Changes",
                 subtitle: "Provide feedback for \(roleName) to address",
@@ -19,7 +19,7 @@ struct RevisionSheet: View {
             )
 
             VStack(alignment: .leading, spacing: Spacing.s) {
-                MonoLabel(text: "Feedback", marker: true)
+                MonoLabel(text: "Feedback")
 
                 TextEditor(text: $comment)
                     .frame(height: SheetLayout.textEditorHeight)
@@ -34,6 +34,7 @@ struct RevisionSheet: View {
                     isPresented = false
                 }
                 .buttonStyle(.terminalSecondary)
+                .keyboardShortcut(.cancelAction)
 
                 Spacer()
 
@@ -53,8 +54,10 @@ struct RevisionSheet: View {
                 .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: SheetLayout.standardWidth)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }
 

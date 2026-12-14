@@ -135,13 +135,23 @@ nonisolated extension SearchExecutor {
             // repo carry at least one non-ASCII line, so it would almost never fire.
             var prefilterRuledOut = [Bool](repeating: false, count: plan.needles.count)
             for (qIdx, needle) in plan.needles.enumerated() where plan.regexes[qIdx] == nil {
-                guard needle.isASCII, !needle.isEmpty, plan.asciiFoldMatchesLocale else { continue }
-                let present = needle.foldedBytes.withUnsafeBufferPointer { nb in
-                    LineScanner.asciiContains(
-                        haystack: base, count: buf.count,
-                        needle: nb.baseAddress!, needleCount: nb.count)
+                guard needle.isASCII, !needle.isEmpty else { continue }
+                if plan.caseSensitive {
+                    let present = needle.rawBytes.withUnsafeBufferPointer { nb in
+                        LineScanner.asciiContainsExact(
+                            haystack: base, count: buf.count,
+                            needle: nb.baseAddress!, needleCount: nb.count)
+                    }
+                    if !present { prefilterRuledOut[qIdx] = true }
+                } else {
+                    guard plan.asciiFoldMatchesLocale else { continue }
+                    let present = needle.foldedBytes.withUnsafeBufferPointer { nb in
+                        LineScanner.asciiContains(
+                            haystack: base, count: buf.count,
+                            needle: nb.baseAddress!, needleCount: nb.count)
+                    }
+                    if !present { prefilterRuledOut[qIdx] = true }
                 }
-                if !present { prefilterRuledOut[qIdx] = true }
             }
             // Every query ruled out AND no line needs ICU ⇒ this file cannot match at all.
             if lineIndex.fileIsByteAuthoritative, prefilterRuledOut.allSatisfy({ $0 }) {
@@ -150,6 +160,7 @@ nonisolated extension SearchExecutor {
                 return
             }
 
+            var fileMatchCount = 0
             for idx in 0..<lineIndex.count {
                 if results.budgetExhausted(plan) { return }
                 // Materialised at most once per line, shared by the regex path, the ICU fallback
@@ -160,35 +171,57 @@ nonisolated extension SearchExecutor {
                 let lineLength = Int(lineIndex.ends[idx] - lineIndex.starts[idx])
 
                 for (qIdx, needle) in plan.needles.enumerated() {
-                    guard results.perQueryMatches[qIdx].count < plan.perQueryCap else {
-                        // This bucket is full, so matches for this query are being DROPPED.
-                        // Record it: `total_matches` must not claim an exact corpus total once
-                        // any bucket has been cut. With one query `plan.perQueryCap == collectBudget`,
-                        // so saturating it also saturates the page and the flag is redundant —
-                        // but with N queries a single prolific term can hit `ceil(budget/N)`
-                        // while the combined page is nowhere near full.
-                        results.perQueryBucketSaturated = true
-                        continue
+                    if !plan.countOnly {
+                        guard results.perQueryMatches[qIdx].count < plan.collectBudget else {
+                            // This bucket is full at `collectBudget`, so matches for this query
+                            // are being discarded. Record it so `total_matches` stays honest.
+                            results.perQueryBucketSaturated = true
+                            continue
+                        }
                     }
                     // Ruled out by the whole-file prefilter — but only for ASCII lines, which is
                     // the scope the prefilter can speak for.
                     if lineByteAuthoritative, prefilterRuledOut[qIdx] { continue }
                     let found: Bool
+                    var regexMatchNSRange: NSRange?
+                    var asciiMatchByteOffset: Int?
                     if let regex = plan.regexes[qIdx] {
                         let line = lineString ?? text(idx)
                         lineString = line
                         let range = NSRange(line.startIndex..., in: line)
-                        found = regex.firstMatch(in: line, options: [], range: range) != nil
+                        if let hit = regex.firstMatch(in: line, options: [], range: range) {
+                            found = true
+                            regexMatchNSRange = hit.range
+                        } else {
+                            found = false
+                        }
                     } else if needle.isEmpty {
                         // ICU reports no match for an empty needle; a byte scan would say
                         // "found at offset 0". Keep the ICU answer.
                         found = false
+                    } else if plan.caseSensitive {
+                        if needle.isASCII, lineByteAuthoritative {
+                            let offset = needle.rawBytes.withUnsafeBufferPointer { nb in
+                                LineScanner.asciiFirstMatchOffsetExact(
+                                    haystack: lineStart, count: lineLength,
+                                    needle: nb.baseAddress!, needleCount: nb.count)
+                            }
+                            found = offset != nil
+                            asciiMatchByteOffset = offset
+                        } else {
+                            let line = lineString ?? text(idx)
+                            lineString = line
+                            results.stats.icuComparisons += 1
+                            found = line.contains(needle.original)
+                        }
                     } else if needle.isASCII, lineByteAuthoritative, plan.asciiFoldMatchesLocale {
-                        found = needle.foldedBytes.withUnsafeBufferPointer { nb in
-                            LineScanner.asciiContains(
+                        let offset = needle.foldedBytes.withUnsafeBufferPointer { nb in
+                            LineScanner.asciiFirstMatchOffset(
                                 haystack: lineStart, count: lineLength,
                                 needle: nb.baseAddress!, needleCount: nb.count)
                         }
+                        found = offset != nil
+                        asciiMatchByteOffset = offset
                     } else {
                         // Non-ASCII on either side ⇒ ICU decides, whatever the bytes say.
                         let line = lineString ?? text(idx)
@@ -198,25 +231,63 @@ nonisolated extension SearchExecutor {
                     }
                     guard found else { continue }
 
+                    if plan.countOnly {
+                        fileMatchCount += 1
+                        break
+                    }
+
                     var contextBeforeLines: [LineRef]?
                     var contextAfterLines: [LineRef]?
                     if plan.contextBefore > 0 {
                         let startIdx = max(0, idx - plan.contextBefore)
                         contextBeforeLines = (startIdx..<idx).map { i in
-                            LineRef(line: i + 1, text: text(i))
+                            let excerpt = Self.excerptLine(text(i), matchRange: nil)
+                            if excerpt.wasExcerpted {
+                                results.noteWarnings([Self.longLineExcerptWarning])
+                            }
+                            return LineRef(line: i + 1, text: excerpt.text)
                         }
                     }
                     if plan.contextAfter > 0 {
                         let endIdx = min(lineIndex.count, idx + plan.contextAfter + 1)
                         contextAfterLines = ((idx + 1)..<endIdx).map { i in
-                            LineRef(line: i + 1, text: text(i))
+                            let excerpt = Self.excerptLine(text(i), matchRange: nil)
+                            if excerpt.wasExcerpted {
+                                results.noteWarnings([Self.longLineExcerptWarning])
+                            }
+                            return LineRef(line: i + 1, text: excerpt.text)
                         }
+                    }
+
+                    let rawLine = lineString ?? text(idx)
+                    let matchText: String
+                    if rawLine.utf8.count > ToolConstants.searchMaxLineChars {
+                        let matchRange: Range<String.Index>?
+                        if let nsRange = regexMatchNSRange {
+                            matchRange = Range(nsRange, in: rawLine)
+                        } else if let byteOff = asciiMatchByteOffset {
+                            let start = rawLine.utf8.index(rawLine.utf8.startIndex, offsetBy: byteOff)
+                            let end = rawLine.utf8.index(start, offsetBy: needle.original.utf8.count)
+                            matchRange = start..<end
+                        } else if plan.caseSensitive {
+                            matchRange = rawLine.range(of: needle.original)
+                        } else {
+                            matchRange = rawLine.range(
+                                of: needle.original, options: [.caseInsensitive], locale: .current)
+                        }
+                        let excerpt = Self.excerptLine(rawLine, matchRange: matchRange)
+                        matchText = excerpt.text
+                        if excerpt.wasExcerpted {
+                            results.noteWarnings([Self.longLineExcerptWarning])
+                        }
+                    } else {
+                        matchText = rawLine
                     }
 
                     results.perQueryMatches[qIdx].append(SearchMatch(
                         path: relativePath,
                         line: idx + 1,
-                        text: lineString ?? text(idx),
+                        text: matchText,
                         context_before: contextBeforeLines,
                         context_after: contextAfterLines
                     ))
@@ -225,7 +296,73 @@ nonisolated extension SearchExecutor {
                     break
                 }
             }
+            if plan.countOnly, fileMatchCount > 0 {
+                results.fileCounts.append(SearchFileCount(path: relativePath, count: fileMatchCount))
+                results.totalMatchCount += fileMatchCount
+            }
         }
         if isBinaryByEncoding { results.skippedBinaryCount += 1 }
+    }
+
+    /// Deduplicated warning emitted in `meta.warnings` whenever a match or context line exceeds
+    /// `ToolConstants.searchMaxLineChars` and is excerpted.
+    static let longLineExcerptWarning =
+        "long matching line(s) excerpted to \(ToolConstants.searchMaxLineChars) chars"
+
+    /// Excerpts a line exceeding `maxChars` characters, centered on `matchRange` when provided,
+    /// using `…` markers on truncated sides. Fast-paths normal lines via UTF-8 byte length.
+    static func excerptLine(
+        _ line: String,
+        matchRange: Range<String.Index>?,
+        maxChars: Int = ToolConstants.searchMaxLineChars
+    ) -> (text: String, wasExcerpted: Bool) {
+        guard maxChars >= 3, line.utf8.count > maxChars else { return (line, false) }
+        guard let limitIdx = line.index(line.startIndex, offsetBy: maxChars, limitedBy: line.endIndex),
+              limitIdx < line.endIndex
+        else {
+            return (line, false)
+        }
+
+        guard let matchRange else {
+            let end = line.index(line.startIndex, offsetBy: maxChars - 1)
+            return (String(line[..<end]) + "…", true)
+        }
+
+        let budget = maxChars - 2
+        var matchLen = 0
+        var clampedMatchEnd = matchRange.lowerBound
+        while clampedMatchEnd < matchRange.upperBound && matchLen < budget {
+            clampedMatchEnd = line.index(after: clampedMatchEnd)
+            matchLen += 1
+        }
+
+        let remaining = budget - matchLen
+        let desiredBefore = remaining / 2
+        let desiredAfter = remaining - desiredBefore
+
+        var start = matchRange.lowerBound
+        var actualBefore = 0
+        while start > line.startIndex && actualBefore < desiredBefore {
+            start = line.index(before: start)
+            actualBefore += 1
+        }
+
+        var end = clampedMatchEnd
+        var actualAfter = 0
+        let afterLimit = desiredAfter + (desiredBefore - actualBefore)
+        while end < line.endIndex && actualAfter < afterLimit {
+            end = line.index(after: end)
+            actualAfter += 1
+        }
+
+        var extraBefore = afterLimit - actualAfter
+        while start > line.startIndex && extraBefore > 0 {
+            start = line.index(before: start)
+            extraBefore -= 1
+        }
+
+        let leading = start > line.startIndex ? "…" : ""
+        let trailing = end < line.endIndex ? "…" : ""
+        return (leading + line[start..<end] + trailing, true)
     }
 }

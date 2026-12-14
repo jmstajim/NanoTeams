@@ -27,43 +27,49 @@ struct SupervisorTaskItemView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-            ActivityFeedRoleAvatar(role: .supervisor, roleDefinition: roleDefinition, onTap: onAvatarTap)
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            // The same header a Supervisor message bubble wears, so the task card and the
+            // turns after it name their author one way (the agent mark).
+            MessageBubbleHeader(
+                roleName: roleDefinition?.name ?? Role.supervisor.displayName,
+                tintColor: roleDefinition?.resolvedTintColor ?? Role.supervisor.tintColor,
+                role: .supervisor,
+                roleDefinition: roleDefinition,
+                onAvatarTap: onAvatarTap,
+                authorLabel: authorLabel,
+                timestamp: createdAt,
+                isStreaming: false,
+                showsPromptMarker: true
+            )
 
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                // The same header a Supervisor message bubble wears, so the task card and the
-                // turns after it name their author one way (the agent mark).
-                MessageBubbleHeader(
-                    roleName: roleDefinition?.name ?? Role.supervisor.displayName,
-                    tintColor: roleDefinition?.resolvedTintColor ?? Role.supervisor.tintColor,
-                    authorLabel: authorLabel,
-                    timestamp: createdAt,
-                    isStreaming: false,
-                    showsPromptMarker: true
-                )
-
-                if !trimmedTask.isEmpty {
-                    // NSTextView-backed body for stable height + bounded layout
-                    // cost on long supervisor briefs. Same rationale as
-                    // `MessageBubbleView`.
-                    SelectableMessageText(content: trimmedTask)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(ActivityCardTokens.cardPadding)
-                        .background(
-                            RoundedRectangle.squircle(ActivityCardTokens.cornerRadius)
-                                .fill(Colors.surfaceElevated)
-                        )
-                }
-
-                if hasAttachments {
-                    ReadOnlyAttachmentGrid(
-                        attachmentPaths: attachmentPaths,
-                        clippedTexts: clippedTexts,
-                        clipSeed: "supervisor-task-\(createdAt.timeIntervalSince1970)",
-                        workFolderURL: workFolderURL
+            if !trimmedTask.isEmpty {
+                // NSTextView-backed body for stable height + bounded layout
+                // cost on long supervisor briefs. Same rationale as
+                // `MessageBubbleView`.
+                SelectableMessageText(content: trimmedTask)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, Spacing.xsPlus)
+                    .padding(.leading, Spacing.s)
+                    .padding(.trailing, Spacing.xs)
+                    .background(
+                        Rectangle()
+                            .fill(Colors.surfaceElevatedSubtle)
                     )
-                }
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Colors.accent)
+                            .frame(width: 2)
+                    }
+            }
+
+            if hasAttachments {
+                ReadOnlyAttachmentGrid(
+                    attachmentPaths: attachmentPaths,
+                    clippedTexts: clippedTexts,
+                    clipSeed: "supervisor-task-\(createdAt.timeIntervalSince1970)",
+                    workFolderURL: workFolderURL
+                )
             }
         }
     }

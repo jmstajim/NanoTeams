@@ -127,6 +127,25 @@ final class VisionToolTests: XCTestCase {
 
     // MARK: - File Not Found
 
+    func testDirectoryPath_returnsNotAFileWithListingHint() async throws {
+        for dirName in ["assets", "looks_like.png"] {
+            let dirURL = tempDir.appendingPathComponent(dirName, isDirectory: true)
+            try fileManager.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+            let call = StepToolCall(
+                name: "analyze_image",
+                argumentsJSON: "{\"path\": \"\(dirName)\", \"prompt\": \"Describe\"}"
+            )
+            let results = await runtime.executeAll(context: context, toolCalls: [call])
+
+            XCTAssertEqual(results.count, 1)
+            XCTAssertTrue(results[0].isError, dirName)
+            XCTAssertTrue(results[0].outputJSON.contains("NOT_A_FILE"), results[0].outputJSON)
+            XCTAssertTrue(results[0].outputJSON.contains("Path is a directory: \(dirName)"), results[0].outputJSON)
+            XCTAssertTrue(results[0].outputJSON.contains("list_files"), results[0].outputJSON)
+        }
+    }
+
     func testMissingFile_returnsError() async {
         let call = StepToolCall(
             name: "analyze_image",

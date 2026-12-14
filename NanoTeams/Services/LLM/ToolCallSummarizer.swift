@@ -350,6 +350,30 @@ nonisolated enum ToolCallSummarizer {
                 let action = extractString(dict, "action")
                 return parts(id, action == "stop" ? "stop" : nil)
             },
+
+            // MARK: Native macOS Integrations (Autovisor only)
+            TN.macOSCalendar: { dict in
+                parts(
+                    extractString(dict, "action"),
+                    extractString(dict, "calendar_name") ?? extractString(dict, "title")
+                        ?? extractString(dict, "query") ?? extractString(dict, "window")
+                        ?? extractString(dict, "id")
+                )
+            },
+            TN.macOSReminders: { dict in
+                parts(
+                    extractString(dict, "action"),
+                    extractString(dict, "list_name") ?? extractString(dict, "title")
+                        ?? extractString(dict, "query") ?? extractString(dict, "window")
+                        ?? extractString(dict, "id")
+                )
+            },
+            TN.macOSContacts: { dict in
+                parts(
+                    extractString(dict, "action"),
+                    extractString(dict, "query") ?? extractString(dict, "id")
+                )
+            },
         ]
     }()
 

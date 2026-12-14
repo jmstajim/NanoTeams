@@ -38,8 +38,10 @@ nonisolated enum BashExplainService {
             // generative prose, so the operator's temperature stays in effect.
             // prefix-cache-owner: registered by the caller — `NTMSOrchestrator+BashAdvice` notes
             // `.oneShot("bash advice")` once for the judge+explain pair.
+            let effectiveConfig = try await client.resolvingServedModel(
+                for: JudgeConfig.applying(policy.judgeOverride, to: config))
             let stream = client.streamChat(
-                config: JudgeConfig.applying(policy.judgeOverride, to: config),
+                config: effectiveConfig,
                 messages: messages,
                 tools: [],
                 logger: logger,

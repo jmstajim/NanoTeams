@@ -1,7 +1,6 @@
 import SwiftUI
 
 /// Inline pill displaying a role's completion type label and execution status dot+text.
-/// Used as the secondary line inside `RoleContextBanner.primaryRow`.
 struct RoleStatusPill: View {
     let roleDefinition: TeamRoleDefinition?
     let statusName: String

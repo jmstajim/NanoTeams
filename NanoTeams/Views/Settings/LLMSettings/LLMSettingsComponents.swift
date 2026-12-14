@@ -37,7 +37,11 @@ struct LLMConnectionStatusPill: View {
             .foregroundStyle(Colors.accent)
             .padding(.horizontal, Spacing.m)
             .padding(.vertical, Spacing.xs)
-            .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accentTint))
+            .background(Colors.accentTint)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+            )
         } else if let meta = status.badgeMetadata {
             HStack(spacing: Spacing.xs) {
                 StatusGlyph(glyph: meta.glyph, color: meta.color, font: Typography.captionSemibold)
@@ -47,7 +51,11 @@ struct LLMConnectionStatusPill: View {
             .foregroundStyle(meta.color)
             .padding(.horizontal, Spacing.m)
             .padding(.vertical, Spacing.xs)
-            .background(RoundedRectangle.squircle(CornerRadius.small).fill(meta.tint))
+            .background(meta.tint)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(meta.color.opacity(0.45), lineWidth: Spacing.hairline)
+            )
         }
     }
 }
@@ -63,23 +71,29 @@ struct LLMStepperSettingsRow: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
     var step: Int = 1
-    var caption: String?
+    var caption: String? = nil
+    var info: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack {
+            HStack(spacing: Spacing.xs) {
                 Text(title)
                     .font(Typography.subheadline)
+
+                if let info, !info.isEmpty {
+                    InfoTip(info, accessibilityLabel: "About \(title)")
+                }
 
                 Spacer()
 
                 SettingsStepperControl(value: $value, range: range, step: step)
             }
+            .infoTipHoverScope()
 
             if let caption {
                 Text(caption)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
         }
     }
@@ -100,6 +114,11 @@ struct LLMModelPickerSection: View {
     let availableModels: [String]
     let isFetching: Bool
     var emptyLabel: String = "Select a model"
+    /// Whether the user can clear the selection back to `""` (both via the leading `emptyLabel`
+    /// dropdown item — e.g. `"Use global: …"` — and via the inline clear `×` button). Disabled on
+    /// root endpoints whose server chooses its own model (`LLMProvider.modelChosenByServer`), and
+    /// kept enabled on override cards so the user can return to inheritance directly in the menu.
+    var allowsClear: Bool = true
     /// Optional decoration for the SELECTED model, drawn between the picker and its reset button.
     ///
     /// Injected rather than owned, and optional so every existing call site renders exactly as
@@ -109,19 +128,35 @@ struct LLMModelPickerSection: View {
     var accessory: AnyView?
     let onRefresh: () -> Void
 
-    /// Mirrors the prior Picker content ordering: leading empty/sentinel
-    /// entries (default + a current-but-not-listed model), then the
-    /// fetched model list.
-    private var modelOptions: [(value: String, label: String)] {
+    /// Leading empty/inheritance entry (always first when `allowsClear == true`, or while
+    /// `modelName` is currently empty so the picker has a matching row), then a current-but-unlisted
+    /// model, then the fetched model list.
+    nonisolated static func buildModelOptions(
+        modelName: String,
+        availableModels: [String],
+        emptyLabel: String,
+        allowsClear: Bool
+    ) -> [(value: String, label: String)] {
         var options: [(value: String, label: String)] = []
-        if modelName.isEmpty {
+        let includeEmpty = allowsClear || modelName.isEmpty
+        if includeEmpty {
             options.append(("", emptyLabel))
         }
         if !modelName.isEmpty && !availableModels.contains(modelName) {
             options.append((modelName, modelName))
         }
-        options.append(contentsOf: availableModels.map { ($0, $0) })
+        for model in availableModels where !(includeEmpty && model.isEmpty) {
+            options.append((model, model))
+        }
         return options
+    }
+
+    private var modelOptions: [(value: String, label: String)] {
+        Self.buildModelOptions(
+            modelName: modelName,
+            availableModels: availableModels,
+            emptyLabel: emptyLabel,
+            allowsClear: allowsClear)
     }
 
     var body: some View {
@@ -133,12 +168,15 @@ struct LLMModelPickerSection: View {
 
             if let accessory { accessory }
 
-            if !modelName.isEmpty {
+            if allowsClear, !modelName.isEmpty {
                 Button {
                     modelName = ""
                 } label: {
-                    Image(systemName: "xmark.circle")
-                        .foregroundStyle(Colors.textTertiary)
+                    Image(systemName: "xmark")
+                        .font(Typography.termXs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Use default model")
@@ -241,8 +279,11 @@ struct LLMElevatedTextField: View {
                         // serving the previous server's rows under the new address.
                         onCommit?()
                     } label: {
-                        Image(systemName: "xmark.circle")
-                            .foregroundStyle(Colors.textTertiary)
+                        Image(systemName: "xmark")
+                            .font(Typography.termXs)
+                            .foregroundStyle(Colors.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(defaultValue.isEmpty ? "Use default" : "Reset to \(defaultValue)")

@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// The shared `bash` access rules as one Folder × {Read, Write} table. The same
-/// `BashSandboxPermissions` drives BOTH the Seatbelt sandbox (which enforces the
-/// grants) and the judge (which is told the confinement and evaluates each command
-/// against it) — so this single table is the source of truth for both.
+/// The `bash` Seatbelt sandbox folder access rules as one Folder × {Read, Write}
+/// table. `BashSandboxPermissions` drives the macOS Seatbelt sandbox profile ONLY
+/// (when sandbox confinement is enabled) — it does not govern the LLM judge.
 ///
 /// Every read/write cell is a tappable `[x]`/`[ ]` chip except credential WRITE,
-/// which is always blocked (a fixed dash). Always editable — the rules apply to the
-/// judge whether or not the sandbox is enforcing them, so the table is never disabled.
+/// which is always blocked (a fixed dash). Always editable while the sandbox
+/// details section is visible.
 struct BashAccessRulesTable: View {
     @Binding var permissions: BashSandboxPermissions
 
@@ -21,14 +20,14 @@ struct BashAccessRulesTable: View {
             GridRow {
                 Text("Folder")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 Text("Read")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .gridColumnAlignment(.center)
                 Text("Write")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .gridColumnAlignment(.center)
             }
 
@@ -56,7 +55,7 @@ struct BashAccessRulesTable: View {
                 Text(name).font(Typography.subheadline)
                 Text(subtitle)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             cell(read)
             cell(write)
@@ -88,13 +87,17 @@ struct BashAccessRulesTable: View {
 
     private func glyphChip(_ text: String, foreground: Color, background: Color) -> some View {
         Text(text)
-            .font(.system(size: 14, weight: .bold, design: .monospaced))
+            .font(Typography.choiceMark)
             .foregroundStyle(foreground)
             .padding(.horizontal, Spacing.xs)
             .padding(.vertical, 2)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.micro)
-                    .fill(background)
+            .background(background)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(
+                        background == .clear ? .clear : Colors.borderSubtle.opacity(0.55),
+                        lineWidth: Spacing.hairline
+                    )
             )
     }
 }

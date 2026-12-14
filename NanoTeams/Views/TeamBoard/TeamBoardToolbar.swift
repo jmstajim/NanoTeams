@@ -5,43 +5,40 @@ import SwiftUI
 
 /// Action-button vars composed into the `TeamBoardTopBar`'s right cluster
 /// (Pass 28 dropped the native `.toolbar` block — the in-view TopBar is now
-/// the sole navbar). Each returns a `Button` / `Menu` with `Label("name",
+/// the sole navbar). Each returns a `Button` with `Label("name",
 /// systemImage: "…")`; the TopBar forces `.labelStyle(.iconOnly)` and the
 /// flat `NavbarIconButtonStyle` via the env at its actions slot.
 extension TeamBoardView {
 
-    var graphToggleButton: some View {
+    /// Single icon toggle in the top bar for showing/hiding the right Graph / Inspector pane.
+    /// Reflects whether the rail is actually rendered (`isRendered`), and when the board is too
+    /// narrow for the split (e.g. a 440pt window with sidebar open), collapses the sidebar so
+    /// Chat + Graph immediately appear side by side.
+    func rightPanelToggleButton(isRendered: Bool) -> some View {
         Button {
-            withAnimation {
-                isGraphPanelVisible.toggle()
+            let outcome = TeamBoardView.toggleRightPanel(
+                isGraphPanelVisible: isGraphPanelVisible,
+                availableWidth: boardWidth
+            )
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                isGraphPanelVisible = outcome.nextGraphPanelVisible
+            }
+            if outcome.shouldCollapseSidebar {
+                NotificationCenter.default.post(name: .toggleSidebar, object: nil)
             }
         } label: {
-            Label(
-                isGraphPanelVisible ? "Hide Graph" : "Show Graph",
-                systemImage: "sidebar.trailing"
-            )
+            if isRendered {
+                Label("Hide Side Panel", systemImage: "sidebar.right")
+                    .foregroundStyle(Colors.accent)
+            } else {
+                Label("Show Side Panel", systemImage: "sidebar.right")
+            }
         }
+        .help(isRendered ? "Hide side panel" : "Show side panel")
+        .accessibilityAddTraits(isRendered ? [.isSelected] : [])
     }
 
-    /// "Run now" — Autovisor board only. Renders in the TopBar's right cluster
-    /// as a bracketed `[ ▷ Run now ]` button — the only action that keeps its
-    /// label. Uses `.terminalSecondary` to override the cluster's env-level
-    /// `.navbarIcon` style, which would otherwise clamp the label to a 28×28pt
-    /// cell and truncate the text.
-    ///
-    /// `force: true` — an explicit human restart supersedes ANY engine state,
-    /// including a live `.running` pass. Deliberately always enabled and never
-    /// confirmed: the reported symptom was a silent no-op while the manager was
-    /// mid-pass, and a disabled state or a confirm sheet just re-earns it.
-    ///
-    /// No `autovisorEnabled` check here, but NOT because the board implies enabled —
-    /// it does not. `MainLayoutView.autovisorDetail` renders it only for
-    /// `.managerChat` (`autovisorDetailPane`), yet `detailView`'s `.task` branch renders this
-    /// same board with no Autovisor gate, and `setAutovisorEnabled(false)` keeps
-    /// `autovisorTaskID` — so ⌘3 / the command palette reach it with the feature
-    /// OFF once the manager is the active task. The gate lives in
-    /// `startAutovisorPass` instead (one seam, every entry point, mirroring
-    /// `fireRecurrence`'s zombie guard), which refuses and says why.
+    /// "Run now" — Autovisor board only.
     @ViewBuilder
     func autovisorRunNowButton(ctx: BoardContext) -> some View {
         if isAutovisorBoard, !ctx.isHistorical, let task {
@@ -50,11 +47,7 @@ extension TeamBoardView {
             } label: {
                 Label("Run now", systemImage: "play")
             }
-            .labelStyle(.titleAndIcon)
-            .buttonStyle(.terminalSecondary)
-            .controlSize(.small)
-            .fixedSize()
-            .help("Restart the Autovisor review pass now — abandons a pass in progress")
+            .help("Run now — restart the Autovisor review pass immediately (abandons a pass in progress)")
         }
     }
 
@@ -110,15 +103,6 @@ extension TeamBoardView {
             : parts.joined(separator: " · ")
     }
 
-    /// Team picker — re-exposes `store.switchTeam(to:)` (its only UI caller, the
-    /// activity-feed `teamHeaderMenu`, was removed in the navbar redesign). A
-    /// live, non-Autovisor, non-managed-singleton task with ≥2 selectable teams
-    /// can be re-run on a different team; the switch pauses the run, syncs role
-    /// statuses, and prunes steps to the new roster (`TeamSwitchPlanner`).
-    /// Pure gate for whether the "Switch Team" menu should appear: a live
-    /// (non-historical), non-Autovisor, non-managed-singleton task with at least
-    /// two selectable teams (switching to a different team needs an alternative).
-    /// Extracted so the branch coverage is unit-testable.
     nonisolated static func shouldOfferTeamSwitch(
         isAutovisorBoard: Bool,
         isHistoricalRun: Bool,
@@ -131,8 +115,103 @@ extension TeamBoardView {
             && selectableTeamCount > 1
     }
 
+    /// Top-bar overflow actions (`⋯`) presented in a square terminal popover rather than
+    /// a nested SwiftUI `Menu`. On macOS 15/26, nested SwiftUI `Menu` submenus under
+    /// `.menuStyle(.borderlessButton)` + `.navbarIconCell()` hover/live-observation updates
+    /// drop tracking and dismiss when moving the pointer onto the expanded submenu; inline
+    /// collapsible sections inside a single `.terminalPopover` stay open and clickable reliably.
+    func moreActionsMenu(ctx: BoardContext) -> some View {
+        Button {
+            isShowingMoreActions.toggle()
+        } label: {
+            Label("More", systemImage: "ellipsis")
+        }
+        .help("More actions")
+        .terminalPopover(isPresented: $isShowingMoreActions, arrowEdge: .bottom) {
+            MoreActionsPopoverContainer { expandedSection in
+                moreActionsPopoverContent(ctx: ctx, expandedSection: expandedSection)
+            }
+        }
+    }
+
     @ViewBuilder
-    private func switchTeamMenu(ctx: BoardContext) -> some View {
+    private func moreActionsPopoverContent(
+        ctx: BoardContext,
+        expandedSection: Binding<MoreActionsSection?>
+    ) -> some View {
+        if let task, !isAutovisorBoard {
+            MoreActionsRow(title: "New Run", systemImage: "arrow.counterclockwise") {
+                isShowingMoreActions = false
+                Task {
+                    await store.restartRun(taskID: task.id)
+                }
+            }
+            .disabled(ctx.isHistorical)
+
+            moreActionsDivider
+        }
+
+        switchTeamPopoverSection(ctx: ctx, expandedSection: expandedSection)
+
+        runHistoryPopoverSection(ctx: ctx, expandedSection: expandedSection)
+
+        moreActionsDivider
+
+        MoreActionsRow(title: "Conversation Log", systemImage: "text.bubble") {
+            isShowingMoreActions = false
+            guard let taskID = task?.id, let runID = ctx.run?.id else { return }
+            guard let url = store.conversationLogURL(taskID: taskID, runID: runID) else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+        .disabled(!runLogAvailability.conversation)
+
+        MoreActionsRow(title: "Network Log", systemImage: "network") {
+            isShowingMoreActions = false
+            guard let taskID = task?.id, let runID = ctx.run?.id else { return }
+            guard let url = store.networkLogURL(taskID: taskID, runID: runID) else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+        .disabled(!runLogAvailability.network)
+
+        if let task, !task.attachmentPaths.isEmpty {
+            moreActionsDivider
+
+            MoreActionsRow(title: "Source Files", systemImage: "paperclip") {
+                isShowingMoreActions = false
+                store.revealTaskAttachments(task)
+            }
+        }
+
+        if let task, task.generatedTeam != nil {
+            moreActionsDivider
+
+            MoreActionsRow(title: "Save Team...", systemImage: "square.and.arrow.down") {
+                isShowingMoreActions = false
+                Task { await store.saveGeneratedTeam(taskID: task.id) }
+            }
+        }
+
+        if let task, store.needsTeamGeneration(taskID: task.id) {
+            moreActionsDivider
+
+            MoreActionsRow(title: "Retry Team Generation", systemImage: "arrow.clockwise") {
+                isShowingMoreActions = false
+                Task { await store.retryTeamGeneration(taskID: task.id) }
+            }
+            .disabled(store.isGeneratingTeam(taskID: task.id))
+        }
+    }
+
+    private var moreActionsDivider: some View {
+        TerminalDivider()
+            .padding(.vertical, Spacing.xs)
+    }
+
+    @ViewBuilder
+    private func switchTeamPopoverSection(
+        ctx: BoardContext,
+        expandedSection: Binding<MoreActionsSection?>
+    ) -> some View {
         let teams = (store.snapshot?.workFolder.teams ?? []).filter { !$0.isHiddenFromPickers }
         if Self.shouldOfferTeamSwitch(
             isAutovisorBoard: isAutovisorBoard,
@@ -140,131 +219,255 @@ extension TeamBoardView {
             activeTeamIsManagedSingleton: ctx.team.isManagedSingleton,
             selectableTeamCount: teams.count
         ) {
-            Menu {
-                ForEach(teams) { team in
-                    Button {
-                        Task { await store.switchTeam(to: team.id) }
-                    } label: {
-                        let title = "\(team.name) (\(team.memberCount) members)"
-                        if team.id == ctx.team.id {
-                            Label(title, systemImage: "checkmark")
-                        } else {
-                            Text(title)
+            let isExpanded = expandedSection.wrappedValue == .switchTeam
+            MoreActionsDisclosureRow(
+                title: "Switch Team",
+                systemImage: "person.2.badge.gearshape",
+                isExpanded: isExpanded
+            ) {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
+                    expandedSection.wrappedValue = isExpanded ? nil : .switchTeam
+                }
+            }
+
+            if isExpanded {
+                moreActionsSublist(itemCount: teams.count) {
+                    ForEach(teams) { team in
+                        let isSelected = team.id == ctx.team.id
+                        MoreActionsSubRow(
+                            title: "\(team.name) (\(team.memberCount) members)",
+                            leadingSystemImage: isSelected ? "checkmark" : nil,
+                            isHighlighted: isSelected
+                        ) {
+                            isShowingMoreActions = false
+                            Task { await store.switchTeam(to: team.id) }
                         }
                     }
                 }
-            } label: {
-                Label("Switch Team", systemImage: "person.2.badge.gearshape")
             }
 
-            Divider()
+            moreActionsDivider
         }
     }
 
-    func moreActionsMenu(ctx: BoardContext) -> some View {
-        Menu {
-            // New Run — always available, pauses current run first.
-            // Hidden on the Autovisor board: its "Run now" toolbar button replaces
-            // it (plain startRun no-ops on a parked manager).
-            if let task, !isAutovisorBoard {
-                Button {
-                    Task {
-                        await store.restartRun(taskID: task.id)
-                    }
-                } label: {
-                    Label("New Run", systemImage: "arrow.counterclockwise")
-                }
-                .disabled(ctx.isHistorical)
-
-                Divider()
+    @ViewBuilder
+    private func runHistoryPopoverSection(
+        ctx: BoardContext,
+        expandedSection: Binding<MoreActionsSection?>
+    ) -> some View {
+        let isExpanded = expandedSection.wrappedValue == .runHistory
+        MoreActionsDisclosureRow(
+            title: "Run History",
+            systemImage: "clock.arrow.circlepath",
+            isExpanded: isExpanded
+        ) {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                expandedSection.wrappedValue = isExpanded ? nil : .runHistory
             }
+        }
 
-            switchTeamMenu(ctx: ctx)
-
-            // Run history submenu
-            Menu {
-                if let task = task, !task.runs.isEmpty {
-                    ForEach(task.runs.reversed()) { run in
+        if isExpanded {
+            if let task, !task.runs.isEmpty {
+                let runs = Array(task.runs.reversed())
+                moreActionsSublist(itemCount: runs.count) {
+                    ForEach(runs) { run in
                         let status = run.derivedStatus()
                         let isActive = run.id == task.runs.last?.id
+                        let isSelected = run.id == ctx.run?.id
                         let timeStr = run.createdAt.formatted(date: .omitted, time: .shortened)
-
                         let timedOutSuffix = run.timedOutAt != nil ? " (timed out)" : ""
-                        Button {
+                        let icon = isSelected
+                            ? "checkmark.circle.fill"
+                            : (isActive ? "checkmark.circle" : status.systemImageName)
+                        MoreActionsSubRow(
+                            title: "Run — \(status.displayLabel)\(timedOutSuffix) — \(timeStr)",
+                            leadingSystemImage: icon,
+                            isHighlighted: isSelected
+                        ) {
                             store.selectedRunID = run.id
-                        } label: {
-                            Label {
-                                Text("Run — \(status.displayLabel)\(timedOutSuffix) — \(timeStr)")
-                            } icon: {
-                                Image(systemName: isActive ? "checkmark.circle" : status.systemImageName)
-                            }
+                            isShowingMoreActions = false
                         }
                     }
-                } else {
-                    Text("No runs yet")
-                        .foregroundStyle(Colors.textSecondary)
                 }
-            } label: {
-                Label("Run History", systemImage: "clock.arrow.circlepath")
+            } else {
+                Text("No runs yet")
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, Spacing.xl)
+                    .padding(.trailing, Spacing.s)
+                    .padding(.vertical, Spacing.xs)
+                    .background(Colors.surfaceElevatedSubtle, ignoresSafeAreaEdges: [])
             }
-
-            Divider()
-
-            Button {
-                guard let taskID = task?.id, let runID = ctx.run?.id else { return }
-                guard let url = store.conversationLogURL(taskID: taskID, runID: runID) else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } label: {
-                Label("Conversation Log", systemImage: "text.bubble")
-            }
-            .disabled(!runLogAvailability.conversation)
-
-            Button {
-                guard let taskID = task?.id, let runID = ctx.run?.id else { return }
-                guard let url = store.networkLogURL(taskID: taskID, runID: runID) else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } label: {
-                Label("Network Log", systemImage: "network")
-            }
-            .disabled(!runLogAvailability.network)
-
-            if let task, !task.attachmentPaths.isEmpty {
-                Divider()
-
-                Button {
-                    store.revealTaskAttachments(task)
-                } label: {
-                    Label("Source Files", systemImage: "paperclip")
-                }
-            }
-
-            if let task, task.generatedTeam != nil {
-                Divider()
-
-                Button {
-                    Task { await store.saveGeneratedTeam(taskID: task.id) }
-                } label: {
-                    Label("Save Team...", systemImage: "square.and.arrow.down")
-                }
-            }
-
-            // Mirror of "Save Team..." for the pre-adoption half. The graph pane is
-            // hideable and a genuinely `.failed` generation shows no run control
-            // (`TeamBoardRunControl.select` returns nil for `.failed`), so without this
-            // that combination leaves no affordance at all but deleting the task.
-            if let task, store.needsTeamGeneration(taskID: task.id) {
-                Divider()
-
-                Button {
-                    Task { await store.retryTeamGeneration(taskID: task.id) }
-                } label: {
-                    Label("Retry Team Generation", systemImage: "arrow.clockwise")
-                }
-                .disabled(store.isGeneratingTeam(taskID: task.id))
-            }
-        } label: {
-            Label("More", systemImage: "ellipsis")
         }
-        .navbarIconCell()
+    }
+
+    @ViewBuilder
+    private func moreActionsSublist<Content: View>(
+        itemCount: Int,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if itemCount > 6 {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+            }
+            .frame(height: 180)
+            .background(Colors.surfaceElevatedSubtle, ignoresSafeAreaEdges: [])
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .background(Colors.surfaceElevatedSubtle, ignoresSafeAreaEdges: [])
+        }
+    }
+}
+
+// MARK: - More Actions Popover Chrome
+
+private enum MoreActionsSection: Hashable {
+    case switchTeam
+    case runHistory
+}
+
+private struct MoreActionsPopoverContainer<Content: View>: View {
+    let content: (Binding<MoreActionsSection?>) -> Content
+    @State private var expandedSection: MoreActionsSection? = nil
+
+    init(@ViewBuilder content: @escaping (Binding<MoreActionsSection?>) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content($expandedSection)
+        }
+        .padding(.vertical, Spacing.xs)
+        .frame(width: 264)
+        .fontDesign(.monospaced)
+        .labelStyle(.titleAndIcon)
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MoreActionsRow: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: systemImage)
+                    .font(Typography.termXs)
+                    .foregroundStyle(isEnabled ? Colors.textSecondary : Colors.textTertiary)
+                    .frame(width: 14, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Typography.termXs)
+                    .foregroundStyle(isEnabled ? Colors.textPrimary : Colors.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xsPlus)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isEnabled && isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .trackHover($isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
+    }
+}
+
+private struct MoreActionsDisclosureRow: View {
+    let title: String
+    let systemImage: String
+    let isExpanded: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: systemImage)
+                    .font(Typography.termXs)
+                    .foregroundStyle(isExpanded ? Colors.accent : Colors.textSecondary)
+                    .frame(width: 14, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Typography.termXs.weight(isExpanded ? .semibold : .regular))
+                    .foregroundStyle(Colors.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: Spacing.xs)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(Typography.term2xs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xsPlus)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .trackHover($isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
+        .accessibilityAddTraits(isExpanded ? [.isSelected] : [])
+    }
+}
+
+private struct MoreActionsSubRow: View {
+    let title: String
+    let leadingSystemImage: String?
+    let isHighlighted: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.xs) {
+                Group {
+                    if let leadingSystemImage {
+                        Image(systemName: leadingSystemImage)
+                            .font(Typography.term2xs.weight(.semibold))
+                            .foregroundStyle(isHighlighted ? Colors.accent : Colors.textSecondary)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 14, height: 14, alignment: .center)
+                .accessibilityHidden(true)
+
+                Text(title)
+                    .font(Typography.termXs.weight(isHighlighted ? .semibold : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(isHighlighted ? Colors.textPrimary : Colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, Spacing.xl)
+            .padding(.trailing, Spacing.m)
+            .padding(.vertical, Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .trackHover($isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
+        .accessibilityAddTraits(isHighlighted ? [.isSelected] : [])
     }
 }

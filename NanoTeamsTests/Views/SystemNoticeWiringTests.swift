@@ -52,6 +52,62 @@ final class SystemNoticeWiringTests: XCTestCase {
         XCTAssertEqual(attribution.author, "Claude Code")
     }
 
+    func testHeaderAttribution_supervisorAnswer_suppressesContextWordInFeed_keepsAuthorAndTranscript() {
+        let human = LLMMessage(
+            role: .user,
+            content: MessageSourceContext.supervisorAnswerPrefix + "что у меня дальше?",
+            sourceRole: .supervisor,
+            sourceContext: .supervisorAnswer,
+            authorLabel: nil,
+            isFromAutomatedSupervisor: false
+        )
+        XCTAssertEqual(
+            MessageBubbleView.headerAttribution(for: human, isSystemNotice: false),
+            .none,
+            "human .supervisorAnswer bubble must not show redundant (supervisor answer) in feed header"
+        )
+        XCTAssertEqual(
+            human.sourceContextDisplayLabel,
+            "supervisor answer",
+            "conversation_log.md must keep the context word"
+        )
+
+        let signedAgent = LLMMessage(
+            role: .user,
+            content: MessageSourceContext.supervisorAnswerPrefix + "Use actors.",
+            sourceRole: .supervisor,
+            sourceContext: .supervisorAnswer,
+            authorLabel: "Claude Code",
+            isFromAutomatedSupervisor: true
+        )
+        XCTAssertEqual(
+            MessageBubbleView.headerAttribution(for: signedAgent, isSystemNotice: false),
+            LLMMessage.SourceAttribution(context: nil, author: "Claude Code"),
+            "agent mark survives while (supervisor answer) is suppressed in the feed header"
+        )
+        XCTAssertEqual(signedAgent.sourceContextDisplayLabel, "supervisor answer · Claude Code")
+
+        let unsignedAuto = LLMMessage(
+            role: .user,
+            content: MessageSourceContext.supervisorAnswerPrefix + "Proceed.",
+            sourceRole: .supervisor,
+            sourceContext: .supervisorAnswer,
+            authorLabel: nil,
+            isFromAutomatedSupervisor: true
+        )
+        XCTAssertEqual(
+            MessageBubbleView.headerAttribution(for: unsignedAuto, isSystemNotice: false),
+            LLMMessage.SourceAttribution(context: nil, author: LLMMessage.automatedSupervisorLabel)
+        )
+        XCTAssertEqual(unsignedAuto.sourceContextDisplayLabel, "supervisor answer · auto")
+
+        XCTAssertEqual(
+            MessageBubbleView.headerAttribution(for: human, role: .softwareEngineer, isSystemNotice: false),
+            LLMMessage.SourceAttribution(context: "supervisor answer", author: nil),
+            "when rendered under a non-Supervisor role, keep (supervisor answer) so authorship is never hidden"
+        )
+    }
+
     func testHeaderAttribution_noContext_isStillEmpty() {
         let message = LLMMessage(role: .assistant, content: "plain")
         XCTAssertEqual(MessageBubbleView.headerAttribution(for: message, isSystemNotice: false), .none)
@@ -164,6 +220,8 @@ final class SystemNoticeWiringTests: XCTestCase {
         // it is here to be read.
         XCTAssertTrue(code.contains("rendersAsSupervisorUtterance"),
                       "the Supervisor-utterance branch is expected to still be inline")
+        XCTAssertTrue(code.contains("showsPromptMarker: isSupervisorUtterance"),
+                      "Supervisor utterance bubbles must show the same prompt marker as SupervisorTaskItemView")
     }
 
     func testSystemNoticeRow_opensTheDetailWindow() throws {

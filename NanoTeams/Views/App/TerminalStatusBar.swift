@@ -3,13 +3,29 @@ import SwiftUI
 // MARK: - Terminal Status Bar
 //
 // tmux-style single-line status strip docked at the bottom of the main window.
-// Settings + LLM reachability + endpoint on the left, model quick-picker in the
-// middle, exploratory-search index progress on the right. All data is read
-// straight from environment so the bar is a self-contained surface.
+// Settings gear + LLM reachability + endpoint on the left, model quick-picker in
+// the middle, cache/search indicators + ⌘K command palette on the right. All data
+// is read straight from environment so the bar is a self-contained surface.
 
 struct TerminalStatusBar: View {
+    var onOpenCommandPalette: (() -> Void)? = nil
+
     @Environment(\.openWindow) private var openWindow
     @Environment(StoreConfiguration.self) private var config
+    @State private var isPaletteHovered = false
+    @State private var isSettingsHovered = false
+    @State private var isSidebarHovered = false
+    @State private var barWidth: CGFloat? = nil
+
+    /// Below this width (e.g. `WindowLayout.mainMinWidth` = 440pt), hide the endpoint
+    /// host/port segment and switch badges to compact labels so pills never crush and
+    /// `ModelQuickPicker` keeps comfortable horizontal room.
+    nonisolated static let compactBreakpoint: CGFloat = 580
+
+    nonisolated static func isCompact(forWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width < compactBreakpoint
+    }
 
     // Read straight from this leaf's own `config` environment rather than as
     // parameters from `MainLayoutView`. Passing them down made `MainLayoutView.body`
@@ -27,25 +43,86 @@ struct TerminalStatusBar: View {
             TerminalDivider()
             statusRow
         }
-        .background(Colors.surfaceBackground)
+        .background(Colors.surfaceBackground.ignoresSafeArea(edges: .bottom))
     }
 
     private var statusRow: some View {
-        HStack(spacing: Spacing.s) {
-            settingsButton
-            LLMStatusIndicator()
+        let compact = Self.isCompact(forWidth: barWidth)
+        return HStack(spacing: compact ? Spacing.xs : Spacing.s) {
+            HStack(spacing: Spacing.xxs) {
+                sidebarToggleButton
+                settingsButton
+            }
+            .fixedSize()
             separator
-            statusLabel(hostAndPort)
+            LLMStatusIndicator(compact: compact)
             separator
+            if !compact {
+                statusLabel(hostAndPort)
+                    .truncationMode(.middle)
+                    .help(baseURL.isEmpty ? hostAndPort : baseURL)
+                separator
+            }
             ModelQuickPicker()
+                .layoutPriority(0.5)
 
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: compact ? Spacing.xs : Spacing.s)
 
-            PrefixCacheStatusIndicator()
-            ExploratorySearchStatusIndicator()
+            PrefixCacheStatusIndicator(compact: compact)
+            ExploratorySearchStatusIndicator(compact: compact)
+            paletteHintButton
+                .fixedSize()
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.xs)
+        .padding(.horizontal, Spacing.s)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(height: Spacing.statusBarHeight + Spacing.xxs)
+        .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs((barWidth ?? 0) - newWidth) > 0.5 {
+                barWidth = newWidth
+            }
+        }
+    }
+
+    private var paletteHintButton: some View {
+        let isPaletteEnabled = onOpenCommandPalette != nil
+        let showPaletteHover = isPaletteEnabled && isPaletteHovered
+        return Button {
+            onOpenCommandPalette?()
+        } label: {
+            Text("⌘K")
+                .font(Typography.termXs)
+                .foregroundStyle(showPaletteHover ? Colors.textPrimary : Colors.textSecondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .padding(.horizontal, Spacing.xs)
+                .padding(.vertical, Spacing.xxs)
+                .background(showPaletteHover ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isPaletteEnabled)
+        .onHover { isPaletteHovered = isPaletteEnabled && $0 }
+        .help("Command Palette (⌘K)")
+        .accessibilityLabel("Command Palette")
+    }
+
+    private var sidebarToggleButton: some View {
+        Button {
+            NotificationCenter.default.post(name: .toggleSidebar, object: nil)
+        } label: {
+            Image(systemName: "sidebar.leading")
+                .font(Typography.termSm)
+                .foregroundStyle(isSidebarHovered ? Colors.textPrimary : Colors.textSecondary)
+                .frame(width: 24, height: 22)
+                .background(isSidebarHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isSidebarHovered = $0 }
+        .help("Toggle sidebar (⌃⌘S)")
+        .accessibilityLabel("Toggle sidebar")
     }
 
     private var settingsButton: some View {
@@ -53,11 +130,14 @@ struct TerminalStatusBar: View {
             SettingsNavigation.open(using: openWindow)
         } label: {
             Image(systemName: "gearshape")
-                .font(Typography.term2xs)
-                .foregroundStyle(Colors.textSecondary)
+                .font(Typography.termSm)
+                .foregroundStyle(isSettingsHovered ? Colors.textPrimary : Colors.textSecondary)
+                .frame(width: 24, height: 22)
+                .background(isSettingsHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isSettingsHovered = $0 }
         .keyboardShortcut(",", modifiers: .command)
         .help("Settings (⌘,)")
         .accessibilityLabel("Settings")
@@ -65,17 +145,19 @@ struct TerminalStatusBar: View {
 
     private func statusLabel(_ text: String) -> some View {
         Text(text)
-            .font(Typography.term2xs)
-            .tracking(Typography.labelTracking)
+            .font(Typography.termXs)
             .foregroundStyle(Colors.textSecondary)
+            .monospacedDigit()
             .lineLimit(1)
     }
 
     private var separator: some View {
-        Text("·")
+        Text("│")
             .font(Typography.term2xs)
             .lineLimit(1)
-            .foregroundStyle(Colors.textQuaternary)
+            .fixedSize()
+            .foregroundStyle(Colors.borderSubtle)
+            .accessibilityHidden(true)
     }
 }
 
@@ -91,8 +173,52 @@ struct TerminalStatusBar: View {
     }
     .frame(width: 1000, height: 240)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(monitor)
     .environment(store)
+    .environment(store.engineState)
     .environment(store.configuration)
+    .environment(catalog)
+}
+
+#Preview("Status Bar — Min Width 440pt (Blush)") {
+    @Previewable @State var monitor = PreviewFixtures.makeReadyMonitor()
+    @Previewable @State var store = PreviewFixtures.makeStore(for: .teamBoardSplit)
+    @Previewable @State var config = PreviewFixtures.makeConfiguration()
+    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
+    let _ = PreviewFixtures.applyTheme(.blush)
+    VStack {
+        Spacer()
+        TerminalStatusBar(onOpenCommandPalette: {})
+    }
+    .frame(width: WindowLayout.mainMinWidth, height: 120)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .preferredColorScheme(.light)
+    .environment(monitor)
+    .environment(store)
+    .environment(store.engineState)
+    .environment(config)
+    .environment(catalog)
+}
+
+#Preview("Status Bar — Min Width 440pt (Dark)") {
+    @Previewable @State var monitor = PreviewFixtures.makeReadyMonitor()
+    @Previewable @State var store = PreviewFixtures.makeStore(for: .teamBoardSplit)
+    @Previewable @State var config = PreviewFixtures.makeConfiguration()
+    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
+    let _ = PreviewFixtures.applyTheme(.terminal)
+    VStack {
+        Spacer()
+        TerminalStatusBar(onOpenCommandPalette: {})
+    }
+    .frame(width: WindowLayout.mainMinWidth, height: 120)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .preferredColorScheme(.dark)
+    .environment(monitor)
+    .environment(store)
+    .environment(store.engineState)
+    .environment(config)
     .environment(catalog)
 }

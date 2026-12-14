@@ -2,15 +2,59 @@ import XCTest
 
 @testable import NanoTeams
 
-/// Pins the relevance-gating of `BashSettingsView` sections per execution mode.
-/// `Off` hides every policy section (judge, sandbox, rules); they are shown for
-/// both `Manual` and `Auto`.
+/// Pins the relevance-gating of `BashSettingsView` sections per execution mode and
+/// independent LLM judge / Seatbelt sandbox toggles.
+/// `Off` hides every policy section (LLM judge, sandbox, rules); they are shown for
+/// `Manual`, `Semi-automatic`, and `Auto`. Within those active modes, judge details
+/// and sandbox details are gated independently by `judgeEnabled` and `sandboxEnabled`.
 final class BashSettingsVisibilityTests: XCTestCase {
 
-    func testPolicySections_shownForManualAndAuto_hiddenForOff() {
+    func testPolicySections_shownForActiveModes_hiddenForOff() {
         XCTAssertFalse(BashSettingsVisibility.showsPolicySections(mode: .off))
         XCTAssertTrue(BashSettingsVisibility.showsPolicySections(mode: .manual))
+        XCTAssertTrue(BashSettingsVisibility.showsPolicySections(mode: .semiAutomatic))
         XCTAssertTrue(BashSettingsVisibility.showsPolicySections(mode: .auto))
+    }
+
+    func testJudgeDetails_shownOnlyWhenModeIsNotOffAndJudgeEnabled() {
+        XCTAssertFalse(BashSettingsVisibility.showsJudgeDetails(mode: .off, judgeEnabled: false))
+        XCTAssertFalse(BashSettingsVisibility.showsJudgeDetails(mode: .off, judgeEnabled: true))
+
+        for mode in [BashExecutionMode.manual, .semiAutomatic, .auto] {
+            XCTAssertFalse(BashSettingsVisibility.showsJudgeDetails(mode: mode, judgeEnabled: false), "\(mode)")
+            XCTAssertTrue(BashSettingsVisibility.showsJudgeDetails(mode: mode, judgeEnabled: true), "\(mode)")
+        }
+    }
+
+    func testSandboxDetails_shownOnlyWhenModeIsNotOffAndSandboxEnabled() {
+        XCTAssertFalse(BashSettingsVisibility.showsSandboxDetails(mode: .off, sandboxEnabled: false))
+        XCTAssertFalse(BashSettingsVisibility.showsSandboxDetails(mode: .off, sandboxEnabled: true))
+
+        for mode in [BashExecutionMode.manual, .semiAutomatic, .auto] {
+            XCTAssertFalse(BashSettingsVisibility.showsSandboxDetails(mode: mode, sandboxEnabled: false), "\(mode)")
+            XCTAssertTrue(BashSettingsVisibility.showsSandboxDetails(mode: mode, sandboxEnabled: true), "\(mode)")
+        }
+    }
+
+    func testJudgeAndSandboxVisibility_areIndependentAcrossAllFourCombinations() {
+        let combinations: [(judge: Bool, sandbox: Bool)] = [
+            (true, true),
+            (false, false),
+            (true, false),
+            (false, true),
+        ]
+        for mode in [BashExecutionMode.manual, .semiAutomatic, .auto] {
+            for combo in combinations {
+                XCTAssertEqual(
+                    BashSettingsVisibility.showsJudgeDetails(mode: mode, judgeEnabled: combo.judge),
+                    combo.judge,
+                    "Judge details must depend only on judgeEnabled for \(mode)")
+                XCTAssertEqual(
+                    BashSettingsVisibility.showsSandboxDetails(mode: mode, sandboxEnabled: combo.sandbox),
+                    combo.sandbox,
+                    "Sandbox details must depend only on sandboxEnabled for \(mode)")
+            }
+        }
     }
 
     func testBashSettingsView_rulesHelpText_explainsPrefixMatchingAndFullPath() {

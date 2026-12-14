@@ -1337,7 +1337,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     func testUpdateActivation_unrelatedFieldChange_doesNotReArm() async {
         _ = await enabledManager()
         // Future sentinel — see testWake_doesNotReArmAutoOffDeadline.
-        sut.rearmAutovisorAutoDisable(now: Date(timeIntervalSince1970: 3_999_974_800))
+        sut.rearmAutovisorAutoDisable(now: Date(timeIntervalSince1970: 4_000_054_000))
         let sentinel = sut.autovisorAutoDisableAt
 
         var act = sut.snapshot!.workFolder.settings.autovisorActivation
@@ -1351,7 +1351,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     func testUpdateActivation_durationChange_reArmsFromNow() async {
         _ = await enabledManager()
         // Future sentinel — see testWake_doesNotReArmAutoOffDeadline.
-        sut.rearmAutovisorAutoDisable(now: Date(timeIntervalSince1970: 3_999_974_800))
+        sut.rearmAutovisorAutoDisable(now: Date(timeIntervalSince1970: 4_000_054_000))
 
         var act = sut.snapshot!.workFolder.settings.autovisorActivation
         act.autoDisableAfterSeconds = 7200
@@ -1434,7 +1434,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         guard await makeReviewStartupTask() != nil else { return }  // wake-worthy task
         // FUTURE sentinel: an expired deadline could be disabled+cleared by a real
         // minute-boundary scheduler tick landing mid-test (rare but flaky).
-        let sentinel = Date(timeIntervalSince1970: 3_999_974_800)
+        let sentinel = Date(timeIntervalSince1970: 4_000_054_000)
         sut.rearmAutovisorAutoDisable(now: sentinel)
         let armed = sut.autovisorAutoDisableAt
 
@@ -1512,6 +1512,202 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         await sut.openWorkFolder(tempDir)
         XCTAssertNil(sut.autovisorAutoDisableAt,
                      "reopen with the feature off clears any stale deadline")
+    }
+
+    // MARK: - Built-in set_timeout guard, telemetry, and task_status pause_reason
+
+    private func decodeJSONEnvelope(_ json: String) throws -> [String: Any] {
+        try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+    }
+
+    func testBuiltInSetTimeout_refusesAtOrBelowElapsed_onRunningRun_andEmitsInvalidArgsEnvelope() async throws {
+        _ = await pinManager()
+        guard let taskID = await makeRunningTask() else { return }
+        let now = MonotonicClock.shared.now()
+        _ = await sut.mutateTask(taskID: taskID) { task in
+            task.runs[0].createdAt = now.addingTimeInterval(-3_600)
+            task.runTimeoutSeconds = 21_600
+        }
+
+        let result = await sut.performAutovisorAction(
+            .controlTask(taskID: taskID, verb: .setTimeout(seconds: 3_600))
+        )
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.failure, .invalidArgs)
+        let elapsed = try XCTUnwrap(Int(try XCTUnwrap(result.errorDetails?["elapsed"])))
+        XCTAssertGreaterThanOrEqual(elapsed, 3_600)
+        XCTAssertEqual(result.message, NTMSOrchestrator.timeoutNotPastElapsedMessage(elapsedSeconds: elapsed))
+        XCTAssertEqual(result.next?.suggested_cmd, ToolNames.taskStatus)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 21_600, "refused set_timeout must not mutate limit")
+
+        let envelopeJSON = await sut.llmExecutionService.handleControlTask(
+            taskID: taskID, verb: .setTimeout(seconds: 1_800)
+        )
+        let envelope = try decodeJSONEnvelope(envelopeJSON)
+        XCTAssertEqual(envelope["ok"] as? Bool, false)
+        let error = try XCTUnwrap(envelope["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
+        let details = try XCTUnwrap(error["details"] as? [String: Any])
+        let envElapsed = try XCTUnwrap(Int(try XCTUnwrap(details["elapsed"] as? String)))
+        XCTAssertGreaterThanOrEqual(envElapsed, 3_600)
+        let next = try XCTUnwrap(envelope["next"] as? [String: Any])
+        XCTAssertEqual(next["suggested_cmd"] as? String, ToolNames.taskStatus)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 21_600)
+    }
+
+    func testBuiltInSetTimeout_refusesAtOrBelowElapsed_onEvictedPausedRun_withoutMutatingLimit() async throws {
+        _ = await pinManager()
+        guard let startupID = sut.snapshot?.workFolder.teams.first(where: { $0.templateID == "startup" })?.id else {
+            return XCTFail("Startup team must be bootstrapped")
+        }
+        let createdID = await sut.createTask(
+            title: "Paused Evicted", supervisorTask: "x", preferredTeamID: startupID, makeActive: false
+        )
+        let taskID = try XCTUnwrap(createdID)
+        await sut.ensureTaskLoaded(taskID)
+        let now = MonotonicClock.shared.now()
+        _ = await sut.mutateTask(taskID: taskID) { task in
+            let step = StepExecution(id: "r", role: .softwareEngineer, title: "Engineer", status: .paused)
+            var run = Run(id: 0, steps: [step], roleStatuses: ["r": .working])
+            run.createdAt = now.addingTimeInterval(-3_600)
+            run.timedOutAt = now.addingTimeInterval(-60)
+            run.timedOutAtLimit = 1_800
+            run.pauseCause = .runTimedOut
+            task.runs = [run]
+            task.runTimeoutSeconds = 1_800
+        }
+        sut.evictLoadedTask(taskID)
+        XCTAssertNil(sut.loadedTask(taskID), "premise: task evicted from cache")
+
+        let result = await sut.performAutovisorAction(
+            .controlTask(taskID: taskID, verb: .setTimeout(seconds: 3_000))
+        )
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.failure, .invalidArgs)
+        let elapsed = try XCTUnwrap(Int(try XCTUnwrap(result.errorDetails?["elapsed"])))
+        XCTAssertGreaterThanOrEqual(elapsed, 3_600)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 1_800)
+    }
+
+    func testBuiltInSetTimeout_aboveElapsedAndClear_returnsTimeoutTelemetryInEnvelope() async throws {
+        _ = await pinManager()
+        guard let taskID = await makeRunningTask() else { return }
+        let now = MonotonicClock.shared.now()
+        _ = await sut.mutateTask(taskID: taskID) { task in
+            task.runs[0].createdAt = now.addingTimeInterval(-600)
+        }
+
+        let setJSON = await sut.llmExecutionService.handleControlTask(
+            taskID: taskID, verb: .setTimeout(seconds: 7_200)
+        )
+        let setEnv = try decodeJSONEnvelope(setJSON)
+        XCTAssertEqual(setEnv["ok"] as? Bool, true)
+        let setData = try XCTUnwrap(setEnv["data"] as? [String: Any])
+        let setTimeout = try XCTUnwrap(setData["timeout"] as? [String: Any])
+        XCTAssertEqual(setTimeout["value"] as? Int, 7_200)
+        XCTAssertNotNil(setTimeout["deadline_at"] as? String)
+        let remaining = try XCTUnwrap(setTimeout["remaining"] as? Int)
+        XCTAssertGreaterThan(remaining, 6_000)
+        XCTAssertLessThanOrEqual(remaining, 6_601)
+        let setWarnings = ((setEnv["meta"] as? [String: Any])?["warnings"] as? [String]) ?? []
+        XCTAssertTrue(setWarnings.isEmpty)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 7_200)
+
+        let clearJSON = await sut.llmExecutionService.handleControlTask(
+            taskID: taskID, verb: .setTimeout(seconds: nil)
+        )
+        let clearEnv = try decodeJSONEnvelope(clearJSON)
+        XCTAssertEqual(clearEnv["ok"] as? Bool, true)
+        let clearData = try XCTUnwrap(clearEnv["data"] as? [String: Any])
+        let clearTimeout = try XCTUnwrap(clearData["timeout"] as? [String: Any])
+        XCTAssertEqual(clearTimeout["value"] as? Int, 0)
+        XCTAssertNil(clearTimeout["deadline_at"])
+        XCTAssertNil(clearTimeout["remaining"])
+        XCTAssertNil(sut.loadedTask(taskID)?.runTimeoutSeconds)
+    }
+
+    func testBuiltInSetTimeout_onRunInReviewOlderThanLimit_warnsContinuationPausesAtOnce() async throws {
+        _ = await pinManager()
+        guard let taskID = await makeReviewStartupTask() else { return }
+        let now = MonotonicClock.shared.now()
+        _ = await sut.mutateTask(taskID: taskID) { task in
+            task.runs[0].createdAt = now.addingTimeInterval(-7_200)
+        }
+
+        let envelopeJSON = await sut.llmExecutionService.handleControlTask(
+            taskID: taskID, verb: .setTimeout(seconds: 1_800)
+        )
+        let envelope = try decodeJSONEnvelope(envelopeJSON)
+        XCTAssertEqual(envelope["ok"] as? Bool, true)
+        let data = try XCTUnwrap(envelope["data"] as? [String: Any])
+        let timeout = try XCTUnwrap(data["timeout"] as? [String: Any])
+        XCTAssertEqual(timeout["value"] as? Int, 1_800)
+        XCTAssertNil(timeout["deadline_at"])
+        XCTAssertNil(timeout["remaining"])
+        let warnings = ((envelope["meta"] as? [String: Any])?["warnings"] as? [String]) ?? []
+        XCTAssertEqual(warnings, [ExternalAutovisorOperations.continuationPausesAtOnceWarning])
+        XCTAssertEqual(sut.loadedTask(taskID)?.runTimeoutSeconds, 1_800)
+    }
+
+    func testBuiltInTaskStatus_distinguishesTimedOutPause_fromResumedAndManualPause() async throws {
+        let now = MonotonicClock.shared.now()
+
+        // Resumed running task that previously timed out: not paused, timed_out must be false.
+        var resumedRun = Run(
+            id: 0,
+            steps: [StepExecution(id: "r", role: .softwareEngineer, title: "Engineer", status: .running)],
+            roleStatuses: ["r": .working]
+        )
+        resumedRun.timedOutAt = now.addingTimeInterval(-300)
+        resumedRun.timedOutAtLimit = 21_600
+        resumedRun.pauseCause = .resumed
+        let resumedTask = NTMSTask(id: 3, title: "T", supervisorTask: "s", runs: [resumedRun])
+        let resumedEnv = try decodeJSONEnvelope(
+            LLMExecutionService.renderTaskStatusEnvelope(task: resumedTask, team: nil, now: now)
+        )
+        let resumedData = try XCTUnwrap(resumedEnv["data"] as? [String: Any])
+        XCTAssertEqual(resumedData["status"] as? String, "running")
+        XCTAssertEqual(resumedData["timed_out"] as? Bool, false)
+        XCTAssertNil(resumedData["pause_reason"])
+
+        // Paused directly by the run timeout watchdog.
+        var timedOutRun = Run(
+            id: 0,
+            steps: [StepExecution(id: "r", role: .softwareEngineer, title: "Engineer", status: .paused)],
+            roleStatuses: ["r": .working]
+        )
+        timedOutRun.timedOutAt = now.addingTimeInterval(-60)
+        timedOutRun.timedOutAtLimit = 21_600
+        timedOutRun.pauseCause = .runTimedOut
+        let timedOutTask = NTMSTask(id: 3, title: "T", supervisorTask: "s", runs: [timedOutRun])
+        let timedOutEnv = try decodeJSONEnvelope(
+            LLMExecutionService.renderTaskStatusEnvelope(task: timedOutTask, team: nil, now: now)
+        )
+        let timedOutData = try XCTUnwrap(timedOutEnv["data"] as? [String: Any])
+        XCTAssertEqual(timedOutData["status"] as? String, "paused")
+        XCTAssertEqual(timedOutData["timed_out"] as? Bool, true)
+        XCTAssertEqual(timedOutData["pause_reason"] as? String, "timed_out")
+
+        // Paused manually by a person after an earlier timeout was resumed.
+        var manualPauseRun = Run(
+            id: 0,
+            steps: [StepExecution(id: "r", role: .softwareEngineer, title: "Engineer", status: .paused)],
+            roleStatuses: ["r": .working]
+        )
+        manualPauseRun.timedOutAt = now.addingTimeInterval(-300)
+        manualPauseRun.timedOutAtLimit = 21_600
+        manualPauseRun.pauseCause = .requested
+        manualPauseRun.pauseRequestedBy = .person
+        let manualPauseTask = NTMSTask(id: 3, title: "T", supervisorTask: "s", runs: [manualPauseRun])
+        let manualPauseEnv = try decodeJSONEnvelope(
+            LLMExecutionService.renderTaskStatusEnvelope(task: manualPauseTask, team: nil, now: now)
+        )
+        let manualPauseData = try XCTUnwrap(manualPauseEnv["data"] as? [String: Any])
+        XCTAssertEqual(manualPauseData["status"] as? String, "paused")
+        XCTAssertEqual(manualPauseData["timed_out"] as? Bool, false)
+        XCTAssertEqual(manualPauseData["pause_reason"] as? String, "by_person")
     }
 
 }

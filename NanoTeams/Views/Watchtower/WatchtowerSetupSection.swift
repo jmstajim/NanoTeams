@@ -14,12 +14,16 @@ struct WatchtowerSetupSection: View {
     @Environment(StoreConfiguration.self) private var config
     @Environment(LLMStatusMonitor.self) private var monitor
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @AppStorage(UserDefaultsKeys.watchtowerSetupExpanded) private var isExpanded = false
+    @State private var isDismissAllHovered = false
 
     var body: some View {
         let visible = Self.visibleTips(
             llmReachable: monitor.isReachable,
             exploratorySearchEnabled: config.exploratorySearchEnabled,
-            visionConfigured: config.isVisionConfigured,
+            visionConfigured: config.isVisionAvailable,
             dictationLocalesEmpty: config.dictationLocaleIdentifiers.isEmpty,
             autovisorEnabled: store.workFolder?.settings.autovisorEnabled ?? false,
             hasWorkFolder: store.hasRealWorkFolder,
@@ -27,20 +31,93 @@ struct WatchtowerSetupSection: View {
         )
 
         if !visible.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.m) {
-                MonoLabel(text: "Setup", rule: true)
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: Spacing.m),
-                              GridItem(.flexible(), spacing: Spacing.m)],
-                    spacing: Spacing.m
-                ) {
-                    ForEach(visible, id: \.self) { tip in
-                        tipCard(for: tip)
+            VStack(alignment: .leading, spacing: 0) {
+                stripSummaryBar(visible: visible)
+
+                if isExpanded {
+                    TerminalDivider()
+
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 260), spacing: Spacing.xs)],
+                        spacing: Spacing.xs
+                    ) {
+                        ForEach(visible, id: \.self) { tip in
+                            tipCard(for: tip)
+                        }
                     }
+                    .padding(.horizontal, Spacing.m)
+                    .padding(.vertical, Spacing.s)
+                    .background(Colors.surfacePrimary)
                 }
             }
-            .transition(.opacity)
+            .background(Colors.surfacePrimary)
+            .overlay(alignment: .bottom) {
+                TerminalDivider()
+            }
         }
+    }
+
+    private func stripSummaryBar(visible: [FeatureTipID]) -> some View {
+        let countLabel = visible.count == 1 ? "1 optional tip" : "\(visible.count) optional tips"
+        return HStack(spacing: Spacing.xsPlus) {
+            Text("Setup")
+                .font(Typography.termXs.weight(.medium))
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityAddTraits(.isHeader)
+
+            Text("·")
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+
+            Text(countLabel)
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: Spacing.s)
+
+            Button {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                Text(isExpanded ? "Hide ▴" : "Show ▾")
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+
+            Button {
+                for tip in visible {
+                    config.dismiss(tip)
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(Typography.term2xs.weight(.semibold))
+                    .foregroundStyle(isDismissAllHovered ? Colors.textPrimary : Colors.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .background(isDismissAllHovered ? Colors.surfaceHover : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help("Dismiss all setup tips")
+            .accessibilityLabel("Dismiss all setup tips")
+            .trackHover($isDismissAllHovered)
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: 30)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Colors.surfacePrimary)
     }
 
     @ViewBuilder
@@ -172,7 +249,7 @@ struct WatchtowerSetupSection: View {
         .environment(store)
         .environment(config)
         .environment(monitor)
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: 720)
         .background(Colors.surfacePrimary)
 }

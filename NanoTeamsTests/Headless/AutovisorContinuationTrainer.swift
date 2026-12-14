@@ -78,8 +78,9 @@ final class AutovisorContinuationTrainer {
 
     func run() async throws -> AutovisorContinuationTrainerRunResult {
         let started = Date()
-        let resolvedMode = await resolveToolCallingMode()
-        let llmConfig = config.toLLMConfig(toolCallingMode: resolvedMode)
+        var llmConfig = try await client.resolvingServedModel(for: config.toLLMConfig())
+        let resolvedMode = await resolveToolCallingMode(probeConfig: llmConfig)
+        llmConfig.toolCallingMode = resolvedMode
         let appVersion = AppVersion.current
 
         var results: [AutovisorContinuationCaseResult] = []
@@ -108,7 +109,7 @@ final class AutovisorContinuationTrainer {
         let runResult = AutovisorContinuationTrainerRunResult(
             provider: config.resolvedProvider.rawValue,
             baseURL: config.resolvedBaseURL,
-            model: config.resolvedModel,
+            model: llmConfig.modelName,
             toolCallingMode: resolvedMode.rawValue,
             appVersion: appVersion,
             runtimePromptVersion: RuntimePromptFingerprint.current,
@@ -123,12 +124,11 @@ final class AutovisorContinuationTrainer {
 
     // MARK: - Mode Resolution & Single Continuation
 
-    private func resolveToolCallingMode() async -> ToolCallingMode {
+    private func resolveToolCallingMode(probeConfig: LLMConfig) async -> ToolCallingMode {
         let preference = config.resolvedToolCallingPreference
         guard preference == .auto else {
             return ToolCallingModeResolver.resolve(preference: preference, providerSupport: nil)
         }
-        let probeConfig = config.toLLMConfig()
         let support = await client.toolCallingSupport(config: probeConfig)
         return ToolCallingModeResolver.resolve(preference: .auto, providerSupport: support)
     }

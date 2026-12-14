@@ -26,6 +26,7 @@ struct TeamActivityFeedView: View {
     @Environment(\.windowResizeMonitor) private var resizeMonitor
 
     @State private var viewModel = TeamActivityFeedViewModel()
+    @State private var expandedToolGroupIDs: Set<String> = []
     @State private var revisionRoleID: String? = nil
     @State private var revisionComment: String = ""
     @State private var isShowingRevisionSheet: Bool = false
@@ -254,8 +255,8 @@ struct TeamActivityFeedView: View {
                 if hasContent && !viewModel.isNearBottom {
                     scrollToBottomButton
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, Spacing.m)
-                        .padding(.bottom, Spacing.m)
+                        .padding(.trailing, Spacing.s)
+                        .padding(.bottom, Spacing.s)
                         .transition(.opacity)
                 }
             }
@@ -273,6 +274,8 @@ struct TeamActivityFeedView: View {
                     .padding(.horizontal, Spacing.s)
                 MCPApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
                     .padding(.horizontal, Spacing.s)
+                MacOSApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
+                    .padding(.horizontal, Spacing.s)
             }
 
             if shouldShowComposer, let taskID = store.activeTaskID {
@@ -289,6 +292,11 @@ struct TeamActivityFeedView: View {
                     maxHeight: paneHeight * 2 / 3
                 )
                 .background(Colors.surfaceCard)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Colors.borderSubtle.opacity(0.55))
+                        .frame(height: Spacing.hairline)
+                }
             }
 
             if hasActionBarContent {
@@ -367,7 +375,7 @@ struct TeamActivityFeedView: View {
 
     // MARK: - Timeline Scroll
 
-    @ScaledMetric(relativeTo: .body) private var scrollButtonSize: CGFloat = 26
+    private static let scrollButtonSize: CGFloat = 26
 
     /// Offset-based scroll position. The settle-scroll targets an EXACT `scrollTo(y:)`
     /// computed from live geometry (see `bottomTargetY`); `scrollTo(edge:.bottom)` is
@@ -399,6 +407,21 @@ struct TeamActivityFeedView: View {
             : ActivityCardTokens.turnGapSpacing
     }
 
+    /// Whether to draw a soft horizontal `TerminalDivider()` above `tagged`.
+    ///
+    /// Fires only on real speaker / role / author handoffs (`showSectionHeader && roleID != nil`)
+    /// when not the first row and not a delegation boundary (which renders `TeamBoundaryBandView`).
+    /// Consecutive same-role turns separate purely via `ActivityCardTokens.turnGapSpacing`;
+    /// `.notification` and `.changeRequest` items (`roleID == nil`) omit the rule so tinted cards
+    /// and back-to-back `SupervisorEventRow` lines stay un-striped.
+    static func shouldShowSeparator(
+        isFirst: Bool,
+        tagged: ActivityFeedBuilder.TaggedItem
+    ) -> Bool {
+        guard !isFirst, tagged.boundary == nil else { return false }
+        return tagged.showSectionHeader && tagged.item.roleID != nil
+    }
+
     /// The one thing the feed can honestly say between Send and the first token: the
     /// run's start is in flight.
     ///
@@ -428,8 +451,137 @@ struct TeamActivityFeedView: View {
         }
     }
 
+    /// Visual presentation model for a collapsed run of 2+ consecutive completed
+    /// same-role tool calls. Anchored on the first item's id so appended tool calls
+    /// preserve expand/collapse state.
+    nonisolated struct ToolCallGroup: Identifiable {
+        let id: String
+        let firstItem: ActivityFeedBuilder.TaggedItem
+        let items: [ActivityFeedBuilder.TaggedItem]
+        let role: Role
+        let stepID: String
+        let originTaskID: Int
+        let createdAt: Date
+        let toolSummary: String
+
+        var count: Int { items.count }
+    }
+
+    /// Display-layer feed entry: either a single timeline row or a collapsible group
+    /// of 2+ consecutive completed same-role tool calls. Keeps `ActivityFeedBuilder`
+    /// and `ConversationTranscriptRenderer` unchanged.
+    nonisolated enum TimelineEntry: Identifiable {
+        case item(ActivityFeedBuilder.TaggedItem)
+        case toolCallGroup(ToolCallGroup)
+
+        var id: String {
+            switch self {
+            case .item(let tagged): tagged.id
+            case .toolCallGroup(let group): group.id
+            }
+        }
+
+        var leadingTagged: ActivityFeedBuilder.TaggedItem {
+            switch self {
+            case .item(let tagged): tagged
+            case .toolCallGroup(let group): group.firstItem
+            }
+        }
+    }
+
+    /// Tools whose card carries a rich collaboration summary (question or meeting topic)
+    /// that stays uncollapsed in the feed.
+    private nonisolated static let uncollapsibleTools: Set<String> = [
+        ToolNames.askTeammate,
+        ToolNames.requestTeamMeeting,
+    ]
+
+    /// Collapses consecutive runs of 2+ completed, non-error, same-role tool calls in a
+    /// single linear O(N) pass for display while leaving `ActivityFeedBuilder` unchanged.
+    nonisolated static func groupConsecutiveToolCalls(
+        _ items: [ActivityFeedBuilder.TaggedItem]
+    ) -> [TimelineEntry] {
+        struct RunKey: Equatable {
+            let originTaskID: Int
+            let stepID: String
+            let roleBaseID: String
+        }
+
+        var result: [TimelineEntry] = []
+        result.reserveCapacity(items.count)
+
+        var buffer: [ActivityFeedBuilder.TaggedItem] = []
+        var bufferKey: RunKey?
+        var bufferRole: Role?
+        var bufferCreatedAt: Date?
+        var orderedTools: [String] = []
+        var seenTools: Set<String> = []
+
+        func flushBuffer() {
+            guard !buffer.isEmpty else { return }
+            if buffer.count == 1 {
+                result.append(.item(buffer[0]))
+            } else if let first = buffer.first,
+                      let key = bufferKey,
+                      let role = bufferRole,
+                      let createdAt = bufferCreatedAt {
+                result.append(.toolCallGroup(ToolCallGroup(
+                    id: "tool-group-\(first.id)",
+                    firstItem: first,
+                    items: buffer,
+                    role: role,
+                    stepID: key.stepID,
+                    originTaskID: key.originTaskID,
+                    createdAt: createdAt,
+                    toolSummary: orderedTools.joined(separator: " · ")
+                )))
+            }
+            buffer.removeAll(keepingCapacity: true)
+            bufferKey = nil
+            bufferRole = nil
+            bufferCreatedAt = nil
+            orderedTools.removeAll(keepingCapacity: true)
+            seenTools.removeAll(keepingCapacity: true)
+        }
+
+        for tagged in items {
+            if case let .toolCall(call, role, stepID, originTaskID) = tagged.item,
+               call.resultJSON != nil,
+               !call.isAnalyzing,
+               !call.isGeneratingTeam,
+               call.isError != true {
+                let canonical = ToolRegistry.resolveToolName(call.name)
+                if uncollapsibleTools.contains(canonical) {
+                    flushBuffer()
+                    result.append(.item(tagged))
+                    continue
+                }
+                let key = RunKey(originTaskID: originTaskID, stepID: stepID, roleBaseID: role.baseID)
+                // Break before a team boundary or section header so neither is swallowed mid-group;
+                // this item can still open a fresh group carrying its own header/boundary.
+                if bufferKey != key || tagged.boundary != nil || tagged.showSectionHeader {
+                    flushBuffer()
+                    bufferKey = key
+                    bufferRole = role
+                    bufferCreatedAt = call.createdAt
+                }
+                buffer.append(tagged)
+                if seenTools.insert(canonical).inserted {
+                    orderedTools.append(canonical)
+                }
+            } else {
+                flushBuffer()
+                result.append(.item(tagged))
+            }
+        }
+        flushBuffer()
+        return result
+    }
+
     private var timelineScrollView: some View {
-        ScrollView {
+        let entries = Self.groupConsecutiveToolCalls(viewModel.cachedTimelineItems)
+        let firstEntryID = entries.first?.id
+        return ScrollView {
             // NON-lazy on purpose (was LazyVStack — reverted 2026-07-07 after two
             // live blank-feed reproductions). LazyVStack ESTIMATES unrealized row
             // heights from the average of REALIZED ones; one >viewport realized row
@@ -446,13 +598,20 @@ struct TeamActivityFeedView: View {
             // re-evaluate only the live bubble, and non-text rows are lineLimit-
             // capped cards. Pinned by TeamActivityFeedContainerInvariantTests.
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(viewModel.cachedTimelineItems) { tagged in
+                ForEach(entries) { entry in
+                    let isFirst = entry.id == firstEntryID
+                    let leading = entry.leadingTagged
                     let topPadding = Self.rowTopPadding(
-                        isFirst: tagged.id == viewModel.cachedTimelineItems.first?.id,
-                        continuesTurn: tagged.continuesTurn
+                        isFirst: isFirst,
+                        continuesTurn: leading.continuesTurn
                     )
+                    let showSeparator = Self.shouldShowSeparator(isFirst: isFirst, tagged: leading)
                     VStack(alignment: .leading, spacing: 0) {
-                        if let boundary = tagged.boundary {
+                        if showSeparator {
+                            TerminalDivider()
+                                .padding(.top, Spacing.s)
+                        }
+                        if let boundary = leading.boundary {
                             // The band introduces the item, so the gap belongs
                             // ABOVE the band — otherwise the feed's single most
                             // significant structural transition would breathe
@@ -460,16 +619,25 @@ struct TeamActivityFeedView: View {
                             TeamBoundaryBandView(boundary: boundary)
                                 .padding(.top, topPadding)
                         }
-                        timelineItemView(for: tagged.item, showHeader: tagged.showSectionHeader)
-                            .padding(.top, tagged.boundary == nil ? topPadding : 0)
+                        Group {
+                            switch entry {
+                            case .item(let tagged):
+                                timelineItemView(for: tagged.item, showHeader: tagged.showSectionHeader)
+                            case .toolCallGroup(let group):
+                                toolCallGroupView(for: group)
+                            }
+                        }
+                        .padding(.horizontal, Spacing.s)
+                        .padding(.top, leading.boundary != nil
+                            ? Spacing.xsPlus
+                            : (showSeparator ? Spacing.s : topPadding))
                     }
                 }
                 runInitializationRow
+                    .padding(.horizontal, Spacing.s)
             }
-            .padding(.top)
-            .padding(.trailing)
-            .padding(.leading, ActivityCardTokens.cardPadding)
-            .padding(.bottom, Spacing.l)
+            .padding(.top, Spacing.xs)
+            .padding(.bottom, Spacing.m)
             // Kill rubber-band scrolling on the feed's NSScrollView. Placed on
             // the content (not the ScrollView) so `enclosingScrollView` resolves.
             .background(ScrollBounceDisabler())
@@ -585,6 +753,7 @@ struct TeamActivityFeedView: View {
         .onChange(of: store.activeTaskID) { _, _ in
             // Cancels both pending tasks AND drops the stashed geometry: a target from the
             // previous task's feed must never be applied to this one.
+            expandedToolGroupIDs.removeAll()
             scrollFollow.resetForTaskSwitch()
             viewModel.resetForTaskSwitch()
         }
@@ -643,10 +812,10 @@ struct TeamActivityFeedView: View {
             Image(systemName: "chevron.down")
                 .font(Typography.captionSemibold)
                 .foregroundStyle(Colors.textPrimary)
-                .frame(width: scrollButtonSize, height: scrollButtonSize)
-                .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
-                .overlay(RoundedRectangle.squircle(CornerRadius.small).strokeBorder(Colors.borderSubtle, lineWidth: 1))
-                .shadow(.card)
+                .frame(width: Self.scrollButtonSize, height: Self.scrollButtonSize)
+                .background(Rectangle().fill(Colors.surfaceElevated))
+                .overlay(Rectangle().strokeBorder(Colors.borderStrong, lineWidth: 1))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Scroll to bottom")
@@ -658,7 +827,7 @@ struct TeamActivityFeedView: View {
         VStack(spacing: Spacing.s) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(Typography.term2xl)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
             Text("No activity yet")
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)
@@ -668,13 +837,40 @@ struct TeamActivityFeedView: View {
                 } label: {
                     Label("Start Run", systemImage: "play")
                 }
-                .buttonStyle(.terminalPrimary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
             }
         }
     }
 
     // MARK: - Timeline Item Dispatcher
+
+    private func toolCallGroupView(for group: ToolCallGroup) -> some View {
+        let roleDef = findRoleDefinition(for: group.role, originTaskID: group.originTaskID)
+        let showHeader = group.firstItem.showSectionHeader
+        let isExpanded = expandedToolGroupIDs.contains(group.id)
+        return ToolCallGroupRow(
+            group: group,
+            roleDefinition: roleDef,
+            showHeader: showHeader,
+            roleLabelOverride: childRoleLabel(for: group.role, originTaskID: group.originTaskID),
+            roleTeamSuffix: childTeamSuffix(for: group.originTaskID),
+            onAvatarTap: showHeader ? avatarTap(for: group.role, originTaskID: group.originTaskID) : nil,
+            isExpanded: isExpanded,
+            onToggle: {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
+                    if expandedToolGroupIDs.contains(group.id) {
+                        expandedToolGroupIDs.remove(group.id)
+                    } else {
+                        expandedToolGroupIDs.insert(group.id)
+                    }
+                }
+            }
+        ) {
+            ForEach(group.items) { tagged in
+                timelineItemView(for: tagged.item, showHeader: false)
+            }
+        }
+    }
 
     private func avatarTap(for role: Role, originTaskID: Int) -> (() -> Void)? {
         guard let onSelectRole else { return nil }
@@ -796,5 +992,96 @@ struct TeamActivityFeedView: View {
         )
     }
 
+}
+
+// MARK: - Collapsed Tool Call Group Row
+
+/// Expandable 1-line summary row for 2+ consecutive completed tool calls by the same role.
+/// Isolated as its own view so hover state never re-evaluates the surrounding feed body.
+struct ToolCallGroupRow<ExpandedContent: View>: View {
+    let group: TeamActivityFeedView.ToolCallGroup
+    let roleDefinition: TeamRoleDefinition?
+    let showHeader: Bool
+    let roleLabelOverride: String?
+    let roleTeamSuffix: String?
+    let onAvatarTap: (() -> Void)?
+    let isExpanded: Bool
+    let onToggle: () -> Void
+    @ViewBuilder let expandedContent: () -> ExpandedContent
+
+    @State private var isHovered = false
+
+    private var roleName: String { roleLabelOverride ?? roleDefinition?.name ?? group.role.displayName }
+    private var tintColor: Color { roleDefinition?.resolvedTintColor ?? group.role.tintColor }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
+            if showHeader {
+                HStack(spacing: Spacing.xs) {
+                    ActivityFeedRoleAvatar(
+                        role: group.role,
+                        roleDefinition: roleDefinition,
+                        size: 14,
+                        onTap: onAvatarTap
+                    )
+                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
+                    Spacer()
+                    Text(group.createdAt.formatted(date: .omitted, time: .shortened))
+                        .font(Typography.term2xs.monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(Colors.textSecondary)
+                }
+            }
+
+            Button(action: onToggle) {
+                HStack(spacing: Spacing.xs) {
+                    DisclosureChevron(isExpanded: isExpanded)
+                    StatusGlyph(
+                        glyph: "$",
+                        color: Colors.textTertiary,
+                        font: Typography.termXs
+                    )
+                    Text(group.toolSummary)
+                        .font(Typography.termXs.weight(.medium))
+                        .foregroundStyle(Colors.toolSuccess)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(isExpanded ? "[- collapse]" : "[+\(group.count) calls]")
+                        .font(Typography.termXs.weight(.medium))
+                        .foregroundStyle(Colors.accent)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: Spacing.xs)
+                }
+                .padding(.vertical, Spacing.xs)
+                .padding(.horizontal, Spacing.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isHovered ? Colors.surfaceHover : Colors.surfaceElevatedSubtle)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .trackHover($isHovered)
+            .accessibilityLabel(
+                isExpanded
+                    ? "Collapse \(group.count) tool calls (\(group.toolSummary))"
+                    : "Expand \(group.count) tool calls (\(group.toolSummary))"
+            )
+            .accessibilityValue(ToolCallCardModel.Status.success.accessibilityStatusText)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: ActivityCardTokens.turnHugSpacing) {
+                    expandedContent()
+                }
+                .padding(.leading, Spacing.s)
+                .padding(.vertical, Spacing.xxs)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Colors.borderSubtle)
+                        .frame(width: Spacing.hairline)
+                }
+            }
+        }
+    }
 }
 

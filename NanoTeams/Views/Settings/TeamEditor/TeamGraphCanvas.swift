@@ -33,8 +33,10 @@ struct TeamGraphCanvas: View {
     /// `.onlyHighlighted` draws only connections involving the selected node.
     var connectionFilter: ConnectionDrawMode = .all
 
-    @ScaledMetric(relativeTo: .caption2) private var labelFontSize: CGFloat = 9
-    @ScaledMetric(relativeTo: .caption2) private var highlightedLabelFontSize: CGFloat = 10
+    /// Whether to draw artifact label pills on unhighlighted edges. Defaults to `true`
+    /// for the Team Editor and tests; runtime `TeamGraphView` passes `false` so unselected
+    /// parallel edges do not collide, while highlighted edges keep their labels.
+    var showsUnselectedArtifactLabels: Bool = true
 
     enum ConnectionDrawMode {
         case all
@@ -171,15 +173,17 @@ struct TeamGraphCanvas: View {
                     isHighlighted: isHighlighted
                 )
 
-                drawArtifactLabel(
-                    context: context,
-                    label: conn.artifactName,
-                    from: fromPoint,
-                    to: toPoint,
-                    controlX: controlX,
-                    color: strokeColor,
-                    isHighlighted: isHighlighted
-                )
+                if isHighlighted || showsUnselectedArtifactLabels {
+                    drawArtifactLabel(
+                        context: context,
+                        label: conn.artifactName,
+                        from: fromPoint,
+                        to: toPoint,
+                        controlX: controlX,
+                        color: strokeColor,
+                        isHighlighted: isHighlighted
+                    )
+                }
             }
         }
     }
@@ -267,13 +271,13 @@ struct TeamGraphCanvas: View {
         let offsetX: CGFloat = abs(dx) < 1 ? -4 : (dx > 0 ? 4 : -4)
         let labelPoint = CGPoint(x: midX + offsetX, y: midY)
 
-        let fontSize: CGFloat = isHighlighted ? highlightedLabelFontSize : labelFontSize
+        let labelFont = isHighlighted ? Typography.term2xs.weight(.medium) : Typography.term2xs
         let textColor = isHighlighted ? color : Colors.textSecondary
 
         let displayLabel = label.count > 20 ? String(label.prefix(18)) + "..." : label
 
         let text = Text(displayLabel)
-            .font(.system(size: fontSize, weight: isHighlighted ? .medium : .regular, design: .monospaced))
+            .font(labelFont)
             .foregroundStyle(textColor)
 
         let resolvedText = context.resolve(text)

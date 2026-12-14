@@ -528,11 +528,89 @@ extension NTMSOrchestrator {
                 await self.updateTaskTitle(id: taskID, title: title)
             }
         case .setTimeout(let seconds):
-            let reply: AutovisorReply = seconds == nil ? .timeoutCleared(taskID: taskID) : .timeoutSet(taskID: taskID)
-            return await reportingError(reply, within: lifecycle) {
-                await self.setTaskRunTimeout(taskID: taskID, seconds: seconds)
+            return await applySetTimeout(taskID: taskID, seconds: seconds, within: lifecycle)
+        }
+    }
+
+    /// Single shared `set_timeout` guard and post-write telemetry builder for both built-in and
+    /// external Autovisor surfaces. Runs after `ensureTaskLoaded(taskID)` so an evicted paused
+    /// task cannot slip past the elapsed-time check.
+    private func applySetTimeout(
+        taskID: Int, seconds: TimeInterval?, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        await ensureTaskLoaded(taskID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+
+        // A value at or below the elapsed time would pause the run at the watchdog's next tick —
+        // for a run still going: running, waiting for an answer, or paused (resume continues it).
+        // A run in review or failed, or a task that has not run, takes any value: it is the next
+        // run's, or the one a continuation (request_changes, restart) carries on with — measured
+        // from that run's start, as the property says (F6 C7). Until 2026-11-12 the age of a run
+        // that had finished hours ago refused every value below it.
+        if let seconds, seconds > 0,
+           let task = loadedTask(taskID), task.closedAt == nil, let run = task.runs.last,
+           Self.runIsStillGoing(task.derivedStatusFromActiveRun()) {
+            let elapsed = max(0, Int(MonotonicClock.shared.now().timeIntervalSince(run.createdAt)))
+            if seconds <= TimeInterval(elapsed) {
+                var failure = AutovisorActionResult.failure(
+                    Self.timeoutNotPastElapsedMessage(elapsedSeconds: elapsed),
+                    next: ExternalNextCall.timeout.hint(taskID: taskID)
+                )
+                failure.failure = .invalidArgs
+                failure.errorDetails = ["elapsed": String(elapsed)]
+                return failure
             }
         }
+
+        let reply: AutovisorReply = seconds == nil ? .timeoutCleared(taskID: taskID) : .timeoutSet(taskID: taskID)
+        var result = await reportingError(reply, within: lifecycle) {
+            await self.setTaskRunTimeout(taskID: taskID, seconds: seconds)
+        }
+        guard result.ok else { return result }
+
+        let (timeoutInfo, warnings) = Self.buildSetTimeoutTelemetry(
+            seconds: seconds,
+            task: loadedTask(taskID),
+            now: MonotonicClock.shared.now()
+        )
+        result.timeout = timeoutInfo
+        result.warnings = warnings
+        return result
+    }
+
+    nonisolated static func buildSetTimeoutTelemetry(
+        seconds: TimeInterval?,
+        task: NTMSTask?,
+        now: Date
+    ) -> (timeout: AutovisorTimeoutInfo, warnings: [String]) {
+        let val = seconds.map { Int($0) } ?? 0
+        var deadlineStr: String?
+        var remainingSec: Int?
+        var warnings: [String] = []
+
+        // A deadline and a countdown are facts about a run the watchdog is watching — one
+        // still going. A run in review or failed has neither: the value is a new run's,
+        // or a continuation's, and a continuation is measured from this run's start — so
+        // when that start is already past the value, continuing pauses at once, and the
+        // reply says so (review R4). Until 2026-11-12 it sent a deadline in the past and
+        // `remaining` 0 for such a run, with nothing to say what they meant.
+        if let seconds, seconds > 0, let task, let run = task.runs.last, task.closedAt == nil {
+            let deadline = run.createdAt.addingTimeInterval(seconds)
+            if runIsStillGoing(task.derivedStatusFromActiveRun()) {
+                deadlineStr = ISO8601DateFormatter().string(from: deadline)
+                remainingSec = max(0, Int(ceil(deadline.timeIntervalSince(now))))
+            } else if deadline <= now {
+                warnings.append(ExternalAutovisorOperations.continuationPausesAtOnceWarning)
+            }
+        }
+        return (
+            AutovisorTimeoutInfo(
+                value: val,
+                deadline_at: deadlineStr,
+                remaining: remainingSec
+            ),
+            warnings
+        )
     }
 
     /// `actor` reaches the verbs that write a Supervisor turn whole — so the turn records that

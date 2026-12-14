@@ -1160,74 +1160,14 @@ extension NTMSOrchestrator {
             break
         }
 
-        // A value at or below the elapsed time would pause the run at the watchdog's next tick —
-        // for a run still going: running, waiting for an answer, or paused (resume continues it).
-        // A run in review or failed, or a task that has not run, takes any value: it is the next
-        // run's, or the one a continuation (request_changes, restart) carries on with — measured
-        // from that run's start, as the property says (F6 C7). Until 2026-11-12 the age of a run
-        // that had finished hours ago refused every value below it.
-        if case .controlTask(let tID, .setTimeout(let seconds)) = action, let seconds, seconds > 0,
-           let task = loadedTask(tID), task.closedAt == nil, let run = task.runs.last,
-           Self.runIsStillGoing(task.derivedStatusFromActiveRun()) {
-            let elapsed = Int(MonotonicClock.shared.now().timeIntervalSince(run.createdAt))
-            if seconds <= TimeInterval(elapsed) {
-                return makeErrorResult(
-                    toolName: name,
-                    args: args,
-                    code: .invalidArgs,
-                    message: Self.timeoutNotPastElapsedMessage(elapsedSeconds: elapsed),
-                    details: ["elapsed": String(elapsed)],
-                    next: ExternalNextCall.timeout.hint(taskID: tID)
-                )
-            }
-        }
-
         let result = await performAutovisorAction(action, as: actor, within: lifecycle)
         if result.ok {
-            struct TimeoutInfo: Codable {
-                var value: Int
-                var deadline_at: String?
-                var remaining: Int?
-            }
-
             struct WriteOKData: Codable {
                 var folder_id: String
                 var status: String
                 var message: String
                 var task_id: Int?
-                var timeout: TimeoutInfo?
-            }
-
-            var timeoutInfo: TimeoutInfo?
-            var warnings: [String] = []
-
-            if case .controlTask(let tID, .setTimeout(let seconds)) = action {
-                let val = seconds.map { Int($0) } ?? 0
-                var deadlineStr: String?
-                var remainingSec: Int?
-
-                // A deadline and a countdown are facts about a run the watchdog is watching — one
-                // still going. A run in review or failed has neither: the value is a new run's,
-                // or a continuation's, and a continuation is measured from this run's start — so
-                // when that start is already past the value, continuing pauses at once, and the
-                // reply says so (review R4). Until 2026-11-12 it sent a deadline in the past and
-                // `remaining` 0 for such a run, with nothing to say what they meant.
-                if let seconds, seconds > 0, let task = loadedTask(tID), let run = task.runs.last,
-                   task.closedAt == nil {
-                    let now = MonotonicClock.shared.now()
-                    let deadline = run.createdAt.addingTimeInterval(seconds)
-                    if Self.runIsStillGoing(task.derivedStatusFromActiveRun()) {
-                        deadlineStr = ISO8601DateFormatter().string(from: deadline)
-                        remainingSec = max(0, Int(ceil(deadline.timeIntervalSince(now))))
-                    } else if deadline <= now {
-                        warnings.append(ExternalAutovisorOperations.continuationPausesAtOnceWarning)
-                    }
-                }
-                timeoutInfo = TimeoutInfo(
-                    value: val,
-                    deadline_at: deadlineStr,
-                    remaining: remainingSec
-                )
+                var timeout: AutovisorTimeoutInfo?
             }
 
             return makeSuccessResult(
@@ -1238,10 +1178,10 @@ extension NTMSOrchestrator {
                     status: result.outcome?.rawValue ?? "ok",
                     message: result.message,
                     task_id: result.createdTaskID ?? targetTaskID,
-                    timeout: timeoutInfo
+                    timeout: result.timeout
                 ),
                 next: result.next,
-                meta: ToolResultMeta(warnings: warnings)
+                meta: ToolResultMeta(warnings: result.warnings)
             )
         }
         return makeErrorResult(
@@ -1249,7 +1189,7 @@ extension NTMSOrchestrator {
             args: args,
             code: Self.externalCode(for: result.failure),
             message: result.message,
-            details: Self.externalDetails(for: result.failure),
+            details: result.errorDetails ?? Self.externalDetails(for: result.failure),
             next: result.next ?? Self.externalNext(for: result.failure, taskID: targetTaskID, call: args)
         )
     }
@@ -1264,6 +1204,7 @@ extension NTMSOrchestrator {
         case .limitReached?: .limitReached
         case .pausedByPerson?: .pausedByPerson
         case .contextChanged?: .conflict
+        case .invalidArgs?: .invalidArgs
         case nil: .commandFailed
         }
     }
@@ -1273,7 +1214,8 @@ extension NTMSOrchestrator {
     nonisolated static func externalDetails(for failure: AutovisorActionFailure?) -> [String: String]? {
         switch failure {
         case .pausedByPerson?: ["pause_reason": AutovisorPauseReason.byPerson.rawValue]
-        case .taskNotFound?, .roleNotFound?, .notWaiting?, .limitReached?, .contextChanged?, nil: nil
+        case .taskNotFound?, .roleNotFound?, .notWaiting?, .limitReached?, .contextChanged?,
+             .invalidArgs?, nil: nil
         }
     }
 
@@ -1292,6 +1234,7 @@ extension NTMSOrchestrator {
         case .limitReached?: .limitReached
         case .pausedByPerson?: .personsResume
         case .contextChanged?: .currentContext
+        case .invalidArgs?: .timeout
         case nil: .taskState
         }
         return next.hint(taskID: taskID, call: call)

@@ -16,18 +16,28 @@ import SwiftUI
 /// `.buttonStyle(.navbarIcon)`.
 struct TeamEditorTopBar<Picker: View, Actions: View>: View {
     let issues: [TeamEditorValidation.Issue]
+    var showsValidation: Bool = true
     @ViewBuilder let picker: Picker
     @ViewBuilder let actions: Actions
 
     var body: some View {
         HStack(alignment: .center, spacing: Spacing.m) {
-            MonoLabel(text: "Team Editor", size: .xs, marker: true)
             picker
             Spacer(minLength: Spacing.m)
-            validationStatus
+            if showsValidation {
+                validationStatus
+            }
             NavbarActionsCluster { actions }
         }
-        .terminalTopBarChrome()
+        .padding(.horizontal, Spacing.m)
+        .frame(height: 38)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Colors.surfacePrimary)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Colors.borderSubtle)
+                .frame(height: Spacing.hairline)
+        }
     }
 
     // MARK: - Validation status
@@ -70,9 +80,10 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
                 .foregroundStyle(Colors.textPrimary)
                 .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xxs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.micro)
-                        .fill(Colors.surfaceElevated)
+                .background(Colors.surfaceElevated)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                 )
         } actions: {
             Menu {
@@ -94,9 +105,10 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
                 .foregroundStyle(Colors.textPrimary)
                 .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xxs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.micro)
-                        .fill(Colors.surfaceElevated)
+                .background(Colors.surfaceElevated)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                 )
         } actions: {
             Menu {
@@ -118,9 +130,10 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
                 .foregroundStyle(Colors.textPrimary)
                 .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xxs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.micro)
-                        .fill(Colors.surfaceElevated)
+                .background(Colors.surfaceElevated)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                 )
         } actions: {
             Menu {

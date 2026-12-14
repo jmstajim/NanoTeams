@@ -68,6 +68,7 @@ final class MockLLMExecutionDelegate: LLMExecutionDelegate {
         mcpApprovalBeganRequests.removeAll()
     }
     var computerUsePolicy: ComputerUsePolicy = ComputerUsePolicy()
+    var macOSIntegrationsPolicy: MacOSIntegrationPolicy = .default
     var computerUseApprovalBeganRequests: [ComputerUseApprovalRequest] = []
     var clearAllComputerUseApprovalRequestsCallCount = 0
     func computerUseApprovalDidBegin(_ request: ComputerUseApprovalRequest) {

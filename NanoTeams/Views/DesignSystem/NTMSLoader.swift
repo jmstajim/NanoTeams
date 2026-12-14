@@ -93,20 +93,33 @@ struct NTMSLoader: View {
     private let footprint: Footprint
     private let isVisible: Bool
     private let color: Color
+    private let allowGlitch: Bool
 
-    init(_ size: Size = .regular, isVisible: Bool = true, color: Color = Colors.accent) {
+    init(
+        _ size: Size = .regular,
+        isVisible: Bool = true,
+        color: Color = Colors.accent,
+        allowGlitch: Bool = true
+    ) {
         self.footprint = .sized(size)
         self.isVisible = isVisible
         self.color = color
+        self.allowGlitch = allowGlitch
     }
 
     /// Inline-with-text spinner. Baseline-aligned to `font`, no fixed frame —
     /// fits beside a sibling `Text` in an `HStack` exactly like the legacy
     /// `BrailleSpinner` did.
-    init(font: Font, isVisible: Bool = true, color: Color = Colors.accent) {
+    init(
+        font: Font,
+        isVisible: Bool = true,
+        color: Color = Colors.accent,
+        allowGlitch: Bool = true
+    ) {
         self.footprint = .font(font)
         self.isVisible = isVisible
         self.color = color
+        self.allowGlitch = allowGlitch
     }
 
     /// Rotating stick using monospaced box-drawing glyphs (clockwise).
@@ -134,8 +147,8 @@ struct NTMSLoader: View {
     /// flourish (scramble + RGB-split + jitter) while the spinner keeps rotating.
     /// `@AppStorage` (not `StoreConfiguration`) so this design-system primitive
     /// works in previews and the standalone QuickCapture panel without an
-    /// injected environment. Default on (absent key ⇒ `true`).
-    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var glitchEnabled: Bool = true
+    /// injected environment. Default off (absent key ⇒ `false`).
+    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var glitchEnabled: Bool = false
 
     /// Render branches driven by `renderMode(isVisible:isResizing:reduceMotion:)`.
     enum RenderMode: Equatable {
@@ -172,7 +185,7 @@ struct NTMSLoader: View {
             // First rotation frame — a single steady glyph.
             inCell(Text(Self.rotationFrames[0]).font(glyphFont).foregroundStyle(color))
         case .live:
-            inCell(NTMSLoaderLayerView(font: glyphFont, color: color, glitchEnabled: glitchEnabled))
+            inCell(NTMSLoaderLayerView(font: glyphFont, color: color, glitchEnabled: glitchEnabled && allowGlitch))
         }
     }
 

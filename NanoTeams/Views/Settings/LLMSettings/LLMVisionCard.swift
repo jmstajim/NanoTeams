@@ -26,8 +26,14 @@ struct LLMVisionCard: View {
     }
 
     private var emptyModelLabel: String {
-        let global = config.llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return global.isEmpty ? "Use global model" : "Use global: \(global)"
+        LLMOverrideEditor.emptyModelLabel(
+            effectiveProvider: config.resolvedVisionProvider,
+            effectiveURL: effectiveFetchURL,
+            globalProvider: config.llmProvider,
+            globalURL: config.llmBaseURLString,
+            globalModel: config.llmModelName,
+            availableModels: modelCatalog.models(
+                for: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true))
     }
 
     /// URL the picker reads from — override URL when typed, otherwise
@@ -43,7 +49,7 @@ struct LLMVisionCard: View {
     var body: some View {
         SettingsCard(
             header: "Image Analysis (Vision)",
-            footer: "Enables image analysis for roles via analyze_image. "
+            info: "Enables image analysis for roles via analyze_image. "
                 + "Empty fields fall back to the main LLM configuration."
         ) {
             // A newer build's Vision setup kept on this slot: said before the first change — the
@@ -59,7 +65,9 @@ struct LLMVisionCard: View {
                         // — most setups run a single multimodal model for both,
                         // so this just works out of the box. User can pick a
                         // different one if needed.
-                        if config.visionModelName.isEmpty {
+                        if config.visionModelName.isEmpty,
+                           !config.resolvedVisionProvider.modelChosenByServer
+                        {
                             config.visionModelName = config.llmModelName
                         }
                     } else {
@@ -96,7 +104,7 @@ struct LLMVisionCard: View {
                     onTokenSaveError: onTokenSaveError,
                     onTokenLoadError: onTokenLoadError,
                     onURLCommit: {
-                        Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
+                        Task { await syncModels(refresh: false) }
                     },
                     availableModels: modelCatalog.models(for: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true),
                     isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true),
@@ -105,24 +113,49 @@ struct LLMVisionCard: View {
                         isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true)
                     ),
                     onRefreshModels: {
-                        Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true) }
+                        Task { await syncModels(refresh: true) }
                     }
                 )
-
-                // The model the Vision server CHOSE, when it is not the one `analyze_image`
-                // sends — while Vision names something of its own (`visionModelFieldTarget`).
-                ServedModelMismatchRow(
-                    target: config.visionModelFieldTarget,
-                    onUse: { notice in notice.apply(to: &config.visionModelName) })
             }
         }
-        .task(id: config.visionEnabled) {
-            // Populate on first appear / when the feature is toggled on.
-            // URL changes do NOT re-trigger here — that would fetch on every
-            // keystroke. The Refresh button + URL field's onCommit are the
-            // user-driven re-fetch paths.
+        .onChange(of: config.resolvedVisionProvider) { oldEffective, newEffective in
+            // Switching from another provider (either via the Vision provider override or by
+            // flipping the global provider while Vision inherits it) onto a server-chosen provider
+            // (Splash) must drop a foreign model name (such as LM Studio's, copied on toggle
+            // enable) so a text-only or offline Splash server never retains another provider's
+            // label. Never touch a kept newer-build Vision slot (`unreadableVisionSlot != nil`).
+            if config.visionEnabled,
+               config.unreadableVisionSlot == nil,
+               !config.visionModelName.isEmpty,
+               Self.shouldClearModelOnProviderChange(from: oldEffective, to: newEffective)
+            {
+                config.visionModelName = ""
+            }
+        }
+        .task(id: "\(config.visionEnabled)|\(config.resolvedVisionProvider.rawValue)") {
+            // Populate on first appear, when toggled on, or when the Vision provider changes.
+            // URL changes do NOT re-trigger here — that would fetch on every keystroke. The
+            // Refresh button + URL field's onCommit are the user-driven re-fetch paths.
             guard config.visionEnabled else { return }
-            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: config.resolvedVisionProvider, visionOnly: true)
+            await syncModels(refresh: false)
+        }
+    }
+
+    nonisolated static func shouldClearModelOnProviderChange(
+        from oldEffective: LLMProvider,
+        to newEffective: LLMProvider
+    ) -> Bool {
+        newEffective.modelChosenByServer && oldEffective != newEffective
+    }
+
+    private func syncModels(refresh: Bool) async {
+        let url = effectiveFetchURL
+        let provider = config.resolvedVisionProvider
+        let served = refresh
+            ? await modelCatalog.refreshModelField(url: url, provider: provider, visionOnly: true)
+            : await modelCatalog.loadModelField(url: url, provider: provider, visionOnly: true)
+        if let served {
+            config.adoptServedModel(served, baseURL: url, provider: provider)
         }
     }
 }

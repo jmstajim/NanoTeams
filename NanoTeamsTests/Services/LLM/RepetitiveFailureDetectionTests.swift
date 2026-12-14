@@ -603,4 +603,57 @@ final class RepetitiveFailureDetectionTests: XCTestCase {
             allowedToolNames: held)
         XCTAssertTrue(other.hasSuffix("If you are blocked, call ask_supervisor."), other)
     }
+
+    // MARK: - P0.3: top-level executor refusal `"error"` strings & case-insensitive matching
+
+    /// Executor refusal envelopes emit top-level string `"error": "approval_unavailable"` (or
+    /// `"tool_not_authorized"` / `"unknown_tool"`) alongside top-level `"message"`. Both
+    /// `errorCode(in:)` and `errorMessage(in:)` must read this flat shape and match error codes
+    /// case-insensitively so loop detection fires and suppresses `ask_supervisor` rings.
+    func testExecutorTopLevelStringError_detectsRepetitiveFailureAndPersistentError_caseInsensitively() {
+        let refusalLower = #"{"ok":false,"error":"approval_unavailable","message":"Human approval is unavailable in this run."}"#
+        let refusalUpper = #"{"ok":false,"error":"APPROVAL_UNAVAILABLE","message":"Human approval is unavailable in this run."}"#
+
+        // Identical arguments → `.repetitiveFailure` surfaces the top-level code.
+        let sameArgs = Array(repeating: call("bash", args: #"{"command":"ls"}"#, ok: false, result: refusalLower), count: 3)
+        guard case .repetitiveFailure(let tool, let count, let code)? =
+            ToolCallLoopDetector.detectLoopPattern(in: sameArgs)
+        else { return XCTFail("top-level string error must trigger .repetitiveFailure") }
+        XCTAssertEqual(tool, "bash")
+        XCTAssertEqual(count, 3)
+        XCTAssertEqual(code, "approval_unavailable")
+
+        // Varying arguments + mixed-case codes (`approval_unavailable` vs `APPROVAL_UNAVAILABLE`)
+        // → `.persistentToolError` with `messagesIdentical == true` and suppressed `ask_supervisor`.
+        let variedArgs = [
+            call("bash", args: #"{"command":"python3 a.py"}"#, ok: false, result: refusalLower),
+            call("bash", args: #"{"command":"python3 b.py"}"#, ok: false, result: refusalUpper),
+            call("bash", args: #"{"command":"python3 c.py"}"#, ok: false, result: refusalLower),
+        ]
+        guard case .persistentToolError(let pTool, let pCount, let pCode, let identical)? =
+            ToolCallLoopDetector.detectLoopPattern(in: variedArgs)
+        else { return XCTFail("case-insensitive top-level string errors must trigger .persistentToolError") }
+        XCTAssertEqual(pTool, "bash")
+        XCTAssertEqual(pCount, 3)
+        XCTAssertEqual(pCode.lowercased(), "approval_unavailable")
+        XCTAssertTrue(identical, "identical top-level `message` strings must report messagesIdentical == true")
+
+        let warning = LLMExecutionService.loopWarningMessage(
+            loopDetection: .persistentToolError(tool: pTool, count: pCount, errorCode: pCode, messagesIdentical: identical),
+            allowedToolNames: ["bash", "ask_supervisor"])
+        XCTAssertFalse(warning.contains("ask_supervisor"),
+                       "executor approval_unavailable must suppress ask_supervisor rings: \(warning)")
+
+        // Distinct top-level `message` values must report `messagesIdentical == false`.
+        let movingMessages = [
+            call("tool_x", args: #"{"a":1}"#, ok: false, result: #"{"ok":false,"error":"tool_not_authorized","message":"Denied for role A"}"#),
+            call("tool_x", args: #"{"a":2}"#, ok: false, result: #"{"ok":false,"error":"tool_not_authorized","message":"Denied for role B"}"#),
+            call("tool_x", args: #"{"a":3}"#, ok: false, result: #"{"ok":false,"error":"tool_not_authorized","message":"Denied for role C"}"#),
+        ]
+        guard case .persistentToolError(_, _, let mCode, let mIdentical)? =
+            ToolCallLoopDetector.detectLoopPattern(in: movingMessages)
+        else { return XCTFail("top-level tool_not_authorized must trigger .persistentToolError") }
+        XCTAssertEqual(mCode, "tool_not_authorized")
+        XCTAssertFalse(mIdentical, "distinct top-level `message` strings must report messagesIdentical == false")
+    }
 }

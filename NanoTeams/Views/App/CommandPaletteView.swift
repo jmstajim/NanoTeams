@@ -7,6 +7,7 @@ import SwiftUI
 struct CommandPaletteView: View {
     @Binding var selectedItem: MainLayoutView.NavigationItem?
     @Binding var isPresented: Bool
+    var initialSearchText: String = ""
     @Environment(NTMSOrchestrator.self) var store
     @Environment(\.openWindow) private var openWindow
 
@@ -22,6 +23,7 @@ struct CommandPaletteView: View {
         let id: String
         let title: String
         let icon: String
+        let shortcutHint: String?
         let category: CommandCategory
         let action: () -> Void
     }
@@ -37,10 +39,10 @@ struct CommandPaletteView: View {
     private var allCommands: [Command] {
         var commands: [Command] = []
 
-        commands.append(Command(id: "watchtower", title: "Go to Watchtower", icon: "binoculars", category: .navigate) {
+        commands.append(Command(id: "watchtower", title: "Go to Watchtower", icon: "binoculars", shortcutHint: "⌘1", category: .navigate) {
             selectedItem = .watchtower
         })
-        commands.append(Command(id: "new-task", title: "Create New Task", icon: "plus.circle", category: .create) {
+        commands.append(Command(id: "new-task", title: "Create New Task", icon: "plus.circle", shortcutHint: "⌘N", category: .create) {
             Task {
                 if let taskID = await store.createTask(title: "New Task", supervisorTask: "TBD") {
                     await store.switchTask(to: taskID)
@@ -48,18 +50,18 @@ struct CommandPaletteView: View {
                 }
             }
         })
-        commands.append(Command(id: "settings", title: "Go to Settings", icon: "gear", category: .workspace) {
+        commands.append(Command(id: "settings", title: "Go to Settings", icon: "gear", shortcutHint: "⌘,", category: .workspace) {
             SettingsNavigation.open(using: openWindow)
         })
-        commands.append(Command(id: "open-folder", title: "Open Work Folder...", icon: "folder.badge.plus", category: .workspace) {
+        commands.append(Command(id: "open-folder", title: "Open Work Folder...", icon: "folder.badge.plus", shortcutHint: "⌘O", category: .workspace) {
             NotificationCenter.default.post(name: .openProject, object: nil)
         })
-        commands.append(Command(id: "close-folder", title: "Close Work Folder", icon: "xmark.circle", category: .workspace) {
+        commands.append(Command(id: "close-folder", title: "Close Work Folder", icon: "xmark.circle", shortcutHint: "⇧⌘W", category: .workspace) {
             NotificationCenter.default.post(name: .closeProject, object: nil)
         })
 
         if let activeTask = store.activeTask {
-            commands.insert(Command(id: "active-task", title: "Go to Active Task: \(activeTask.title)", icon: "hammer.circle", category: .navigate) {
+            commands.insert(Command(id: "active-task", title: "Go to Active Task: \(activeTask.title)", icon: "hammer.circle", shortcutHint: "⌘3", category: .navigate) {
                 selectedItem = .task(activeTask.id)
             }, at: 0)
         }
@@ -67,7 +69,7 @@ struct CommandPaletteView: View {
         // Inject recent projects for quick switching
         let recentURLs = NSDocumentController.shared.recentDocumentURLs.prefix(5)
         for url in recentURLs where url != store.workFolderURL {
-            commands.append(Command(id: "recent-\(url.lastPathComponent)", title: "Open Recent: \(url.lastPathComponent)", icon: "folder", category: .recent) {
+            commands.append(Command(id: "recent-\(url.lastPathComponent)", title: "Open Recent: \(url.lastPathComponent)", icon: "folder", shortcutHint: nil, category: .recent) {
                 Task { await store.openWorkFolder(url) }
             })
         }
@@ -90,29 +92,55 @@ struct CommandPaletteView: View {
         }
     }
 
-    private func commandRow(_ command: Command) -> some View {
-        Button {
+    private func commandRow(_ command: Command, isDefaultSubmit: Bool) -> some View {
+        let isHovered = hoveredCommandID == command.id
+        let isHighlighted = isHovered || (hoveredCommandID == nil && isDefaultSubmit)
+        return Button {
             command.action()
             isPresented = false
         } label: {
-            HStack {
+            HStack(spacing: Spacing.s) {
                 Image(systemName: command.icon)
-                    .frame(width: 24)
-                    .foregroundStyle(hoveredCommandID == command.id ? Colors.accent : Colors.textPrimary)
+                    .font(Typography.termSm)
+                    .frame(width: 18)
+                    .foregroundStyle(isHighlighted ? Colors.accent : Colors.textSecondary)
                 Text(command.title)
-                Spacer()
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: Spacing.s)
+                if isDefaultSubmit {
+                    Text("↩")
+                        .font(Typography.term2xs)
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .foregroundStyle(Colors.accent)
+                }
+                if let hint = command.shortcutHint {
+                    Text(hint)
+                        .font(Typography.term2xs)
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .foregroundStyle(isHighlighted ? Colors.textPrimary : Colors.textSecondary)
+                }
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xsPlus)
             .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(hoveredCommandID == command.id ? Colors.accentTint : Color.clear)
+                isHighlighted ? Colors.accentTint : Colors.surfacePrimary,
+                ignoresSafeAreaEdges: []
             )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isHighlighted ? Colors.accent : Color.clear)
+                    .frame(width: 2)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered in
-            hoveredCommandID = isHovered ? command.id : nil
+        .onHover { hovering in
+            hoveredCommandID = hovering ? command.id : (hoveredCommandID == command.id ? nil : hoveredCommandID)
         }
     }
 
@@ -123,15 +151,17 @@ struct CommandPaletteView: View {
         // from one binding avoids running it 2–3× per keystroke.
         let groups = groupedCommands
         let flat = groups.flatMap(\.commands)
+        let firstCommandID = flat.first?.id
         return VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: Spacing.s) {
                 PromptMarker(cursor: false)
                 // A full-width surfaceCard header over a divider, not a boxed field; the prompt
                 // marker and the divider are its chrome.
                 // ds:allow-custom-input palette prompt line, deliberately unboxed
                 TextField("type a command…", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(Typography.termXl)
+                    .font(Typography.termMd)
+                    .foregroundStyle(Colors.textPrimary)
                     .focused($isSearchFocused)
                     .onSubmit {
                         if let firstCommand = flat.first {
@@ -139,56 +169,85 @@ struct CommandPaletteView: View {
                             isPresented = false
                         }
                     }
-                
-                Button {
-                    isPresented = false
-                } label: {
-                    Image(systemName: "xmark.circle")
-                        .foregroundStyle(Colors.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
+
+                Text("↩ run")
+                    .font(Typography.term2xs)
+                    .lineLimit(1)
+                    .monospacedDigit()
+                    .foregroundStyle(Colors.textSecondary)
+
+                Text("ESC")
+                    .font(Typography.term2xs)
+                    .lineLimit(1)
+                    .tracking(Typography.labelTracking)
+                    .foregroundStyle(Colors.textSecondary)
+
+                CloseButton { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Close command palette")
             }
-            .padding()
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.s)
             .background(Colors.surfaceCard)
 
             TerminalDivider()
 
             if flat.isEmpty {
-                VStack(spacing: Spacing.m) {
+                VStack(spacing: Spacing.s) {
                     Image(systemName: "magnifyingglass")
-                        .font(.largeTitle)
-                        .foregroundStyle(Colors.textTertiary)
+                        .font(Typography.termXl)
+                        .foregroundStyle(Colors.textSecondary)
                         .accessibilityHidden(true)
                     Text("No commands found")
-                        .font(Typography.termLg)
-                        .foregroundStyle(Colors.textSecondary)
+                        .font(Typography.termMd)
+                        .foregroundStyle(Colors.textPrimary)
                     Text("Try a different search term")
-                        .font(Typography.termBase)
-                        .foregroundStyle(Colors.textTertiary)
+                        .font(Typography.termXs)
+                        .foregroundStyle(Colors.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    ForEach(groups) { group in
-                        Section {
-                            ForEach(group.commands) { command in
-                                commandRow(command)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(groups) { group in
+                            let isFirstGroup = group.category == groups.first?.category
+                            HStack {
+                                Text(group.category.rawValue.uppercased())
+                                    .font(Typography.term2xs.weight(.semibold))
+                                    .tracking(Typography.labelTracking)
+                                    .foregroundStyle(Colors.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .accessibilityAddTraits(.isHeader)
+                                Spacer(minLength: 0)
                             }
-                        } header: {
-                            MonoLabel(text: group.category.rawValue)
-                                .padding(.top, Spacing.xs)
+                            .padding(.horizontal, Spacing.m)
+                            .padding(.top, isFirstGroup ? Spacing.xs : Spacing.m)
+                            .padding(.bottom, Spacing.xxs)
+
+                            ForEach(group.commands) { command in
+                                commandRow(
+                                    command,
+                                    isDefaultSubmit: command.id == firstCommandID
+                                )
+                            }
                         }
                     }
+                    .padding(.bottom, Spacing.xs)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
-        .frame(minWidth: 450, idealWidth: 500, maxWidth: 600)
-        .frame(minHeight: 280, idealHeight: 320, maxHeight: 500)
-        .background(NTMSBackground())
+        .frame(minWidth: 460, idealWidth: 520, maxWidth: 620)
+        .frame(minHeight: 300, idealHeight: 340, maxHeight: 500)
+        .background(Colors.surfacePrimary)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderStrong, lineWidth: Spacing.hairline)
+        )
         .onAppear {
+            if searchText.isEmpty, !initialSearchText.isEmpty {
+                searchText = initialSearchText
+            }
             isSearchFocused = true
         }
         .onExitCommand {
@@ -205,12 +264,16 @@ struct CommandPaletteView: View {
     @Previewable @State var isPresented = true
     CommandPaletteView(selectedItem: $selected, isPresented: $isPresented)
         .environment(store)
+        .fontDesign(.monospaced)
+        .frame(width: 560, height: 400)
 }
 
 #Preview("With Search") {
     @Previewable @State var store = PreviewStore.make()
     @Previewable @State var selected: MainLayoutView.NavigationItem? = nil
     @Previewable @State var isPresented = true
-    CommandPaletteView(selectedItem: $selected, isPresented: $isPresented)
+    CommandPaletteView(selectedItem: $selected, isPresented: $isPresented, initialSearchText: "task")
         .environment(store)
+        .fontDesign(.monospaced)
+        .frame(width: 560, height: 400)
 }

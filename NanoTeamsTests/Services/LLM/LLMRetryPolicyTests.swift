@@ -169,4 +169,85 @@ final class LLMRetryPolicyTests: XCTestCase {
             LLMClientError.nativeToolCallRejected("tool call does not match the expected peg-native format")))
         XCTAssertFalse(LLMRetryPolicy.isRetryable(LLMClientError.nativeToolCallRejected("")))
     }
+
+    // MARK: - Provider error model-load failures (P0.6)
+
+    func testProviderError_modelLoadFailure_isNotRetryable() {
+        XCTAssertFalse(LLMRetryPolicy.isRetryable(
+            LLMClientError.providerError(#"{"error":{"type":"model_load_failed","message":"Failed to load LLM"}}"#)))
+        XCTAssertFalse(LLMRetryPolicy.isRetryable(
+            LLMClientError.providerError("Failed to load model: insufficient VRAM")))
+        XCTAssertFalse(LLMRetryPolicy.isRetryable(
+            LLMClientError.providerError("Could not load model: out of memory")))
+        XCTAssertFalse(LLMRetryPolicy.isRetryable(
+            LLMClientError.providerError("Could not load model: not enough memory")))
+    }
+
+    // MARK: - Conversation repair requirement (P0.6)
+
+    func testRequiresConversationRepair_onlyForHTTP400() {
+        XCTAssertTrue(LLMRetryPolicy.requiresConversationRepair(LLMClientError.badHTTPStatus(400, "bad request")))
+        XCTAssertTrue(LLMRetryPolicy.requiresConversationRepair(LLMClientError.badHTTPStatus(400, nil)))
+        XCTAssertFalse(LLMRetryPolicy.requiresConversationRepair(LLMClientError.badHTTPStatus(500, nil)))
+        XCTAssertFalse(LLMRetryPolicy.requiresConversationRepair(LLMClientError.badHTTPStatus(503, nil)))
+        XCTAssertFalse(LLMRetryPolicy.requiresConversationRepair(LLMClientError.providerError("boom")))
+        XCTAssertFalse(LLMRetryPolicy.requiresConversationRepair(URLError(.timedOut)))
+    }
+
+    // MARK: - Exponential backoff + jitter (P1.5)
+
+    func testDelaySeconds_exponentialBackoffSequence_cappedAtMaxSeconds() {
+        let error = URLError(.cannotConnectToHost)
+        let delays = (1...7).map { attempt in
+            LLMRetryPolicy.delaySeconds(
+                after: error,
+                attempt: attempt,
+                default: 2,
+                maxSeconds: 60,
+                jitter: { _ in 0 })
+        }
+        XCTAssertEqual(delays, [2, 4, 8, 16, 32, 60, 60])
+    }
+
+    func testDelaySeconds_addsBoundedJitterWithoutExceedingCap() {
+        let error = URLError(.timedOut)
+        // Base 10: attempt 1 -> 10 + maxJitter(2) = 12; attempt 2 -> 20 + 5 = 25; attempt 4 -> 60 (capped)
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(after: error, attempt: 1, default: 10, maxSeconds: 60, jitter: { $0 }),
+            12)
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(after: error, attempt: 2, default: 10, maxSeconds: 60, jitter: { $0 }),
+            25)
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(after: error, attempt: 4, default: 10, maxSeconds: 60, jitter: { $0 }),
+            60)
+        // Even an out-of-range jitter callback is clamped to the bound.
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(after: error, attempt: 1, default: 10, maxSeconds: 60, jitter: { _ in 999 }),
+            12)
+    }
+
+    func testDelaySeconds_withAttempt_honorsServerRetryAfterClamped() {
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(
+                after: LLMClientError.rateLimited(retryAfter: 7.1),
+                attempt: 5,
+                default: 2,
+                jitter: { $0 }),
+            8)
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(
+                after: LLMClientError.rateLimited(retryAfter: 500),
+                attempt: 1,
+                default: 2,
+                jitter: { $0 }),
+            60)
+        XCTAssertEqual(
+            LLMRetryPolicy.delaySeconds(
+                after: URLError(.timedOut),
+                attempt: 3,
+                default: 0,
+                jitter: { $0 }),
+            0)
+    }
 }

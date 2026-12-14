@@ -126,6 +126,13 @@ enum ToolErrorCode: String, Codable, CaseIterable {
     /// model the Auto judge could not verify the call rather than claiming a person reviewed and
     /// declined it.
     case mcpJudgeUnavailable = "MCP_JUDGE_UNAVAILABLE"
+    /// A native macOS integration call (`macos_calendar`, `macos_reminders`, `macos_contacts`)
+    /// was blocked by policy (feature/axis off, allowlist mismatch, Auto judge DENY, or Supervisor
+    /// Deny on a held card).
+    case macOSDenied = "MACOS_DENIED"
+    /// Under `.autoJudge`, the macOS LLM judge failed closed before producing a verdict
+    /// (transport failure, unparseable reply, reasoning-only allow, or prompt exceeding context window).
+    case macOSJudgeUnavailable = "MACOS_JUDGE_UNAVAILABLE"
 
     // MARK: The hosted MCP server's refusals to an external agent
     //

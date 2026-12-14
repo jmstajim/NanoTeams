@@ -17,7 +17,7 @@ private enum TeamBoardPreviewData {
 
     /// Sequential timestamps for deterministic timeline ordering in previews.
     static func ts(_ offset: Double) -> Date {
-        Date(timeIntervalSinceReferenceDate: 1000 + offset)
+        Date(timeIntervalSince1970: 1_794_177_000 + offset)
     }
 
     static func roleID(_ systemRoleID: String) -> String {

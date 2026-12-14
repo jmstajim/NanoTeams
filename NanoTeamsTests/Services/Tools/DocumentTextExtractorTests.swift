@@ -498,7 +498,7 @@ final class DocumentTextExtractorTests: XCTestCase {
             <text:p>Main body sentence.
               <office:annotation>
                 <dc:creator>Reviewer-Only</dc:creator>
-                <dc:date>2024-01-01T00:00:00</dc:date>
+                <dc:date>2024-01-01T22:00:00</dc:date>
                 <text:p>ANNOTATION-SECRET text that must not leak</text:p>
               </office:annotation>
               Continuation of main body.

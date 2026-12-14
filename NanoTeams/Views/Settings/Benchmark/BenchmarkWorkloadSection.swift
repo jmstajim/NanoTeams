@@ -26,13 +26,8 @@ struct BenchmarkWorkloadSection: View {
             icon: "number",
             value: $repeats,
             range: AppDefaults.benchmarkRepeatsRange,
-            zeroLabel: nil)
-
-        Text(Self.costCaption)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            zeroLabel: nil,
+            info: Self.costCaption)
 
         HStack {
             Text("Prompt")
@@ -49,6 +44,7 @@ struct BenchmarkWorkloadSection: View {
                 icon: "doc.text.magnifyingglass",
                 action: { showsPrompt = true })
         }
+        .infoTipHoverScope()
         .sheet(isPresented: $showsPrompt) {
             BenchmarkPromptSheet(config: wireConfig)
         }

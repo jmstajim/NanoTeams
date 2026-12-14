@@ -357,4 +357,131 @@ final class OneShotPromptTrainerConfigTests: XCTestCase {
             XCTAssertTrue(v.flags.contains(.failClosedDeny), reason)
         }
     }
+
+    // MARK: - Splash served-model resolution in headless trainers
+
+    @MainActor
+    func testTrainersOnSplash_resolveServedModelBeforeRecordingOutput() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("trainer-splash-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let served = try XCTUnwrap(ServedModel(names: ["org/live-splash:Q4", "local"], contextLength: 131_072))
+        let stubClient = TrainerSplashStubClient(reading: .served(served))
+
+        // 1. OneShotPromptTrainer (nil visionModel, stale explicit visionModel, and matching alias)
+        let oneShotOut = dir.appendingPathComponent("oneshot.json").path
+        let oneShotCfg = try decode(
+            #"{"outputPath":"\#(oneShotOut)","provider":"splash","runs":1,"services":["prompt_improvement"]}"#)
+        let oneShotResult = try await OneShotPromptTrainer(config: oneShotCfg, client: stubClient).run()
+        XCTAssertEqual(oneShotResult.model, "org/live-splash:Q4")
+        XCTAssertEqual(oneShotResult.visionModel, "org/live-splash:Q4")
+
+        let staleVisionCfg = try decode(
+            #"{"outputPath":"\#(oneShotOut)","provider":"splash","visionModel":"org/stale-vlm:Q4","runs":1,"services":["prompt_improvement"]}"#)
+        let staleVisionResult = try await OneShotPromptTrainer(config: staleVisionCfg, client: stubClient).run()
+        XCTAssertEqual(staleVisionResult.visionModel, "org/live-splash:Q4")
+
+        let aliasVisionCfg = try decode(
+            #"{"outputPath":"\#(oneShotOut)","provider":"splash","visionModel":"local","runs":1,"services":["prompt_improvement"]}"#)
+        let aliasVisionResult = try await OneShotPromptTrainer(config: aliasVisionCfg, client: stubClient).run()
+        XCTAssertEqual(aliasVisionResult.visionModel, "local")
+
+        // 2. CreateTeamTrainer
+        let corpusURL = dir.appendingPathComponent("corpus.json")
+        try Data(#"{"cases":[{"tag":"t1","task":"Build a CLI tool"}]}"#.utf8).write(to: corpusURL)
+        let createOut = dir.appendingPathComponent("create.json").path
+        let createCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            CreateTeamTrainerConfig.self,
+            from: Data(#"{"corpusPath":"\#(corpusURL.path)","outputPath":"\#(createOut)","provider":"splash","maxAttempts":1}"#.utf8))
+        let createResult = try await CreateTeamTrainer(
+            config: createCfg,
+            client: stubClient,
+            generator: { _, llm, _ in
+                XCTAssertEqual(llm.modelName, "org/live-splash:Q4")
+                return TeamGenerationService.GenerationOutcome(
+                    result: .failure(LLMClientError.missingResponse),
+                    diagnostics: TeamGenerationService.GenerationDiagnostics(
+                        parsingPath: .none, rawContent: "", inputTokens: nil, outputTokens: nil,
+                        elapsedSeconds: 0.01, lastArgumentsJSON: nil))
+            }).run()
+        XCTAssertEqual(createResult.model, "org/live-splash:Q4")
+
+        // 3. AutovisorContinuationTrainer
+        let autoOut = dir.appendingPathComponent("auto.json").path
+        let autoCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            AutovisorContinuationTrainerConfig.self,
+            from: Data(#"{"outputPath":"\#(autoOut)","provider":"splash","runs":1,"variant":"after","scenarios":["chat_fallback_after_report"]}"#.utf8))
+        let autoResult = try await AutovisorContinuationTrainer(config: autoCfg, client: stubClient).run()
+        XCTAssertEqual(autoResult.model, "org/live-splash:Q4")
+
+        // 4. HeadlessRunner (`.served` resolves configuration.llmModelName; `.foreignServer` returns error)
+        let foreignClient = TrainerSplashStubClient(reading: .foreignServer)
+        let foreignService = LLMExecutionService(repository: NTMSRepository(), clientFactory: { foreignClient })
+        let headlessCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            HeadlessConfig.self,
+            from: Data(#"{"projectPath":"\#(dir.path)","provider":"splash","taskTitle":"T","supervisorTask":"Do X","timeoutSeconds":1,"maxLLMRetries":0}"#.utf8))
+        let servedService = LLMExecutionService(repository: NTMSRepository(), clientFactory: { stubClient })
+        var capturedHeadlessConfig: StoreConfiguration?
+        let notADir = dir.appendingPathComponent("not-a-dir.txt")
+        try Data("x".utf8).write(to: notADir)
+        let servedHeadlessCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            HeadlessConfig.self,
+            from: Data(#"{"projectPath":"\#(notADir.path)","provider":"splash","taskTitle":"T","supervisorTask":"Do X"}"#.utf8))
+        let servedHeadlessResult = await HeadlessRunner(config: servedHeadlessCfg) { cfg in
+            capturedHeadlessConfig = cfg
+            return TestOrchestrator.make(llmExecutionService: servedService, configuration: cfg)
+        }.run()
+        XCTAssertEqual(servedHeadlessResult.outcome, .error)
+        XCTAssertEqual(capturedHeadlessConfig?.llmModelName, "org/live-splash:Q4")
+
+        let headlessResult = await HeadlessRunner(config: headlessCfg) { cfg in
+            TestOrchestrator.make(llmExecutionService: foreignService, configuration: cfg)
+        }.run()
+        XCTAssertEqual(headlessResult.outcome, .error)
+        XCTAssertTrue(headlessResult.errors.first?.contains("not as Splash") == true)
+
+        // 5. AskSupervisorFormTrainer (`.served` updates configuration.llmModelName; `.foreignServer` throws)
+        let formOut = dir.appendingPathComponent("form.json").path
+        var capturedFormConfig: StoreConfiguration?
+        let servedFormCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            AskSupervisorFormTrainerConfig.self,
+            from: Data(#"{"projectPath":"\#(notADir.path)","outputPath":"\#(formOut)","provider":"splash","runs":1}"#.utf8))
+        _ = try? await AskSupervisorFormTrainer(config: servedFormCfg) { cfg in
+            capturedFormConfig = cfg
+            return TestOrchestrator.make(llmExecutionService: servedService, configuration: cfg)
+        }.run()
+        XCTAssertEqual(capturedFormConfig?.llmModelName, "org/live-splash:Q4")
+
+        let formCfg = try JSONCoderFactory.makeWireDecoder().decode(
+            AskSupervisorFormTrainerConfig.self,
+            from: Data(#"{"projectPath":"\#(dir.path)","outputPath":"\#(formOut)","provider":"splash","runs":1}"#.utf8))
+        do {
+            _ = try await AskSupervisorFormTrainer(config: formCfg) { cfg in
+                TestOrchestrator.make(llmExecutionService: foreignService, configuration: cfg)
+            }.run()
+            XCTFail("expected foreign server error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not as Splash"), "\(error)")
+        }
+    }
+}
+
+private final class TrainerSplashStubClient: LLMClient, @unchecked Sendable {
+    let reading: ServedModelReading
+    init(reading: ServedModelReading) { self.reading = reading }
+    func servedModel(config _: LLMConfig) async -> ServedModelReading { reading }
+    func toolCallingSupport(config _: LLMConfig) async -> Bool? { true }
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(StreamEvent(contentDelta: "Improved prompt text."))
+            continuation.yield(StreamEvent(serverDoneReason: "stop"))
+            continuation.finish()
+        }
+    }
 }

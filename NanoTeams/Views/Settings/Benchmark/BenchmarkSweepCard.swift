@@ -56,23 +56,24 @@ struct BenchmarkSweepCard: View {
     var body: some View {
         SettingsCard(
             header: "All models",
-            footer: Self.footer(blockedBy: blockReason)
+            footer: blockReason == nil ? nil : Self.footer(blockedBy: blockReason),
+            info: blockReason == nil ? Self.footer(blockedBy: nil) : nil
         ) {
             if let modePicker { modePicker }
             ForEach(servers) { server in
                 serverRow(server)
             }
-            TerminalDivider()
             // The same two rows the single-model tab shows, because they describe the WORKLOAD and
             // a sweep sends exactly that workload once per model. Putting them only on the other
             // tab would hide the settings that decide how long a sweep takes on the screen the user
             // leaves in order to start one.
             BenchmarkWorkloadSection(repeats: $repeats, wireConfig: wireConfig)
-            TerminalDivider()
+                .padding(.top, Spacing.xs)
             statusRow
+                .padding(.top, Spacing.xs)
             if !entries.isEmpty {
-                TerminalDivider()
                 progressList
+                    .padding(.top, Spacing.xs)
             }
         }
     }
@@ -104,6 +105,19 @@ struct BenchmarkSweepCard: View {
             }
 
             if server.isIncluded {
+                let hasAddress = LLMTokenField.canEdit(isEnabled: true, baseURL: server.baseURLString)
+                HStack(spacing: Spacing.xs) {
+                    Text("Endpoint")
+                        .font(Typography.caption.weight(.medium))
+                        .foregroundStyle(Colors.textSecondary)
+                    if !hasAddress {
+                        InfoTip(
+                            LLMTokenField.inheritedHintTooltip,
+                            accessibilityLabel: "About API token")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .infoTipHoverScope()
                 LLMElevatedTextField(
                     "Endpoint",
                     text: Binding(
@@ -127,7 +141,7 @@ struct BenchmarkSweepCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
                         Text(note)
                             .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         SettingsPillButton(
@@ -181,11 +195,11 @@ struct BenchmarkSweepCard: View {
                 HStack {
                     Text(Self.selectionLabel(entries: entries))
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                     Spacer()
                     SettingsPillButton(
                         title: Self.selectAllTitle(entries: entries),
-                        icon: Self.allSelected(entries) ? "circle" : "checkmark.circle",
+                        icon: Self.allSelected(entries) ? "square" : "checkmark.square",
                         action: { onSetAllSelected(!Self.allSelected(entries)) })
                 }
             }
@@ -210,7 +224,7 @@ struct BenchmarkSweepCard: View {
                 Button {
                     onSetSelected(entry.id, !entry.isSelected)
                 } label: {
-                    Image(systemName: entry.isSelected ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: entry.isSelected ? "checkmark.square.fill" : "square")
                         .font(Typography.caption)
                         .foregroundStyle(entry.isSelected ? Colors.accent : Colors.textTertiary)
                         .frame(width: SettingsLayout.toggleIconSize / 2)
@@ -223,13 +237,13 @@ struct BenchmarkSweepCard: View {
 
             Text(entry.target.modelName)
                 .font(Typography.caption)
-                .foregroundStyle(entry.isSelected ? Colors.textPrimary : Colors.textTertiary)
+                .foregroundStyle(entry.isSelected ? Colors.textPrimary : Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(entry.target.provider.displayName)
                 .font(Typography.caption2)
                 .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
 
             // What this exact server says about this exact model, RIGHT NOW — the scan that built
             // this list already carried its format and quantization, so these cost nothing beyond
@@ -433,11 +447,11 @@ struct BenchmarkSweepCard: View {
 
     static func icon(for state: BenchmarkSweepEntry.State) -> String {
         switch state {
-        case .pending: "circle"
-        case .measuring: "record.circle"
-        case .measured: "checkmark.circle.fill"
+        case .pending: "square"
+        case .measuring: "dot.square"
+        case .measured: "checkmark.square.fill"
         case .failed: "exclamationmark.triangle.fill"
-        case .skipped: "minus.circle"
+        case .skipped: "minus.square"
         }
     }
 

@@ -129,10 +129,41 @@ final class ComputerUseGateTests: XCTestCase {
         // is the exact branch (`policy.mode == .auto`) Semi-automatic must NOT take.
         let client = RecordingJudgeClient()
         _ = await gate(
-            [clickCall()], policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .standard),
+            [clickCall()], policy: ComputerUsePolicy(mode: .auto, judgeEnabled: true, restrictionLevel: .standard),
             supervisorMode: .autonomous, client: client)
 
         XCTAssertGreaterThan(client.callCount, 0, "Auto must route a mutating action to the judge")
+    }
+
+    func testAuto_judgeDisabled_allowsWithoutConsultingJudge() async {
+        let client = RecordingJudgeClient()
+        let results = await gate(
+            [clickCall()], policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false, restrictionLevel: .strict),
+            supervisorMode: .autonomous, client: client)
+
+        XCTAssertTrue(results.isEmpty, "Auto with judgeEnabled=false must pass through without review")
+        XCTAssertEqual(client.callCount, 0, "Disabled judge must make zero LLM calls")
+    }
+
+    func testManual_judgeDisabled_stillHoldsForHumanWithoutConsultingJudge() async {
+        let client = RecordingJudgeClient()
+        let gateTask = Task { [service, delegate] in
+            delegate!.computerUsePolicy = ComputerUsePolicy(mode: .manual, judgeEnabled: false)
+            return await service!.gateComputerUseCalls(
+                resolvedToolCalls: [self.clickCall()],
+                allowedToolNames: ToolHandlerRegistry.computerUseTools,
+                stepID: "step1", taskID: 1, supervisorMode: .manual, task: self.task(),
+                client: client, config: LLMConfig(), networkLogger: nil)
+        }
+        var held = false
+        for _ in 0..<500 {
+            if !delegate.computerUseApprovalBeganRequests.isEmpty { held = true; break }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertTrue(held, "Manual must still hold for human even with judgeEnabled=false")
+        XCTAssertEqual(client.callCount, 0)
+        gateTask.cancel()
+        _ = await gateTask.value
     }
 
     /// A Pause while the Auto judge is being asked: the cancellation envelope, never

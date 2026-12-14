@@ -470,29 +470,57 @@ final class CompactionPolicyTests: XCTestCase {
 
     // MARK: - Marker neutralization
 
-    /// `PlanningPhasePolicy.briefIndex` matches with `contains`. A model that quotes the
-    /// heading it just read would make the boundary slice the wire at the SEED, on every
-    /// iteration, for the rest of the step.
-    ///
-    /// RED: drop `neutralizeWireMarkers` from `seedTurn` → this fails, and a summary that
-    /// mentions the planning phase silently truncates the conversation every turn.
+    /// A model that quotes planning headings in its summary must not re-trigger
+    /// `PlanningPhasePolicy`: `neutralizeWireMarkers` shifts ATX headings under `### Summary` to
+    /// `####`/`#####`/`######` (R1.5.2 / A6.9), and `PlanningPhasePolicy` matches only line-start
+    /// `## Planning phase` — never `#### Planning phase` or inline prose.
     func testSeedTurn_neutralizesPlanningMarkersInsideTheModelsSummary() {
         let summary = """
+        ## Planning phase
         I finished the ## Planning phase and then the ## Planning phase closed marker
         appeared. Later I saw ## Plan from your notes and ## Research phase.
+        ## Planning phase closed
+        ## Research phase
         """
         let seed = CompactionPolicy.seedTurn(summary: summary, notes: nil, record: [])
         XCTAssertFalse(PlanningPhasePolicy.wireCarriesBrief([ChatMessage(role: .user, content: seed)]))
+        XCTAssertNil(PlanningPhasePolicy.briefIndex(in: [ChatMessage(role: .user, content: seed)]))
         XCTAssertFalse(PlanningPhasePolicy.wireCarriesClosedMarker(
             [ChatMessage(role: .user, content: seed)]))
-        XCTAssertFalse(seed.contains(PlanningPhasePolicy.briefMarker))
-        XCTAssertFalse(seed.contains(PlanningPhasePolicy.seedMarker))
+        XCTAssertTrue(seed.contains("#### Planning phase"),
+                      "line-start headings must nest under ### Summary as h4+: \(seed)")
+        XCTAssertFalse(seed.contains("\n# "),
+                       "R1.5.2 / A6.9: summary must never promote headings to H1 `# `: \(seed)")
     }
 
-    func testNeutralizeWireMarkers_collapsesAnyRunOfHashes_andIsIdempotent() {
-        let once = CompactionPolicy.neutralizeWireMarkers("## a\n### b\n#### c\n# d")
-        XCTAssertEqual(once, "# a\n# b\n# c\n# d")
-        XCTAssertEqual(CompactionPolicy.neutralizeWireMarkers(once), once)
+    func testNeutralizeWireMarkers_nestsHeadingsUnderH3_andIsIdempotent() {
+        let withH1 = CompactionPolicy.neutralizeWireMarkers("## a\n### b\n#### c\n# d")
+        XCTAssertEqual(withH1, "##### a\n###### b\n###### c\n#### d")
+        XCTAssertEqual(CompactionPolicy.neutralizeWireMarkers(withH1), withH1)
+
+        let withH2 = CompactionPolicy.neutralizeWireMarkers("## Done\n### Files\n- a.swift")
+        XCTAssertEqual(withH2, "#### Done\n##### Files\n- a.swift")
+        XCTAssertEqual(CompactionPolicy.neutralizeWireMarkers(withH2), withH2)
+    }
+
+    /// Regression (A-P0.3): compacted `#### Planning phase` under `### Summary` never re-triggers
+    /// `PlanningPhasePolicy` and never emits H1 `# ` headings.
+    func testSeedTurn_compactedH4PlanningPhase_doesNotRetriggerPlanningPhasePolicy() {
+        let summary = "## Planning phase\nExplored parser.\n### Decisions\nUse NFC."
+        let seed = CompactionPolicy.seedTurn(summary: summary, notes: "## Notes\nOld", record: [])
+        let wire = [
+            system(),
+            user("## Supervisor Task\nBuild it."),
+            user(seed),
+            assistant("Continuing."),
+        ]
+        XCTAssertFalse(PlanningPhasePolicy.wireCarriesBrief(wire))
+        XCTAssertNil(PlanningPhasePolicy.briefIndex(in: wire))
+        XCTAssertFalse(PlanningPhasePolicy.wireCarriesClosedMarker(wire))
+        XCTAssertTrue(seed.contains("#### Planning phase"))
+        XCTAssertTrue(seed.contains("##### Decisions"))
+        XCTAssertTrue(seed.contains("#### Notes"))
+        XCTAssertFalse(seed.contains("\n# "))
     }
 
     /// The RECORD is verbatim by contract (R3.9.5), so it is NOT neutralized — a Supervisor
@@ -663,5 +691,179 @@ extension CompactionPolicyTests {
             reason: .serverRefusedOverflow, beforeTokens: nil, afterTokens: 147_000,
             foldedTurns: 24, seedTurn: "seed")
         XCTAssertTrue(text.hasPrefix("Compacted 24 turns (server refused the prompt)."), text)
+    }
+
+    // MARK: - P0.9 + #9 §4.4: Notes-before-Summary ordering & overflow fallback summary
+
+    /// When both `summary` and `notes` are present, `### Your recorded notes` precedes
+    /// `### Summary` with the explicit conflict-resolution line, while
+    /// `### Supervisor instructions, verbatim` remains LAST (R3.9.5).
+    func testSeedTurn_placesNotesBeforeSummaryWithConflictFraming_andRecordLast() throws {
+        let seed = CompactionPolicy.seedTurn(
+            summary: "Updated parser.", notes: "Old plan: keep legacy parser.", record: ["Do not touch Storage/."])
+        let notesRange = try XCTUnwrap(seed.range(of: "### Your recorded notes"))
+        let summaryRange = try XCTUnwrap(seed.range(of: "### Summary"))
+        let recordRange = try XCTUnwrap(seed.range(of: CompactionPolicy.recordSectionHeader))
+
+        XCTAssertLessThan(notesRange.lowerBound, summaryRange.lowerBound,
+                          "Notes must appear before Summary so the fresh Summary supersedes stale notes")
+        XCTAssertLessThan(summaryRange.lowerBound, recordRange.lowerBound,
+                          "Supervisor instructions must stay last (R3.9.5)")
+        XCTAssertTrue(
+            seed.contains("Saved before compaction — where these notes conflict with the Summary below, follow the Summary."),
+            "Expected conflict-resolution framing between Notes and Summary: \(seed)")
+    }
+
+    func testSeedTurn_notesWithoutSummary_omitsConflictFraming() {
+        let seed = CompactionPolicy.seedTurn(summary: nil, notes: "My plan.", record: [])
+        XCTAssertTrue(seed.contains("### Your recorded notes"))
+        XCTAssertFalse(seed.contains("conflict with the Summary below"),
+                       "Conflict framing must not appear when there is no Summary section: \(seed)")
+    }
+
+    func testOverflowFallbackSummary_namesLargestToolAndDigestsActivityWithoutQuotingPayload() {
+        let giantPayload = String(repeating: "SECRET_OUTPUT_LINE\n", count: 500)
+        let wire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: nil, toolCalls: [
+                ChatToolCall(id: "c1", name: ToolNames.readFile, argumentsJSON: #"{"path":"App.swift"}"#),
+                ChatToolCall(id: "c2", name: ToolNames.bash, argumentsJSON: #"{"command":"cat huge.log"}"#),
+            ]),
+            ChatMessage(role: .tool, content: #"{"ok":true,"data":{"content":"small"}}"#, toolCallID: "c1"),
+            ChatMessage(role: .tool, content: giantPayload, toolCallID: "c2"),
+        ]
+        let plan = CompactionPolicy.plan(for: wire, retainTail: false)!
+        let toolCalls = [
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"App.swift"}"#, resultJSON: #"{"ok":true}"#, isError: false),
+            StepToolCall(name: ToolNames.editFile, argumentsJSON: #"{"path":"Parser.swift"}"#, resultJSON: #"{"ok":true}"#, isError: false),
+            StepToolCall(name: ToolNames.createArtifact, argumentsJSON: #"{"name":"Spec"}"#, resultJSON: #"{"ok":true}"#, isError: false),
+        ]
+
+        let largest = CompactionPolicy.largestToolCallName(
+            in: wire, discarded: plan.discardedRange(in: wire), toolCalls: toolCalls)
+        XCTAssertEqual(largest, ToolNames.bash)
+
+        let summary = CompactionPolicy.overflowFallbackSummary(
+            toolCalls: toolCalls, oversizedToolName: largest, includeActivityDigest: true) ?? ""
+        XCTAssertTrue(summary.contains("`bash`"), summary)
+        XCTAssertTrue(summary.contains("App.swift"), summary)
+        XCTAssertTrue(summary.contains("Parser.swift"), summary)
+        XCTAssertTrue(summary.contains("Spec"), summary)
+        XCTAssertFalse(summary.contains("SECRET_OUTPUT_LINE"),
+                       "R3.8.3: fallback summary must never quote oversized payload bytes")
+    }
+
+    /// A-P0.1 (R1.8.5 / R3.8.2): an 18 KB Turn-1 `read_file` in a reasoning-heavy conversation
+    /// (~450 KB total wire) is under both floors (< 50 KB AND < 15% of wire bytes) and must NOT
+    /// be falsely blamed; a tool crossing either floor (>= 50 KB OR >= 15% of wire) is blamed.
+    func testLargestToolCallName_appliesByteAndShareFloor() {
+        let smallRead = String(repeating: "r", count: 18_000)
+        let hugeReasoning = String(repeating: "t", count: 430_000)
+        let reasoningHeavyWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(
+                role: .assistant, content: nil,
+                toolCalls: [ChatToolCall(id: "r1", name: ToolNames.readFile, argumentsJSON: #"{"path":"A.swift"}"#)],
+                reasoning: hugeReasoning),
+            ChatMessage(role: .tool, content: smallRead, toolCallID: "r1"),
+        ]
+        let plan = CompactionPolicy.plan(for: reasoningHeavyWire, retainTail: false)!
+        let smallToolCall = [
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"A.swift"}"#,
+                         resultJSON: smallRead, isError: false),
+        ]
+        XCTAssertNil(
+            CompactionPolicy.largestToolCallName(
+                in: reasoningHeavyWire, discarded: plan.discardedRange(in: reasoningHeavyWire),
+                toolCalls: smallToolCall),
+            "18 KB (4% of wire) must not be falsely blamed when reasoning drove the overflow")
+
+        // Crossing the absolute 50 KB floor still blames even when share is < 15%.
+        let bigOutput = String(repeating: "b", count: 55_000)
+        let bigToolWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(
+                role: .assistant, content: nil,
+                toolCalls: [ChatToolCall(id: "b1", name: ToolNames.bash, argumentsJSON: #"{"command":"cat"}"#)],
+                reasoning: hugeReasoning),
+            ChatMessage(role: .tool, content: bigOutput, toolCallID: "b1"),
+        ]
+        let bigPlan = CompactionPolicy.plan(for: bigToolWire, retainTail: false)!
+        XCTAssertEqual(
+            CompactionPolicy.largestToolCallName(
+                in: bigToolWire, discarded: bigPlan.discardedRange(in: bigToolWire), toolCalls: []),
+            ToolNames.bash,
+            "outputs >= 50_000 bytes must still be named even under 15% wire share")
+    }
+
+    func testSupervisorRecord_ignoresNonSupervisorUserTurns() {
+        let wire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: "working"),
+            ChatMessage(role: .user, content: "Plain nudge with no supervisor prefix."),
+            ChatMessage(role: .user, content: "## Supervisor\nKeep strict mode enabled."),
+        ]
+        let plan = CompactionPolicy.plan(for: wire, retainTail: false)!
+        let record = CompactionPolicy.supervisorRecord(in: wire, discarded: plan.discardedRange(in: wire))
+        XCTAssertEqual(record, ["Keep strict mode enabled."])
+    }
+
+    func testLargestToolCallName_handlesNilToolContentAndFallsBackToStepToolCalls() {
+        let bigOutput = String(repeating: "x", count: 60_000)
+        // Wire contains a `.tool` message with `content: nil` and no matching `toolCallID`,
+        // forcing fallback to `toolCalls.max(by:)`.
+        let wire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: "ran tools"),
+            ChatMessage(role: .tool, content: nil, toolCallID: "unmatched"),
+        ]
+        let range = 2..<wire.count
+
+        // Nil first, non-nil second (`$0` nil fallback in max comparator).
+        let nilFirst = [
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: "{}", resultJSON: nil, isError: false),
+            StepToolCall(name: ToolNames.bash, argumentsJSON: "{}", resultJSON: bigOutput, isError: false),
+        ]
+        XCTAssertEqual(
+            CompactionPolicy.largestToolCallName(in: wire, discarded: range, toolCalls: nilFirst),
+            ToolNames.bash)
+
+        // Non-nil first, nil second (`$1` nil fallback in max comparator).
+        let nilSecond = [
+            StepToolCall(name: ToolNames.bash, argumentsJSON: "{}", resultJSON: bigOutput, isError: false),
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: "{}", resultJSON: nil, isError: false),
+        ]
+        XCTAssertEqual(
+            CompactionPolicy.largestToolCallName(in: wire, discarded: range, toolCalls: nilSecond),
+            ToolNames.bash)
+
+        // Single call with `resultJSON: nil` hits the `fallback.resultJSON?.utf8.count ?? 0` guard and returns nil.
+        let allNil = [
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: "{}", resultJSON: nil, isError: false),
+        ]
+        XCTAssertNil(CompactionPolicy.largestToolCallName(in: wire, discarded: range, toolCalls: allNil))
+    }
+
+    func testOverflowFallbackSummary_listsCompletedToolsWhenNoFileOrArtifactDigestPresent() {
+        let calls = [
+            StepToolCall(
+                name: ToolNames.bash,
+                argumentsJSON: #"{"command":"swift --version"}"#,
+                resultJSON: #"{"ok":true}"#,
+                isError: false),
+            StepToolCall(
+                name: ToolNames.gitStatus,
+                argumentsJSON: "{}",
+                resultJSON: #"{"ok":true}"#,
+                isError: false),
+        ]
+        let summary = CompactionPolicy.overflowFallbackSummary(
+            toolCalls: calls, oversizedToolName: nil, includeActivityDigest: true)
+        XCTAssertEqual(summary, "- Completed tool calls: bash, git_status")
     }
 }

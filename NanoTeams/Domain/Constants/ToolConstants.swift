@@ -6,6 +6,13 @@ nonisolated enum ToolConstants {
     /// Maximum directory entries returned by `list_files` tool.
     static let maxDirectoryEntries = 1000
 
+    /// UTF-8 byte ceiling for `read_file` when `lineLimit > 0` (R2.5.6 source-level rejection).
+    /// Rejects single-line/minified files before they flood context while keeping `read_file` lossless.
+    static let readFileMaxBytes = 100_000
+
+    /// Maximum character length of a single line returned by `search` before excerpting around the hit.
+    static let searchMaxLineChars = 1_000
+
     // MARK: - Display Categories
 
     /// Ordered tool category with display metadata for UI (ToolSelectionView).
@@ -88,5 +95,7 @@ nonisolated enum ToolConstants {
                                 tools: [TN.listTasks, TN.taskStatus, TN.createManagedTask, TN.controlTask,
                                         TN.manageRole, TN.answerTaskQuestion, TN.messageTask, TN.scheduleTask,
                                         TN.setWorkFolderContext, TN.waitForEvents]),
+            ToolCategoryDisplay(id: "macOSIntegrations", name: "macOS Integrations", icon: "macwindow",
+                                tools: [TN.macOSCalendar, TN.macOSReminders, TN.macOSContacts]),
         ]
 }

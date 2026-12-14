@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - Final Review Header
 
 /// Header bar for the Supervisor final review sheet — modelled on
-/// `TeamBoardTopBar`'s terminal-style navbar. `task/<title>` ribbon on the left,
-/// progress badge + Close/Accept controls on the right.
+/// `TeamBoardTopBar`'s terminal-style navbar. Plain task title on the left,
+/// unified progress badge + Close/Accept controls on the right.
 struct FinalReviewHeader: View {
     let taskTitle: String
     let progress: (ready: Int, total: Int, missing: Int)
@@ -20,15 +20,16 @@ struct FinalReviewHeader: View {
 
             progressBadge
 
-            if progress.missing > 0 {
-                missingPill
+            Button {
+                onClose()
+            } label: {
+                Text("Close")
+                    .lineLimit(1)
             }
-
-            Button("Close") { onClose() }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
-                .keyboardShortcut(.cancelAction)
-                .help("Close without accepting")
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+            .keyboardShortcut(.cancelAction)
+            .help("Close without accepting")
 
             Button {
                 Task {
@@ -42,10 +43,11 @@ struct FinalReviewHeader: View {
                     NTMSLoader(.small)
                 } else {
                     Text("Accept Task")
+                        .lineLimit(1)
                 }
             }
-            .buttonStyle(.terminalPrimary)
-            .controlSize(.small)
+            .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(isAcceptingTask || progress.missing > 0)
             .keyboardShortcut(.defaultAction)
             .help(progress.missing > 0
@@ -55,10 +57,10 @@ struct FinalReviewHeader: View {
         }
         .padding(.horizontal, Spacing.m)
         .padding(.vertical, Spacing.s)
-        .frame(maxWidth: .infinity)
-        .background(Colors.surfaceBackground)
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .background(Colors.surfacePrimary)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Colors.borderSubtle).frame(height: 1)
+            TerminalDivider()
         }
     }
 
@@ -66,44 +68,43 @@ struct FinalReviewHeader: View {
 
     private var titleColumn: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
-            HStack(spacing: 0) {
-                Text("task/")
-                    .font(Typography.termBase)
-                    .foregroundStyle(Colors.textTertiary)
-                Text(taskTitle)
-                    .font(Typography.termBase)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Colors.textPrimary)
-            }
-            .lineLimit(1)
-            .truncationMode(.tail)
+            Text(taskTitle)
+                .font(Typography.termMd.weight(.semibold))
+                .foregroundStyle(Colors.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             Text("FINAL REVIEW")
                 .font(Typography.term2xs)
                 .tracking(Typography.labelTracking)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Status badges
+    // MARK: - Status badge
 
+    /// Single unified readiness badge matching `TerminalStatusBadge` chrome without
+    /// tracking on the numeric counters (`1/3`, `2`).
     private var progressBadge: some View {
         let color = progress.missing == 0 ? Colors.success : Colors.warning
         let glyph = progress.missing == 0 ? TerminalGlyph.done : TerminalGlyph.review
 
-        return HStack(spacing: Spacing.xxs) {
+        return HStack(spacing: Spacing.xs) {
             Text(glyph)
                 .font(Typography.termSm)
                 .foregroundStyle(color)
             Text("\(progress.ready)/\(progress.total)")
                 .font(Typography.term2xs.monospacedDigit())
                 .lineLimit(1)
-                .tracking(Typography.labelTracking)
+                .foregroundStyle(color)
+            Text(progress.missing > 0 ? "READY · \(progress.missing) MISSING" : "READY")
+                .font(Typography.term2xs.monospacedDigit())
+                .lineLimit(1)
                 .foregroundStyle(color)
         }
-        .padding(.horizontal, Spacing.xs)
+        .padding(.horizontal, Spacing.xsPlus)
         .padding(.vertical, Spacing.xxs)
         .background(
             RoundedRectangle.squircle(CornerRadius.micro)
@@ -111,25 +112,15 @@ struct FinalReviewHeader: View {
         )
         .overlay(
             RoundedRectangle.squircle(CornerRadius.micro)
-                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: 1)
+                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
         )
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(progress.ready) of \(progress.total) artifacts ready")
-    }
-
-    private var missingPill: some View {
-        Text("\(progress.missing) MISSING")
-            .font(Typography.term2xs)
-            .tracking(Typography.labelTracking)
-            .foregroundStyle(Colors.warning)
-            .padding(.horizontal, Spacing.xs)
-            .padding(.vertical, Spacing.xxs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.micro)
-                    .fill(Colors.warningTint)
-            )
-            .fixedSize()
+        .accessibilityLabel(
+            progress.missing > 0
+                ? "\(progress.ready) of \(progress.total) artifacts ready, \(progress.missing) missing"
+                : "\(progress.ready) of \(progress.total) artifacts ready"
+        )
     }
 }
 
@@ -143,6 +134,7 @@ struct FinalReviewHeader: View {
         onClose: {}
     )
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 #Preview("Missing Artifacts") {
@@ -155,6 +147,7 @@ struct FinalReviewHeader: View {
         onClose: {}
     )
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 #Preview("Accepting") {
@@ -167,4 +160,5 @@ struct FinalReviewHeader: View {
         onClose: {}
     )
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

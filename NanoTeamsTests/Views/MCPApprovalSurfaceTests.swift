@@ -896,6 +896,63 @@ final class MCPApprovalSurfaceTests: XCTestCase {
             }
         }
     }
+
+    /// When the live server configured on `store.mcpServerManager` has `judgeEnabled == false`,
+    /// `MCPApprovalCard` keeps the "Ask AI" button visible alongside Allow / Deny / Always allow.
+    func testTheMCPCardKeepsAskAIWhenServerJudgeIsDisabled() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mcp-surface-no-judge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let catalogueStore = MCPServerCatalogueStore(directory: tempRoot)
+        let config = MCPServerConfig(
+            slug: try XCTUnwrap(MCPServerSlug("folio")),
+            displayName: "Folio Desktop",
+            transport: .http(MCPHTTPConfig(urlString: "https://folio.test/mcp")),
+            isEnabled: false,
+            approvalMode: .semiAutomatic,
+            judgeEnabled: false)
+        try catalogueStore.upsert(config)
+        let manager = MCPServerManager(
+            catalogueStore: catalogueStore,
+            environment: .inert,
+            trustStore: MCPTrustStore(directory: tempRoot))
+        await manager.reload()
+        defer { Task { await manager.shutdown(budget: 0) } }
+
+        for offerAlways in [false, true] {
+            store = TestOrchestrator.make()
+            store.mcpServerManager = manager
+            XCTAssertFalse(store.isMCPJudgeEnabled(forServerSlug: "folio"))
+            store.mcpApprovalDidBegin(request(offerAlways: offerAlways))
+
+            recorder = LayoutProbeRecorder()
+            let feed = VStack(alignment: .leading, spacing: 0) {
+                MCPApprovalCardList(taskID: 1, roleDefinitions: [])
+                    .layoutProbe("card")
+                Spacer(minLength: 0)
+            }
+            .frame(width: 320, alignment: .leading)
+            .environment(store)
+
+            let expected = offerAlways
+                ? ["card", "approval-action:Allow", "approval-action:Deny", "approval-action:Always allow", "approval-action:Ask AI"]
+                : ["card", "approval-action:Allow", "approval-action:Deny", "approval-action:Ask AI"]
+            let frames = await recorder.layOut(feed, windowWidth: 520, awaiting: expected)
+            let card = try XCTUnwrap(frames["card"])
+            XCTAssertNotNil(frames["approval-action:Allow"])
+            XCTAssertNotNil(frames["approval-action:Deny"])
+            if offerAlways {
+                XCTAssertNotNil(frames["approval-action:Always allow"])
+            }
+            let askAI = try XCTUnwrap(
+                frames["approval-action:Ask AI"],
+                "Ask AI must stay visible when live server judgeEnabled == false (offerAlways=\(offerAlways))")
+            XCTAssertGreaterThanOrEqual(askAI.minX, card.minX - 0.5)
+            XCTAssertLessThanOrEqual(askAI.maxX, card.maxX + 0.5)
+        }
+    }
 }
 
 /// Where the feed-layout fixture reports the card list's height.

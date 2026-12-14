@@ -32,6 +32,7 @@ nonisolated enum BashConstants {
     /// keeps it (a legacy `"manual"` raw value still decodes to `.semiAutomatic`,
     /// not this always-confirm `.manual`).
     static let defaultMode: BashExecutionMode = .manual
+    static let defaultJudgeEnabled = true
     static let defaultRestrictionLevel: BashRestrictionLevel = .standard
     /// Sandbox is on by default; the unsandboxed fallback and autonomous
     /// auto-approval are both off by default (explicit opt-in).
@@ -163,14 +164,50 @@ nonisolated enum BashConstants {
         ],
     ]
 
+    /// Explicit pure-read flag allowlists for `sort` (kept OUT of `readOnlyPrograms` so
+    /// `readOnlyPrograms ∩ writesWithoutRedirection == ∅` stays invariant). Fails closed:
+    /// `-o`, `--output`, `-T`, `--temporary-directory`, `--compress-program`, `--files0-from`,
+    /// and any unrecognised flag fall through to `.ask`.
+    static let sortReadOnlyShortNoArgFlags: Set<Character> = [
+        "b", "c", "C", "d", "f", "g", "h", "i", "M", "m", "n", "r", "s", "u", "V", "z",
+    ]
+    static let sortReadOnlyShortOperandFlags: Set<Character> = ["k", "t"]
+    static let sortReadOnlyLongNoArgFlags: Set<String> = [
+        "--ignore-leading-blanks", "--check", "--dictionary-order", "--ignore-case",
+        "--general-numeric-sort", "--human-numeric-sort", "--ignore-nonprinting",
+        "--month-sort", "--merge", "--numeric-sort", "--reverse", "--stable",
+        "--unique", "--version-sort", "--zero-terminated", "--version", "--help",
+    ]
+    static let sortReadOnlyLongOperandFlags: Set<String> = ["--key", "--field-separator"]
+    static let sortReadOnlyCheckPayloads: Set<String> = ["diagnose-first", "quiet", "silent"]
+
+    /// Explicit pure-read flag allowlists for `uniq` (also kept OUT of `readOnlyPrograms` and
+    /// IN `writesWithoutRedirection` because `uniq in.txt out.txt` overwrites `out.txt` with
+    /// zero flags and zero `>`). Read-only only when every flag is listed here AND at most one
+    /// positional argument is supplied.
+    static let uniqReadOnlyShortNoArgFlags: Set<Character> = ["c", "d", "i", "u"]
+    static let uniqReadOnlyShortOperandFlags: Set<Character> = ["f", "s"]
+    static let uniqReadOnlyLongNoArgFlags: Set<String> = [
+        "--count", "--repeated", "--ignore-case", "--unique",
+    ]
+    static let uniqReadOnlyLongOperandFlags: Set<String> = ["--skip-fields", "--skip-chars"]
+
     /// Programs that mutate state with no `>` anywhere on the line, so the
     /// read-only bypass's redirection check cannot see them. None of these may sit
     /// in `readOnlyPrograms`, and `BashPermissionService` names the offender in its
     /// `.ask` reason so the human on the approval card learns WHY a
     /// harmless-looking command stopped short-circuiting.
     static let writesWithoutRedirection: Set<String> = [
-        "yq", "sed", "tee", "sort", "bat", "tree",
+        "yq", "sed", "tee", "sort", "uniq", "bat", "tree",
         "curl", "wget", "install", "ditto", "rsync",
+    ]
+
+    /// Shell control-flow keywords and compound delimiters that never pass the read-only
+    /// bypass. Used to surface the specific construct in `.ask` reasons (`R1.8.1`) rather
+    /// than discarding the reason into a generic message.
+    static let shellControlKeywords: Set<String> = [
+        "for", "while", "until", "if", "then", "elif", "else", "fi",
+        "do", "done", "case", "esac", "select", "function", "{", "}", "[[",
     ]
 
     /// Shell metacharacters that split a command line into independently-evaluated

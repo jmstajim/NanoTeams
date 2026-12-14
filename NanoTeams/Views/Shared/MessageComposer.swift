@@ -222,57 +222,67 @@ struct MessageComposer<SettingsMenu: View>: View {
                 attachmentGrid
             }
 
-            HStack {
-                Button {
-                    presentOpenPanel()
-                } label: {
-                    Image(systemName: "plus")
-                        .foregroundStyle(Colors.accent)
-                }
-                .buttonStyle(.composerIcon)
-                .accessibilityLabel("Attach files")
-                // The panel's cold start (≈0.5 s on the main thread) is paid while the pointer
-                // is on its way to the click, not at launch; `warmup()` is idempotent.
-                .onHover { hovering in
-                    if hovering { FilePickerWarmup.warmup() }
-                }
+            HStack(spacing: 0) {
+                HStack(spacing: Spacing.xs) {
+                    Button {
+                        presentOpenPanel()
+                    } label: {
+                        Image(systemName: "plus")
+                            .foregroundStyle(Colors.accent)
+                    }
+                    .buttonStyle(.composerIcon)
+                    .accessibilityLabel("Attach files")
+                    // The panel's cold start (≈0.5 s on the main thread) is paid while the pointer
+                    // is on its way to the click, not at launch; `warmup()` is idempotent.
+                    .onHover { hovering in
+                        if hovering { FilePickerWarmup.warmup() }
+                    }
 
-                if showsSkillsPicker {
-                    SkillsPickerButton(projectRoot: skillsProjectRoot, clips: $clips)
+                    if showsSkillsPicker {
+                        SkillsPickerButton(projectRoot: skillsProjectRoot, clips: $clips)
+                    }
+
+                    settingsMenu
                 }
-
-                settingsMenu
-
-                Spacer()
 
                 // `⌘⏎` (or `⏎`) keyhint chip — terminal-idiom shortcut nudge
                 // pulled from `QuickCapture.jsx` (`marginLeft: auto` keyhint
                 // span before the dictate button). Visible only when there's
-                // something submittable so it doesn't compete with the empty
-                // resting state. Tracks `enterSendsMessage` so the glyph stays
-                // in lockstep with the active key binding.
+                // something submittable and room beside the icon clusters, so
+                // typing in a narrow ~200pt column never pushes the window wider.
                 if !isEditorField && effectiveCanSubmit && !isSubmitting {
-                    Text(config.enterSendsMessage ? "⏎" : "⌘⏎")
-                        .font(Typography.term2xs)
-                        .lineLimit(1)
-                        .foregroundStyle(Colors.textQuaternary)
-                        .padding(.trailing, Spacing.xs)
-                        .accessibilityHidden(true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            Spacer(minLength: Spacing.xs)
+                            Text(config.enterSendsMessage ? "⏎" : "⌘⏎")
+                                .font(Typography.term2xs)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(Colors.textSecondary)
+                                .padding(.trailing, Spacing.s)
+                                .accessibilityHidden(true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    Spacer(minLength: 0)
                 }
 
-                ImprovePromptButton(text: $text, isImproving: $isImprovingPrompt)
+                HStack(spacing: Spacing.xs) {
+                    ImprovePromptButton(text: $text, isImproving: $isImprovingPrompt)
 
-                DictationMicButton(text: $text)
-                    .disabled(isImprovingPrompt)
+                    DictationMicButton(text: $text)
+                        .disabled(isImprovingPrompt)
 
-                // Editor-field mode has nothing to send — the row is a pure
-                // affordance strip (attach / skills / gear / improve / dictate).
-                if !isEditorField {
-                    MessageSendButton(
-                        canSubmit: effectiveCanSubmit,
-                        isSubmitting: isSubmitting,
-                        onSubmit: handleSubmit
-                    )
+                    // Editor-field mode has nothing to send — the row is a pure
+                    // affordance strip (attach / skills / gear / improve / dictate).
+                    if !isEditorField {
+                        MessageSendButton(
+                            canSubmit: effectiveCanSubmit,
+                            isSubmitting: isSubmitting,
+                            onSubmit: handleSubmit
+                        )
+                    }
                 }
             }
         }
@@ -288,14 +298,14 @@ struct MessageComposer<SettingsMenu: View>: View {
         }
         .overlay {
             if isDropTargeted {
-                RoundedRectangle.squircle(CornerRadius.small)
+                Rectangle()
                     .fill(Colors.accentTint)
                     .allowsHitTesting(false)
             }
         }
         .overlay {
             if isDropTargeted {
-                RoundedRectangle.squircle(CornerRadius.small)
+                Rectangle()
                     .strokeBorder(Colors.accent, lineWidth: 1.5)
                     .allowsHitTesting(false)
             }
@@ -308,11 +318,12 @@ struct MessageComposer<SettingsMenu: View>: View {
                 }
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.accent)
-                .padding(.horizontal, Spacing.m)
+                .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.surfaceElevated)
+                .background(Colors.surfaceElevated)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderStrong, lineWidth: Spacing.hairline)
                 )
                 .allowsHitTesting(false)
             }
@@ -386,8 +397,8 @@ struct MessageComposer<SettingsMenu: View>: View {
 
     private var attachmentGrid: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 52, maximum: 60))],
-            spacing: Spacing.xs
+            columns: [GridItem(.adaptive(minimum: 68, maximum: 84), spacing: Spacing.xsPlus)],
+            spacing: Spacing.xsPlus
         ) {
             // Clip cells
             ForEach(clips) { clip in
@@ -398,15 +409,18 @@ struct MessageComposer<SettingsMenu: View>: View {
                 fileCell(attachment)
             }
         }
-        .padding(Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceOverlay)
+        .padding(Spacing.xs)
+        .padding(.top, Spacing.xxs)
+        .background(Colors.surfaceOverlay)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
         )
     }
 
     private func clipCell(clip: Clip) -> some View {
         let kind = ClipCellPresentation.resolve(clip.text)
+        let label = clipLabel(kind: kind)
 
         return VStack(spacing: Spacing.xxs) {
             ZStack(alignment: .topTrailing) {
@@ -422,15 +436,18 @@ struct MessageComposer<SettingsMenu: View>: View {
                     }
                 }
             }
+            .padding(.top, Spacing.xs)
+            .padding(.horizontal, Spacing.xs)
 
-            Text(clipLabel(kind: kind))
+            Text(label)
                 .font(Typography.caption2)
                 .foregroundStyle(clipLabelIsTinted(kind) ? Colors.textPrimary : Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: 52)
+                .frame(maxWidth: 76)
         }
-        .popover(isPresented: Binding(
+        .help(label)
+        .terminalPopover(isPresented: Binding(
             get: { popoverClipID == clip.id },
             set: { if !$0 { popoverClipID = nil } }
         )) {
@@ -462,21 +479,29 @@ struct MessageComposer<SettingsMenu: View>: View {
     }
 
     private func clipBodyTile(text: String, border: Color) -> some View {
-        Text(text)
-            .font(.system(size: 6, weight: .ultraLight))
-            .foregroundStyle(Colors.textSecondary)
-            .lineLimit(5)
-            .lineSpacing(0)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(Spacing.xs)
+        // Miniature text preview inside a 40×40 tile: set at `Typography.termXs`
+        // (11pt, the smallest wrapping token permitted by `MicroTypeNeverWrapsPinTests`)
+        // and scaled into the 32×32 interior so lines read as a compact thumbnail.
+        Color.clear
             .frame(width: 40, height: 40)
+            .overlay(alignment: .topLeading) {
+                Text(text)
+                    .font(Typography.termXs.weight(.ultraLight))
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(5)
+                    .lineSpacing(0)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 60, height: 60, alignment: .topLeading)
+                    .scaleEffect(32.0 / 60.0, anchor: .topLeading)
+                    .padding(Spacing.xs)
+            }
             .background(Colors.surfacePrimary)
             .overlay {
                 RoundedRectangle.squircle(CornerRadius.micro)
                     .strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
             .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
+            .accessibilityHidden(true)
     }
 
     private func clipLabel(kind: ClipCellPresentation.Kind) -> String {
@@ -506,7 +531,7 @@ struct MessageComposer<SettingsMenu: View>: View {
                     .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
                     .onTapGesture { quickLookURL = attachment.url }
                     .overlay(alignment: .bottomLeading) {
-                        if isImage && !config.isVisionConfigured {
+                        if isImage && !config.isVisionAvailable {
                             Button {
                                 // Routed through the shared seam: this composer is also
                                 // hosted in the QuickCapture NSPanel, where a bare
@@ -515,10 +540,10 @@ struct MessageComposer<SettingsMenu: View>: View {
                                 SettingsNavigation.open(tab: .vision, using: openWindow)
                             } label: {
                                 Image(systemName: "eye.trianglebadge.exclamationmark")
-                                    .font(.system(size: 10))
+                                    .font(Typography.term2xs)
                                     .foregroundStyle(Colors.warning)
                                     .padding(Spacing.xxs)
-                                    .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceCard))
+                                    .background(Rectangle().fill(Colors.surfaceCard))
                             }
                             .buttonStyle(.plain)
                             .help("Vision not configured — click to set up")
@@ -532,14 +557,17 @@ struct MessageComposer<SettingsMenu: View>: View {
                     }
                 }
             }
+            .padding(.top, Spacing.xs)
+            .padding(.horizontal, Spacing.xs)
 
             Text(attachment.fileName)
                 .font(Typography.caption2)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: 52)
+                .frame(maxWidth: 76)
         }
+        .help(attachment.fileName)
     }
 
     // MARK: - Helpers
@@ -651,16 +679,19 @@ struct EmbedFilesSettingsButton<Extra: View>: View {
             isShowing.toggle()
         } label: {
             Image(systemName: "gearshape")
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
         .buttonStyle(.composerIcon)
-        .popover(isPresented: $isShowing) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+        .help("Composer options")
+        .accessibilityLabel("Composer options")
+        .terminalPopover(isPresented: $isShowing) {
+            VStack(alignment: .leading, spacing: Spacing.xsPlus) {
                 extraContent
                 Toggle("Embed files in prompt", isOn: $config.embedFilesInPrompt)
                     .toggleStyle(.terminal)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.s)
+            .fontDesign(.monospaced)
         }
     }
 }

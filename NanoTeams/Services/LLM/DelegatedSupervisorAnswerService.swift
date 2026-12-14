@@ -132,19 +132,17 @@ enum DelegatedSupervisorAnswerService {
         // `replayToolCallingMode` documents.
         effectiveConfig.toolCallingMode = step.replayToolCallingMode ?? .promptTaught
 
-        // 3. Build messages for the side exchange: the parent's full
-        //    `llmConversation` as the seed, plus the new question turn.
+        // 3. Build messages for the side exchange: the parent's wire transcript
+        //    when non-empty (falling back to `llmConversation` for legacy/test
+        //    fixtures), plus the new question turn.
+        let questionTurnText = Self.questionTurn(targetTeamName: targetTeamName, question: question)
         let questionTurn = ChatMessage(
             role: .user,
-            content: Self.questionTurn(targetTeamName: targetTeamName, question: question)
+            content: questionTurnText
         )
 
-        // Seed with the role's accumulated llmConversation. `tool`-role messages
-        // are dropped: `LLMMessage` does NOT persist `tool_call_id` / `tool_calls`
-        // (they're stripped at
-        // `LLMExecutionService+ConversationManagement.persistConversation`), so a
-        // replayed `tool` turn would be an orphan result with nothing naming the
-        // call it answers. System prompt and plain user/assistant text turns are kept.
+        // Seed from `step.wireTranscript` when non-empty (pairing in-flight tool calls and
+        // replaying prior exchanges); fall back to `llmConversation` otherwise.
         let messagesToSend = Self.buildSeed(step: step, questionTurn: questionTurn)
 
         // Stream the side exchange.
@@ -157,23 +155,25 @@ enum DelegatedSupervisorAnswerService {
         var captured: (content: String, toolCalls: [StepToolCall]) = ("", [])
         var accumulator = ToolCallAccumulator()
 
-        // A real accumulating chain, not a one-shot: `persistExchange` appends every
-        // (question, answer) pair back onto the parent step's conversation, so the seed GROWS and
-        // a second question resends a strict superset of the first. Keyed by (task, run, role) —
-        // the same granularity as the consultation chain, which matters for the escalation
-        // recursion, where each level up is genuinely a different conversation.
-        await delegate.recordPrefixChainForTasklessCall(
-            owner: .chain(id: "delegatedSupervisor:\(taskID):\(run.id):\(roleID)"),
-            config: effectiveConfig,
-            messages: messagesToSend)
-
         do {
             // Logged into the delegating step's run log under the answering role's name:
             // the answer becomes the child's Supervisor turn, and a request that shapes a
             // wire must be readable from a wire log (until 2026-09-07 it had none). The
             // escalation recursion keeps the same log — it is one delegation's audit trail.
+            let resolvedConfig = try await client.resolvingServedModel(for: effectiveConfig)
+            // A real accumulating chain, not a one-shot: `persistExchange` appends every
+            // (question, answer) pair back onto the parent step's conversation, so the seed GROWS and
+            // a second question resends a strict superset of the first. Keyed by (task, run, role) —
+            // the same granularity as the consultation chain, which matters for the escalation
+            // recursion, where each level up is genuinely a different conversation. Recorded after
+            // served-model resolution so the ledger names the actual Splash model and skips foreign
+            // servers.
+            await delegate.recordPrefixChainForTasklessCall(
+                owner: .chain(id: "delegatedSupervisor:\(taskID):\(run.id):\(roleID)"),
+                config: resolvedConfig,
+                messages: messagesToSend)
             let stream = client.streamChat(
-                config: effectiveConfig,
+                config: resolvedConfig,
                 messages: messagesToSend,
                 tools: ToolHandlerRegistry.supervisorAskSchemas,
                 logger: logger,
@@ -203,22 +203,18 @@ enum DelegatedSupervisorAnswerService {
                 reasoning: reasoning,
                 ending: ending,
                 prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            captured.toolCalls = accumulator.finalize()
-            // Harmony fallback (CLAUDE.md 3-fallback rule for direct LLM
-            // calls): gpt-oss-class local models emit tool calls as text
-            // envelopes instead of OpenAI deltas. Without this, an
-            // escalation was invisible and the raw `<|channel|>…` envelope
-            // leaked to the child as the Supervisor's answer. Names are
-            // canonicalized (`functions.ask_supervisor` → `ask_supervisor`)
-            // at this dispatch boundary per `ToolRegistry.resolveToolName`.
-            if captured.toolCalls.isEmpty, captured.content.contains("<|") {
-                captured.toolCalls = HarmonyToolCallParser()
-                    .extractAllToolCalls(from: captured.content)
-                    .map { call in
-                        var normalized = call
-                        normalized.name = ToolRegistry.resolveToolName(call.name)
-                        return normalized
-                    }
+            // Resolve native deltas, Harmony envelopes, and bare tool calls through
+            // `FinishedReplyToolCallResolver` (`REC.5` single tolerant parse seam),
+            // canonicalizing provider prefixes (`functions.ask_supervisor` → `ask_supervisor`).
+            let resolution = FinishedReplyToolCallResolver.resolve(
+                content: captured.content,
+                nativeCalls: accumulator.finalize(),
+                advertised: ToolHandlerRegistry.supervisorAskSchemas)
+            captured.content = resolution.content
+            captured.toolCalls = resolution.toolCalls.map { call in
+                var normalized = call
+                normalized.name = ToolRegistry.resolveToolName(call.name)
+                return normalized
             }
         } catch {
             // A Pause is not an answering failure. `handleDelegateToTeam` reads a nil return
@@ -238,11 +234,13 @@ enum DelegatedSupervisorAnswerService {
 
         guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
 
-        // Persist (question, answer) pair to the role's llmConversation for UI.
+        // Persist exact (questionTurnText, answer) pair to the role's llmConversation
+        // so Q2+ replays a byte-exact superset of Q1 (R4.2.1 / KF6) and the activity feed
+        // renders the side exchange.
         await persistExchange(
             parentTaskID: taskID,
             parentRoleID: roleID,
-            question: question,
+            questionTurnText: questionTurnText,
             response: captured,
             delegate: delegate
         )
@@ -308,7 +306,7 @@ enum DelegatedSupervisorAnswerService {
     private static func persistExchange(
         parentTaskID: Int,
         parentRoleID: String,
-        question: String,
+        questionTurnText: String,
         response: (content: String, toolCalls: [StepToolCall]),
         delegate: any LLMStateDelegate
     ) async {
@@ -316,7 +314,7 @@ enum DelegatedSupervisorAnswerService {
         let questionContext: MessageSourceContext = isEscalation ? .delegationEscalation : .delegatedQuestion
         let questionMessage = LLMMessage(
             role: .user,
-            content: question,
+            content: questionTurnText,
             sourceRole: nil,
             sourceContext: questionContext
         )
@@ -341,10 +339,13 @@ enum DelegatedSupervisorAnswerService {
         }
     }
 
-    /// Builds the side exchange's message list from the step's persisted
-    /// conversation plus the new question turn. Drops orphan `tool`-role
-    /// messages whose `tool_call_id` was lost on persistence.
+    /// Builds the side exchange's message list from the step's `wireTranscript` when
+    /// non-empty (pairing any in-flight trailing tool calls deterministically and replaying
+    /// prior delegated exchanges), falling back to `llmConversation` for legacy/test fixtures.
     static func buildSeed(step: StepExecution, questionTurn: ChatMessage) -> [ChatMessage] {
+        guard step.wireTranscript.isEmpty else {
+            return buildWireSeed(step: step) + [questionTurn]
+        }
         let seed: [ChatMessage] = step.llmConversation.compactMap { llm in
             guard let role = MessageRole(rawValue: llm.role.rawValue) else { return nil }
             if role == .tool { return nil }
@@ -402,5 +403,88 @@ enum DelegatedSupervisorAnswerService {
         case .noTeam:
             return nil
         }
+    }
+
+    // MARK: - Seed Builders
+
+    private static let delegationInProgressToolContent = #"{"status":"delegation_in_progress"}"#
+
+    private static func buildWireSeed(step: StepExecution) -> [ChatMessage] {
+        var seed = step.wireTranscript
+        pairUnansweredTrailingToolCalls(in: &seed)
+        seed.append(contentsOf: priorDelegatedExchangeMessages(from: step.llmConversation))
+        return seed
+    }
+
+    /// Pairs any unanswered tool call(s) on a trailing `.assistant(toolCalls:)` turn with a
+    /// deterministic synthetic `.tool` message before appending the delegated question turn,
+    /// so strict OpenAI/Ollama/Gemma/Qwen templates never see `assistant(tool_calls) → user`.
+    private static func pairUnansweredTrailingToolCalls(in messages: inout [ChatMessage]) {
+        var trailingToolStart = messages.endIndex
+        while trailingToolStart > messages.startIndex, messages[trailingToolStart - 1].role == .tool {
+            trailingToolStart -= 1
+        }
+        guard trailingToolStart > messages.startIndex else { return }
+        let assistantMsg = messages[trailingToolStart - 1]
+        guard assistantMsg.role == .assistant,
+              let calls = assistantMsg.toolCalls,
+              !calls.isEmpty else {
+            return
+        }
+        let trailingTools = messages[trailingToolStart..<messages.endIndex]
+        var answeredIndices: Set<Int> = []
+        var positionByID: [String: Int] = [:]
+        for (idx, call) in calls.enumerated() where positionByID[call.id] == nil {
+            positionByID[call.id] = idx
+        }
+        var cursor = 0
+        for toolMsg in trailingTools {
+            if let id = toolMsg.toolCallID,
+               let pos = positionByID[id],
+               !answeredIndices.contains(pos)
+            {
+                answeredIndices.insert(pos)
+            } else if toolMsg.toolCallID == nil {
+                while cursor < calls.count, answeredIndices.contains(cursor) { cursor += 1 }
+                if cursor < calls.count {
+                    answeredIndices.insert(cursor)
+                    cursor += 1
+                }
+            }
+        }
+        for (idx, call) in calls.enumerated() where !answeredIndices.contains(idx) {
+            messages.append(ChatMessage(
+                role: .tool,
+                content: delegationInProgressToolContent,
+                toolCallID: call.id
+            ))
+        }
+    }
+
+    /// Replays prior delegated Q&A exchanges persisted by `persistExchange` so Q2+ carries
+    /// the exact Q1 exchange after the wire transcript seed.
+    private static func priorDelegatedExchangeMessages(
+        from llmConversation: [LLMMessage]
+    ) -> [ChatMessage] {
+        var out: [ChatMessage] = []
+        var i = 0
+        while i < llmConversation.count {
+            let msg = llmConversation[i]
+            if msg.role == .user,
+               msg.sourceContext == .delegatedQuestion || msg.sourceContext == .delegationEscalation
+            {
+                out.append(ChatMessage(role: .user, content: msg.content))
+                if i + 1 < llmConversation.count,
+                   llmConversation[i + 1].role == .assistant,
+                   !llmConversation[i + 1].isForThePersonOnly
+                {
+                    out.append(ChatMessage(role: .assistant, content: llmConversation[i + 1].content))
+                    i += 2
+                    continue
+                }
+            }
+            i += 1
+        }
+        return out
     }
 }

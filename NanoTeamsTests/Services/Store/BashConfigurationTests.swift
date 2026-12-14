@@ -116,7 +116,25 @@ final class BashConfigurationTests: XCTestCase {
         XCTAssertNil(fresh.bashJudgeLLMOverride)
     }
 
-    // MARK: - sandboxEnabled / fallback round-trip
+    // MARK: - judgeEnabled / sandboxEnabled / fallback round-trip
+
+    func testBashJudgeEnabled_defaultIsTrue_andFalsePersists() {
+        XCTAssertTrue(config.bashJudgeEnabled)
+        XCTAssertTrue(BashConstants.defaultJudgeEnabled)
+
+        config.bashJudgeEnabled = false
+        XCTAssertEqual(storage.object(forKey: UserDefaultsKeys.bashJudgeEnabled) as? Bool, false)
+        XCTAssertFalse(StoreConfiguration(storage: storage).bashJudgeEnabled)
+    }
+
+    func testLegacyRestrictionLevelOff_fallsBackToStandardWithoutAlteringJudgeEnabled() {
+        let pre = InMemoryStorage()
+        pre.set("off", forKey: UserDefaultsKeys.bashRestrictionLevel)
+
+        let loaded = StoreConfiguration(storage: pre)
+        XCTAssertEqual(loaded.bashRestrictionLevel, BashConstants.defaultRestrictionLevel)
+        XCTAssertTrue(loaded.bashJudgeEnabled)
+    }
 
     func testBashSandboxEnabled_falsePersists_notRevertedToDefault() {
         // The init default is `true`; a stored `false` must survive a reload — reading
@@ -186,6 +204,7 @@ final class BashConfigurationTests: XCTestCase {
 
     func testBashPolicy_assemblesAllComponents() {
         config.bashMode = .auto
+        config.bashJudgeEnabled = false
         config.bashRestrictionLevel = .strict
         config.bashAllowRules = ["a"]
         config.bashAskRules = ["b"]
@@ -197,6 +216,7 @@ final class BashConfigurationTests: XCTestCase {
 
         let p = config.bashPolicy
         XCTAssertEqual(p.mode, .auto)
+        XCTAssertFalse(p.judgeEnabled)
         XCTAssertEqual(p.restrictionLevel, .strict)
         XCTAssertEqual(p.allowRules, ["a"])
         XCTAssertEqual(p.askRules, ["b"])
@@ -211,6 +231,7 @@ final class BashConfigurationTests: XCTestCase {
 
     func testResetToDefaults_clearsAllBashRuntimeSettings() {
         config.bashMode = .auto
+        config.bashJudgeEnabled = false
         config.bashRestrictionLevel = .permissive
         config.bashAllowRules = ["x"]
         config.bashAskRules = ["y"]
@@ -221,6 +242,7 @@ final class BashConfigurationTests: XCTestCase {
         config.resetToDefaults()
 
         XCTAssertEqual(config.bashMode, BashConstants.defaultMode)
+        XCTAssertEqual(config.bashJudgeEnabled, BashConstants.defaultJudgeEnabled)
         XCTAssertEqual(config.bashRestrictionLevel, BashConstants.defaultRestrictionLevel)
         XCTAssertTrue(config.bashAllowRules.isEmpty)
         XCTAssertTrue(config.bashAskRules.isEmpty)
@@ -231,6 +253,7 @@ final class BashConfigurationTests: XCTestCase {
         // A fresh load gets defaults too.
         let fresh = StoreConfiguration(storage: storage)
         XCTAssertEqual(fresh.bashMode, BashConstants.defaultMode)
+        XCTAssertEqual(fresh.bashJudgeEnabled, BashConstants.defaultJudgeEnabled)
         XCTAssertTrue(fresh.bashDenyRules.isEmpty)
         XCTAssertEqual(fresh.bashSandboxEnabled, BashConstants.defaultSandboxEnabled)
         XCTAssertFalse(fresh.bashAllowUnsandboxedFallback)

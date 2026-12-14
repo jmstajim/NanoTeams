@@ -55,7 +55,7 @@ final class SplashClientSurfaceTests: XCTestCase {
     }
 
     private static func status(released: Bool, restoring: Bool, concurrent: Int = 4) -> String {
-        #"{"schema_version":8,"ready":true,"maximum_context_tokens":131072,"weights":{"idle_release_seconds":600,"released":\#(released),"restoring":\#(restoring),"restores":0,"restore_failures":0},"instance":{"id":"e50d138dda304882c9f21a32","pid":32788,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","host":"127.0.0.1","port":8000,"started_at":1795910400.33},"identity":{"cache":{"build_id":"src-d10123a38bc294e8","block_tokens":32}},"memory_plan":{"valid":true,"budget":{"concurrent_requests":\#(concurrent),"kv_page_tokens":32}}}"#  // `started_at` normalised to its capture day: 2026-11-29T00:00:00Z plus the captured 0.33 s
+        #"{"schema_version":8,"ready":true,"maximum_context_tokens":131072,"weights":{"idle_release_seconds":600,"released":\#(released),"restoring":\#(restoring),"restores":0,"restore_failures":0},"instance":{"id":"e50d138dda304882c9f21a32","pid":32788,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","host":"127.0.0.1","port":8000,"started_at":1795990200.33},"identity":{"cache":{"build_id":"src-d10123a38bc294e8","block_tokens":32}},"memory_plan":{"valid":true,"budget":{"concurrent_requests":\#(concurrent),"kv_page_tokens":32}}}"#
     }
 
     private var client: SplashClient { SplashClient(session: session, tokenResolver: StubLLMTokenResolver([Self.base: "sk"])) }
@@ -185,26 +185,61 @@ final class SplashClientSurfaceTests: XCTestCase {
         XCTAssertNil(noVision, "an absent flag is not `false`")
     }
 
-    /// A model the server does not serve has no facts here — every answer is "cannot tell".
-    func testCapabilities_areUnknown_forAModelThisServerDoesNotServe() async {
-        let stale = config("prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0")
-        let vision = await client.modelSupportsVision(config: stale)
-        let context = await client.modelContextLength(config: stale)
-        let tools = await client.toolCallingSupport(config: stale)
-        let details = await client.modelLoadDetails(config: stale)
-        XCTAssertNil(vision)
-        XCTAssertNil(context)
-        XCTAssertNil(tools)
-        XCTAssertNil(details)
+    /// Capability queries (`vision`, `context_length`, tool calling) fall back to the server's
+    /// primary served entry for a blank or stale slot name — Splash serves one model per process
+    /// and auto-selects it. `modelLoadDetails` stays strict to exact `entry(named:)`.
+    func testCapabilities_fallBackToPrimaryEntry_forStaleOrBlankName_whileLoadDetailsStaysStrict() async {
+        for name in ["prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0", ""] {
+            let slot = config(name)
+            let vision = await client.modelSupportsVision(config: slot)
+            let context = await client.modelContextLength(config: slot)
+            let tools = await client.toolCallingSupport(config: slot)
+            let details = await client.modelLoadDetails(config: slot)
+            XCTAssertEqual(vision, true, "name=\(name)")
+            XCTAssertEqual(context, 131_072, "name=\(name)")
+            XCTAssertEqual(tools, true, "name=\(name)")
+            XCTAssertNil(details, "modelLoadDetails stays strict for name=\(name)")
+        }
+
+        // Alias entry omitting `context_length` and `vision` inherits from the primary entry.
+        session.routes["GET /v1/models"] = (
+            200,
+            #"{"object":"list","data":[{"id":"org/m","object":"model","owned_by":"splash","context_length":65536,"vision":true},{"id":"local","object":"model","owned_by":"splash","root":"org/m"}]}"#)
+        let inheritedAliasContext = await client.modelContextLength(config: config("local"))
+        let inheritedAliasVision = await client.modelSupportsVision(config: config("local"))
+        XCTAssertEqual(inheritedAliasContext, 65_536)
+        XCTAssertEqual(inheritedAliasVision, true)
+
+        // Alias-only listing (no `root == nil` entry): falls back to the first entry.
+        session.routes["GET /v1/models"] = (
+            200,
+            #"{"object":"list","data":[{"id":"alias-only","object":"model","owned_by":"splash","root":"org/m","context_length":32768,"vision":false}]}"#)
+        let aliasContext = await client.modelContextLength(config: config("stale"))
+        let aliasVision = await client.modelSupportsVision(config: config(""))
+        let aliasTools = await client.toolCallingSupport(config: config("stale"))
+        XCTAssertEqual(aliasContext, 32_768)
+        XCTAssertEqual(aliasVision, false)
+        XCTAssertEqual(aliasTools, true)
+
+        // Unreachable server: all four return nil.
+        session.routes["GET /v1/models"] = (503, "down")
+        let downVision = await client.modelSupportsVision(config: config("stale"))
+        let downContext = await client.modelContextLength(config: config("stale"))
+        let downTools = await client.toolCallingSupport(config: config("stale"))
+        let downDetails = await client.modelLoadDetails(config: config("stale"))
+        XCTAssertNil(downVision)
+        XCTAssertNil(downContext)
+        XCTAssertNil(downTools)
+        XCTAssertNil(downDetails)
     }
 
     // MARK: - Served model
 
     /// What the step loop asks before it pins a mode: the recorded listing is one model, under
-    /// its name, with its window — whatever the slot is configured with.
+    /// its name, with its window and vision flag — whatever the slot is configured with.
     func testServedModel_isTheListingsOneModel_whateverTheSlotNames() async {
         let served = await client.servedModel(config: config("org/old:Q4"))
-        XCTAssertEqual(served.model, ServedModel(names: [Self.model], contextLength: 131_072))
+        XCTAssertEqual(served.model, ServedModel(names: [Self.model], contextLength: 131_072, vision: true))
         XCTAssertEqual(session.requests.map { $0.url?.path }, ["/v1/models"])
     }
 
@@ -214,6 +249,7 @@ final class SplashClientSurfaceTests: XCTestCase {
         let served = await client.servedModel(config: config("anything"))
         XCTAssertEqual(served.model?.names, ["org/model:Q4", "local"])
         XCTAssertEqual(served.model?.contextLength, 65_536)
+        XCTAssertEqual(served.model?.vision, false)
     }
 
     /// Every way of not knowing is `.unknown` — never an empty model and never a guess, because
@@ -273,11 +309,8 @@ final class SplashClientSurfaceTests: XCTestCase {
         answers.append(await client.toolCallingSupport(config: config()))
         session.transportError = URLError(.timedOut)
         answers.append(await client.toolCallingSupport(config: config()))
-        session.transportError = nil
-        session.routes["GET /v1/models"] = (200, Self.recordedModels)
-        answers.append(await client.toolCallingSupport(config: config("")))
 
-        XCTAssertEqual(answers, [nil, nil, nil, nil, nil])
+        XCTAssertEqual(answers, [nil, nil, nil, nil])
         XCTAssertEqual(ToolCallingModeResolver.resolve(preference: .auto, providerSupport: answers[0]), .promptTaught)
     }
 

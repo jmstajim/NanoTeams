@@ -125,12 +125,12 @@ final class GlobalContextDefaultTests: XCTestCase {
         }
     }
 
-    /// The Autovisor's standing memory rides the globalContext channel and opens
-    /// with its OWN `##` header. Mirrors the composition in
+    /// The Autovisor's standing memory rides the globalContext channel and nests
+    /// with a `###` header under `## Global guidance`. Mirrors the composition in
     /// `LLMExecutionService+ConversationManagement`; pinned because the resulting
     /// prompt shape is invisible from either side alone.
     func testAutovisorMemory_composesUnderTheShippedDefault() {
-        let block = "## Current Memory (your standing notes from prior reviews)\nReviewed 3 tasks."
+        let block = "### Current memory\nReviewed 3 tasks."
         let composed = AppDefaults.globalContext.isEmpty
             ? block
             : AppDefaults.globalContext + "\n\n" + block
@@ -138,11 +138,11 @@ final class GlobalContextDefaultTests: XCTestCase {
         let resolved = render(SystemTemplates.autovisorTemplate, globalContext: composed)
 
         XCTAssertTrue(
-            resolved.contains("## Current Memory"),
+            resolved.contains("### Current memory"),
             "the manager's memory must reach the prompt")
-        XCTAssertFalse(
-            resolved.contains("## Global guidance\n\n## Current Memory"),
-            "an empty user slot leaves no bodyless header above the memory block")
+        XCTAssertTrue(
+            resolved.contains("## Global guidance\n### Current memory"),
+            "memory subsections nest directly under ## Global guidance even when the user slot is empty")
     }
 
     /// Shared render helper — exercises the same two-argument shape production

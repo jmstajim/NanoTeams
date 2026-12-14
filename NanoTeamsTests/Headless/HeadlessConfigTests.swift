@@ -156,6 +156,9 @@ final class HeadlessConfigTests: XCTestCase {
                        "a write to the runner's configuration must not reach the app's preferences")
 
         XCTAssertEqual(configuration.computerUseMode, .manual, "the fresh-install computer-use mode")
+        XCTAssertEqual(configuration.bashJudgeEnabled, BashConstants.defaultJudgeEnabled)
+        XCTAssertEqual(configuration.bashRestrictionLevel, BashConstants.defaultRestrictionLevel)
+        XCTAssertEqual(configuration.bashSandboxEnabled, BashConstants.defaultSandboxEnabled)
         XCTAssertTrue(configuration.loggingEnabled, "the two per-run logs are what the audit reads")
         XCTAssertEqual(configuration.llmProvider, c.resolvedProvider)
         XCTAssertEqual(configuration.llmBaseURLString, c.resolvedBaseURL)
@@ -223,5 +226,228 @@ final class HeadlessConfigTests: XCTestCase {
         let absent = try JSONCoderFactory.makeWireDecoder().decode(
             HeadlessConfig.self, from: try JSONCoderFactory.makeWireEncoder().encode(try decode(minimal)))
         XCTAssertNil(absent.toolCallingPreference, "an absent preference is not written back as a default")
+    }
+
+    // MARK: - bashJudgeEnabled, bashRestrictionLevel, bashSandboxEnabled
+
+    @MainActor func testBashJudgeAndSandbox_omitted_areNil_andRunnerResolvesFreshDefaults() throws {
+        let c = try decode(minimal)
+        XCTAssertNil(c.bashJudgeEnabled)
+        XCTAssertNil(c.bashRestrictionLevel)
+        XCTAssertNil(c.bashSandboxEnabled)
+
+        let configuration = HeadlessRunner.makeConfiguration(config: c)
+        XCTAssertEqual(configuration.bashJudgeEnabled, BashConstants.defaultJudgeEnabled)
+        XCTAssertTrue(configuration.bashJudgeEnabled)
+        XCTAssertEqual(configuration.bashRestrictionLevel, BashConstants.defaultRestrictionLevel)
+        XCTAssertEqual(configuration.bashRestrictionLevel, .standard)
+        XCTAssertEqual(configuration.bashSandboxEnabled, BashConstants.defaultSandboxEnabled)
+        XCTAssertTrue(configuration.bashSandboxEnabled)
+        XCTAssertTrue(configuration.bashPolicy.judgeEnabled)
+        XCTAssertEqual(configuration.bashPolicy.restrictionLevel, .standard)
+        XCTAssertTrue(configuration.bashPolicy.sandboxEnabled)
+    }
+
+    @MainActor func testBashJudgeAndSandbox_allFourCombinations_reachConfigurationIndependently() throws {
+        let combinations: [(judge: Bool, sandbox: Bool)] = [
+            (true, true),
+            (false, false),
+            (true, false),
+            (false, true),
+        ]
+
+        for combo in combinations {
+            let c = try decode("""
+            {
+              "projectPath": "/p",
+              "taskTitle": "T",
+              "supervisorTask": "S",
+              "bashJudgeEnabled": \(combo.judge),
+              "bashSandboxEnabled": \(combo.sandbox)
+            }
+            """)
+            XCTAssertEqual(c.bashJudgeEnabled, combo.judge)
+            XCTAssertEqual(c.bashSandboxEnabled, combo.sandbox)
+            XCTAssertNil(c.bashRestrictionLevel)
+
+            let configuration = HeadlessRunner.makeConfiguration(config: c)
+            XCTAssertEqual(configuration.bashJudgeEnabled, combo.judge)
+            XCTAssertEqual(configuration.bashSandboxEnabled, combo.sandbox)
+            XCTAssertEqual(configuration.bashRestrictionLevel, .standard,
+                           "toggling judge/sandbox must not alter restriction level")
+            XCTAssertEqual(configuration.bashPolicy.judgeEnabled, combo.judge)
+            XCTAssertEqual(configuration.bashPolicy.sandboxEnabled, combo.sandbox)
+        }
+    }
+
+    @MainActor func testBashRestrictionLevel_decodesValidValues_andReachesConfiguration() throws {
+        for level in [BashRestrictionLevel.permissive, .standard, .strict] {
+            let c = try decode("""
+            {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","bashRestrictionLevel":"\(level.rawValue)"}
+            """)
+            XCTAssertEqual(c.bashRestrictionLevel, level)
+            let configuration = HeadlessRunner.makeConfiguration(config: c)
+            XCTAssertEqual(configuration.bashRestrictionLevel, level)
+            XCTAssertEqual(configuration.bashPolicy.restrictionLevel, level)
+            XCTAssertTrue(configuration.bashJudgeEnabled)
+            XCTAssertTrue(configuration.bashSandboxEnabled)
+        }
+    }
+
+    func testBashRestrictionLevel_legacyOff_isRejectedNamingLegalValues() {
+        XCTAssertThrowsError(try decode("""
+        {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","bashRestrictionLevel":"off"}
+        """)) { error in
+            let text = "\(error)"
+            XCTAssertTrue(text.contains("off"), "must quote the offending value: \(text)")
+            for level in BashRestrictionLevel.allCases {
+                XCTAssertTrue(text.contains(level.rawValue), "must list \(level.rawValue): \(text)")
+            }
+        }
+    }
+
+    func testBashRestrictionLevel_unknownValue_failsLoudlyNamingLegalValues() {
+        XCTAssertThrowsError(try decode("""
+        {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","bashRestrictionLevel":"bogus"}
+        """)) { error in
+            let text = "\(error)"
+            XCTAssertTrue(text.contains("bogus"), "must quote the offending value: \(text)")
+            for level in BashRestrictionLevel.allCases {
+                XCTAssertTrue(text.contains(level.rawValue), "must list \(level.rawValue): \(text)")
+            }
+        }
+    }
+
+    func testBashJudgeSandboxAndRestrictionLevel_roundTripThroughEncode() throws {
+        let c = try decode("""
+        {
+          "projectPath": "/p",
+          "taskTitle": "T",
+          "supervisorTask": "S",
+          "bashJudgeEnabled": false,
+          "bashRestrictionLevel": "strict",
+          "bashSandboxEnabled": false
+        }
+        """)
+        let data = try JSONCoderFactory.makeWireEncoder().encode(c)
+        let back = try JSONCoderFactory.makeWireDecoder().decode(HeadlessConfig.self, from: data)
+        XCTAssertEqual(back.bashJudgeEnabled, false)
+        XCTAssertEqual(back.bashRestrictionLevel, .strict)
+        XCTAssertEqual(back.bashSandboxEnabled, false)
+
+        let absent = try JSONCoderFactory.makeWireDecoder().decode(
+            HeadlessConfig.self, from: try JSONCoderFactory.makeWireEncoder().encode(try decode(minimal)))
+        XCTAssertNil(absent.bashJudgeEnabled, "absent bashJudgeEnabled must not be written back as a default")
+        XCTAssertNil(absent.bashRestrictionLevel, "absent bashRestrictionLevel must not be written back as a default")
+        XCTAssertNil(absent.bashSandboxEnabled, "absent bashSandboxEnabled must not be written back as a default")
+    }
+
+    // MARK: - computerUseMode, computerUseJudgeEnabled, computerUseRestrictionLevel
+
+    @MainActor func testComputerUse_omitted_areNil_andRunnerResolvesFreshDefaults() throws {
+        let c = try decode(minimal)
+        XCTAssertNil(c.computerUseMode)
+        XCTAssertNil(c.computerUseJudgeEnabled)
+        XCTAssertNil(c.computerUseRestrictionLevel)
+
+        let configuration = HeadlessRunner.makeConfiguration(config: c)
+        XCTAssertEqual(configuration.computerUseMode, ComputerUseConstants.defaultMode)
+        XCTAssertEqual(configuration.computerUseMode, .manual)
+        XCTAssertEqual(configuration.computerUseJudgeEnabled, ComputerUsePolicy.defaultJudgeEnabled)
+        XCTAssertTrue(configuration.computerUseJudgeEnabled)
+        XCTAssertEqual(configuration.computerUseRestrictionLevel, ComputerUseConstants.defaultRestrictionLevel)
+        XCTAssertEqual(configuration.computerUseRestrictionLevel, .standard)
+        XCTAssertTrue(configuration.computerUsePolicy.judgeEnabled)
+        XCTAssertEqual(configuration.computerUsePolicy.restrictionLevel, .standard)
+    }
+
+    @MainActor func testComputerUse_decodesValidValues_andReachesConfiguration() throws {
+        for mode in ComputerUseMode.allCases {
+            for judgeEnabled in [true, false] {
+                for level in ComputerUseRestrictionLevel.allCases {
+                    let c = try decode("""
+                    {
+                      "projectPath": "/p",
+                      "taskTitle": "T",
+                      "supervisorTask": "S",
+                      "computerUseMode": "\(mode.rawValue)",
+                      "computerUseJudgeEnabled": \(judgeEnabled),
+                      "computerUseRestrictionLevel": "\(level.rawValue)"
+                    }
+                    """)
+                    XCTAssertEqual(c.computerUseMode, mode)
+                    XCTAssertEqual(c.computerUseJudgeEnabled, judgeEnabled)
+                    XCTAssertEqual(c.computerUseRestrictionLevel, level)
+
+                    let configuration = HeadlessRunner.makeConfiguration(config: c)
+                    XCTAssertEqual(configuration.computerUseMode, mode)
+                    XCTAssertEqual(configuration.computerUseJudgeEnabled, judgeEnabled)
+                    XCTAssertEqual(configuration.computerUseRestrictionLevel, level)
+                    XCTAssertEqual(configuration.computerUsePolicy.mode, mode)
+                    XCTAssertEqual(configuration.computerUsePolicy.judgeEnabled, judgeEnabled)
+                    XCTAssertEqual(configuration.computerUsePolicy.restrictionLevel, level)
+                }
+            }
+        }
+    }
+
+    func testComputerUseMode_unknownValue_failsLoudlyNamingLegalValues() {
+        XCTAssertThrowsError(try decode("""
+        {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","computerUseMode":"semi-automatic"}
+        """)) { error in
+            let text = "\(error)"
+            XCTAssertTrue(text.contains("semi-automatic"), "must quote the offending value: \(text)")
+            for mode in ComputerUseMode.allCases {
+                XCTAssertTrue(text.contains(mode.rawValue), "must list \(mode.rawValue): \(text)")
+            }
+        }
+    }
+
+    func testComputerUseRestrictionLevel_legacyOff_isRejectedNamingLegalValues() {
+        XCTAssertThrowsError(try decode("""
+        {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","computerUseRestrictionLevel":"off"}
+        """)) { error in
+            let text = "\(error)"
+            XCTAssertTrue(text.contains("off"), "must quote the offending value: \(text)")
+            for level in ComputerUseRestrictionLevel.allCases {
+                XCTAssertTrue(text.contains(level.rawValue), "must list \(level.rawValue): \(text)")
+            }
+        }
+    }
+
+    func testComputerUseRestrictionLevel_unknownValue_failsLoudlyNamingLegalValues() {
+        XCTAssertThrowsError(try decode("""
+        {"projectPath":"/p","taskTitle":"T","supervisorTask":"S","computerUseRestrictionLevel":"bogus"}
+        """)) { error in
+            let text = "\(error)"
+            XCTAssertTrue(text.contains("bogus"), "must quote the offending value: \(text)")
+            for level in ComputerUseRestrictionLevel.allCases {
+                XCTAssertTrue(text.contains(level.rawValue), "must list \(level.rawValue): \(text)")
+            }
+        }
+    }
+
+    func testComputerUse_roundTripThroughEncode() throws {
+        let c = try decode("""
+        {
+          "projectPath": "/p",
+          "taskTitle": "T",
+          "supervisorTask": "S",
+          "computerUseMode": "auto",
+          "computerUseJudgeEnabled": false,
+          "computerUseRestrictionLevel": "strict"
+        }
+        """)
+        let data = try JSONCoderFactory.makeWireEncoder().encode(c)
+        let back = try JSONCoderFactory.makeWireDecoder().decode(HeadlessConfig.self, from: data)
+        XCTAssertEqual(back.computerUseMode, .auto)
+        XCTAssertEqual(back.computerUseJudgeEnabled, false)
+        XCTAssertEqual(back.computerUseRestrictionLevel, .strict)
+
+        let absent = try JSONCoderFactory.makeWireDecoder().decode(
+            HeadlessConfig.self, from: try JSONCoderFactory.makeWireEncoder().encode(try decode(minimal)))
+        XCTAssertNil(absent.computerUseMode, "absent computerUseMode must not be written back as a default")
+        XCTAssertNil(absent.computerUseJudgeEnabled, "absent computerUseJudgeEnabled must not be written back as a default")
+        XCTAssertNil(absent.computerUseRestrictionLevel, "absent computerUseRestrictionLevel must not be written back as a default")
     }
 }

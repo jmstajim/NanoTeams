@@ -123,10 +123,12 @@ final class NativeToolWireTests: XCTestCase {
         XCTAssertEqual(NativeToolTurnPairing.pairs(in: wire)[1], .init(id: "stranger", name: nil))
     }
 
-    func testPairing_toolWithNoPrecedingAssistant_getsAFreshID() {
-        let pairs = NativeToolTurnPairing.pairs(in: [ChatMessage(role: .tool, content: "orphan")])
-        XCTAssertNotNil(pairs[0]?.id)
-        XCTAssertNil(pairs[0]?.name)
+    func testPairing_toolWithNoPrecedingAssistant_getsDeterministicFallbackID() {
+        let wire = [ChatMessage(role: .tool, content: "orphan")]
+        let first = NativeToolTurnPairing.pairs(in: wire)
+        let second = NativeToolTurnPairing.pairs(in: wire)
+        XCTAssertEqual(first[0], .init(id: "unpaired_tool_0", name: nil))
+        XCTAssertEqual(first, second, "fallback IDs must be deterministic across resends")
     }
 
     /// A new assistant turn resets the pending list: a result after it cannot claim a call
@@ -141,7 +143,7 @@ final class NativeToolWireTests: XCTestCase {
         ]
         let pairs = NativeToolTurnPairing.pairs(in: wire)
         XCTAssertEqual(pairs[3]?.id, "b")
-        XCTAssertNotEqual(pairs[4]?.id, "a")
+        XCTAssertEqual(pairs[4]?.id, "unpaired_tool_4")
         XCTAssertNil(pairs[4]?.name)
     }
 

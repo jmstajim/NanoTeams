@@ -151,9 +151,82 @@ final class SystemTemplatesSectionPinTests: XCTestCase {
         }
         XCTAssertLessThan(frPos.lowerBound, frNo.lowerBound,
                           "## Final reminder must LEAD with the positive act/delegate directive (F2)")
-        // F6: reply-format restatement at the tail sink.
-        XCTAssertTrue(finalBlock.lowercased().contains("one short line"),
-                      "## Final reminder must restate the manager's reply format (one short line — its only channel)")
+        // F6: reply-format, choice-card, standing-memory, and termination restatement at the tail sink.
+        XCTAssertTrue(finalBlock.lowercased().contains("reply concisely"),
+                      "## Final reminder must restate the manager's concise reply format")
+        XCTAssertTrue(finalBlock.contains("ask_supervisor_form"),
+                      "## Final reminder must restate ask_supervisor_form for concrete choices")
+        XCTAssertTrue(finalBlock.lowercased().contains("standing memory"),
+                      "## Final reminder must restate standing memory capture")
+        XCTAssertFalse(finalBlock.lowercased().contains("personal memory"),
+                       "## Final reminder must not reference the removed personal memory split")
+        XCTAssertTrue(finalBlock.contains("wait_for_events"),
+                      "## Final reminder must restate wait_for_events")
+    }
+
+    /// Playbook R1.5.2: `autovisorPromptBlock()` injects `### Current memory`
+    /// under `## Global guidance` — never `## ` headers inside a chip.
+    /// `TemplateResolver.resolveSystemPrompt` must preserve ONLY the template's `^## `
+    /// headings whether or not user global guidance is populated.
+    func testAutovisorTemplate_resolveSystemPrompt_preservesOnlyTemplateH2HeadersAndNestsMemory() {
+        let templateH2s = SystemTemplates.autovisorTemplate
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("## ") && !$0.hasPrefix("### ") }
+
+        let memoryBlock = "### Current memory\nReviewed 2 tasks. Prefers morning meetings."
+        let cases: [(name: String, globalContext: String)] = [
+            ("empty global context", memoryBlock),
+            ("populated global context", "Answer concisely.\n\n" + memoryBlock),
+        ]
+
+        for (name, globalContext) in cases {
+            let resolved = TemplateResolver.resolveSystemPrompt(
+                SystemTemplates.autovisorTemplate,
+                placeholders: [
+                    "roleName": "Manager",
+                    "conversationMechanics": "Mechanics.",
+                    "workFolderContext": "Repo context.",
+                    "roleGuidance": SystemTemplates.rolePrompts["autovisor"] ?? "",
+                    "roleSkills": "",
+                    "globalContext": PromptBuilder.formatGlobalContext(globalContext),
+                    "toolCalling": "Tool calling.",
+                ],
+                globalContext: globalContext
+            )
+
+            let resolvedH2s = resolved
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { $0.hasPrefix("## ") && !$0.hasPrefix("### ") }
+
+            for h2 in resolvedH2s {
+                XCTAssertTrue(
+                    templateH2s.contains(h2),
+                    "[\(name)] resolved prompt emitted non-template `## ` heading: \(h2)"
+                )
+            }
+            XCTAssertTrue(resolvedH2s.contains("## Global guidance"),
+                          "[\(name)] ## Global guidance must stay present when memory subsections exist")
+            XCTAssertEqual(resolvedH2s.last, "## Final reminder",
+                           "[\(name)] ## Final reminder must remain the literal last ## section")
+
+            guard let globalRange = resolved.range(of: "\n## Global guidance\n"),
+                  let toolCallingRange = resolved.range(of: "\n## Tool Calling\n"),
+                  globalRange.upperBound < toolCallingRange.lowerBound else {
+                XCTFail("[\(name)] missing expected ## Global guidance before ## Tool Calling")
+                continue
+            }
+            let globalSection = globalRange.upperBound..<toolCallingRange.lowerBound
+            XCTAssertNotNil(
+                resolved.range(of: "### Current memory", range: globalSection),
+                "[\(name)] missing ### Current memory inside ## Global guidance"
+            )
+            XCTAssertNil(
+                resolved.range(of: "### Personal memory", range: globalSection),
+                "[\(name)] must not emit removed ### Personal memory subsection"
+            )
+        }
     }
 
     // MARK: - Collaboration templates: `## Final reminder` is the LAST h2 (R1.4.2)

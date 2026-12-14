@@ -73,6 +73,7 @@ extension NTMSOrchestrator {
             // react to events. Over-firing is free; see `scheduleAutovisorWake`.
             self.scheduleAutovisorWake()
             self.messageQueue.tryFlushQueuedMessages()
+            self.notifyQuickCaptureStateChanged()
         }
         taskEngines[taskID] = engine
         return engine
@@ -216,6 +217,7 @@ extension NTMSOrchestrator {
         if captureSnapshot {
             captureSnapshotForTerminalOutcome(taskID: taskID, phase: .stop)
         }
+        notifyQuickCaptureStateChanged()
     }
 
     func stopAllEngines() {
@@ -249,6 +251,7 @@ extension NTMSOrchestrator {
         // The folder boundary: nothing of the folder being left keeps running, background
         // commands included.
         BackgroundBashRegistry.shared.terminateAll()
+        notifyQuickCaptureStateChanged()
     }
 
     /// Awaits the next terminal or supervisor-input transition for `taskID`.

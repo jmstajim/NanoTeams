@@ -9,18 +9,20 @@ extension LLMExecutionService {
     /// - Parameter wireIsMidPlanning: the phase verdict `applyPlanningPhase` derived this
     ///   iteration (`Authorization.wireIsMidPlanning`); no default, because a default would
     ///   assert a fact about the caller's wire.
+    /// - Returns: Optional wire note to fold into `update_scratchpad`'s own `.tool` message at
+    ///   append time (Playbook R3.8.3 / P1.1 — avoids a standalone `.user` turn that breaks
+    ///   prefix-cache continuity, with zero index mutation on `conversationMessages`).
     func processScratchpadResult(
         result: ToolExecutionResult,
         stepID: String,
         taskID: Int,
-        wireIsMidPlanning: Bool,
-        conversationMessages: inout [ChatMessage]
-    ) async {
-        guard result.toolName == ToolNames.updateScratchpad, !result.isError else { return }
+        wireIsMidPlanning: Bool
+    ) async -> String? {
+        guard result.toolName == ToolNames.updateScratchpad, !result.isError else { return nil }
         // `result.argumentsJSON` is what the handler received — renamed already — so the
         // declared key is the whole story, with `requiredString`'s recovery of a prose call.
         guard let dict = JSONUtilities.parseJSONDictionary(result.argumentsJSON),
-              let content = try? requiredString(dict, "content") else { return }
+              let content = try? requiredString(dict, "content") else { return nil }
 
         await updateScratchpad(stepID: stepID, taskID: taskID, content: content)
 
@@ -39,15 +41,14 @@ extension LLMExecutionService {
         // write is surfaced to the manager (memory is its only cross-run state — a
         // silent failure means it silently forgets and re-derives next pass).
         var memoryOutcome: ScratchpadNotePolicy.MemoryOutcome?
+        var wireNotes: [String] = []
         if isAutovisor {
             guard hasContent else {
                 // Blank content never overwrites standing memory — see
                 // `.clearedWithoutPersisting`. Not an error, but not what was asked either.
-                await emitScratchpadSurfaces(
+                return await emitScratchpadSurfaces(
                     for: .autovisorMemory(.clearedWithoutPersisting),
-                    stepID: stepID, taskID: taskID,
-                    conversationMessages: &conversationMessages)
-                return
+                    stepID: stepID, taskID: taskID)
             }
             let persisted = await delegate?.persistAutovisorMemory(content) ?? false
             memoryOutcome = persisted ? .persisted : .writeFailed
@@ -55,7 +56,7 @@ extension LLMExecutionService {
                 // No "report this": the reader is the Autovisor, which holds no `ask_supervisor`
                 // — the human is told through `.runtimeWarning` below, not through the model.
                 let warning = "Memory write to disk failed — it may not survive the next run. Retry update_scratchpad."
-                conversationMessages.append(ChatMessage(role: .user, content: warning))
+                wireNotes.append(warning)
                 // Persist with the wire role (.user) — a `.system` copy corrupts
                 // stateless rebuilds with a mid-conversation system message.
                 // `.runtimeWarning` because the remedy (a full disk, a permissions problem) is
@@ -93,24 +94,38 @@ extension LLMExecutionService {
         } else {
             writer = .ordinaryRole
         }
-        await emitScratchpadSurfaces(
-            for: writer, stepID: stepID, taskID: taskID,
-            conversationMessages: &conversationMessages)
+        if let surfaceWireNote = await emitScratchpadSurfaces(for: writer, stepID: stepID, taskID: taskID) {
+            wireNotes.append(surfaceWireNote)
+        }
+        return wireNotes.isEmpty ? nil : wireNotes.joined(separator: "\n\n")
     }
 
-    /// Emits whichever of the two surfaces `ScratchpadNotePolicy` says this writer
-    /// earns. Neither is unconditional: a plain "it worked" reaches the model
-    /// nowhere (the tool envelope already says so) and the feed nowhere (the tool
-    /// card already renders `→ ok`).
+    /// Legacy compatibility overload for direct unit-test callers that pass a wire array;
+    /// production `processRegularToolResult` calls the `String?`-returning overload above and
+    /// folds the note directly into `update_scratchpad`'s `.tool` message at append time.
+    func processScratchpadResult(
+        result: ToolExecutionResult,
+        stepID: String,
+        taskID: Int,
+        wireIsMidPlanning: Bool,
+        conversationMessages: inout [ChatMessage]
+    ) async {
+        if let note = await processScratchpadResult(
+            result: result, stepID: stepID, taskID: taskID, wireIsMidPlanning: wireIsMidPlanning
+        ) {
+            conversationMessages.append(ChatMessage(role: .user, content: note))
+        }
+    }
+
+    /// Emits the persisted feed surface `ScratchpadNotePolicy` prescribes and returns the
+    /// optional wire message for the caller to attach to the tool turn. Neither is unconditional:
+    /// a plain "it worked" reaches the model nowhere (the tool envelope already says so) and the
+    /// feed nowhere (the tool card already renders `→ ok`).
     private func emitScratchpadSurfaces(
         for writer: ScratchpadNotePolicy.Writer,
         stepID: String,
-        taskID: Int,
-        conversationMessages: inout [ChatMessage]
-    ) async {
-        if let wireMessage = ScratchpadNotePolicy.wireMessage(for: writer) {
-            conversationMessages.append(ChatMessage(role: .user, content: wireMessage))
-        }
+        taskID: Int
+    ) async -> String? {
         // `.toolAcknowledgement` so the note survives the feed's
         // `.user`-with-no-context filter — an unattributed turn is invisible
         // outside Debug mode.
@@ -118,6 +133,7 @@ extension LLMExecutionService {
             await appendLLMMessage(stepID: stepID, taskID: taskID, role: .user, content: note,
                                    sourceContext: .toolAcknowledgement)
         }
+        return ScratchpadNotePolicy.wireMessage(for: writer)
     }
 
     // MARK: - Create Artifact Result Processing

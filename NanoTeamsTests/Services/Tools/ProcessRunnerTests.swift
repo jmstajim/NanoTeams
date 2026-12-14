@@ -895,14 +895,26 @@ final class ProcessRunnerTests: XCTestCase {
         }
     }
 
-    func testRun_nonUTF8Output_replacesWithEmptyString() throws {
-        let res = try ProcessRunner.run(
+    func testRun_nonUTF8Output_decodesLossilyWithReplacementCharacters() throws {
+        let pureInvalid = try ProcessRunner.run(
             executable: "/bin/sh",
             arguments: ["-c", "printf '\\xff\\xfe\\xfd' >&2; printf '\\xff\\xfe\\xfd'"],
             currentDirectory: nil
         )
-        XCTAssertEqual(res.stdout, "")
-        XCTAssertEqual(res.stderr, "")
+        XCTAssertEqual(pureInvalid.stdout, "\u{FFFD}\u{FFFD}\u{FFFD}")
+        XCTAssertEqual(pureInvalid.stderr, "\u{FFFD}\u{FFFD}\u{FFFD}")
+
+        let mixed = try ProcessRunner.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'err_head\\xfferr_tail' >&2; printf 'out_head\\xff\\xfeout_tail'"],
+            currentDirectory: nil
+        )
+        XCTAssertTrue(mixed.stdout.contains("out_head"), mixed.stdout)
+        XCTAssertTrue(mixed.stdout.contains("out_tail"), mixed.stdout)
+        XCTAssertTrue(mixed.stdout.contains("\u{FFFD}"), mixed.stdout)
+        XCTAssertTrue(mixed.stderr.contains("err_head"), mixed.stderr)
+        XCTAssertTrue(mixed.stderr.contains("err_tail"), mixed.stderr)
+        XCTAssertTrue(mixed.stderr.contains("\u{FFFD}"), mixed.stderr)
     }
 
     func testProbeSandboxLaunch_deniedProfile_returnsConfinedBeforeStartOrWrapperRejected() {

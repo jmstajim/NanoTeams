@@ -87,8 +87,9 @@ struct BenchmarkSummaryRows: View {
             Text("n=\(count)")
                 .font(Typography.caption)
                 .monospacedDigit()
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
             if let tip { InfoTip(tip) }
         }
+        .infoTipHoverScope()
     }
 }

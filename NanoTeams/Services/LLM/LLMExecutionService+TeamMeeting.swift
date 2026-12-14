@@ -296,20 +296,25 @@ extension LLMExecutionService {
                 // so a turn and its tool follow-ups land on the same chain.
                 let meetingChainID =
                     "meeting:\(tid):\(run.id):\(meeting.id.uuidString):\(speaker.baseID)"
+                let meetingRetryDelay = min(retryDelaySeconds, 2)
                 _ = await prefixLedger.record(
                     baseURL: speakerConfig.baseURLString,
                     model: speakerConfig.modelName,
                     owner: .chain(id: meetingChainID),
                     messages: turnMessages,
-                    toolSchemaText: "")
+                    toolSchemaText: NativeLMStudioClient.toolSchemaTextForMeasurement(
+                        tools: speakerTools,
+                        messages: turnMessages,
+                        mode: speakerConfig.toolCallingMode))
 
-                let streamResult = try await MeetingStreamingService.streamParticipantResponse(
+                let streamResult = try await MeetingToolExecutor.streamParticipantResponseWithRetry(
                     messages: turnMessages,
                     client: client,
                     config: speakerConfig,
                     tools: speakerTools,
                     logger: networkLogger,
-                    stepID: stepID
+                    stepID: stepID,
+                    retryDelaySeconds: meetingRetryDelay
                 )
 
                 // The cancellation registrar gives the orchestrator a handle
@@ -350,8 +355,12 @@ extension LLMExecutionService {
                                 model: speakerConfig.modelName,
                                 owner: .chain(id: meetingChainID),
                                 messages: conversation,
-                                toolSchemaText: "")
-                        }
+                                toolSchemaText: NativeLMStudioClient.toolSchemaTextForMeasurement(
+                                    tools: speakerTools,
+                                    messages: conversation,
+                                    mode: speakerConfig.toolCallingMode))
+                        },
+                        transientRetryDelaySeconds: meetingRetryDelay
                     )
 
                 // Complete the turn

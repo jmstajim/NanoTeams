@@ -94,8 +94,8 @@ final class SearchIndexTests: XCTestCase {
     /// RED: drop the `validate(files:)` call from `init(from:)` -> the decode succeeds and the
     /// corrupt roster is used.
     func testDecode_duplicateFilePaths_throws() throws {
-        let row = #"{"path":"A.swift","mTime":"2026-09-11T00:00:00.000Z","size":1}"#
-        let payload = #"{"version":2,"generatedAt":"2026-09-11T00:00:00.000Z","#
+        let row = #"{"path":"A.swift","mTime":"2026-09-11T22:00:00.000Z","size":1}"#
+        let payload = #"{"version":2,"generatedAt":"2026-09-11T22:00:00.000Z","#
             + #""vocabulary":["a"],"changedSinceFullBuild":0,"files":["#
             + row + "," + row + "]}"
         let dec = JSONCoderFactory.makeDateDecoder()
@@ -112,7 +112,7 @@ final class SearchIndexTests: XCTestCase {
     /// hand-edited file is a real thing — decodes as "nothing spent yet" rather than failing the
     /// load and forcing a full rebuild.
     func testDecode_missingChurnCounter_defaultsToZero() throws {
-        let payload = #"{"version":2,"generatedAt":"2026-09-11T00:00:00.000Z","#
+        let payload = #"{"version":2,"generatedAt":"2026-09-11T22:00:00.000Z","#
             + #""vocabulary":["a"],"files":[]}"#
         let dec = JSONCoderFactory.makeDateDecoder()
         let index = try dec.decode(SearchIndex.self, from: Data(payload.utf8))

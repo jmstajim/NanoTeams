@@ -31,8 +31,13 @@ struct RoleEditorLLMTab: View {
     }
 
     private var emptyModelLabel: String {
-        let global = config.llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return global.isEmpty ? "Use global model" : "Use global: \(global)"
+        LLMOverrideEditor.emptyModelLabel(
+            effectiveProvider: effectiveFetchProvider,
+            effectiveURL: effectiveFetchURL,
+            globalProvider: llmProvider,
+            globalURL: config.llmBaseURLString,
+            globalModel: config.llmModelName,
+            availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider))
     }
 
     /// URL the picker reads from — override URL when typed, otherwise the
@@ -50,16 +55,19 @@ struct RoleEditorLLMTab: View {
         editorState.llmProviderOverride ?? llmProvider
     }
 
-    private var overrideModelSlot: ModelFieldTarget? {
-        editorState.overrideModelSlot(
-            globalProvider: llmProvider,
-            globalBaseURL: config.llmBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines),
-            globalModel: config.llmModelName)
-    }
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.l) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                HStack(spacing: Spacing.xs) {
+                    MonoLabel(text: "LLM Override")
+                    InfoTip(
+                        "Override the global LLM settings for this specific role. Empty fields fall back to the global configuration.",
+                        accessibilityLabel: "About role LLM override"
+                    )
+                    Spacer(minLength: 0)
+                }
+                .infoTipHoverScope()
+
                 // A newer build's override kept on this role: said before the first change
                 // replaces it (`RoleEditorState.draftLLMOverride`).
                 UnreadableSettingNoticeRow(keptProvider: editorState.draftLLMOverride?.unreadable?.provider)
@@ -75,7 +83,7 @@ struct RoleEditorLLMTab: View {
                     onTokenSaveError: onTokenSaveError,
                     onTokenLoadError: onTokenLoadError,
                     onURLCommit: {
-                        Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                        Task { await syncModels(refresh: false) }
                     },
                     availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
                     isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
@@ -84,35 +92,40 @@ struct RoleEditorLLMTab: View {
                         isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
                     ),
                     onRefreshModels: {
-                        Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                        Task { await syncModels(refresh: true) }
                     }
                 )
-
-                // The model the override's server CHOSE, when it is not the one this role sends.
-                // Only for a role that HAS an override: without one it runs on Settings → LLM,
-                // whose own row covers it (`overrideModelSlot` is then nil). The row is a leaf
-                // observing the status monitor, and the reading `loadModelField` asked for when
-                // the override's server is another one.
-                ServedModelMismatchRow(
-                    target: overrideModelSlot,
-                    onUse: { notice in notice.apply(to: &editorState.llmModelName) })
-
-                Text("Override the global LLM settings for this specific role. Empty fields fall back to the global configuration.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
             }
-            .padding(Spacing.l)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)
         .task {
-            // First-appear load only. URL edits don't re-trigger — the URL
-            // field's onCommit fires the load when the user actually
-            // commits a new URL (Enter or focus loss). Refresh button
-            // forces a re-fetch. Each also asks a server that chooses its
-            // model what it serves now, for the row above.
-            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider)
+            // Passive first-appear load only: must NOT mutate `editorState.llmModelName` here,
+            // otherwise merely opening a role and pressing Cancel triggers the unsaved-changes
+            // dialog (and runtime resolves Splash's served model automatically anyway).
+            await modelCatalog.loadIfNeeded(url: effectiveFetchURL, provider: effectiveFetchProvider)
         }
+        .onChange(of: editorState.llmProviderOverride) { _, _ in
+            Task { await syncModels(refresh: false) }
+        }
+    }
+
+    private func syncModels(refresh: Bool) async {
+        let url = effectiveFetchURL
+        let provider = effectiveFetchProvider
+        let served = refresh
+            ? await modelCatalog.refreshModelField(url: url, provider: provider)
+            : await modelCatalog.loadModelField(url: url, provider: provider)
+        guard let served else { return }
+        config.adoptServedModel(served, baseURL: url, provider: provider)
+        editorState.adoptServedModel(
+            served,
+            baseURL: url,
+            provider: provider,
+            globalProvider: llmProvider,
+            globalBaseURL: config.llmBaseURLString,
+            globalModel: config.llmModelName)
     }
 }
 
@@ -136,26 +149,6 @@ struct RoleEditorLLMTab: View {
     .frame(width: 500)
     .fixedSize(horizontal: false, vertical: true)
     .background(Colors.surfacePrimary)
-}
-
-/// The role on its own Splash, naming a model the server no longer serves — the served-model row
-/// offers the one it does. 680 pt: the role editor's LLM tab at the sheet's minimum width.
-#Preview("LLM Override — Splash serves another model") {
-    @Previewable @State var editorState: RoleEditorState = {
-        var s = RoleEditorState()
-        s.llmProviderOverride = .splash
-        s.llmBaseURL = "http://127.0.0.1:8000"
-        s.llmModelName = "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0"
-        return s
-    }()
-    @Previewable @State var config = PreviewStore.configuration()
-    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
-
-    RoleEditorLLMTab(editorState: $editorState, llmProvider: .lmStudio)
-        .environment(config)
-        .environment(catalog)
-        .frame(width: 720, height: 420)
-        .background(Colors.surfacePrimary)
 }
 
 /// The role's override as a newer build stored it, with a provider this one does not know: the

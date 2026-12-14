@@ -186,4 +186,75 @@ final class LineScannerDifferentialTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - T6: LineScanner.buildIndex parity with TextLines.split
+
+    func testBuildIndex_agreesWithTextLinesSplitAcrossAllSeparatorsAndEOF() {
+        let samples = [
+            "",
+            "single line",
+            "single line\n",
+            "single line\r\n",
+            "a\r\nb\r\nc\r\n",
+            "a\r\nb\r\nc",
+            "a\r\n\r\nb\r\n",
+            "a\nb\rc\r\nd\u{000B}e\u{000C}f\u{0085}g\u{2028}h\u{2029}i",
+            "\n",
+            "\r\n",
+            "\r\n\r\n",
+            "привет\r\nмир\r\n",
+            "alpha\r\n\nbeta\r",
+        ]
+        for sample in samples {
+            let expected = TextLines.split(sample).map(String.init)
+            let data = Data(sample.utf8)
+            let actual: [String] = data.withUnsafeBytes { raw in
+                let buf = raw.bindMemory(to: UInt8.self)
+                guard let base = buf.baseAddress, !buf.isEmpty else { return [] }
+                let index = LineScanner.buildIndex(base, count: buf.count)
+                XCTAssertTrue(index.isValidUTF8)
+                return (0..<index.count).map { i in
+                    let start = Int(index.starts[i])
+                    let end = Int(index.ends[i])
+                    return String(
+                        decoding: UnsafeBufferPointer(start: base + start, count: end - start),
+                        as: UTF8.self)
+                }
+            }
+            XCTAssertEqual(actual, expected, "LineScanner.buildIndex disagreed with TextLines.split on \(sample.debugDescription)")
+        }
+    }
+
+    // MARK: - T1: Exact-case ASCII byte scan differential check
+
+    func testExactCaseByteScan_agreesWithStringContains() {
+        let lines = [
+            "FooBar fooBar FOOBAR foobar",
+            "let arr = items[0] // @objc",
+            "a ^ b ~ c",
+            "",
+            "X",
+        ]
+        let queries = ["FooBar", "fooBar", "FOOBAR", "foobar", "bar", "BAR", "items[0]", "@objc", "X", "x", "absent"]
+        for line in lines {
+            var haystack = Array(line.utf8)
+            for query in queries {
+                let needle = LineScanner.CompiledNeedle(query)
+                let offset: Int? = haystack.withUnsafeMutableBufferPointer { hb in
+                    needle.rawBytes.withUnsafeBufferPointer { nb in
+                        guard let hBase = hb.baseAddress, let nBase = nb.baseAddress else { return nil }
+                        return LineScanner.asciiFirstMatchOffsetExact(
+                            haystack: hBase, count: hb.count,
+                            needle: nBase, needleCount: nb.count)
+                    }
+                }
+                let contains = line.contains(query)
+                XCTAssertEqual(offset != nil, contains, "exact byte scan disagreed on \(line.debugDescription) / \(query.debugDescription)")
+                if let offset {
+                    let utf8Slice = String(decoding: haystack[offset..<(offset + needle.rawBytes.count)], as: UTF8.self)
+                    XCTAssertEqual(utf8Slice, query)
+                }
+            }
+        }
+    }
 }

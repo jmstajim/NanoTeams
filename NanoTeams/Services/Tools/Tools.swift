@@ -22,7 +22,8 @@ nonisolated extension ToolRegistry {
         searchContextAfter: Int = AppDefaults.searchContextAfter,
         mcpTools: MCPResolvedTools = .empty,
         mcpAttachmentsDir: URL? = nil,
-        home: URL? = nil
+        home: URL? = nil,
+        macOSAdapters: MacOSSystemAdapters = .inert
     ) -> (registry: ToolRegistry, runtime: ToolRuntime) {
         let registry = ToolRegistry()
         let logger = toolCallsLogURL.map { ToolCallLogger(logURL: $0) }
@@ -37,7 +38,8 @@ nonisolated extension ToolRegistry {
             searchMaxResults: searchMaxResults,
             searchContextBefore: searchContextBefore,
             searchContextAfter: searchContextAfter,
-            home: home
+            home: home,
+            macOSAdapters: macOSAdapters
         )
         for handler in handlers {
             let name = type(of: handler).name

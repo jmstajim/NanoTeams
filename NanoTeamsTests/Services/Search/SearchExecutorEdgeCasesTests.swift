@@ -71,7 +71,7 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
             // vocabulary, not the raw compile detail.
             XCTAssertEqual(
                 searchErr.errorDescription,
-                "file_glob '\(CompiledGlob._testUncompilableGlobSentinel)' is not a valid glob (only * is a wildcard)."
+                "file_glob '\(CompiledGlob._testUncompilableGlobSentinel)' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b})."
             )
         }
     }
@@ -86,7 +86,9 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
         let desc = SearchExecutorError
             .invalidFileGlob(pattern: "[bad", message: "raw regex detail")
             .errorDescription
-        XCTAssertEqual(desc, "file_glob '[bad' is not a valid glob (only * is a wildcard).")
+        XCTAssertEqual(
+            desc,
+            "file_glob '[bad' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b}).")
         // Corner: neither the regex-leaking phrasing nor the raw compile detail
         // may reach the model.
         XCTAssertFalse(desc?.contains("did not compile") ?? true)
@@ -349,17 +351,69 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
         XCTAssertFalse(out.truncated)
     }
 
-    // MARK: - Paths parameter: non-existent directory
+    // MARK: - Paths parameter: non-existent paths & RTFD bundles (T12)
 
-    func testPaths_nonexistent_silentlySkipped() async throws {
+    func testPaths_allNonexistent_throwsPathsNotFound() async throws {
         try write("a.swift", content: "target\n")
+        await XCTAssertThrowsErrorAsync(
+            try await SearchExecutor.run(SearchExecutorInput(
+                workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+                queries: ["target"],
+                paths: ["doesnotexist"],
+                internalDir: internalDir
+            ))
+        ) { err in
+            guard let searchErr = err as? SearchExecutorError,
+                  case .pathsNotFound(let missing) = searchErr
+            else {
+                XCTFail("expected SearchExecutorError.pathsNotFound, got \(err)")
+                return
+            }
+            XCTAssertEqual(missing, ["doesnotexist"])
+            XCTAssertEqual(
+                searchErr.errorDescription,
+                "Path not found: doesnotexist. Check the path spelling, or omit paths to search the work folder.")
+        }
+    }
+
+    func testPaths_partialNonexistent_searchesExistingAndWarns() async throws {
+        try write("existing.swift", content: "target\n")
         let out = try await SearchExecutor.run(SearchExecutorInput(
             workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
             queries: ["target"],
-            paths: ["doesnotexist"],
+            paths: ["existing.swift", "typo.swift"],
             internalDir: internalDir
         ))
-        // Non-existent path → no matches, no crash.
-        XCTAssertEqual(out.matches.count, 0)
+        XCTAssertEqual(out.matches.count, 1)
+        XCTAssertEqual(out.matches.first?.path, "existing.swift")
+        XCTAssertTrue(
+            out.warnings.contains("path not found: typo.swift — check the path spelling"),
+            "missing partial path must warn: \(out.warnings)")
+    }
+
+    func testRTFD_uppercaseExtension_respectsFileGlob_andExplicitPathTreatedAsSingleBundle() async throws {
+        // Minimal valid RTF inside an uppercase `.RTFD` package directory.
+        let rtfBody = #"{\rtf1\ansi needle_in_rtfd}"#
+        try write("Notes.RTFD/TXT.rtf", content: rtfBody)
+        try write("other.swift", content: "needle_in_swift\n")
+
+        // Non-matching file_glob must filter out the `.RTFD` bundle.
+        let swiftOnly = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["needle_in_rtfd"],
+            fileGlob: "*.swift",
+            internalDir: internalDir
+        ))
+        XCTAssertTrue(swiftOnly.matches.isEmpty, "file_glob '*.swift' must exclude Notes.RTFD")
+
+        // Explicit `paths: ["Notes.RTFD"]` treats the bundle as a single file (path is
+        // `Notes.RTFD`, not `Notes.RTFD/TXT.rtf`).
+        let explicit = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["needle_in_rtfd"],
+            paths: ["Notes.RTFD"],
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(explicit.matches.map(\.path), ["Notes.RTFD"])
     }
 }

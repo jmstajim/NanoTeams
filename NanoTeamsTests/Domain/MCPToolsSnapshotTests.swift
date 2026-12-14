@@ -18,6 +18,7 @@ final class MCPToolsSnapshotTests: XCTestCase {
         tool: String,
         serverID: UUID,
         approvalMode: MCPApprovalMode = .manual,
+        judgeEnabled: Bool = true,
         serverTrusted: Bool = false,
         alwaysAllowed: Bool = false,
         runsUnattended: Bool = false
@@ -29,6 +30,7 @@ final class MCPToolsSnapshotTests: XCTestCase {
             slug: validSlug,
             serverDisplayName: slug,
             approvalMode: approvalMode,
+            judgeEnabled: judgeEnabled,
             serverTrusted: serverTrusted,
             alwaysAllowed: alwaysAllowed,
             runsUnattended: runsUnattended,
@@ -171,6 +173,15 @@ final class MCPToolsSnapshotTests: XCTestCase {
 
     func testEntryKnowsItsOwnServerGrant() throws {
         XCTAssertEqual(try Self.makeEntry(slug: "folio", tool: "x", serverID: Self.folioID).serverGrantName, "mcp__folio")
+    }
+
+    func testEntryCarriesJudgeEnabledFlag() throws {
+        let defaultEntry = try Self.makeEntry(slug: "folio", tool: "x", serverID: Self.folioID, approvalMode: .auto)
+        XCTAssertTrue(defaultEntry.judgeEnabled)
+
+        let noJudgeEntry = try Self.makeEntry(
+            slug: "folio", tool: "x", serverID: Self.folioID, approvalMode: .auto, judgeEnabled: false)
+        XCTAssertFalse(noJudgeEntry.judgeEnabled)
     }
 
     // MARK: - Status

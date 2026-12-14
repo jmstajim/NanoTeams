@@ -128,6 +128,7 @@ extension NTMSOrchestrator {
         snap.loadedTasks[task.id] = task
         upsertTaskSummary(task.toSummary(), in: &snap)
         snapshot = snap
+        notifyQuickCaptureStateChanged()
     }
 
     // MARK: - Work Folder Mutation

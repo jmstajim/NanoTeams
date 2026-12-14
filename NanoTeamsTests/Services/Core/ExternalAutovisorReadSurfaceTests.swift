@@ -67,7 +67,7 @@ final class ExternalAutovisorReadSurfaceTests: NTMSOrchestratorTestBase, @unchec
     private var roleC: TeamRoleDefinition { team.nonSupervisorRoles[2] }
 
     private func at(_ offset: TimeInterval) -> Date {
-        Date(timeIntervalSince1970: 1_799_971_200 + offset)
+        Date(timeIntervalSince1970: 1_800_050_400 + offset)
     }
 
     private func task(
@@ -255,8 +255,8 @@ final class ExternalAutovisorReadSurfaceTests: NTMSOrchestratorTestBase, @unchec
 
     func testAnEntrysCursor_isItsMillisecond() {
         let entry = AutovisorTaskTranscript.Entry(
-            at: Date(timeIntervalSince1970: 1_799_971_200.1239), from: "swe", kind: .message, text: "x")
-        XCTAssertEqual(entry.cursor, 1_799_971_200_123)
+            at: Date(timeIntervalSince1970: 1_800_050_400.1239), from: "swe", kind: .message, text: "x")
+        XCTAssertEqual(entry.cursor, 1_800_050_400_123)
     }
 
     func testThePageArguments_readOrAreRefused() {

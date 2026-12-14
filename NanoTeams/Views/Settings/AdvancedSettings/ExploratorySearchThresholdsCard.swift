@@ -10,7 +10,7 @@ struct ExploratorySearchThresholdsCard: View {
     var body: some View {
         SettingsCard(
             header: "Query Thresholds",
-            footer: "Higher thresholds keep semantic expansion stricter — only very close neighbors surface. Lower thresholds widen the net at the cost of noise."
+            info: "Higher thresholds keep semantic expansion stricter — only very close neighbors surface. Lower thresholds widen the net at the cost of noise."
         ) {
             thresholdSlider(
                 title: "Per-token threshold",
@@ -34,8 +34,9 @@ struct ExploratorySearchThresholdsCard: View {
         range: ClosedRange<Double>
     ) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack {
+            HStack(spacing: Spacing.xs) {
                 Text(title).font(Typography.subheadline)
+                InfoTip(caption, accessibilityLabel: "About \(title)")
                 Spacer()
                 Text(String(format: "%.2f", value.wrappedValue))
                     .font(Typography.subheadlineMedium)
@@ -43,10 +44,8 @@ struct ExploratorySearchThresholdsCard: View {
                     .foregroundStyle(Colors.textPrimary)
             }
             TerminalSlider(value: value, range: range, step: 0.01)
-            Text(caption)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
         }
+        .infoTipHoverScope()
     }
 }
 

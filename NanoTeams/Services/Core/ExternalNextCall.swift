@@ -178,8 +178,9 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
     /// The hint after a refusal of `tool`. `taskID` is the task the site resolved; `call` is the
     /// refused call's own arguments, of which the hint sends again what its case carries
     /// (`carriedArguments`) and its target declares — minus `correcting`, the arguments the
-    /// refusal is about. Every argument is written as text; `HostedMCPNextHintCompletion` then
-    /// types it as the hosted schema does and adds the folder the call proved.
+    /// refusal is about. Arguments carry their typed JSON values (`JSONValue`);
+    /// `HostedMCPNextHintCompletion` then adds the folder the call proved and converts any
+    /// remaining stringified values against the hosted schema.
     ///
     /// Until 2026-11-12 (E1 review R1, R4, R5, R8) a hint carried `task_id` at most, so an agent
     /// that followed one dropped its cursor (`after`), its `task_ids` or its `round` and read
@@ -189,19 +190,19 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
     ) -> NextHint {
         let target = command ?? tool
         let carried = carriedArguments.subtracting(correcting)
-        var args: [String: String] = [:]
+        var args: [String: JSONValue] = [:]
         if let task = taskID ?? (carried.contains(Self.taskIDKey) ? optionalInt(call, Self.taskIDKey) : nil),
            Self.declares(target, Self.taskIDKey) {
-            args[Self.taskIDKey] = "\(task)"
+            args[Self.taskIDKey] = .int(task)
         }
         for key in carried where key != Self.taskIDKey && Self.declares(target, key) {
-            if let value = Self.text(of: call[key]) { args[key] = value }
+            if let value = Self.hintValue(of: call[key]) { args[key] = value }
         }
         switch self {
         case .firstPage:
-            args["page"] = "1"
+            args["page"] = .int(1)
         case .waitTimeout:
-            args["timeout_seconds"] = "\(HostedMCPConstants.defaultWaitSeconds)"
+            args["timeout_seconds"] = .int(HostedMCPConstants.defaultWaitSeconds)
         default:
             break
         }
@@ -275,7 +276,8 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
              .anchorNotFound, .anchorAmbiguous, .patchApplyFailed, .conflict, .delegationDenied,
              .delegationTimedOut, .delegationInterrupted, .bashDenied, .computerUseDenied,
              .approvalUnavailable, .questionnaireRequired, .mcpToolError, .mcpTimedOut,
-             .mcpServerUnavailable, .mcpDenied, .mcpJudgeUnavailable:
+             .mcpServerUnavailable, .mcpDenied, .mcpJudgeUnavailable,
+             .macOSDenied, .macOSJudgeUnavailable:
             taskID == nil ? .folderState : .taskState
         }
     }
@@ -297,7 +299,7 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
             .hint(after: toolName, taskID: taskID, call: args)
         var hintObject: [String: JSONValue] = [:]
         if let command = hint.suggested_cmd { hintObject["suggested_cmd"] = .string(command) }
-        if let args = hint.suggested_args { hintObject["suggested_args"] = .object(args.mapValues(JSONValue.string)) }
+        if let args = hint.suggested_args { hintObject["suggested_args"] = .object(args) }
         if let reason = hint.reason { hintObject["reason"] = .string(reason) }
         envelope["next"] = .object(hintObject)
         var delivered = result
@@ -320,21 +322,18 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         schema(of: tool)?.required?.contains(argument) ?? false
     }
 
-    /// An argument as a hint writes it: a string as it came, a number as its digits, a list as
-    /// its JSON text — `nil` for an absent or `null` value, or one no hint can spell.
-    private static func text(of value: Any?) -> String? {
+    /// An argument as a hint writes it: a string as a string, a number as an integer, a list as
+    /// its JSON array — `nil` for an absent or `null` value, or one no hint can spell.
+    private static func hintValue(of value: Any?) -> JSONValue? {
         switch value {
         case nil, is NSNull:
             return nil
         case let string as String:
-            return string
+            return .string(string)
         case let list as [Any]:
-            guard JSONSerialization.isValidJSONObject(list),
-                  let data = try? JSONSerialization.data(withJSONObject: list, options: [.sortedKeys])
-            else { return nil }
-            return String(data: data, encoding: .utf8)
+            return JSONValue.fromFoundation(list)
         default:
-            return optionalInt(["v": value as Any], "v").map { "\($0)" }
+            return optionalInt(["v": value as Any], "v").map(JSONValue.int)
         }
     }
 }

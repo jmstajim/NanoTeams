@@ -80,7 +80,7 @@ struct NanoTeamsApp: App {
         // `.live` is named HERE and nowhere else — the mirror of `computerUse: .system` one
         // seam over. Every other construction site (tests, previews, the headless runner)
         // takes the `.inert` default, which cannot open a socket or reach the Keychain.
-        let orchestrator = NTMSOrchestrator(repository: NTMSRepository(), mcpEnvironment: .live, hostedMCPEnvironment: .live)
+        let orchestrator = NTMSOrchestrator(repository: NTMSRepository(), mcpEnvironment: .live, hostedMCPEnvironment: .live, macOSAdapters: .live)
         _store = State(initialValue: orchestrator)
         _appUpdateState = State(initialValue: AppUpdateState(config: orchestrator.configuration))
         _dictation = State(initialValue: DictationService(
@@ -190,6 +190,7 @@ struct NanoTeamsApp: App {
             width: WindowLayout.mainDefaultWidth,
             height: WindowLayout.mainDefaultHeight
         )
+        .windowResizability(.contentMinSize)
         // Which commands appear in which menu, and in what order, is genuine
         // SwiftUI declaration and stays here. WHAT each command is — title,
         // shortcut, effect — lives in `AppMenuCommand`, where the table can be
@@ -211,6 +212,7 @@ struct NanoTeamsApp: App {
             CommandGroup(after: .sidebar) {
                 Divider()
                 AppMenuButton(.watchtower)
+                AppMenuButton(.autovisor)
                 AppMenuButton(.activeTask)
             }
 
@@ -249,6 +251,7 @@ struct NanoTeamsApp: App {
                 .environment(llmStatusMonitor)
                 .preferredColorScheme(activeTheme.preferredColorScheme)
                 .fontDesign(.monospaced)
+                .toggleStyle(.terminal)
                 .tint(Colors.accent)
                 .id(activeThemeRaw)
         }
@@ -267,6 +270,7 @@ struct NanoTeamsApp: App {
                     .environment(store.configuration)
                     .preferredColorScheme(activeTheme.preferredColorScheme)
                     .fontDesign(.monospaced)
+                    .toggleStyle(.terminal)
                     .tint(Colors.accent)
                     .id(activeThemeRaw)
             }

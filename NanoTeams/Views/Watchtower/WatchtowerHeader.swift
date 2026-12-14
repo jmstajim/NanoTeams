@@ -2,351 +2,219 @@ import SwiftUI
 
 // MARK: - Watchtower Header
 
-/// Watchtower masthead — mirrors
-/// `DesignSystemByClaude/ui_kits/desktop/Watchtower.jsx` lines 199-223:
+/// Watchtower screen anchor header — 40pt flat `surfacePrimary` bar with plain
+/// `16pt` semibold `Watchtower` title, compact global Quick Capture shortcut hints
+/// (`⌃⌥⌘0` / `⌃⌥⌘K`), and trailing `+ New Task` primary CTA (`⌘N`).
 ///
-///   figlet "nanoteams" banner (full width, mono, text-3 watermark)
-///   ┌─ left cluster ───────────────────┐ ┌─ right cluster ────────────────────┐
-///   │ ▌ WATCHTOWER                     │ │ [ AUTOVISOR · [ ] OFF ]  [ new ▸ ] │
-///   │ N tasks need you█                │ │                                    │
-///   │ $ watch --inbox · clears…        │ │                                    │
-///   └──────────────────────────────────┘ └────────────────────────────────────┘
+/// Static helpers `shouldBlink(reduceMotion:hasTasks:)` and `headlineParts(needsYouCount:)`
+/// remain `nonisolated static` for `WatchtowerHeaderTests` compatibility.
 struct WatchtowerHeader: View {
-    /// Number of items currently needing Supervisor attention (drives the
-    /// "{N} tasks need you" headline). Caller counts notifications via
-    /// `WatchtowerNotification.needsYouCount` (includes failed / timed-out).
-    var needsYouCount: Int
+    /// Progressive label density selected by `ViewThatFits(in: .horizontal)` so the
+    /// shortcut hints stay single-line on wide/default panes and yield space cleanly
+    /// on narrow panes without squeezing the title or CTA.
+    nonisolated enum ShortcutDensity: CaseIterable, Equatable, Sendable {
+        case full
+        case compact
+        case keysOnly
+    }
+
+    /// Pure presentation metadata for a global Quick Capture hotkey shown in the header.
+    nonisolated struct ShortcutHint: Equatable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let fullLabel: String
+        let compactLabel: String
+        let keys: String
+        let helpSummary: String
+        let accessibilityHint: String
+
+        var help: String {
+            "\(title) (\(keys)) — \(helpSummary)"
+        }
+
+        var accessibilityLabel: String {
+            "\(title), \(keys)"
+        }
+
+        func label(for density: ShortcutDensity) -> String? {
+            switch density {
+            case .full: return fullLabel
+            case .compact: return compactLabel
+            case .keysOnly: return nil
+            }
+        }
+    }
+
+    /// Global Quick Capture hotkeys registered in `QuickCaptureController+Hotkeys`.
+    nonisolated static let quickCaptureShortcuts: [ShortcutHint] = [
+        ShortcutHint(
+            id: "quickCapture",
+            title: "Quick Capture",
+            fullLabel: "Quick Capture",
+            compactLabel: "Quick",
+            keys: "⌃⌥⌘0",
+            helpSummary: "open floating panel from any app",
+            accessibilityHint: "Opens the floating Quick Capture panel from any app"
+        ),
+        ShortcutHint(
+            id: "contextCapture",
+            title: "Context Capture",
+            fullLabel: "Context",
+            compactLabel: "Context",
+            keys: "⌃⌥⌘K",
+            // `ClipboardCaptureService` skips self-capture when NanoTeams is frontmost.
+            helpSummary: "capture selected text or files from another app",
+            accessibilityHint: "Captures selected text or files from another app"
+        )
+    ]
+
     /// "new task" primary button (opens the QuickCapture overlay).
     var onNewTask: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var headerWidth: CGFloat? = nil
 
-    /// Cursor blink half-period (seconds) — one full on→off→on cycle is `2 * blinkPeriod`.
-    private static let blinkPeriod: TimeInterval = 0.55
+    /// Below this pane width (e.g. 240pt Watchtower beside a 200pt sidebar), use tighter
+    /// horizontal padding so `Watchtower` and `[ + New Task ]` always clear with slack.
+    nonisolated static let narrowBreakpoint: CGFloat = 280
+
+    nonisolated static func isNarrow(forWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width < narrowBreakpoint
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
-            figletBanner
-            HStack(alignment: .top, spacing: Spacing.m) {
-                // The action CTAs (Autovisor pill + "new task") are `.fixedSize`d in
-                // `actionsCluster`, so they hold their intrinsic width and are NOT the
-                // first to compress in a narrow window. Layout contention falls on the
-                // headline (truncates) and the `lineLimit(1)` shortcut hints. The title
-                // keeps `layoutPriority(1)` so it still wins over the shortcut hints.
-                titleCluster
-                    .layoutPriority(1)
-                Spacer(minLength: Spacing.m)
-                actionsCluster
+        HStack(spacing: 0) {
+            Text("Watchtower")
+                .font(Typography.termLg)
+                .foregroundStyle(Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
+
+            ViewThatFits(in: .horizontal) {
+                shortcutStrip(.full)
+                shortcutStrip(.compact)
+                shortcutStrip(.keysOnly)
+                Color.clear
+                    .frame(width: Spacing.s, height: 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            Button {
+                onNewTask()
+            } label: {
+                Text("+ New Task")
+                    .lineLimit(1)
+            }
+            .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .keyboardShortcut("n", modifiers: .command)
+        }
+        .padding(.horizontal, Self.isNarrow(forWidth: headerWidth) ? Spacing.s : Spacing.m)
+        .frame(height: 40)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(Colors.surfacePrimary)
+        .overlay(alignment: .bottom) {
+            TerminalDivider()
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs((headerWidth ?? 0) - newWidth) > 0.5 {
+                headerWidth = newWidth
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Figlet banner
-
-    /// The «nanoteams» figlet masthead with a scan-decode reveal animation.
-    /// Data + decode logic live in `WatchtowerFiglet` / `WatchtowerFigletBanner`
-    /// (own file) so the layout-stability rationale and the testable frame math
-    /// stay together there.
-    private var figletBanner: some View {
-        WatchtowerFigletBanner()
-    }
-
-    // MARK: - Title cluster
-
-    private var titleCluster: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            MonoLabel(text: "watchtower", accent: true, marker: true)
-            headline
-            subtitle
-        }
-    }
-
-    /// "{N} task(s) need(s) you█" when there's pending work — noun + verb agree in
-    /// number (see `headlineParts`), the "need(s) you" run in accent, blinking █
-    /// cursor. Falls back to "all clear█" with a steady cursor when the
-    /// inbox is empty. The cursor is concatenated INTO the accent run, glued by a
-    /// non-breaking space (`\u{00A0}`), so it stays anchored to the end of "you" /
-    /// "clear" no matter where the headline wraps (a sibling `Text` in an HStack
-    /// would lock to the first-line baseline and float away from the last line
-    /// when the headline wraps to multiple rows in a narrow window).
-    ///
-    /// The blink is driven by `TimelineView` — NOT by the SwiftUI animation system.
-    /// Both `withAnimation { … }` AND `.animation(_:value:)` open animation
-    /// transactions; SwiftUI then interpolates ALL animatable view deltas inside
-    /// them with the same easeInOut curve, including soft layout shifts of sibling
-    /// elements (figlet scale, actions cluster position) when the parent re-renders
-    /// for unrelated reasons during the 0.55s window — that's the "drift" the user
-    /// saw. `TimelineView` re-evaluates its content closure on each tick without an
-    /// animation transaction, so the cursor flips foregroundStyle discretely (like
-    /// a real terminal cursor) and `█`'s fixed mono advance width keeps layout
-    /// rock-stable across the toggle.
-    @ViewBuilder
-    private var headline: some View {
-        Group {
-            if Self.shouldBlink(reduceMotion: reduceMotion, hasTasks: hasTasks) {
-                TimelineView(.periodic(from: .now, by: Self.blinkPeriod)) { context in
-                    headlineContent(showCursor: shouldShowCursor(at: context.date))
+    private func shortcutStrip(_ density: ShortcutDensity) -> some View {
+        let hints = Self.quickCaptureShortcuts
+        return HStack(spacing: Spacing.xs) {
+            ForEach(hints) { hint in
+                if hint.id != hints.first?.id {
+                    Text("·")
+                        .font(Typography.termXs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .accessibilityHidden(true)
                 }
-            } else {
-                // Nothing to animate: Reduce Motion pins a steady cursor and an
-                // empty inbox renders no cursor at all. Render the content directly
-                // so we DON'T mount a `TimelineView` that would re-evaluate its
-                // closure every `blinkPeriod` forever with identical output.
-                headlineContent(showCursor: true)
+                shortcutHintView(hint, density: density)
             }
         }
-        .font(Typography.term2xl)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityHeadline)
+        .padding(.horizontal, Spacing.s)
     }
 
-    /// Whether the cursor should blink — only when motion is allowed AND there is
-    /// pending work. Reduce Motion (steady cursor) or an empty inbox (no cursor)
-    /// renders a static headline, so the `TimelineView` and its forever ticks are
-    /// mounted only when there is genuinely something to animate. Pure + nonisolated
-    /// for tests.
+    private func shortcutHintView(_ hint: ShortcutHint, density: ShortcutDensity) -> some View {
+        HStack(spacing: Spacing.xs) {
+            if let label = hint.label(for: density) {
+                Text(label)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            Text(hint.keys)
+                .font(Typography.termXs)
+                .monospacedDigit()
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, Spacing.xs)
+                .padding(.vertical, Spacing.xxs)
+                .background(Colors.surfaceCard)
+                .overlay {
+                    Rectangle()
+                        .strokeBorder(Colors.neutralBorder, lineWidth: Spacing.hairline)
+                }
+                .fixedSize()
+        }
+        .contentShape(Rectangle())
+        .help(hint.help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hint.accessibilityLabel)
+        .accessibilityHint(hint.accessibilityHint)
+    }
+
+    /// Whether the cursor should blink — retained for `WatchtowerHeaderTests` compatibility.
     nonisolated static func shouldBlink(reduceMotion: Bool, hasTasks: Bool) -> Bool {
         !reduceMotion && hasTasks
     }
 
-    /// Pure phase calculation — keeps the `TimelineView` closure thin. Only reached
-    /// when `shouldBlink` is true (motion allowed + pending tasks); the leading
-    /// `guard` is defensive belt-and-suspenders.
-    private func shouldShowCursor(at date: Date) -> Bool {
-        guard !reduceMotion else { return true }
-        return Int(date.timeIntervalSinceReferenceDate / Self.blinkPeriod) % 2 == 0
-    }
-
-    /// Concatenated `Text` so the cursor stays glued to the end of the accent
-    /// phrase (`\u{00A0}` non-breaking space) across multi-line wrap. The cursor
-    /// is rendered ONLY when there are pending tasks — `all clear` is a resting
-    /// state with no terminal cursor (nothing to type at).
-    private func headlineContent(showCursor: Bool) -> Text {
-        let accent = Text(accentPhrase).foregroundStyle(Colors.accent)
-        guard hasTasks else { return accent }
-        let cursorTail = "\u{00A0}\(TerminalGlyph.cursor)"
-        let cursor = Text(cursorTail).foregroundStyle(showCursor ? Colors.accent : Color.clear)
-        return Text(prefixText).foregroundStyle(Colors.textPrimary) + accent + cursor
-    }
-
-    private var hasTasks: Bool { needsYouCount > 0 }
-    private var prefixText: String { Self.headlineParts(needsYouCount: needsYouCount).prefix }
-    private var accentPhrase: String { Self.headlineParts(needsYouCount: needsYouCount).accent }
-    private var accessibilityHeadline: String {
-        let parts = Self.headlineParts(needsYouCount: needsYouCount)
-        return parts.prefix + parts.accent
-    }
-
-    /// Pure pluralization for the headline — both the noun ("task"/"tasks", in the
-    /// `prefix` primary-color run) and the verb ("needs you"/"need you", in the
-    /// `accent` run) agree in number with `needsYouCount`: 1 → "1 task needs you",
-    /// N → "N tasks need you". An empty (or, defensively, non-positive) inbox returns
-    /// `("", "all clear")` — the resting state with no count and no cursor target.
-    /// `nonisolated static` so it's testable without mounting the view (CLAUDE.md
-    /// sync-test main-actor abort gotcha), mirroring `shouldBlink`.
+    /// Pure pluralization helper — retained for `WatchtowerHeaderTests` compatibility.
     nonisolated static func headlineParts(needsYouCount: Int) -> (prefix: String, accent: String) {
         guard needsYouCount > 0 else { return ("", "all clear") }
         let noun = needsYouCount == 1 ? "task" : "tasks"
         let verb = needsYouCount == 1 ? "needs you" : "need you"
         return ("\(needsYouCount) \(noun) ", verb)
     }
-
-    /// "$ watch --inbox · open a task or chat to clear it".
-    private var subtitle: some View {
-        HStack(spacing: Spacing.xs) {
-            Text("$")
-                .foregroundStyle(Colors.textQuaternary)
-                .accessibilityHidden(true)
-            Text("watch --inbox · open a task or chat to clear it")
-                .foregroundStyle(Colors.textTertiary)
-        }
-        .font(Typography.caption)
-    }
-
-    // MARK: - Actions cluster (right side)
-
-    /// Right-side column: AUTOVISOR + "new task" controls on top, the global
-    /// keyboard-shortcut hints stacked beneath them. Leading-aligned so the
-    /// shortcut hints row starts at the AUTOVISOR button's left edge. The top
-    /// row is the widest, so it still spans the cluster width and the "new task"
-    /// CTA keeps hugging the window's right edge (the cluster is trailing-placed
-    /// in the parent HStack via Spacer).
-    private var actionsCluster: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(spacing: Spacing.s) {
-                // Autovisor state is snapshot-derived and the Autovisor manager
-                // reassigns the snapshot on every memory write during a review pass.
-                // Reading it inside this leaf (rather than passing it from
-                // `WatchtowerView.body`) keeps that churn from re-evaluating the whole
-                // Watchtower body (figlet + timeline + notifications) — CLAUDE.md #11.
-                WatchtowerAutovisorPill()
-                Button("new task", action: onNewTask)
-                    .buttonStyle(.terminalPrimary)
-                    .keyboardShortcut("n", modifiers: .command)
-            }
-            // Pin the two CTAs at their intrinsic width so they are NOT the first
-            // thing to compress in a narrow window. Contention falls instead on the
-            // headline (truncates) and the `lineLimit(1)` shortcut hints below.
-            .fixedSize(horizontal: true, vertical: false)
-            shortcutHints
-        }
-    }
-
-    // MARK: - Shortcut hints
-
-    private var shortcutHints: some View {
-        HStack(spacing: Spacing.s) {
-            HStack(spacing: Spacing.xxs) {
-                ForEach(["⌃", "⌥", "⌘"], id: \.self) { key in
-                    shortcutKey(key)
-                }
-            }
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.s) {
-                    shortcutKey("0")
-                    Text("Quick Task")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
-                        .lineLimit(1)
-                    InfoTip("Open the floating overlay panel to create a task, answer a question, or send a chat message.\n\nShortcut: ⌃ ⌥ ⌘ 0")
-                }
-                HStack(spacing: Spacing.s) {
-                    shortcutKey("K")
-                    Text("Context Capture")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
-                        .lineLimit(1)
-                    InfoTip("Capture the current selection (text or files) from any app and attach it to the Quick Task panel.\n\nShortcut: ⌃ ⌥ ⌘ K")
-                }
-            }
-        }
-    }
-
-    private func shortcutKey(_ key: String) -> some View {
-        Text(key)
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
-            .foregroundStyle(Colors.textSecondary)
-            .frame(minWidth: 20, minHeight: 20)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.micro)
-                    .fill(Colors.surfaceElevated)
-            )
-    }
-}
-
-// MARK: - Autovisor Pill (leaf)
-
-/// "AUTOVISOR [ ] OFF" / "AUTOVISOR [x] ON" pill toggle — matches the JSX header
-/// masthead AUTOVISOR control (Watchtower.jsx:216-220). Reads + writes the
-/// snapshot-derived Autovisor state itself so its high-frequency churn (manager
-/// memory writes during a review pass) stays isolated to this leaf (CLAUDE.md #11).
-///
-/// Setup intercept: an OFF→ON click routes to `AutovisorSetupView` instead of
-/// toggling WHEN the goal is still the seeded `AutovisorConstants.defaultGoal`
-/// placeholder (or there is no manager yet). Rationale — flipping `enabled = true`
-/// on the placeholder starts a manager on the inert "explore & wait" directive with
-/// no obvious surface to find or edit it, so it runs that way until the user happens
-/// to open Settings. Making the pill the discoverable doorway eliminates that hidden
-/// state. Once a real goal exists the pill stays a true one-click toggle.
-///
-/// The intercept can't land on the wrong pane: it only fires while the Autovisor is
-/// OFF, and `autovisorDetail` shows setup for EVERY disabled state, so
-/// `requiresSetupBeforeEnabling ⟹ showsSetupPane` holds by construction (see
-/// `AutovisorPolicy`). Toggling OFF is never intercepted — disabling is immediate.
-struct WatchtowerAutovisorPill: View {
-    @Environment(NTMSOrchestrator.self) private var store
-
-    private var enabled: Bool { store.workFolder?.settings.autovisorEnabled ?? false }
-
-    /// Whether turning the manager on has to go through setup first — no manager
-    /// yet, or the goal is still the placeholder.
-    private var needsSetup: Bool { store.autovisorRequiresSetupBeforeEnabling }
-
-    var body: some View {
-        // Hidden in default storage (no real work folder) — the Autovisor can't
-        // be enabled there (`AutovisorPolicy.canEnable`), so showing a toggle that
-        // persists `ON` while `ensureAutovisorTask` no-ops would be a dead control.
-        // Matches the old `QuickAction.makeActions` `hasWorkFolder` gate the
-        // redesign dropped.
-        if AutovisorPolicy.canEnable(hasRealWorkFolder: store.hasRealWorkFolder) {
-            pill
-        }
-    }
-
-    /// Dispatches the click per the setup-intercept rule above.
-    private func handleTap() {
-        if !enabled && needsSetup {
-            NotificationCenter.default.post(name: .navigateToAutovisor, object: nil)
-            return
-        }
-        let next = !enabled
-        Task { await store.setAutovisorEnabled(next) }
-    }
-
-    private var pill: some View {
-        Button(action: handleTap) {
-            HStack(spacing: Spacing.xs) {
-                Text("AUTOVISOR")
-                    .font(Typography.term2xs.weight(.medium))
-                    .lineLimit(1)
-                    .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.textTertiary)
-                Text(enabled ? "[x]" : "[ ]")
-                    .font(Typography.term2xs)
-                    .lineLimit(1)
-                    .foregroundStyle(enabled ? Colors.accent : Colors.textTertiary)
-                Text(enabled ? "ON" : "OFF")
-                    .font(Typography.term2xs.weight(.medium))
-                    .lineLimit(1)
-                    .tracking(Typography.labelTracking)
-                    .foregroundStyle(enabled ? Colors.accent : Colors.textTertiary)
-            }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.surfaceElevated)
-            )
-            .overlay(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .help(helpText)
-        .accessibilityLabel("Autovisor")
-        .accessibilityValue(enabled ? "On" : "Off")
-        .accessibilityHint(accessibilityHintText)
-        .accessibilityAddTraits(enabled ? [.isSelected] : [])
-    }
-
-    private var helpText: String {
-        if enabled { return "Autovisor is on — click to turn off" }
-        if needsSetup { return "Set up Autovisor — pick a goal first" }
-        return "Autovisor is off — click to turn on"
-    }
-
-    private var accessibilityHintText: String {
-        if enabled { return "Turns Autovisor off" }
-        if needsSetup { return "Opens the Autovisor setup pane" }
-        return "Turns Autovisor on"
-    }
 }
 
 // MARK: - Preview
 
-#Preview {
-    @Previewable @State var store = PreviewStore.make()
-    VStack(spacing: Spacing.l) {
-        WatchtowerHeader(
-            needsYouCount: 3,
-            onNewTask: {}
-        )
+#Preview("Default (504pt)") {
+    VStack(spacing: 0) {
+        WatchtowerHeader(onNewTask: {})
         Spacer()
     }
-    .padding(Spacing.l)
-    .frame(width: 760, height: 300)
+    .frame(width: 504, height: 240)
     .background(Colors.surfacePrimary)
-    .environment(store)
+    .fontDesign(.monospaced)
+}
+
+#Preview("Responsive Widths") {
+    VStack(alignment: .leading, spacing: Spacing.m) {
+        WatchtowerHeader(onNewTask: {}).frame(width: 640)
+        WatchtowerHeader(onNewTask: {}).frame(width: 504)
+        WatchtowerHeader(onNewTask: {}).frame(width: 450)
+        WatchtowerHeader(onNewTask: {}).frame(width: 370)
+        WatchtowerHeader(onNewTask: {}).frame(width: 300)
+        WatchtowerHeader(onNewTask: {}).frame(width: 230)
+    }
+    .padding(Spacing.m)
+    .background(Colors.surfaceBackground)
+    .fontDesign(.monospaced)
 }

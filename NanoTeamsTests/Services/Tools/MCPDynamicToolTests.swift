@@ -388,8 +388,9 @@ final class MCPDynamicToolTests: XCTestCase {
         let account = try MCPHeaderParam.make(argumentPath: ["account"], rawName: "Account")
         let properties: [String: JSONSchemaProperty] = ["limit": JSONSchema.integer(), "account": JSONSchema.string()]
         let notAnObject = ToolRuntimeError.argumentsNotObject.errorDescription ?? "∅"
+        let malformedJSON = ToolRuntimeError.malformedArgumentsJSON.errorDescription ?? "∅"
         let everyEra: [(String, String)] = [
-            ("hello", notAnObject), ("Null", notAnObject), ("{not json}", notAnObject), ("[]", notAnObject),
+            ("hello", notAnObject), ("Null", notAnObject), ("{not json}", malformedJSON), ("[]", notAnObject),
             ("5", notAnObject),
             (#"{"limit":"ten"}"#, "`limit` must be an integer; received a string."),
         ]

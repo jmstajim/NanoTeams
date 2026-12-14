@@ -50,8 +50,8 @@ nonisolated enum LLMConnectionChecker {
         /// What the reachable server's body says it serves, on a provider whose server CHOOSES its
         /// model (`LLMProbeOutcome.http(_, served:)`) — `nil` otherwise. Carried so Test
         /// Connection hands the status monitor the reading it just made
-        /// (`LLMStatusMonitor.noteServed`), instead of the mismatch row repeating the previous
-        /// one until the next poll.
+        /// (`LLMStatusMonitor.noteServed`) and auto-selects the served model immediately instead
+        /// of waiting for the next poll.
         var served: ServedModel? = nil
     }
 

@@ -2,15 +2,14 @@ import XCTest
 
 @testable import NanoTeams
 
-/// The strict served-model rule, driven through the REAL `startStepExecution`.
+/// Automatic served-model selection, driven through the REAL `startStepExecution`.
 ///
-/// On a server that chooses its model (Splash), a step checks — after the reachability
-/// pre-flight, before the tool-calling mode is resolved and PINNED — that the server serves the
-/// configured name. The order is the point: a name the server does not list makes
-/// `toolCallingSupport` answer `nil`, the resolver fall closed to prompt-taught, and the pin keeps
-/// that for the life of the step. So a routine model switch on the server must fail the step with
-/// the one error that names the fix (`ModelNotServed` + the remedy for the slot the config came
-/// from), and never silently pin the wrong mode.
+/// On a server that chooses its model (Splash), a step resolves — after the reachability
+/// pre-flight, before the tool-calling mode is resolved and PINNED — the model the server
+/// currently serves. The order is the point: resolving first ensures `toolCallingSupport` checks
+/// the model Splash actually serves instead of answering `nil` for a blank or stale name and
+/// pinning `.promptTaught` for the life of the step. Another server answering on the address
+/// still fails the step before any mode probe or chat request is sent.
 @MainActor
 final class ServedModelStepCheckTests: XCTestCase {
 
@@ -60,11 +59,13 @@ final class ServedModelStepCheckTests: XCTestCase {
     }
 
     private func start(
-        roleOverride: LLMOverride? = nil, configure: (inout StepExecution) -> Void = { _ in }
+        roleOverride: LLMOverride? = nil,
+        toolIDs: [String] = [],
+        configure: (inout StepExecution) -> Void = { _ in }
     ) {
         let role = TeamRoleDefinition(
             id: stepID, name: "Software Engineer", prompt: "p",
-            toolIDs: [], usePlanningPhase: false,
+            toolIDs: toolIDs, usePlanningPhase: false,
             dependencies: RoleDependencies(producesArtifacts: ["Engineering Notes"]),
             llmOverride: roleOverride,
             systemRoleID: "softwareEngineer")
@@ -107,46 +108,65 @@ final class ServedModelStepCheckTests: XCTestCase {
         await waitUntil("the step fails") { self.step?.status == .failed }
     }
 
-    // MARK: - A stale name fails BEFORE the mode is pinned
+    // MARK: - Stale and blank names auto-select BEFORE the mode is pinned
 
-    /// RED: move the check below `pinToolCallingMode` → the step pins `.promptTaught` for a model
-    /// the server does not serve (`toolCallingMode` non-nil) and the probe is spent first.
-    func testStaleName_failsTheStep_beforeTheModeIsResolvedOrPinned() async {
+    /// RED: resolve below `pinToolCallingMode` → `toolCallingSupport` is probed with `"org/old:Q4"`
+    /// instead of `"org/new:Q4"`, and a step on a restarted Splash pins `.promptTaught`.
+    func testStaleName_autoSelectsServedModel_beforeTheModeIsResolvedOrPinned() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/old:Q4")
         client.served = ServedModel(names: ["org/new:Q4"], contextLength: 65_536)
+        var observed: [(ServedModel, String, LLMProvider)] = []
+        service.onServedModelObserved = { observed.append(($0, $1, $2)) }
 
         start()
-        await waitForFailure()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(client.toolCallingProbes, 0, "the mode was resolved for a model the server does not serve")
-        XCTAssertNil(step?.toolCallingMode, "a mode was pinned on a step that never sent a request")
-        XCTAssertEqual(client.streamCalls, 0, "nothing is sent for a name the server said it does not serve")
         XCTAssertEqual(client.servedModelProbes, 1)
-        XCTAssertEqual(
-            failureNote,
-            "LLM error: Splash at \(globalURL) does not serve 'org/old:Q4'. It serves 'org/new:Q4' now. "
-                + "Select 'org/new:Q4' in Settings → LLM, or restart Splash with 'org/old:Q4'.")
+        XCTAssertEqual(client.toolCallingProbes, 0, "noteServedModel pre-populates tool calling support")
+        XCTAssertEqual(service.probedToolCallingSupport["\(globalURL.normalizedBaseURL)|org/new:Q4"], true)
+        XCTAssertEqual(step?.toolCallingMode, .native)
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertEqual(observed.first?.0.suggestedName, "org/new:Q4")
+        XCTAssertEqual(observed.first?.1, globalURL)
+        XCTAssertEqual(observed.first?.2, .splash)
+        XCTAssertEqual(service.probedContextLengths["\(globalURL.normalizedBaseURL)|org/new:Q4"], 65_536)
+        XCTAssertNil(failureNote)
     }
 
-    /// A blank name is refused the same way, naming what to select.
-    func testBlankName_failsTheStep_namingTheServedModel() async {
+    /// A blank name auto-selects the served model before probing tool calling.
+    func testBlankName_autoSelectsServedModel_beforeTheModeIsResolvedOrPinned() async {
         delegate.globalLLMConfig = splashGlobal(model: "")
         client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
 
         start()
-        await waitForFailure()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(client.streamCalls, 0)
-        XCTAssertNil(step?.toolCallingMode)
-        XCTAssertEqual(
-            failureNote,
-            "LLM error: No model is selected for Splash at \(globalURL). It serves 'org/new:Q4' now. "
-                + "Select 'org/new:Q4' in Settings → LLM.")
+        XCTAssertEqual(client.toolCallingProbes, 0, "noteServedModel pre-populates tool calling support")
+        XCTAssertEqual(service.probedToolCallingSupport["\(globalURL.normalizedBaseURL)|org/new:Q4"], true)
+        XCTAssertEqual(step?.toolCallingMode, .native)
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
+        XCTAssertNil(failureNote)
+    }
+
+    /// A whitespace-padded alias is rejected by Splash (`404`), so it is replaced with `suggestedName`.
+    func testWhitespacePaddedAlias_isReplacedWithSuggestedName() async {
+        delegate.globalLLMConfig = splashGlobal(model: " local ")
+        client.served = ServedModel(names: ["org/new:Q4", "local"], contextLength: nil)
+
+        start()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
+        XCTAssertNil(failureNote)
     }
 
     // MARK: - A served name runs
 
-    /// The served model's alias is the model: the step proceeds, probes and pins as ever.
+    /// The served model's exact alias is preserved: the step proceeds, probes and pins as ever.
     func testAlias_runs_andPinsTheModeAsEver() async {
         delegate.globalLLMConfig = splashGlobal(model: "local")
         client.served = ServedModel(names: ["org/new:Q4", "local"], contextLength: nil)
@@ -155,7 +175,9 @@ final class ServedModelStepCheckTests: XCTestCase {
         await waitUntil("the request goes") { self.client.streamCalls >= 1 }
         await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(client.toolCallingProbes, 1)
+        XCTAssertEqual(client.toolCallingProbes, 0, "noteServedModel pre-populates tool calling support")
+        XCTAssertEqual(service.probedToolCallingSupport["\(globalURL.normalizedBaseURL)|local"], true)
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "local")
         XCTAssertEqual(step?.toolCallingMode, .native, "Splash's served model is answered as trained for tools")
         XCTAssertNil(failureNote)
     }
@@ -226,25 +248,23 @@ final class ServedModelStepCheckTests: XCTestCase {
             "LLM error: A server answered at \(globalURL), but not as Splash. Check the address and the provider.")
     }
 
-    // MARK: - The slot travels with the config that won
+    // MARK: - Role overrides & pre-flight fallback
 
-    /// A model-only override on the global's server runs without a pre-flight, and its config
-    /// came from the role's override — so the remedy names the role's LLM tab.
-    /// RED: always pass `.global` → the person is sent to Settings → LLM, whose model is fine.
-    func testModelOnlyOverride_namesTheRolesLLMTab() async {
+    /// A stale model-only override on the global Splash server auto-selects the served model.
+    func testModelOnlyOverride_autoSelectsServedModel() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/new:Q4")
         client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
 
         start(roleOverride: LLMOverride(modelName: "org/old:Q4"))
-        await waitForFailure()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(
-            failureNote,
-            "LLM error: Splash at \(globalURL) does not serve 'org/old:Q4'. It serves 'org/new:Q4' now. "
-                + "Select 'org/new:Q4' in the role's LLM tab, or restart Splash with 'org/old:Q4'.")
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
+        XCTAssertNil(failureNote)
     }
 
-    /// The same failure arriving from the SERVER mid-step (its own 404) names the same slot.
+    /// A mid-step / unreadable-listing refusal arriving from the SERVER (its own 404) still names
+    /// the slot the config came from.
     func testServersRefusal_underAnOverride_namesTheRolesLLMTab() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/new:Q4")
         client.served = nil
@@ -261,44 +281,40 @@ final class ServedModelStepCheckTests: XCTestCase {
     }
 
     /// An override whose server is down falls back to the GLOBAL config in the pre-flight — and
-    /// with it to the global slot: a stale global name names Settings → LLM, not the role.
-    /// RED: keep `stepRuntime.effectiveSlot` after the pre-flight → "the role's LLM tab" for a
-    /// name configured in Settings.
-    func testOverrideThatFellBackToGlobal_namesSettings() async {
+    /// a stale global Splash model then auto-selects what the global server serves.
+    func testOverrideThatFellBackToGlobal_autoSelectsGlobalServedModel() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/old:Q4")
         client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
 
         start(roleOverride: LLMOverride(baseURLString: refusedOverrideURL, modelName: "role-m"))
-        await waitForFailure()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(
-            failureNote,
-            "LLM error: Splash at \(globalURL) does not serve 'org/old:Q4'. It serves 'org/new:Q4' now. "
-                + "Select 'org/new:Q4' in Settings → LLM, or restart Splash with 'org/old:Q4'.")
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
         let notes = step?.llmConversation.filter { $0.role == .system }.map(\.content) ?? []
         XCTAssertTrue(notes.contains { $0.contains("unavailable, using default") }, "\(notes)")
     }
 
     // MARK: - What a failed step re-enters as
 
-    /// The check fails a step AFTER the pre-flight wrote its note and BEFORE anything was sent, so
-    /// the step's record holds that note and nothing the model wrote or was told. Fixed and
-    /// resumed, it must start as the fresh step it is: the whole prompt, and a mode resolved for
-    /// the model the server now serves.
+    /// A foreign-server failure AFTER the pre-flight wrote its note and BEFORE anything was sent
+    /// leaves only that note on the record. Once the real Splash answers and the step resumes, it
+    /// must start as the fresh step it is: the whole prompt, and a mode resolved for the served
+    /// model.
     ///
     /// RED: replay a display record that holds only the pre-flight's `.system` notes → the
     /// re-entry sends that note alone, with no role prompt and no brief, under `.promptTaught`
     /// (`toolCallingProbes == 0`).
     func testAFailureAfterAPreflightFallback_reEntersAsAFreshStep() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/old:Q4")
-        client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
+        client.answersAsAnotherServer = true
         start(roleOverride: LLMOverride(baseURLString: refusedOverrideURL, modelName: "role-m"))
         await waitForFailure()
         XCTAssertEqual(step?.wireTranscript, [], "the premise: nothing was sent")
         XCTAssertFalse(step?.llmConversation.isEmpty ?? true, "the premise: the pre-flight's note is on the record")
 
-        // "Use org/new:Q4", then resume.
-        delegate.globalLLMConfig = splashGlobal(model: "org/new:Q4")
+        client.answersAsAnotherServer = false
+        client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
         reenter()
         await waitUntil("the request goes") { self.client.streamCalls >= 1 }
         await service.cancelStepExecution(stepID: stepID, taskID: taskID)
@@ -308,18 +324,14 @@ final class ServedModelStepCheckTests: XCTestCase {
         XCTAssertFalse(
             sent.contains { ($0.content ?? "").contains("unavailable, using default") },
             "an app note to the person is not a turn of the conversation: \(sent)")
-        XCTAssertEqual(client.toolCallingProbes, 1, "a fresh step asks the provider")
+        XCTAssertEqual(client.toolCallingProbes, 0, "noteServedModel pre-populates tool calling support")
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
         XCTAssertEqual(step?.toolCallingMode, .native)
     }
 
-    /// A RE-ENTRY is checked too, before its pinned mode replays a transcript: a step resumed after
-    /// the server was restarted with another model fails with the remedy and sends nothing — and
-    /// keeps the pin and the transcript it holds, so fixing the name continues the same
-    /// conversation.
-    ///
-    /// RED: run the check only where no mode is pinned → the re-entry replays its transcript to a
-    /// server that serves another model (`streamCalls == 1`).
-    func testAReEntry_isCheckedToo_andKeepsItsPinAndTranscript() async {
+    /// A RE-ENTRY resolves the served model too, keeping its pinned transcript mode and wire
+    /// transcript when Splash was restarted with another model.
+    func testAReEntry_autoSelectsServedModel_andKeepsItsPinAndTranscript() async {
         delegate.globalLLMConfig = splashGlobal(model: "org/old:Q4")
         client.served = ServedModel(names: ["org/new:Q4"], contextLength: nil)
         let wire = [ChatMessage(role: .system, content: "sys"), ChatMessage(role: .user, content: "brief")]
@@ -327,16 +339,43 @@ final class ServedModelStepCheckTests: XCTestCase {
             step.toolCallingMode = .native
             step.wireTranscript = wire
         }
-        await waitForFailure()
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
 
-        XCTAssertEqual(client.streamCalls, 0)
-        XCTAssertEqual(client.toolCallingProbes, 0)
+        XCTAssertEqual(client.streamCalls, 1)
+        XCTAssertEqual(client.toolCallingProbes, 0, "re-entry keeps its pinned mode")
+        XCTAssertEqual(client.sentConfigs.first?.modelName, "org/new:Q4")
         XCTAssertEqual(step?.toolCallingMode, .native)
         XCTAssertEqual(step?.wireTranscript, wire)
-        XCTAssertEqual(
-            failureNote,
-            "LLM error: Splash at \(globalURL) does not serve 'org/old:Q4'. It serves 'org/new:Q4' now. "
-                + "Select 'org/new:Q4' in Settings → LLM, or restart Splash with 'org/old:Q4'.")
+        XCTAssertNil(failureNote)
+    }
+
+    func testResolvingServedModel_andWithResolvedToolCallingMode() async throws {
+        client.served = ServedModel(names: ["org/new:Q4"], contextLength: 32_768)
+        let stale = splashGlobal(model: "org/old:Q4")
+
+        let resolved = try await service.resolvingServedModel(stale)
+        XCTAssertEqual(resolved.modelName, "org/new:Q4")
+
+        let withMode = await service.withResolvedToolCallingMode(stale)
+        XCTAssertEqual(withMode.modelName, "org/new:Q4")
+        XCTAssertEqual(withMode.toolCallingMode, .native)
+        XCTAssertEqual(client.toolCallingProbes, 0, "noteServedModel already populated tool-calling support")
+
+        client.answersAsAnotherServer = true
+        let probesBefore = client.toolCallingProbes
+        let untouched = await service.withResolvedToolCallingMode(stale)
+        XCTAssertEqual(untouched.modelName, "org/old:Q4")
+        XCTAssertEqual(client.toolCallingProbes, probesBefore, "foreign server skips tool-calling probe")
+
+        do {
+            _ = try await service.resolvingServedModel(stale)
+            XCTFail("expected foreign server error")
+        } catch {
+            XCTAssertEqual(
+                error as? LLMClientError,
+                .providerError(LLMProvider.splash.notThisServerMessage(baseURL: globalURL)))
+        }
     }
 
     /// A fresh entry whose listing could not be read pins the fail-closed mode, and its first
@@ -428,7 +467,9 @@ final class ServedModelStepCheckTests: XCTestCase {
         XCTAssertEqual(service.probedContextLengths, [
             "\(base)|org/new:Q4": 65_536, "\(base)|local": 65_536, "\(other)|qwen": 32_768,
         ])
-        XCTAssertEqual(service.probedToolCallingSupport, ["\(other)|qwen": true])
+        XCTAssertEqual(service.probedToolCallingSupport, [
+            "\(base)|org/new:Q4": true, "\(base)|local": true, "\(other)|qwen": true,
+        ])
         XCTAssertEqual(service.mainModelVisionCache, ["\(other)|qwen": false])
     }
 
@@ -450,7 +491,8 @@ final class ServedModelStepCheckTests: XCTestCase {
 
         let restarted = try XCTUnwrap(ServedModel(names: ["org/new:Q4"], contextLength: 8_192))
         service.noteServedModel(restarted, baseURLString: base)
-        XCTAssertEqual(service.probedToolCallingSupport, [:], "another window is another reading")
+        XCTAssertEqual(service.mainModelVisionCache, [:], "another window is another reading")
+        XCTAssertEqual(service.probedToolCallingSupport, ["\(base)|org/new:Q4": true])
         XCTAssertEqual(service.probedContextLengths, ["\(base)|org/new:Q4": 8_192])
     }
 
@@ -460,6 +502,260 @@ final class ServedModelStepCheckTests: XCTestCase {
         service.probedContextLengths = ["\(base)|org/old:Q4": 131_072]
         service.noteServedModel(ServedModel(names: ["org/new:Q4"], contextLength: nil)!, baseURLString: base)
         XCTAssertTrue(service.probedContextLengths.isEmpty)
+        XCTAssertEqual(service.probedToolCallingSupport, ["\(base)|org/new:Q4": true])
+    }
+
+    /// A mid-step `splash serve` restart whose `404 model_not_found` is recovered transparently
+    /// emits `StreamEvent(resolvedModelName:)`. `runOneLLMToolIteration` updates `config.modelName`,
+    /// calls `onResolvedModel`, re-anchors the prompt-prefix ledger under the replacement model
+    /// without firing a false KV-cache miss, and updates `noteServedModel` / `onServedModelObserved`.
+    func testMidStepResolvedModelEvent_updatesConfig_reanchorsPrefixLedger_andNotifiesObserver() async throws {
+        delegate.globalLLMConfig = splashGlobal(model: "org/a:Q4")
+        var observed: [ServedModel] = []
+        service.onServedModelObserved = { model, _, _ in observed.append(model) }
+
+        let restarted = try XCTUnwrap(ServedModel(names: ["org/b:Q4"], contextLength: 65_536, vision: true))
+        client.served = ServedModel(names: ["org/a:Q4"], contextLength: 131_072)
+        client.scriptedTurns = [
+            [
+                StreamEvent(contentDelta: "Still checking."),
+                StreamEvent(
+                    tokenUsage: TokenUsage(inputTokens: 1200, outputTokens: 20),
+                    serverPrefill: ServerPrefillReport(
+                        promptTokens: 1200, cachedPromptTokens: 0, cacheAccountingIsComplete: true),
+                    serverDoneReason: "stop"),
+            ],
+            [
+                StreamEvent(resolvedModelName: "org/b:Q4"),
+                StreamEvent(contentDelta: "Switched."),
+                StreamEvent(
+                    tokenUsage: TokenUsage(inputTokens: 1300, outputTokens: 20),
+                    serverPrefill: ServerPrefillReport(
+                        promptTokens: 1300, cachedPromptTokens: 0, cacheAccountingIsComplete: true),
+                    serverDoneReason: "stop"),
+            ],
+        ]
+        client.onBeforeTurn = { [weak client] turn in
+            if turn == 2 {
+                client?.served = restarted
+            }
+        }
+
+        start()
+        await waitUntil("third turn uses replacement model") { self.client.streamCalls >= 3 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        XCTAssertEqual(client.sentConfigs.prefix(3).map(\.modelName), ["org/a:Q4", "org/a:Q4", "org/b:Q4"])
+        XCTAssertTrue(delegate.prefixCacheMisses.isEmpty, "cold turn after mid-step model switch must not report a cache miss")
+        XCTAssertEqual(service.probedContextLengths["\(globalURL.normalizedBaseURL)|org/b:Q4"], 65_536)
+        XCTAssertEqual(observed.last, restarted)
+    }
+
+    /// When the follow-up `servedModel` read after `resolvedModelName` returns `.unknown`, the
+    /// iteration still invalidates the old model's memos using `[resolvedModel]`.
+    func testMidStepResolvedModelEvent_whenServedReadIsUnknown_stillUpdatesMemos() async throws {
+        delegate.globalLLMConfig = splashGlobal(model: "org/a:Q4")
+        client.served = ServedModel(names: ["org/a:Q4"], contextLength: 131_072)
+        var observedNames: [String] = []
+        service.onServedModelObserved = { model, _, _ in observedNames.append(model.suggestedName) }
+        client.scriptedTurns = [
+            [
+                StreamEvent(resolvedModelName: "org/c:Q4"),
+                StreamEvent(contentDelta: "Switched without listing."),
+                StreamEvent(
+                    tokenUsage: TokenUsage(inputTokens: 400, outputTokens: 10),
+                    serverDoneReason: "stop"),
+            ],
+        ]
+        client.onBeforeTurn = { [weak client] _ in
+            client?.served = nil
+        }
+
+        start()
+        await waitUntil("second turn uses replacement model") { self.client.streamCalls >= 2 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        XCTAssertEqual(client.sentConfigs.prefix(2).map(\.modelName), ["org/a:Q4", "org/c:Q4"])
+        XCTAssertFalse(service.probedContextLengths.keys.contains("\(globalURL.normalizedBaseURL)|org/a:Q4"))
+        XCTAssertEqual(service.probedToolCallingSupport["\(globalURL.normalizedBaseURL)|org/c:Q4"], true)
+        XCTAssertEqual(observedNames.last, "org/c:Q4")
+    }
+
+    /// When a resolved/retried stream yields `resolvedModelName` and then throws a context overflow
+    /// error (e.g. Splash restarted onto a smaller-window model), the failure message names the
+    /// replacement model, stale per-server memos are invalidated, and `onServedModelObserved` fires.
+    func testMidStepResolvedModelEvent_followedByOverflowError_namesReplacementModel() async {
+        delegate.globalLLMConfig = splashGlobal(model: "org/large-131k:Q4")
+        client.served = ServedModel(names: ["org/large-131k:Q4"], contextLength: 131_072)
+        client.scriptedTurns = [[StreamEvent(resolvedModelName: "org/small-8k:Q4")]]
+        client.scriptedErrorAfterTurn = LLMClientError.serverRefused(LLMServerRefusal(
+            status: 400,
+            message: "prompt exceeds the context window",
+            type: "invalid_request_error",
+            code: "context_length_exceeded",
+            disposition: .permanent,
+            overflow: .contextWindow))
+        var observedNames: [String] = []
+        service.onServedModelObserved = { served, _, _ in
+            observedNames.append(served.suggestedName)
+        }
+
+        start()
+        await waitForFailure()
+
+        XCTAssertTrue(failureNote?.contains("org/small-8k:Q4") == true, "got: \(String(describing: failureNote))")
+        XCTAssertFalse(failureNote?.contains("org/large-131k:Q4") == true, "got: \(String(describing: failureNote))")
+        XCTAssertEqual(observedNames, ["org/large-131k:Q4", "org/small-8k:Q4"])
+        XCTAssertNil(service.probedContextLengths["\(globalURL.normalizedBaseURL)|org/large-131k:Q4"])
+        XCTAssertEqual(service.notedServedModels[globalURL.normalizedBaseURL]?.suggestedName, "org/small-8k:Q4")
+    }
+
+    /// When a mid-step `404` retry yields `resolvedModelName` and then throws a transient `503`,
+    /// the subsequent retry iteration sends the replacement model without re-emitting
+    /// `resolvedModelName`. Syncing on the throwing path ensures memos and `onServedModelObserved`
+    /// still update to the replacement model (and its new context window).
+    func testMidStepResolvedModelEvent_followedByRetryableError_syncsMemosAndObserverBeforeRecovery() async {
+        delegate.globalLLMConfig = splashGlobal(model: "org/large-131k:Q4")
+        delegate.maxLLMRetries = 2
+        service.retryDelaySeconds = 0
+        client.served = ServedModel(names: ["org/large-131k:Q4"], contextLength: 131_072)
+        client.onBeforeTurn = { [weak client] turn in
+            if turn == 1 {
+                client?.served = ServedModel(names: ["org/small-8k:Q4"], contextLength: 8_192)
+            }
+        }
+        client.scriptedTurns = [[StreamEvent(resolvedModelName: "org/small-8k:Q4")]]
+        client.scriptedErrorAfterTurn = LLMClientError.serverRefused(LLMServerRefusal(
+            status: 503,
+            message: "restoring weights",
+            type: "server_error",
+            code: "server_busy",
+            disposition: .retry(afterSeconds: 0)))
+        var observed: [ServedModel] = []
+        service.onServedModelObserved = { served, _, _ in
+            observed.append(served)
+        }
+
+        start()
+        await waitUntil("retry iteration sends replacement model") { self.client.streamCalls >= 2 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        XCTAssertEqual(client.sentConfigs.map(\.modelName), ["org/large-131k:Q4", "org/small-8k:Q4"])
+        XCTAssertEqual(observed.map(\.suggestedName), ["org/large-131k:Q4", "org/small-8k:Q4"])
+        XCTAssertEqual(service.probedContextLengths["\(globalURL.normalizedBaseURL)|org/small-8k:Q4"], 8_192)
+        XCTAssertNil(service.probedContextLengths["\(globalURL.normalizedBaseURL)|org/large-131k:Q4"])
+    }
+
+    // MARK: - Served vision caching and step-entry `analyze_image` retention
+
+    /// `noteServedModel` caches `served.vision` (both `true` and `false`) for every name and alias,
+    /// leaves other servers untouched, and invalidates/replaces when Splash restarts with a
+    /// different `vision` flag even under the same model name and context length.
+    func testNoteServedModel_cachesVisionForOwnNameAndAliases_andReplacesOnRestart() throws {
+        let base = "http://127.0.0.1:8000"
+        let other = "http://127.0.0.1:1234"
+        service.mainModelVisionCache = ["\(other)|qwen": false]
+
+        let visionServed = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4", "local"], contextLength: 65_536, vision: true))
+        service.noteServedModel(visionServed, baseURLString: base + "/")
+        XCTAssertEqual(service.mainModelVisionCache, [
+            "\(base)|org/vlm:Q4": true,
+            "\(base)|local": true,
+            "\(other)|qwen": false,
+        ])
+
+        let textRestart = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4", "local"], contextLength: 65_536, vision: false))
+        service.noteServedModel(textRestart, baseURLString: base)
+        XCTAssertEqual(service.mainModelVisionCache, [
+            "\(base)|org/vlm:Q4": false,
+            "\(base)|local": false,
+            "\(other)|qwen": false,
+        ])
+
+        let unknownVisionRestart = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: nil))
+        service.noteServedModel(unknownVisionRestart, baseURLString: base)
+        XCTAssertEqual(service.mainModelVisionCache, ["\(other)|qwen": false])
+    }
+
+    /// With `Settings → Vision` off (`visionLLMConfig == nil`) and a cold cache, starting a step
+    /// on a vision-capable Splash model resolves `ServedModel(vision: true)`, caches it in
+    /// `noteServedModel` (zero extra `modelSupportsVision` probes), and keeps `analyze_image` in
+    /// the advertised toolset. A text-only Splash model (`vision: false`) strips `analyze_image`.
+    func testStepEntry_keepsAnalyzeImageWhenSplashModelSupportsVision_evenWithVisionOverrideOff() async {
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = splashGlobal(model: "")
+        client.served = ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true)
+
+        start(toolIDs: [ToolNames.readFile, ToolNames.analyzeImage])
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        let shippedNames = (client.sentTools.first ?? []).map(\.name)
+        XCTAssertTrue(shippedNames.contains(ToolNames.analyzeImage),
+                      "analyze_image must be advertised for a vision-capable Splash model: \(shippedNames)")
+        XCTAssertEqual(client.visionProbes, 0, "noteServedModel must avoid redundant vision probe")
+        XCTAssertEqual(service.mainModelVisionCache["\(globalURL.normalizedBaseURL)|org/vlm:Q4"], true)
+    }
+
+    func testStepEntry_stripsAnalyzeImageWhenSplashModelIsTextOnly_andVisionOverrideOff() async {
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = splashGlobal(model: "")
+        client.served = ServedModel(names: ["org/text:Q4"], contextLength: 65_536, vision: false)
+
+        start(toolIDs: [ToolNames.readFile, ToolNames.analyzeImage])
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        let shippedNames = (client.sentTools.first ?? []).map(\.name)
+        XCTAssertFalse(shippedNames.contains(ToolNames.analyzeImage),
+                       "text-only Splash model with Vision off must not advertise analyze_image: \(shippedNames)")
+        XCTAssertEqual(client.visionProbes, 0)
+    }
+
+    /// When a role overrides to an unreachable server whose cached verdict was `vision: true` and
+    /// pre-flight falls back to a text-only global server, `analyze_image` is stripped after
+    /// fallback instead of leaking from the synchronous pre-flight tool resolution.
+    func testStepEntry_preflightFallbackFromVisionOverrideToTextGlobal_stripsAnalyzeImage() async {
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = splashGlobal(model: "org/text:Q4")
+        service.mainModelVisionCache["\(refusedOverrideURL.normalizedBaseURL)|role-vlm"] = true
+        client.served = ServedModel(names: ["org/text:Q4"], contextLength: 65_536, vision: false)
+
+        start(
+            roleOverride: LLMOverride(baseURLString: refusedOverrideURL, modelName: "role-vlm"),
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage])
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        let shippedNames = (client.sentTools.first ?? []).map(\.name)
+        XCTAssertFalse(shippedNames.contains(ToolNames.analyzeImage),
+                       "fallback to text-only global must drop analyze_image: \(shippedNames)")
+    }
+
+    /// Non-server-chosen providers (LM Studio / Ollama) probe `modelSupportsVision` once at step
+    /// entry when `visionLLMConfig == nil` and the role holds `analyze_image`, firing
+    /// `onModelVisionObserved` and keeping `analyze_image` when `true`.
+    func testStepEntry_lmStudioVisionModel_keepsAnalyzeImage_andNotifiesObserver() async {
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: globalURL, modelName: "qwen-vl")
+        client.visionAnswer = true
+        var observed: [(LLMConfig, Bool)] = []
+        service.onModelVisionObserved = { observed.append(($0, $1)) }
+
+        start(toolIDs: [ToolNames.readFile, ToolNames.analyzeImage])
+        await waitUntil("the request goes") { self.client.streamCalls >= 1 }
+        await service.cancelStepExecution(stepID: stepID, taskID: taskID)
+
+        let shippedNames = (client.sentTools.first ?? []).map(\.name)
+        XCTAssertTrue(shippedNames.contains(ToolNames.analyzeImage), "\(shippedNames)")
+        XCTAssertEqual(client.visionProbes, 1)
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertEqual(observed.first?.0.modelName, "qwen-vl")
+        XCTAssertEqual(observed.first?.1, true)
     }
 }
 
@@ -473,8 +769,15 @@ final class ServedModelStubClient: LLMClient, @unchecked Sendable {
     private var _servedModelProbes = 0
     private var _toolCallingProbes = 0
     private var _toolCallingAnswer: Bool? = true
+    private var _visionProbes = 0
+    private var _visionAnswer: Bool?
     private var _streamCalls = 0
+    private var _sentConfigs: [LLMConfig] = []
     private var _sentMessages: [[ChatMessage]] = []
+    private var _sentTools: [[ToolSchema]] = []
+    private var _scriptedTurns: [[StreamEvent]] = []
+    private var _scriptedErrorAfterTurn: LLMClientError?
+    private var _onBeforeTurn: (@Sendable (Int) -> Void)?
 
     var served: ServedModel? {
         get { lock.withLock { _served } }
@@ -494,11 +797,31 @@ final class ServedModelStubClient: LLMClient, @unchecked Sendable {
         get { lock.withLock { _toolCallingAnswer } }
         set { lock.withLock { _toolCallingAnswer = newValue } }
     }
+    var visionAnswer: Bool? {
+        get { lock.withLock { _visionAnswer } }
+        set { lock.withLock { _visionAnswer = newValue } }
+    }
     var servedModelProbes: Int { lock.withLock { _servedModelProbes } }
     var toolCallingProbes: Int { lock.withLock { _toolCallingProbes } }
+    var visionProbes: Int { lock.withLock { _visionProbes } }
     var streamCalls: Int { lock.withLock { _streamCalls } }
+    var sentConfigs: [LLMConfig] { lock.withLock { _sentConfigs } }
     /// The messages of every request, in order.
     var sentMessages: [[ChatMessage]] { lock.withLock { _sentMessages } }
+    /// The advertised tool schemas of every request, in order.
+    var sentTools: [[ToolSchema]] { lock.withLock { _sentTools } }
+    var scriptedTurns: [[StreamEvent]] {
+        get { lock.withLock { _scriptedTurns } }
+        set { lock.withLock { _scriptedTurns = newValue } }
+    }
+    var scriptedErrorAfterTurn: LLMClientError? {
+        get { lock.withLock { _scriptedErrorAfterTurn } }
+        set { lock.withLock { _scriptedErrorAfterTurn = newValue } }
+    }
+    var onBeforeTurn: (@Sendable (Int) -> Void)? {
+        get { lock.withLock { _onBeforeTurn } }
+        set { lock.withLock { _onBeforeTurn = newValue } }
+    }
 
     func servedModel(config _: LLMConfig) async -> ServedModelReading {
         lock.withLock {
@@ -515,18 +838,43 @@ final class ServedModelStubClient: LLMClient, @unchecked Sendable {
         }
     }
 
+    func modelSupportsVision(config _: LLMConfig) async -> Bool? {
+        lock.withLock {
+            _visionProbes += 1
+            return _visionAnswer
+        }
+    }
+
     func streamChat(
-        config _: LLMConfig, messages: [ChatMessage], tools _: [ToolSchema],
+        config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema],
         logger _: NetworkLogger?, stepID _: String?, roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
-        let error: LLMClientError? = lock.withLock {
+        let (error, turnIndex, scripted, afterError, hook): (
+            LLMClientError?, Int, [StreamEvent]?, LLMClientError?, (@Sendable (Int) -> Void)?
+        ) = lock.withLock {
             _streamCalls += 1
+            _sentConfigs.append(config)
             _sentMessages.append(messages)
-            return _streamError
+            _sentTools.append(tools)
+            let next = _scriptedTurns.isEmpty ? nil : _scriptedTurns.removeFirst()
+            let tail = next != nil ? _scriptedErrorAfterTurn : nil
+            return (_streamError, _streamCalls, next, tail, _onBeforeTurn)
         }
+        hook?(turnIndex)
         return AsyncThrowingStream { continuation in
             if let error {
                 continuation.finish(throwing: error)
+                return
+            }
+            if let scripted {
+                for event in scripted {
+                    continuation.yield(event)
+                }
+                if let afterError {
+                    continuation.finish(throwing: afterError)
+                } else {
+                    continuation.finish()
+                }
                 return
             }
             let producer = Task.detached {

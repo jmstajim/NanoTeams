@@ -133,13 +133,13 @@ struct MCPServerDetailView: View {
     }
 
     /// The gutter between the pane's edge and every card on the page.
-    static let pageGutter: CGFloat = Spacing.xl
+    static let pageGutter: CGFloat = Spacing.m
 
     /// The page a server's cards sit in: one scroll view, the cards stacked inside the page's
     /// gutter. Static, so a layout test measures a card inside the page's own margins.
     static func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.xl) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 content()
             }
             .padding(pageGutter)
@@ -166,9 +166,9 @@ struct MCPServerDetailView: View {
             if let prompts = connection?.promptDescriptors, !prompts.isEmpty {
                 promptsCard(prompts)
             }
-            // Only where it applies: the judge decides calls of a server in Auto mode, and the
-            // model it runs on is shared by every such server — the card's footer says so.
-            if let judgeConfig, row.config.approvalMode == .auto {
+            // Shown whenever the LLM judge is enabled on this server (Auto mode verdicts and
+            // on-demand "Ask AI" advice on held calls).
+            if let judgeConfig, row.config.judgeEnabled {
                 MCPAutoJudgeModelCard(config: judgeConfig)
             }
         }
@@ -230,7 +230,7 @@ struct MCPServerDetailView: View {
     private func caption(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
     }
 
     // MARK: - Tools
@@ -276,7 +276,7 @@ struct MCPServerDetailView: View {
     private func promptsCard(_ prompts: [MCPPromptDescriptor]) -> some View {
         SettingsCard(
             header: "Prompts",
-            footer: "An MCP prompt appears in the composer's / picker only after it is approved here."
+            info: "An MCP prompt appears in the composer's / picker only after it is approved here."
         ) {
             ForEach(prompts) { prompt in
                 toolRow(prompt.asReviewDescriptor(slug: row.config.slug))
@@ -340,7 +340,7 @@ struct MCPServerDetailView: View {
                 .foregroundStyle(Colors.textPrimary)
             Text(descriptor.summaryLine)
                 .font(Typography.term2xs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
@@ -369,9 +369,9 @@ struct MCPServerDetailView: View {
                 .foregroundStyle(Colors.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.errorTint))
+        .background(Colors.errorTint)
     }
 
     // MARK: - Actions
@@ -417,4 +417,34 @@ struct MCPServerDetailView: View {
         defer { isRefreshing = false }
         await ActionFailure.attempt(.refresh, banner: $actionFailure) { _ = try await connection?.refreshCatalogue() }
     }
+}
+
+// MARK: - Previews
+
+#Preview("MCP Server Detail") {
+    @Previewable @State var config = PreviewStore.configuration()
+    @Previewable @State var catalog = PreviewStore.catalog()
+    MCPServerDetailView(
+        row: MCPServerStatusCardPreview.row(
+            MCPServerStatusCardPreview.config(
+                slug: "figma",
+                name: "Figma Desktop",
+                url: "http://127.0.0.1:3845/mcp",
+                trusted: true,
+                mode: .auto
+            ),
+            status: .connected(era: .modern)
+        ),
+        connection: nil,
+        folderRuleAvailable: true,
+        judgeConfig: config,
+        onEdit: {},
+        onDelete: {},
+        onSetEnabled: { _ in },
+        onSetEnabledHere: { _ in }
+    )
+    .environment(catalog)
+    .fontDesign(.monospaced)
+    .background(Colors.surfacePrimary)
+    .frame(width: 560, height: 640)
 }

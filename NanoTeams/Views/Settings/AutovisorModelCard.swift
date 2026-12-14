@@ -6,9 +6,9 @@ import SwiftUI
 /// than a `StoreConfiguration` field, so every write goes through the orchestrator's setter
 /// (`onSetOverride`).
 ///
-/// Its own view (it was a computed property of `AutovisorSettingsView`) so that each of its states
-/// has a canvas — a manager model a newer build stored, a server that serves another model — with
-/// no work folder or orchestrator behind it.
+/// Its own view (it was a computed property of `AutovisorSettingsView`) so that its states
+/// (such as a manager model a newer build stored) have a canvas with no work folder or
+/// orchestrator behind it.
 struct AutovisorModelCard: View {
     @Environment(ModelCatalog.self) private var modelCatalog
 
@@ -16,10 +16,10 @@ struct AutovisorModelCard: View {
     let configuration: StoreConfiguration
     /// The Manager role's override (`NTMSOrchestrator.autovisorRole?.llmOverride`).
     let managerOverride: LLMOverride?
-    /// `setAutovisorLLMOverride(baseURL:model:provider:)` — the card's only write path.
+    /// `setAutovisorLLMOverride(baseURL:model:provider:)` — the card's only manual write path.
     let onSetOverride: (_ baseURL: String?, _ model: String?, _ provider: LLMProvider?) -> Void
-    /// The served-model row's action (`useServedModelForAutovisorManager`).
-    let onUseServedModel: (ServedModelMismatch.Notice) -> Void
+    /// Syncs a freshly read served model against the LIVE manager override (never a stale view snapshot).
+    let onAdoptServedModel: (_ served: ServedModel, _ baseURL: String, _ provider: LLMProvider) -> Void
     let onTokenError: (Error) -> Void
 
     /// Per-server bearer token for the manager's LLM override. `LLMTokenField`
@@ -47,7 +47,7 @@ struct AutovisorModelCard: View {
                 onTokenSaveError: onTokenError,
                 onTokenLoadError: onTokenError,
                 onURLCommit: {
-                    Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await syncModels(refresh: false) }
                 },
                 availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
                 isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
@@ -56,23 +56,26 @@ struct AutovisorModelCard: View {
                     isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
                 ),
                 onRefreshModels: {
-                    Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await syncModels(refresh: true) }
                 }
             )
+        }
+        .task(id: effectiveFetchProvider) {
+            // Load on first appear and when switching provider. URL edits re-fetch via
+            // onURLCommit / Refresh; on a server that chooses its model (Splash), automatically
+            // adopts the served model.
+            await syncModels(refresh: false)
+        }
+    }
 
-            // The model the manager's server CHOSE, when it is not the one the manager sends —
-            // while the manager has an override of its own (otherwise it runs on Settings → LLM,
-            // whose row covers it).
-            ServedModelMismatchRow(
-                target: ModelFieldTarget.inheritingGlobal(
-                    managerOverride, global: configuration.globalLLMConfig),
-                onUse: onUseServedModel)
-        }
-        .task {
-            // First-appear populate. URL edits re-fetch via onURLCommit / Refresh; each also
-            // asks a server that chooses its model what it serves now, for the row above.
-            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider)
-        }
+    private func syncModels(refresh: Bool) async {
+        let url = effectiveFetchURL
+        let provider = effectiveFetchProvider
+        let served = refresh
+            ? await modelCatalog.refreshModelField(url: url, provider: provider)
+            : await modelCatalog.loadModelField(url: url, provider: provider)
+        guard let served else { return }
+        onAdoptServedModel(served, url, provider)
     }
 
     // MARK: - LLM override helpers (mirror GenerateTeamLLMOverrideCard)
@@ -86,8 +89,13 @@ struct AutovisorModelCard: View {
     }
 
     private var emptyModelLabel: String {
-        let g = configuration.llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return g.isEmpty ? "Use global model" : "Use global: \(g)"
+        LLMOverrideEditor.emptyModelLabel(
+            effectiveProvider: effectiveFetchProvider,
+            effectiveURL: effectiveFetchURL,
+            globalProvider: configuration.llmProvider,
+            globalURL: globalURL,
+            globalModel: configuration.llmModelName,
+            availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider))
     }
 
     /// URL the picker reads from — override URL when typed, else the global LLM URL.
@@ -126,24 +134,6 @@ struct AutovisorModelCard: View {
 
 // MARK: - Previews
 
-/// The manager on its own Splash, naming a model the server no longer serves: the row offers the
-/// one it does.
-#Preview("Autovisor model — Splash serves another model") {
-    @Previewable @State var configuration = PreviewStore.configuration()
-    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
-    ScrollView {
-        AutovisorModelCard(
-            configuration: configuration,
-            managerOverride: LLMOverride(
-                baseURLString: "http://127.0.0.1:8000", modelName: "org/old-model:Q4", provider: .splash),
-            onSetOverride: { _, _, _ in }, onUseServedModel: { _ in }, onTokenError: { _ in })
-            .padding(Spacing.xl)
-    }
-    .environment(catalog)
-    .frame(width: 669, height: 420)
-    .background(Colors.surfacePrimary)
-}
-
 /// The manager's override as a newer build stored it, with a provider this one does not know.
 #Preview("Autovisor model — kept newer setting") {
     @Previewable @State var configuration = PreviewStore.configuration()
@@ -152,8 +142,8 @@ struct AutovisorModelCard: View {
         AutovisorModelCard(
             configuration: configuration,
             managerOverride: autovisorModelCardPreviewKeptOverride,
-            onSetOverride: { _, _, _ in }, onUseServedModel: { _ in }, onTokenError: { _ in })
-            .padding(Spacing.xl)
+            onSetOverride: { _, _, _ in }, onAdoptServedModel: { _, _, _ in }, onTokenError: { _ in })
+            .padding(Spacing.m)
     }
     .environment(catalog)
     .frame(width: 669, height: 420)

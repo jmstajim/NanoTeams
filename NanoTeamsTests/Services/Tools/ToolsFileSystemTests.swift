@@ -977,14 +977,15 @@ final class ToolsFileSystemTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(try listData(result.outputJSON)["files"] as? [String]), ["d/a.txt"])
     }
 
-    /// Negative depth is the same class of nonsense as zero and takes the same floor
-    /// rather than silently reporting an empty directory.
-    func testListFiles_negativeDepth_listsImmediateChildren() async throws {
+    /// Negative depth is rejected with `INVALID_ARGS` (`minimum: 0`, T16/T17c).
+    func testListFiles_negativeDepth_returnsInvalidArgs() async throws {
         try seed(["d/a.txt"])
 
-        let data = try await listData(try runList(["path": "d", "depth": -3]).outputJSON)
+        let result = try await runList(["path": "d", "depth": -3])
 
-        XCTAssertEqual(try XCTUnwrap(data["files"] as? [String]), ["d/a.txt"])
+        XCTAssertTrue(result.isError, "negative depth must be refused: \(result.outputJSON)")
+        XCTAssertTrue(result.outputJSON.contains("INVALID_ARGS"), result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("depth"), result.outputJSON)
     }
 
     /// The string-encoded path takes the floor too — coercion happens before it.
@@ -1883,5 +1884,114 @@ final class ToolsFileSystemTests: XCTestCase {
         XCTAssertTrue(results[0].outputJSON.contains("a.gd"),
                       "Empty name_glob must not silently exclude everything: \(results[0].outputJSON)")
         XCTAssertTrue(results[0].outputJSON.contains("b.txt"))
+    }
+
+    // MARK: - T4 / T9 / T16 / T17c: list_files sort-before-cap, globs & aliases; search aliases
+
+    func testListFiles_truncatedListing_sortsDeterministicallyBeforeCapping() async throws {
+        let total = ToolConstants.maxDirectoryEntries + 15
+        try seedFlatFiles(total)
+        let expectedFirst = (0..<total)
+            .map { "many/f\($0).txt" }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .prefix(ToolConstants.maxDirectoryEntries)
+
+        let result = await runListFiles("{\"path\": \"many\"}")
+        XCTAssertFalse(result.isError, result.outputJSON)
+        let data = try listData(result.outputJSON)
+        XCTAssertEqual(try XCTUnwrap(data["files"] as? [String]), Array(expectedFirst))
+    }
+
+    func testListFiles_doubleStarGlob_stripsWhenDepthPositive_andRejectsWhenDepthZero() async throws {
+        try seed(["sub/App.GD", "sub/Readme.txt", "Top.gd"])
+
+        let ok = try await runList(["path": ".", "depth": 2, "name_glob": "**/*.gd"])
+        XCTAssertFalse(ok.isError, ok.outputJSON)
+        let files = try XCTUnwrap(try listData(ok.outputJSON)["files"] as? [String])
+        XCTAssertEqual(files, ["sub/App.GD", "Top.gd"])
+
+        let badDepthZero = try await runList(["path": ".", "depth": 0, "name_glob": "**/*.gd"])
+        XCTAssertTrue(badDepthZero.isError, "depth: 0 with **/*.gd must reject and instruct setting depth")
+        XCTAssertTrue(badDepthZero.outputJSON.contains("depth"), badDepthZero.outputJSON)
+
+        let braced = try await runList(["path": ".", "depth": 2, "name_glob": "*.{gd,txt}"])
+        XCTAssertFalse(braced.isError, braced.outputJSON)
+        XCTAssertEqual(try XCTUnwrap(try listData(braced.outputJSON)["files"] as? [String]).count, 3)
+    }
+
+    func testListFiles_aliases_dirAndMaxDepth_andDepthSchemaMinimum() async throws {
+        try seed(["sub/inner/deep.txt", "sub/top.txt"])
+
+        let call = StepToolCall(name: "list_files", argumentsJSON: "{\"dir\": \"sub\", \"max_depth\": 1}")
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
+        XCTAssertFalse(results[0].isError, results[0].outputJSON)
+        let files = try XCTUnwrap(try listData(results[0].outputJSON)["files"] as? [String])
+        XCTAssertEqual(files, ["sub/inner/deep.txt", "sub/top.txt"])
+        XCTAssertEqual(ListFilesTool.schema.parameters.properties?["depth"]?.minimum, 0)
+    }
+
+    func testSearch_aliases_andInvertedCaseAliases_andContextMultiAlias_andExcludeRefused() async throws {
+        try seed(["sub/code.swift", "other/code.swift"])
+        try "before\nTargetLine\nafter\ntargetline\n".write(
+            to: tempDir.appendingPathComponent("sub/code.swift"), atomically: true, encoding: .utf8)
+        try "TargetLine\n".write(
+            to: tempDir.appendingPathComponent("other/code.swift"), atomically: true, encoding: .utf8)
+
+        // dir -> paths, include -> file_glob, limit -> max_results, ignore_case: false -> case_sensitive: true, C -> context_before & context_after.
+        let aliasCall = StepToolCall(
+            name: "search",
+            argumentsJSON: "{\"query\": \"TargetLine\", \"dir\": \"sub\", \"include\": \"*.swift\", \"limit\": 5, \"ignore_case\": false, \"C\": 1}")
+        let aliasRes = await runtime.executeAll(context: context, toolCalls: [aliasCall])[0]
+        XCTAssertFalse(aliasRes.isError, aliasRes.outputJSON)
+        let aliasObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(aliasRes.outputJSON.utf8)) as? [String: Any])
+        let aliasData = try XCTUnwrap(aliasObj["data"] as? [String: Any])
+        XCTAssertEqual(aliasData["count"] as? Int, 1, "dir=sub and ignore_case=false should yield 1 exact match")
+        let group = try XCTUnwrap((aliasData["matches"] as? [[String: Any]])?.first)
+        XCTAssertEqual(group["file"] as? String, "sub/code.swift")
+        let lines = try XCTUnwrap(group["lines"] as? [[Any]])
+        XCTAssertEqual(lines.compactMap { $0.first as? Int }, [1, 2, 3], "C: 1 fans out to context_before: 1 and context_after: 1")
+
+        // `exclude` must NOT be aliased or silently ignored — refused as undeclared.
+        let excludeCall = StepToolCall(
+            name: "search",
+            argumentsJSON: "{\"query\": \"TargetLine\", \"exclude\": \"*.md\"}")
+        let excludeRes = await runtime.executeAll(context: context, toolCalls: [excludeCall])[0]
+        XCTAssertTrue(excludeRes.isError, "exclude must be refused rather than silently ignored: \(excludeRes.outputJSON)")
+        XCTAssertTrue(excludeRes.outputJSON.contains("exclude"), excludeRes.outputJSON)
+    }
+
+    func testReadLines_directHandlerNonPositiveStartLine_returnsInvalidArgs() async throws {
+        try seed(["sample.txt"])
+        let resolver = SandboxPathResolver.fileTools(workFolderRoot: tempDir)
+        let tool = ReadLinesTool(
+            resolver: resolver, fileManager: fileManager, lineLimit: AppDefaults.readFileMaxLines)
+
+        let zeroResult = await tool.handle(
+            context: context, args: ["path": "sample.txt", "start_line": 0])
+        XCTAssertTrue(zeroResult.isError, zeroResult.outputJSON)
+        XCTAssertTrue(zeroResult.outputJSON.contains("INVALID_ARGS"), zeroResult.outputJSON)
+        XCTAssertTrue(zeroResult.outputJSON.contains("start_line"), zeroResult.outputJSON)
+        XCTAssertTrue(zeroResult.outputJSON.contains(">= 1"), zeroResult.outputJSON)
+
+        let negativeResult = await tool.handle(
+            context: context, args: ["path": "sample.txt", "start_line": -2])
+        XCTAssertTrue(negativeResult.isError, negativeResult.outputJSON)
+        XCTAssertTrue(negativeResult.outputJSON.contains(">= 1"), negativeResult.outputJSON)
+    }
+
+    func testListFiles_directHandlerNegativeDepth_returnsInvalidArgs() async throws {
+        try seed(["sample.txt"])
+        let resolver = SandboxPathResolver.fileTools(workFolderRoot: tempDir)
+        let tool = ListFilesTool(
+            resolver: resolver,
+            fileManager: fileManager,
+            internalDir: NTMSPaths(workFolderRoot: tempDir).internalDir)
+
+        let result = await tool.handle(context: context, args: ["path": ".", "depth": -1])
+        XCTAssertTrue(result.isError, result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("INVALID_ARGS"), result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("depth"), result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains(">= 0"), result.outputJSON)
     }
 }

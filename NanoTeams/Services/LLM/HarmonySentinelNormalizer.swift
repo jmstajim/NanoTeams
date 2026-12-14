@@ -358,18 +358,44 @@ nonisolated enum HarmonySentinelNormalizer {
     /// the sentinel out: `Use <|call| when you want {…}` has a space in the run and is not
     /// a near-miss, while `<|call|read_file{` has none and is.
     static func unrepairedSentinel(in text: String) -> String? {
-        guard text.contains(sentinelOpen) else { return nil }
-        let body = text[...]
-        var cursor = body.startIndex
-        while let hit = nextSentinel(in: body, from: cursor) {
-            if hit.family != .canonical,
-               payloadStart(in: body, after: hit.range.upperBound, family: hit.family) == nil,
-               carriesPayload(in: body, after: hit.range.upperBound) {
-                return String(body[hit.range])
+        if text.contains(sentinelOpen) {
+            let body = text[...]
+            var cursor = body.startIndex
+            while let hit = nextSentinel(in: body, from: cursor) {
+                if hit.family != .canonical,
+                   payloadStart(in: body, after: hit.range.upperBound, family: hit.family) == nil,
+                   carriesPayload(in: body, after: hit.range.upperBound) {
+                    return String(body[hit.range])
+                }
+                cursor = hit.range.upperBound
             }
-            cursor = hit.range.upperBound
+        }
+        // Native ChatML `<tool_call>` leak without a canonical `<|call|>`: diagnose (never
+        // dispatch) when either `<function=NAME>…</function>` or an abutting `{` payload follows.
+        if text.contains(chatMLOpenTag), !text.contains(HarmonyToolCallParser.callMarker) {
+            if !FunctionTagToolCallRecognizer.calledNames(in: text).isEmpty
+                || hasChatMLJSONPayload(in: text[...])
+            {
+                return chatMLOpenTag
+            }
         }
         return nil
+    }
+
+    /// Whether `<tool_call>` is followed within `maxWrapperGap` whitespace characters by `{`.
+    private static func hasChatMLJSONPayload(in text: Substring) -> Bool {
+        var cursor = text.startIndex
+        while let tag = text.range(of: chatMLOpenTag, range: cursor..<text.endIndex) {
+            var index = tag.upperBound
+            var gap = 0
+            while index < text.endIndex, gap < maxWrapperGap, text[index].isWhitespace {
+                index = text.index(after: index)
+                gap += 1
+            }
+            if index < text.endIndex, text[index] == "{" { return true }
+            cursor = tag.upperBound
+        }
+        return false
     }
 
     /// Whether a `{` follows within `maxDiagnosticRun` characters with no whitespace in

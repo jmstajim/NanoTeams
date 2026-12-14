@@ -13,10 +13,15 @@ nonisolated enum FilenameMatcher {
 
     /// For each candidate path, succeeds when ANY query term matches the
     /// basename or full relative path:
-    /// - If the term contains `*` → case-insensitive glob anchored to the
-    ///   candidate (basename first, then full path).
-    /// - Otherwise → `localizedCaseInsensitiveContains` against basename then
-    ///   full path.
+    /// - In `.regex` mode → matches via `NSRegularExpression` (pre-compiled when
+    ///   supplied via `regexes`, or compiled case-insensitively on the fly). An
+    ///   explicit `nil` slot in `regexes` falls back to substring/glob matching so
+    ///   exploratory search can mix a regex query 0 with literal expanded terms.
+    /// - In `.substring` mode:
+    ///   - If the term contains `*` → case-insensitive glob anchored to the
+    ///     candidate (basename first, then full path).
+    ///   - Otherwise → `localizedCaseInsensitiveContains` against basename then
+    ///     full path.
     ///
     /// Returns at most `limit` results. Basename hits sort before path-only
     /// hits; ties broken lexicographically. Dedupes by path so a candidate
@@ -28,20 +33,33 @@ nonisolated enum FilenameMatcher {
     static func match(
         candidates: [String],
         queries: [String],
-        limit: Int
+        limit: Int,
+        mode: SearchMode = .substring,
+        regexes: [NSRegularExpression?]? = nil
     ) -> [FilenameMatch] {
         guard limit > 0 else { return [] }
-        let cleanQueries = queries
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !cleanQueries.isEmpty else { return [] }
 
-        // Prepare each query ONCE. The old shape re-derived this per candidate: a `*`-bearing
-        // query re-compiled an `NSRegularExpression` for every path, and a plain one went through
-        // `localizedCaseInsensitiveContains` twice (basename, then full path) — 2 × candidates ×
-        // queries ICU calls, ~44 ms per query on a 1500-file roster and ~1.2 s on the
-        // exploratory path's 31 terms.
-        let prepared: [PreparedQuery] = cleanQueries.map(PreparedQuery.init)
+        // Prepare each query ONCE, keeping index alignment with `regexes`.
+        var prepared: [PreparedQuery] = []
+        prepared.reserveCapacity(queries.count)
+        for (idx, rawQuery) in queries.enumerated() {
+            let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if mode == .regex {
+                if let regexes {
+                    if idx < regexes.count, let rx = regexes[idx] {
+                        prepared.append(PreparedQuery(regex: rx, original: trimmed))
+                    } else {
+                        prepared.append(PreparedQuery(trimmed))
+                    }
+                } else if let rx = try? NSRegularExpression(pattern: rawQuery, options: [.caseInsensitive]) {
+                    prepared.append(PreparedQuery(regex: rx, original: trimmed))
+                }
+            } else {
+                prepared.append(PreparedQuery(trimmed))
+            }
+        }
+        guard !prepared.isEmpty else { return [] }
         let asciiFoldOK = LineScanner.asciiFoldMatchesLocale
 
         var seen: Set<String> = []
@@ -117,19 +135,42 @@ nonisolated enum FilenameMatcher {
 
     // MARK: - Private
 
-    /// One query term, with its glob compiled and its bytes folded up front.
+    /// One query term, with its regex/glob compiled and its bytes folded up front.
     private struct PreparedQuery {
         let original: String
-        /// Non-nil when the term contains `*`. Compiled once, not once per candidate.
+        /// Non-nil when running in `.regex` mode for this term.
+        let regex: NSRegularExpression?
+        /// Non-nil when the term contains `*` (in `.substring` mode). Compiled once, not once per candidate.
+        /// Auto-globbing keys on `*` ONLY so code queries like `isReady?` or `items[0]` stay literal.
         let glob: CompiledGlob?
+        /// True when a `*`-bearing term failed glob compilation; forces fail-closed (matches nothing).
+        let failedGlob: Bool
         let needle: LineScanner.CompiledNeedle
 
         init(_ query: String) {
             original = query
-            glob = query.contains("*")
-                ? try? CompiledGlob(glob: query, caseInsensitive: true)
-                : nil
+            regex = nil
+            if query.contains("*") {
+                if let compiled = try? CompiledGlob(glob: query, caseInsensitive: true) {
+                    glob = compiled
+                    failedGlob = false
+                } else {
+                    glob = nil
+                    failedGlob = true
+                }
+            } else {
+                glob = nil
+                failedGlob = false
+            }
             needle = LineScanner.CompiledNeedle(query)
+        }
+
+        init(regex: NSRegularExpression, original: String) {
+            self.original = original
+            self.regex = regex
+            self.glob = nil
+            self.failedGlob = false
+            self.needle = LineScanner.CompiledNeedle(original)
         }
 
         /// Matches against `path` starting at `byteOffset` — 0 for the whole relative path, or
@@ -139,6 +180,13 @@ nonisolated enum FilenameMatcher {
         /// BOTH sides are pure ASCII, because ICU folds `ß`→`ss` and U+212A→`k` and treats
         /// `e`+combining-acute as a single non-`e` grapheme.
         func matches(path: String, fromByteOffset byteOffset: Int, asciiFoldOK: Bool) -> Bool {
+            if let regex {
+                let candidate = byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
+                return regex.firstMatch(
+                    in: candidate, options: [], range: NSRange(candidate.startIndex..., in: candidate)
+                ) != nil
+            }
+            if failedGlob { return false }
             if let glob {
                 // Globs stay on the regex path — anchoring makes a byte scan inapplicable.
                 let candidate = byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
@@ -180,42 +228,30 @@ nonisolated enum FilenameMatcher {
     }
 }
 
-/// Anchored `*`-only glob compiler shared by `FilenameMatcher` and
-/// `SearchExecutor`'s `file_glob` filter. Lifted out of `SearchExecutor` so
-/// the case-insensitive variant has one home and behavior is consistent
-/// across both call sites.
-/// A `*`-only glob compiled ONCE, then matched many times.
-///
-/// Exists because the removed `GlobMatcher.matches(name:glob:)` escaped, rewrote and
-/// re-compiled an `NSRegularExpression` on every single call — and `SearchExecutor` called it once
-/// per walked file (via `input.fileGlob ?? "*"`, so even when the caller supplied no glob at all),
-/// while `FilenameMatcher` called it once per candidate per query.
+/// Anchored glob compiler shared by `FilenameMatcher`, `SearchExecutor`'s `file_glob`,
+/// and `ListFilesTool`'s `name_glob`. Supports `*`, `?`, `[...]` / `[!...]` / `[^...]`, and
+/// bounded `{a,b,c}` brace alternation (max nesting 2, max 32 expanded alternatives), failing
+/// closed with `SearchExecutorError.invalidFileGlob` on unclosed `{`/`[` or exceeded bounds.
 nonisolated struct CompiledGlob {
+    static let maxBraceNestingDepth = 2
+    static let maxExpandedAlternatives = 32
+
     private let regex: NSRegularExpression
 
     /// Sentinel reserved for tests that need the invalid-glob path deterministically.
     ///
     /// The rejection comes from the explicit `throw` below and NOTHING else — that guard is
-    /// load-bearing, not belt-and-braces. The doc here used to claim "a leading null byte trips
-    /// `NSRegularExpression(pattern:options:)`"; measured on this toolchain it does not (nor do
-    /// `\Q`/`\E`, 5000 stars, or U+FFFF — `escapedPattern(for:)` neutralises everything, so no
-    /// glob string is known to fail the compile). Delete the guard on the strength of that old
-    /// claim and the sentinel silently becomes a glob that COMPILES and matches nothing: every
-    /// invalid-glob test would still pass while asserting nothing.
-    /// The trailing `*` is load-bearing too, and for a different reason: `PreparedQuery.init`
-    /// only compiles a glob when the term `contains("*")`, so a starless sentinel never reached
-    /// this type from `FilenameMatcher.match` at all — `testGlob_uncompilablePattern_failsClosed`
-    /// was passing because the substring needle happened to match nothing, i.e. for a reason
-    /// unrelated to the branch it names.
+    /// load-bearing, not belt-and-braces. The trailing `*` keeps `PreparedQuery.init` routing the
+    /// sentinel through `CompiledGlob` in `FilenameMatcher.match`.
     ///
     /// Pinned by `ESearchFilenameMatcherTailTests`.
     #if DEBUG
     static let _testUncompilableGlobSentinel = "\0__bad_glob__*"
     #endif
 
-    /// Only `*` is a wildcard; every other metacharacter is escaped, so `Foo.swift` matches
-    /// literally and `*.swift` matches by extension.
-    init(glob: String, caseInsensitive: Bool) throws {
+    /// Compiles a basename glob supporting `*`, `?`, `[abc]`/`[!abc]`/`[^abc]`, and `{a,b}`.
+    /// Defaults to case-insensitive matching for macOS APFS parity.
+    init(glob: String, caseInsensitive: Bool = true) throws {
         #if DEBUG
         if glob == Self._testUncompilableGlobSentinel {
             throw SearchExecutorError.invalidFileGlob(
@@ -223,8 +259,8 @@ nonisolated struct CompiledGlob {
             )
         }
         #endif
-        let escaped = NSRegularExpression.escapedPattern(for: glob)
-        let pattern = escaped.replacingOccurrences(of: "\\*", with: ".*")
+        var parser = GlobParser(glob: glob, chars: Array(glob))
+        let pattern = try parser.parseTopLevel()
         var options: NSRegularExpression.Options = []
         if caseInsensitive { options.insert(.caseInsensitive) }
         do {
@@ -238,5 +274,168 @@ nonisolated struct CompiledGlob {
 
     func matches(_ name: String) -> Bool {
         regex.firstMatch(in: name, options: [], range: NSRange(name.startIndex..., in: name)) != nil
+    }
+
+    private struct GlobParser {
+        let glob: String
+        let chars: [Character]
+        var index: Int = 0
+
+        mutating func parseTopLevel() throws -> String {
+            let (pattern, _) = try parseSequence(stopAtBraceClose: false, braceDepth: 0)
+            return pattern
+        }
+
+        private mutating func parseSequence(
+            stopAtBraceClose: Bool,
+            braceDepth: Int
+        ) throws -> (regex: String, alternatives: Int) {
+            var out = ""
+            var alternatives = 1
+
+            while index < chars.count {
+                let ch = chars[index]
+                if stopAtBraceClose && (ch == "," || ch == "}") {
+                    break
+                }
+                switch ch {
+                case "*":
+                    index += 1
+                    out += ".*"
+                case "?":
+                    index += 1
+                    out += "."
+                case "[":
+                    out += try parseCharacterClass()
+                case "{":
+                    let (groupRegex, groupAlts) = try parseBraceGroup(braceDepth: braceDepth + 1)
+                    let (product, overflow) = alternatives.multipliedReportingOverflow(by: groupAlts)
+                    guard !overflow, product <= CompiledGlob.maxExpandedAlternatives else {
+                        throw SearchExecutorError.invalidFileGlob(
+                            pattern: glob,
+                            message: "brace expansion exceeds \(CompiledGlob.maxExpandedAlternatives) alternatives"
+                        )
+                    }
+                    alternatives = product
+                    out += groupRegex
+                case "}":
+                    throw SearchExecutorError.invalidFileGlob(
+                        pattern: glob, message: "unmatched closing brace '}'"
+                    )
+                default:
+                    index += 1
+                    out += Self.escapeRegexChar(ch)
+                }
+            }
+            return (out, alternatives)
+        }
+
+        private mutating func parseBraceGroup(
+            braceDepth: Int
+        ) throws -> (regex: String, alternatives: Int) {
+            guard braceDepth <= CompiledGlob.maxBraceNestingDepth else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob,
+                    message: "brace nesting exceeds \(CompiledGlob.maxBraceNestingDepth) levels"
+                )
+            }
+            index += 1 // consume '{'
+            var branches: [String] = []
+            var totalAlts = 0
+
+            while true {
+                let (branchRegex, branchAlts) = try parseSequence(
+                    stopAtBraceClose: true, braceDepth: braceDepth
+                )
+                totalAlts += branchAlts
+                guard totalAlts <= CompiledGlob.maxExpandedAlternatives else {
+                    throw SearchExecutorError.invalidFileGlob(
+                        pattern: glob,
+                        message: "brace expansion exceeds \(CompiledGlob.maxExpandedAlternatives) alternatives"
+                    )
+                }
+                branches.append(branchRegex)
+
+                guard index < chars.count else {
+                    throw SearchExecutorError.invalidFileGlob(
+                        pattern: glob, message: "unclosed brace '{'"
+                    )
+                }
+                if chars[index] == "," {
+                    index += 1
+                    continue
+                }
+                if chars[index] == "}" {
+                    index += 1
+                    break
+                }
+            }
+            return ("(?:" + branches.joined(separator: "|") + ")", totalAlts)
+        }
+
+        private mutating func parseCharacterClass() throws -> String {
+            index += 1 // consume '['
+            guard index < chars.count else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "unclosed character class '['"
+                )
+            }
+            var out = "["
+            if chars[index] == "!" || chars[index] == "^" {
+                out += "^"
+                index += 1
+            }
+            guard index < chars.count else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "unclosed character class '['"
+                )
+            }
+            var hasContent = false
+            var closed = false
+            while index < chars.count {
+                let ch = chars[index]
+                if ch == "]" && hasContent {
+                    index += 1
+                    closed = true
+                    break
+                }
+                if ch == "]" && !hasContent {
+                    if chars[(index + 1)...].contains("]") {
+                        out += "\\]"
+                        hasContent = true
+                        index += 1
+                        continue
+                    }
+                    throw SearchExecutorError.invalidFileGlob(
+                        pattern: glob, message: "empty character class '[]'"
+                    )
+                }
+                hasContent = true
+                switch ch {
+                case "\\", "[", "&", "^":
+                    out += "\\"
+                    out.append(ch)
+                default:
+                    out.append(ch)
+                }
+                index += 1
+            }
+            guard closed else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "unclosed character class '['"
+                )
+            }
+            out += "]"
+            return out
+        }
+
+        private static func escapeRegexChar(_ ch: Character) -> String {
+            switch ch {
+            case "\\", ".", "+", "*", "?", "(", ")", "|", "[", "]", "{", "}", "^", "$":
+                return "\\" + String(ch)
+            default:
+                return String(ch)
+            }
+        }
     }
 }

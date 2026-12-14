@@ -5,56 +5,53 @@ import SwiftUI
 struct TeamSettingsLimitsSection: View {
     @Binding var limits: TeamLimits
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var consultationExpanded = false
     @State private var changeRequestsExpanded = false
 
     var body: some View {
         SettingsCard(
             header: "Limits",
-            footer: "Limits prevent runaway collaboration costs. Adjust based on team complexity. "
+            info: "Limits prevent runaway collaboration costs. Adjust based on team complexity. "
                 + "How many roles of a task may run at the same time is not a team limit — it is a "
                 + "property of the server they share, and lives in Settings \u{2192} LLM \u{2192} Parallel Roles."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
-                DisclosureGroup(isExpanded: $consultationExpanded) {
-                    limitsRow("Consultations per step", subtitle: "How many times a role can ask teammates",
-                              value: $limits.maxConsultationsPerStep, range: 1...20)
-                    limitsRow("Same teammate asks", subtitle: "Maximum questions to one teammate per step",
-                              value: $limits.maxSameTeammateAsks, range: 1...10)
-                    limitsRow("Meetings per run", subtitle: "Maximum team meetings in a single task run",
-                              value: $limits.maxMeetingsPerRun, range: 1...20)
-                    limitsRow("Meeting turns", subtitle: "Maximum discussion turns per meeting",
-                              value: $limits.maxMeetingTurns, range: 5...50)
-                    limitsRow("Meeting tool iterations", subtitle: "Tool calls per meeting turn",
-                              value: $limits.maxMeetingToolIterationsPerTurn, range: 1...10)
-                } label: {
-                    Button {
-                        withAnimation(reduceMotion ? .none : Animations.quick) { consultationExpanded.toggle() }
-                    } label: {
-                        Text("Consultation & Meetings")
-                            .foregroundStyle(Colors.textPrimary)
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                SettingsDisclosureRow(
+                    title: "Consultation & Meetings",
+                    icon: "bubble.left.and.bubble.right",
+                    isExpanded: $consultationExpanded
+                ) {
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        limitsRow("Consultations per step", subtitle: "How many times a role can ask teammates",
+                                  value: $limits.maxConsultationsPerStep, range: 1...20)
+                        limitsRow("Same teammate asks", subtitle: "Maximum questions to one teammate per step",
+                                  value: $limits.maxSameTeammateAsks, range: 1...10)
+                        limitsRow("Meetings per run", subtitle: "Maximum team meetings in a single task run",
+                                  value: $limits.maxMeetingsPerRun, range: 1...20)
+                        limitsRow("Meeting turns", subtitle: "Maximum discussion turns per meeting",
+                                  value: $limits.maxMeetingTurns, range: 5...50)
+                        limitsRow("Meeting tool iterations", subtitle: "Tool calls per meeting turn",
+                                  value: $limits.maxMeetingToolIterationsPerTurn, range: 1...10)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.top, Spacing.xs)
                 }
 
-                DisclosureGroup(isExpanded: $changeRequestsExpanded) {
-                    limitsRow("Change requests per run",
-                              subtitle: limits.maxChangeRequestsPerRun == 0 ? "Disabled" : "Peer revision requests per task run",
-                              value: $limits.maxChangeRequestsPerRun, range: 0...10,
-                              zeroLabel: "Off")
-                    limitsRow("Amendments per step",
-                              subtitle: limits.maxAmendmentsPerStep == 0 ? "Disabled" : "Maximum revisions a step can receive",
-                              value: $limits.maxAmendmentsPerStep, range: 0...10,
-                              zeroLabel: "Off")
-                } label: {
-                    Button {
-                        withAnimation(reduceMotion ? .none : Animations.quick) { changeRequestsExpanded.toggle() }
-                    } label: {
-                        Text("Change Requests")
-                            .foregroundStyle(Colors.textPrimary)
+                SettingsDisclosureRow(
+                    title: "Change Requests",
+                    icon: "arrow.triangle.2.circlepath",
+                    isExpanded: $changeRequestsExpanded
+                ) {
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        limitsRow("Change requests per run",
+                                  subtitle: limits.maxChangeRequestsPerRun == 0 ? "Disabled" : "Peer revision requests per task run",
+                                  value: $limits.maxChangeRequestsPerRun, range: 0...10,
+                                  zeroLabel: "Off")
+                        limitsRow("Amendments per step",
+                                  subtitle: limits.maxAmendmentsPerStep == 0 ? "Disabled" : "Maximum revisions a step can receive",
+                                  value: $limits.maxAmendmentsPerStep, range: 0...10,
+                                  zeroLabel: "Off")
                     }
-                    .buttonStyle(.plain)
+                    .padding(.top, Spacing.xs)
                 }
             }
         }
@@ -64,23 +61,20 @@ struct TeamSettingsLimitsSection: View {
 
     @ViewBuilder
     private func limitsRow(_ title: String, subtitle: String, value: Binding<Int>, range: ClosedRange<Int>, zeroLabel: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack {
-                Text(title)
-                Spacer()
-                HStack(spacing: Spacing.xs) {
-                    if let zeroLabel, value.wrappedValue == 0 {
-                        Text(zeroLabel).monospacedDigit()
-                    } else {
-                        Text("\(value.wrappedValue)").monospacedDigit()
-                    }
-                    TerminalStepperButtons(value: value, range: range)
+        HStack(spacing: Spacing.xs) {
+            Text(title)
+            InfoTip(subtitle, accessibilityLabel: "About \(title)")
+            Spacer()
+            HStack(spacing: Spacing.xs) {
+                if let zeroLabel, value.wrappedValue == 0 {
+                    Text(zeroLabel).monospacedDigit()
+                } else {
+                    Text("\(value.wrappedValue)").monospacedDigit()
                 }
+                TerminalStepperButtons(value: value, range: range)
             }
-            Text(subtitle)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
         }
+        .infoTipHoverScope()
     }
 }
 
@@ -91,7 +85,7 @@ struct TeamSettingsLimitsSection: View {
         VStack {
             TeamSettingsLimitsSection(limits: $limits)
         }
-        .padding(Spacing.xl)
+        .padding(Spacing.m)
     }
     .frame(width: 480)
     .background(Colors.surfacePrimary)

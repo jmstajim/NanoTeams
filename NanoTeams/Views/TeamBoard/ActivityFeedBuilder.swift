@@ -511,7 +511,8 @@ nonisolated enum ActivityFeedBuilder {
             // can't disagree) pair with the calls that PARKED the step — a refused
             // ask asked nothing (`StepToolCall.isRefusedAsk`) — and render
             // inside their Q&A cards. The escalation card (no parked ask — drift
-            // caps / Autovisor idle park) owns at most the LATEST answer, and only
+            // caps / loop parks; Autovisor idle parks render directly as Supervisor
+            // bubbles) owns at most the LATEST answer, and only
             // while its gate holds (`escalationCard(for:hasParkedAsk:ownedElsewhere:)`). Every
             // OTHER answer is UNPAIRED and falls through to a durable Supervisor
             // bubble — without this, a re-park clearing `step.supervisorAnswer`
@@ -560,6 +561,7 @@ nonisolated enum ActivityFeedBuilder {
             var latestVisible: LLMMessage?
             let pendingRevisionRaw = step.revisionComment.map(MessageSourceContext.rawFeedback)
             var hasRecordedPendingRevisionFeedback = false
+            var lastUtteranceItemIndex: Int?
 
             for (position, msg) in step.llmConversation.enumerated() {
                 if let pendingRevisionRaw,
@@ -567,16 +569,20 @@ nonisolated enum ActivityFeedBuilder {
                    msg.displayContent == pendingRevisionRaw {
                     hasRecordedPendingRevisionFeedback = true
                 }
-                // Answer ordinal bookkeeping runs over the FULL conversation, before
-                // the visible-role guard, so it counts exactly what the old
-                // `filter { .supervisorAnswer }` counted — widened to every context that
-                // RESOLVES a park, because the `[ Ask as form ]` directive unparks the step
-                // without answering it. Counting only answers would leave park k+1 paired
-                // with the directive that closed park k, i.e. the next real answer drawn on
-                // the wrong card.
+                // Answer pairing runs over the FULL conversation, before the visible-role guard,
+                // gated on BOTH position and chronology (`msg.createdAt > call.createdAt`,
+                // matching `StepExecution.activeAskCall`). A resolving message written BEFORE
+                // the next parked ask (e.g. a legacy persisted `wait_for_events` `.supervisorAnswer`
+                // or a pre-ask / interleaved escalation answer) cannot answer a question that had
+                // not been asked yet, so it stays unpaired as a durable Supervisor bubble instead
+                // of stealing the later ask's slot. Widened to every `resolvesSupervisorAsk`
+                // context so the `[ Ask as form ]` directive consumes its own park rather than
+                // shifting park k+1 onto park k.
                 var isPairedAnswer = false
-                if msg.sourceContext?.resolvesSupervisorAsk == true {
-                    isPairedAnswer = answerIndices.count < parkedAsks.count
+                if msg.sourceContext?.resolvesSupervisorAsk == true,
+                   answerIndices.count < parkedAsks.count,
+                   msg.createdAt > step.toolCalls[parkedAsks[answerIndices.count]].createdAt {
+                    isPairedAnswer = true
                     answerIndices.append(position)
                 }
                 // `.system` turns are the prompt the app built — except a notice the app wrote for
@@ -642,8 +648,22 @@ nonisolated enum ActivityFeedBuilder {
                 if !isActivelyStreaming && suppressedMessageIDs.contains(msg.id) {
                     continue
                 }
-                let displayRole = msg.sourceRole ?? role
+                let displayRole = msg.sourceRole
+                    ?? (msg.sourceContext?.rendersAsSupervisorUtterance == true ? .supervisor : role)
+                if msg.sourceContext?.rendersAsSupervisorUtterance == true {
+                    lastUtteranceItemIndex = items.count
+                }
                 items.append(.llmMessage(message: msg, role: displayRole, stepID: step.id, originTaskID: originTaskID))
+            }
+            if let idx = lastUtteranceItemIndex,
+               !step.needsSupervisorInput,
+               !step.supervisorAnswerAttachmentPaths.isEmpty,
+               step.supervisorQuestion?.trimmingCharacters(in: .whitespacesAndNewlines)
+               == AutovisorConstants.idleParkQuestion {
+                items[idx] = Self.mergingIdleParkAttachmentPaths(
+                    into: items[idx],
+                    structuredPaths: step.supervisorAnswerAttachmentPaths
+                )
             }
             if trackImplicitTarget, let id = latestVisible?.id {
                 implicitStreamTargets.insert(id)
@@ -840,8 +860,8 @@ nonisolated enum ActivityFeedBuilder {
             }
 
             // Escalation-path answered Q&A: `setNeedsSupervisorInput` from a
-            // drift / refusal-loop / parse-failure cap (or the Autovisor idle
-            // park) writes `supervisorQuestion` + flag-true WITHOUT appending an
+            // drift / refusal-loop / parse-failure / thinking-loop cap writes
+            // `supervisorQuestion` + flag-true WITHOUT appending an
             // `ask_supervisor` tool call, then `answerSupervisorQuestion` writes
             // `supervisorAnswer` + flips the flag to false. Without this
             // synthesized notification, the answered Q&A would vanish from feed
@@ -918,6 +938,35 @@ nonisolated enum ActivityFeedBuilder {
         }
     }
 
+    /// Preserves structured `step.supervisorAnswerAttachmentPaths` on a legacy pre-upgrade
+    /// idle-park `.supervisorAnswer` bubble that was persisted with text + attachments before
+    /// `StepMessagingService` started embedding `effectiveSupervisorAnswer` inline (when
+    /// `escalationCard` previously merged those paths while running).
+    private static func mergingIdleParkAttachmentPaths(
+        into item: TeamActivityTimelineItem,
+        structuredPaths: [String]
+    ) -> TeamActivityTimelineItem {
+        guard case let .llmMessage(msg, role, stepID, originTaskID) = item,
+              msg.sourceContext == .supervisorAnswer,
+              !structuredPaths.isEmpty
+        else { return item }
+        let stripped = stripAttachedFiles(from: msg.displayContent)
+        let existing = Set(stripped.paths)
+        var missingLines: [String] = []
+        for path in structuredPaths where !existing.contains(path) {
+            missingLines.append("- \(path)")
+        }
+        guard !missingLines.isEmpty else { return item }
+        var updated = msg
+        let block = missingLines.joined(separator: "\n")
+        if stripped.paths.isEmpty {
+            updated.content += "\n\n## Attached Files\n\(block)"
+        } else {
+            updated.content += "\n\(block)"
+        }
+        return .llmMessage(message: updated, role: role, stepID: stepID, originTaskID: originTaskID)
+    }
+
     private static func deterministicPendingFeedbackID(for stepID: String) -> UUID {
         var bytes = [UInt8](repeating: 0, count: 16)
         for (idx, b) in stepID.utf8.prefix(16).enumerated() {
@@ -938,14 +987,16 @@ nonisolated enum ActivityFeedBuilder {
     ///
     /// The card fronts a PURE-escalation step's latest answered Q&A: no ask call
     /// that PARKED it — a refused ask is not one (drift / refusal-loop / parse-failure
-    /// caps and the Autovisor idle park write `supervisorQuestion` + the flag
-    /// directly), not currently awaiting input, non-empty stored question, and
-    /// `supervisorAnswer` still set. The moment a RE-park clears
-    /// `supervisorAnswer` (single-slot — see `setNeedsSupervisorInput`), this
-    /// returns nil: the card yields and every unpaired `.supervisorAnswer`
-    /// message renders as a durable Supervisor bubble instead. That handoff is
-    /// the fix for answers vanishing from the feed across the Autovisor's
-    /// park → answer → re-park cycle.
+    /// / thinking-loop caps write `supervisorQuestion` + the flag directly), not currently
+    /// awaiting input, non-empty stored question that is NOT the Autovisor `wait_for_events`
+    /// idle park (`AutovisorConstants.idleParkQuestion`), and `supervisorAnswer` still set.
+    /// Idle-park messages are direct chat continuations rather than answered questions, so
+    /// they render straight as Supervisor utterance bubbles from the moment they are sent
+    /// (avoiding a transient "Autovisor asked: Idle — waiting for events…" card that morphs
+    /// into a bubble on re-park, and avoiding double-rendering with `.supervisorMessage`).
+    /// The moment a RE-park clears `supervisorAnswer` on a real escalation (single-slot —
+    /// see `setNeedsSupervisorInput`), this returns nil: the card yields and every unpaired
+    /// `.supervisorAnswer` message renders as a durable Supervisor bubble instead.
     struct EscalationCard {
         let question: String
         /// The `.supervisorAnswer` conversation message the card absorbs — nil
@@ -983,6 +1034,7 @@ nonisolated enum ActivityFeedBuilder {
               let question = step.supervisorQuestion?
                   .trimmingCharacters(in: .whitespacesAndNewlines),
               !question.isEmpty,
+              question != AutovisorConstants.idleParkQuestion,
               step.supervisorAnswer != nil
         else { return nil }
         return EscalationCard(

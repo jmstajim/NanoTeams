@@ -33,6 +33,7 @@ struct ApprovalActionRow<Accessory: View>: View {
 
     /// The standing grant, or `nil` when none is offered.
     let grant: ApprovalGrant?
+    let allowLabel: String
     let onAllow: @MainActor () -> Void
     let onDeny: @MainActor () -> Void
     let onAlways: @MainActor () -> Void
@@ -40,12 +41,14 @@ struct ApprovalActionRow<Accessory: View>: View {
 
     init(
         grant: ApprovalGrant?,
+        allowLabel: String = Self.allowLabel,
         onAllow: @escaping @MainActor () -> Void,
         onDeny: @escaping @MainActor () -> Void,
         onAlways: @escaping @MainActor () -> Void,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.grant = grant
+        self.allowLabel = allowLabel
         self.onAllow = onAllow
         self.onDeny = onDeny
         self.onAlways = onAlways
@@ -114,12 +117,12 @@ struct ApprovalActionRow<Accessory: View>: View {
         switch kind {
         case .allow: .terminalPrimary
         case .deny: .terminalDanger
-        case .always: .terminalGhost
+        case .always: .terminalSecondary
         }
     }
 
     private var allow: some View {
-        Self.button(Self.allowLabel, kind: .allow, action: onAllow)
+        Self.button(allowLabel, kind: .allow, action: onAllow)
     }
 
     private var deny: some View {
@@ -137,7 +140,7 @@ struct ApprovalActionRow<Accessory: View>: View {
     @ViewBuilder
     private var trailingAccessory: some View {
         if Accessory.self != EmptyView.self {
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.xsPlus)
             accessory
         }
     }
@@ -147,10 +150,17 @@ extension ApprovalActionRow where Accessory == EmptyView {
     /// A row with nothing after its decisions — the computer-use and MCP cards.
     init(
         grant: ApprovalGrant?,
+        allowLabel: String = Self.allowLabel,
         onAllow: @escaping @MainActor () -> Void,
         onDeny: @escaping @MainActor () -> Void,
         onAlways: @escaping @MainActor () -> Void
     ) {
-        self.init(grant: grant, onAllow: onAllow, onDeny: onDeny, onAlways: onAlways) { EmptyView() }
+        self.init(
+            grant: grant,
+            allowLabel: allowLabel,
+            onAllow: onAllow,
+            onDeny: onDeny,
+            onAlways: onAlways
+        ) { EmptyView() }
     }
 }

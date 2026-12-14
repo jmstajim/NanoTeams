@@ -13,7 +13,7 @@ enum ExternalAutovisorPanePreview {
 
     static let agentID = UUID(uuidString: "A4C36525-0000-4000-8000-000000000001")!
     static let secondAgentID = UUID(uuidString: "B7D10000-0000-4000-8000-000000000002")!
-    static let now = Date(timeIntervalSince1970: 1_794_189_200)
+    static let now = Date(timeIntervalSince1970: 1_794_178_400)
 
     static func agent(
         id: UUID = agentID, label: String = "Claude Code live", shortID: String = "a4c36525",
@@ -268,3 +268,11 @@ private func externalAutovisorPreview(_ presentation: ExternalAutovisorPanePrese
 #Preview("Nothing yet") {
     externalAutovisorPreview(ExternalAutovisorPanePreview.nothingYet())
 }
+
+#if DEBUG
+#Preview("Idle agent — Blush") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    externalAutovisorPreview(ExternalAutovisorPanePreview.idleAgent())
+        .preferredColorScheme(.light)
+}
+#endif

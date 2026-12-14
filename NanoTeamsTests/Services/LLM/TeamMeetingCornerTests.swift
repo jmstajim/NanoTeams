@@ -27,6 +27,7 @@ final class TeamMeetingCornerTests: XCTestCase {
         try await super.setUp()
         MonotonicClock.shared.reset()
         service = LLMExecutionService(repository: NTMSRepository())
+        service.retryDelaySeconds = 0
         mockDelegate = MockLLMExecutionDelegate()
         service.attach(delegate: mockDelegate)
         tempDir = FileManager.default.temporaryDirectory
@@ -132,6 +133,62 @@ final class TeamMeetingCornerTests: XCTestCase {
         XCTAssertEqual(reply.text, "Meeting cancelled.",
                        "cancellation has its own arm; got: \(reply.text)")
         XCTAssertEqual(mockDelegate.taskToMutate?.runs.first?.meetings.first?.status, .cancelled)
+    }
+
+    func testMeeting_transientErrorRecoversOnRetry() async {
+        seedDefault(maxTurns: 1)
+        let client = ScriptedMeetingRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(503, "warming up")),
+            .success("Recovered and ready."),
+        ])
+
+        let reply = await service.handleTeamMeeting(
+            stepID: stepID, topic: "t", participantIDs: ["team_pm"], context: nil,
+            initiatingRole: initiator, initiatorSeat: .speaks, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0,
+            client: client,
+            config: stubConfig())
+
+        XCTAssertTrue(reply.succeeded, "transient error should recover on retry: \(reply.text)")
+        XCTAssertEqual(client.callCount, 2)
+    }
+
+    func testMeeting_persistentTransientErrorCapsAtTwoRetries() async {
+        seedDefault(maxTurns: 1)
+        let client = ScriptedMeetingRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .success("too late"),
+        ])
+
+        let reply = await service.handleTeamMeeting(
+            stepID: stepID, topic: "t", participantIDs: ["team_pm"], context: nil,
+            initiatingRole: initiator, initiatorSeat: .speaks, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0,
+            client: client,
+            config: stubConfig())
+
+        XCTAssertFalse(reply.succeeded)
+        XCTAssertEqual(client.callCount, 3, "initial attempt + 2 retries max")
+    }
+
+    func testMeeting_permanentErrorDoesNotRetry() async {
+        seedDefault(maxTurns: 1)
+        let client = ScriptedMeetingRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(404, "model_not_found")),
+            .success("should not run"),
+        ])
+
+        let reply = await service.handleTeamMeeting(
+            stepID: stepID, topic: "t", participantIDs: ["team_pm"], context: nil,
+            initiatingRole: initiator, initiatorSeat: .speaks, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0,
+            client: client,
+            config: stubConfig())
+
+        XCTAssertFalse(reply.succeeded)
+        XCTAssertEqual(client.callCount, 1, "permanent 404 must fail on first attempt")
     }
 
     // MARK: - Turn limit at the top of the loop
@@ -411,6 +468,42 @@ private final class ToolCallThenTextClient: LLMClient, @unchecked Sendable {
                 continuation.yield(StreamEvent(contentDelta: "done, thanks"))
             }
             continuation.finish()
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+}
+
+private final class ScriptedMeetingRetryClient: LLMClient, @unchecked Sendable {
+    enum Outcome {
+        case success(String)
+        case failure(Error)
+    }
+
+    private let lock = NSLock()
+    private var _callCount = 0
+    var callCount: Int { lock.withLock { _callCount } }
+    private let outcomes: [Outcome]
+
+    init(outcomes: [Outcome]) { self.outcomes = outcomes }
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        let outcome: Outcome = lock.withLock {
+            let idx = min(_callCount, outcomes.count - 1)
+            _callCount += 1
+            return outcomes[idx]
+        }
+        return AsyncThrowingStream { continuation in
+            switch outcome {
+            case .success(let text):
+                continuation.yield(StreamEvent(contentDelta: text))
+                continuation.finish()
+            case .failure(let error):
+                continuation.finish(throwing: error)
+            }
         }
     }
 

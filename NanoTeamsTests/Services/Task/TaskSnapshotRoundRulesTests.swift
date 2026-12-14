@@ -457,7 +457,7 @@ final class TaskSnapshotRoundRulesTests: XCTestCase {
     }
 
     func testRunWrittenBeforeRoundsExisted_decodesToRoundOne() throws {
-        let json = #"{"id":0,"createdAt":"2026-01-01T00:00:00Z"}"#
+        let json = #"{"id":0,"createdAt":"2026-01-01T22:00:00Z"}"#
         let run = try JSONCoderFactory.makeDateDecoder().decode(Run.self, from: Data(json.utf8))
         XCTAssertEqual(run.round, 1)
         XCTAssertEqual(run.roundStartedAt, run.createdAt)

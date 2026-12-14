@@ -158,7 +158,7 @@ struct BenchmarkRowBandLayer<ID: Hashable & Sendable>: View {
             ForEach(ids, id: \.self) { id in
                 if let band = BenchmarkRowInteractionState<ID>.rowBand(
                     around: interaction.frames[id]) {
-                    RoundedRectangle.squircle(CornerRadius.small)
+                    RoundedRectangle.squircle(CornerRadius.tile)
                         .fill(interaction.hoveredRowID == id ? Colors.surfaceHover : Color.clear)
                         .frame(maxWidth: .infinity)
                         .frame(height: band.upperBound - band.lowerBound)

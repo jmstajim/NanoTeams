@@ -43,11 +43,15 @@ final class ToolCallAccumulatorTests: XCTestCase {
 
     // MARK: - Raw-duplicate probe (per-delta half of duplicate detection)
 
-    /// Raw-only oracle: the byte-identity half of the OLD per-delta check, verbatim —
-    /// `"name\u{1F}args"` collision over the finalized calls.
+    /// Raw-only oracle: byte-identity duplicate check restricted to partials whose
+    /// accumulated arguments have already formed a complete JSON object.
     private func rawOracle() -> Bool {
         var seen = Set<String>()
         for call in accumulator.finalize() {
+            guard let data = call.argumentsJSON.data(using: .utf8),
+                  (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] != nil else {
+                continue
+            }
             if !seen.insert("\(call.name)\u{1F}\(call.argumentsJSON)").inserted { return true }
         }
         return false
@@ -127,14 +131,60 @@ final class ToolCallAccumulatorTests: XCTestCase {
         XCTAssertEqual(accumulator.hasRawDuplicate, rawOracle())
     }
 
-    /// Empty-args duplicates: two calls that carry a name and no argument bytes.
-    func testRawDuplicate_emptyArgsPair() {
+    /// Header-only deltas (empty or nil arguments) must NOT false-trigger duplicate detection
+    /// before their JSON objects arrive — parallel same-tool calls routinely emit matching
+    /// headers first. Complete empty-object duplicates (`"{}"`) still trigger immediately.
+    func testRawDuplicate_headerOnlyPair_isNotDuplicateUntilClosedObject() {
         accumulator.absorb([
             delta(0, id: "a", name: "list_files"),
             delta(1, id: "b", name: "list_files"),
         ])
         XCTAssertEqual(accumulator.hasRawDuplicate, rawOracle())
+        XCTAssertFalse(accumulator.hasRawDuplicate)
+
+        accumulator.absorb([
+            delta(0, args: "{}"),
+            delta(1, args: "{}"),
+        ])
+        XCTAssertEqual(accumulator.hasRawDuplicate, rawOracle())
         XCTAssertTrue(accumulator.hasRawDuplicate)
+    }
+
+    /// Two parallel calls to the same tool streaming matching headers and shared JSON prefixes
+    /// (`{"path":"`) must never false-abort `hasRawDuplicate` while incomplete, and stay false
+    /// when they diverge at completion.
+    func testParallelSameTool_headerAndSharedPrefixDeltas_doNotFalseTriggerDuplicate() {
+        let steps: [[StreamEvent.ToolCallDelta]] = [
+            [delta(0, id: "c0", name: "read_file", args: "")],
+            [delta(1, id: "c1", name: "read_file", args: "")],
+            [delta(0, args: #"{"path":""#)],
+            [delta(1, args: #"{"path":""#)],
+            [delta(0, args: #"src/a.swift"}"#)],
+            [delta(1, args: #"src/b.swift"}"#)],
+        ]
+        for (i, event) in steps.enumerated() {
+            accumulator.absorb(event)
+            XCTAssertFalse(accumulator.hasRawDuplicate, "false duplicate at step \(i)")
+            XCTAssertEqual(accumulator.hasRawDuplicate, rawOracle(), "parity diverged at step \(i)")
+        }
+        let calls = accumulator.finalize()
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0].argumentsJSON, #"{"path":"src/a.swift"}"#)
+        XCTAssertEqual(calls[1].argumentsJSON, #"{"path":"src/b.swift"}"#)
+    }
+
+    /// Braces and escaped quotes inside string literals must not prematurely mark an object closed.
+    func testRawDuplicate_bracesInsideStrings_doNotClosePrematurely() {
+        accumulator.absorb([
+            delta(0, id: "c0", name: "write_file", args: #"{"code":"if (x) { \"}\" }","p":"#),
+            delta(1, id: "c1", name: "write_file", args: #"{"code":"if (x) { \"}\" }","p":"#),
+        ])
+        XCTAssertFalse(accumulator.hasRawDuplicate)
+        accumulator.absorb([
+            delta(0, args: #""a"}"#),
+            delta(1, args: #""b"}"#),
+        ])
+        XCTAssertFalse(accumulator.hasRawDuplicate)
     }
 
     /// WIRING PIN (CLAUDE.md #57): the canonical probe in the `toolCallDeltas`

@@ -102,6 +102,31 @@ final class PlanningPhasePolicyTests: XCTestCase {
         XCTAssertEqual(PlanningPhasePolicy.briefIndex(in: wire), 1)
     }
 
+    /// A-P0.3: `briefIndex` and `wireCarriesClosedMarker` require line-start exact `## ` markers —
+    /// deeper headings (`#### Planning phase` produced by compaction's `nestedBody(..., under: 3)`)
+    /// and mid-line prose quotes must never trigger planning-phase detection.
+    func testMarkers_requireLineStartExactH2_andIgnoreH4OrInlineQuotes() {
+        let nonMatching = [
+            msg(.user, "#### Planning phase\nNested inside a compaction summary."),
+            msg(.user, "### Planning phase\nAlso not an h2 brief."),
+            msg(.user, "# Planning phase\nNot an h2 brief."),
+            msg(.user, "I completed the ## Planning phase earlier."),
+            msg(.user, "#### Research phase\nNested legacy heading."),
+            msg(.user, "#### Planning phase closed\nNested closed heading."),
+            msg(.user, "I saw ## Planning phase closed in the logs."),
+            msg(.user, "#### Research phase closed\nNested legacy closed heading."),
+        ]
+        XCTAssertNil(PlanningPhasePolicy.briefIndex(in: nonMatching))
+        XCTAssertFalse(PlanningPhasePolicy.wireCarriesBrief(nonMatching))
+        XCTAssertFalse(PlanningPhasePolicy.wireCarriesClosedMarker(nonMatching))
+
+        let newlineAnchoredBrief = [msg(.user, "header\n## Planning phase\nbody")]
+        XCTAssertEqual(PlanningPhasePolicy.briefIndex(in: newlineAnchoredBrief), 0)
+
+        let newlineAnchoredClosed = [msg(.user, "header\n## Planning phase closed — done")]
+        XCTAssertTrue(PlanningPhasePolicy.wireCarriesClosedMarker(newlineAnchoredClosed))
+    }
+
     // MARK: - implementationWire
 
     /// Byte-exact prefix: this is what makes the boundary cheap instead of a

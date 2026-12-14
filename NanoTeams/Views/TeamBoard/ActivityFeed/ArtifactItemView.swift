@@ -38,24 +38,26 @@ struct ArtifactItemView: View {
     // MARK: - Body
 
     var body: some View {
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-            ActivityFeedRoleAvatar(role: role, roleDefinition: roleDefinition, onTap: showHeader ? onAvatarTap : nil)
-                .opacity(showHeader ? 1 : 0)
-
-            VStack(alignment: .leading, spacing: ActivityCardTokens.contentSpacing) {
-                if showHeader {
-                    HStack(spacing: Spacing.s) {
-                        roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
-                        Text("produced artifact").font(Typography.termXs).foregroundStyle(Colors.textSecondary)
-                        Spacer()
-                        Text(artifact.createdAt.formatted(date: .omitted, time: .shortened))
-                            .font(Typography.term2xs)
-                            .lineLimit(1).foregroundStyle(Colors.textTertiary)
-                    }
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            if showHeader {
+                HStack(spacing: Spacing.xs) {
+                    ActivityFeedRoleAvatar(
+                        role: role,
+                        roleDefinition: roleDefinition,
+                        size: 14,
+                        onTap: onAvatarTap
+                    )
+                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
+                    Text("produced artifact").font(Typography.termXs).foregroundStyle(Colors.textSecondary)
+                    Spacer()
+                    Text(artifact.createdAt.formatted(date: .omitted, time: .shortened))
+                        .font(Typography.term2xs.monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(Colors.textSecondary)
                 }
-
-                artifactCard
             }
+
+            artifactCard
         }
         .contextMenu {
             Button {
@@ -94,17 +96,17 @@ struct ArtifactItemView: View {
                 Text(artifact.name)
                     .font(Typography.termSm.weight(.medium))
                     .foregroundStyle(Colors.textPrimary)
-                Text(artifact.mimeType).font(Typography.term2xs).lineLimit(1).foregroundStyle(Colors.textTertiary)
+                Text(artifact.mimeType).font(Typography.term2xs).lineLimit(1).foregroundStyle(Colors.textSecondary)
             }
             Spacer()
         }
         .padding(.vertical, Spacing.xs)
         .padding(.leading, Spacing.s)
         .overlay(alignment: .leading) {
-            RoundedRectangle.squircle(CornerRadius.accent)
+            Rectangle()
                 .fill(Colors.artifact)
                 .frame(width: 2)
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
         }
         .contentShape(Rectangle())
         .onTapGesture { openDetailWindow() }

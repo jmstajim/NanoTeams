@@ -1106,4 +1106,25 @@ final class LLMMessageSourceContextTests: XCTestCase {
         XCTAssertEqual(attribution(nil, "Claude Code").merged, "Claude Code")
         XCTAssertEqual(attribution("supervisor answer", "auto").merged, "supervisor answer · auto")
     }
+
+    /// Every Supervisor-authored context renders as a Supervisor utterance bubble in the feed,
+    /// while staying disjoint from collapsed system notices (`SystemNoticePresentation`).
+    ///
+    /// RED: drop `.supervisorAnswer` from `rendersAsSupervisorUtterance` → this fails and
+    /// unpaired `.supervisorAnswer` bubbles lose the filled `surfaceElevated` card and prompt mark.
+    func testRendersAsSupervisorUtterance_exhaustiveTable() {
+        let expected: Set<MessageSourceContext> = [
+            .supervisorMessage,
+            .supervisorFeedback,
+            .supervisorAnswer,
+        ]
+        let actual = Set(MessageSourceContext.allCases.filter(\.rendersAsSupervisorUtterance))
+        XCTAssertEqual(actual, expected)
+        for context in actual {
+            XCTAssertNil(
+                SystemNoticePresentation.resolve(context: context, content: "hello"),
+                "\(context) must never classify as both a Supervisor utterance and a system notice"
+            )
+        }
+    }
 }

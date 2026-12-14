@@ -24,17 +24,52 @@ struct AutovisorSettingsView: View {
     @State private var showPresets = false
 
     var body: some View {
-        if store.hasRealWorkFolder {
-            content
-        } else {
-            SettingsEmptyState(
-                title: "No Work Folder",
-                systemImage: "folder.badge.questionmark",
-                description: "Open a work folder to configure its Autovisor.",
-                actionTitle: nil,
-                action: nil
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ScrollView {
+            VStack(spacing: Spacing.s) {
+                if store.hasRealWorkFolder {
+                    folderSettingsCards
+                } else {
+                    SettingsEmptyState(
+                        title: "No Work Folder",
+                        systemImage: "folder.badge.questionmark",
+                        description: "Open a work folder to configure its Autovisor.",
+                        actionTitle: nil,
+                        action: nil
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Spacing.m)
+                }
+
+                MacOSIntegrationsSection()
+            }
+            .padding(Spacing.m)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Colors.surfacePrimary)
+        .onAppear {
+            if store.hasRealWorkFolder { seed() }
+        }
+        .onChange(of: store.workFolder?.id) { _, _ in
+            if store.hasRealWorkFolder { seed() }
+        }
+        .onChange(of: store.workFolder?.settings.autovisorMemory) { _, new in
+            if let new { memoryDraft = new }
+        }
+        .onChange(of: tuning) { _, new in
+            guard store.hasRealWorkFolder else { return }
+            tuningSaveTask?.cancel()
+            tuningSaveTask = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                await store.updateAutovisorTuning(new)
+            }
+        }
+        .onChange(of: store.workFolder?.settings.autovisorTuning) { _, new in
+            if let new, new != tuning { tuning = new }
+        }
+        .onChange(of: activation) { _, new in
+            guard store.hasRealWorkFolder else { return }
+            Task { await store.updateAutovisorActivation(new) }
         }
     }
 
@@ -57,69 +92,30 @@ struct AutovisorSettingsView: View {
         )
     }
 
-    private var content: some View {
-        ScrollView {
-            // All settings stay visible whether the manager is on or off — you can
-            // set the goal/memory/schedule/model up front, then flip the toggle.
-            VStack(spacing: Spacing.xl) {
-                driverCard
-                powerCard
-                goalCard
-                memoryCard
-                activationCard
-                teamsCard
-                limitsCard
-                stuckCard
-                if driverPresentation.showsModelCard {
-                    AutovisorModelCard(
-                        configuration: store.configuration,
-                        managerOverride: store.autovisorRole?.llmOverride,
-                        onSetOverride: { url, model, provider in
-                            Task { await store.setAutovisorLLMOverride(baseURL: url, model: model, provider: provider) }
-                        },
-                        onUseServedModel: { notice in
-                            Task { await store.useServedModelForAutovisorManager(notice) }
-                        },
-                        onTokenError: { store.lastErrorMessage = $0.localizedDescription })
-                }
+    private var folderSettingsCards: some View {
+        // All settings stay visible whether the manager is on or off — you can
+        // set the goal/memory/schedule/model up front, then flip the toggle.
+        VStack(spacing: Spacing.s) {
+            driverCard
+            powerCard
+            goalCard
+            memoryCard
+            activationCard
+            teamsCard
+            limitsCard
+            stuckCard
+            if driverPresentation.showsModelCard {
+                AutovisorModelCard(
+                    configuration: store.configuration,
+                    managerOverride: store.autovisorRole?.llmOverride,
+                    onSetOverride: { url, model, provider in
+                        Task { await store.setAutovisorLLMOverride(baseURL: url, model: model, provider: provider) }
+                    },
+                    onAdoptServedModel: { served, url, provider in
+                        Task { await store.adoptServedModelForAutovisorManager(served, baseURL: url, provider: provider) }
+                    },
+                    onTokenError: { store.lastErrorMessage = $0.localizedDescription })
             }
-            .padding(Spacing.xl)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
-        .onAppear(perform: seed)
-        .onChange(of: store.workFolder?.id) { _, _ in seed() }
-        .onChange(of: store.workFolder?.settings.autovisorMemory) { _, new in
-            if let new { memoryDraft = new }   // manager writes memory too — keep editor fresh
-        }
-        // Persist the tuning struct (both the Limits and Stuck cards mutate it).
-        // Debounced like the goal/memory editors so a burst of stepper taps (or
-        // press-and-hold auto-repeat) collapses to ONE write. The debounce also keeps
-        // the re-sync below loop-safe: a single coalesced persist means no stale
-        // in-flight write can echo an older value back over a newer edit.
-        .onChange(of: tuning) { _, new in
-            tuningSaveTask?.cancel()
-            tuningSaveTask = Task {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { return }
-                await store.updateAutovisorTuning(new)
-            }
-        }
-        // Adopt EXTERNAL changes to the persisted tuning (e.g. a future manager tool
-        // editing its own caps). `new != tuning` makes the echo of our own debounced
-        // write an inert no-op — and there is no external writer today, so this is
-        // future-proofing, NOT (unlike the memory re-sync) a live-writer mirror.
-        .onChange(of: store.workFolder?.settings.autovisorTuning) { _, new in
-            if let new, new != tuning { tuning = new }
-        }
-        // Persist the activation struct. Lives on `content` (not a card) because TWO
-        // cards edit it — the power card (its auto-off rows) and Activation.
-        // Immediate (no debounce):
-        // `mutateWorkFolder` skips no-op writes (settings are structurally diffed),
-        // and each genuine auto-off change re-arming the countdown from "now" is
-        // exactly the sleep-timer contract.
-        .onChange(of: activation) { _, new in
-            Task { await store.updateAutovisorActivation(new) }
         }
     }
 
@@ -128,26 +124,27 @@ struct AutovisorSettingsView: View {
     private var driverCard: some View {
         let pres = driverPresentation
         return SettingsCard(
-            header: "Driver"
+            header: "Driver",
+            info: pres.driver == .builtInModel ? AutovisorDriverPicker.caption(for: .builtInModel) : nil
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
-                HStack(spacing: Spacing.s) {
-                    AutovisorDriverPicker(selection: pres.driver) { driver in
-                        Task { await store.setAutovisorDriver(driver) }
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Spacing.s) {
+                        driverPicker(for: pres.driver)
+                        Spacer(minLength: 0)
+                        externalAgentsButton
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-
-                    Spacer(minLength: 0)
-
-                    Button("External Agents…") {
-                        SettingsNavigation.open(tab: .externalAgents, using: openWindow)
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        driverPicker(for: pres.driver)
+                        externalAgentsButton
                     }
-                    .buttonStyle(.terminalSecondary)
                 }
 
                 if pres.driver == .externalAgent {
                     let isReady = (pres.readiness.state == .ready)
                     HStack(spacing: Spacing.s) {
-                        Circle()
+                        Rectangle()
                             .fill(isReady ? Colors.success : Colors.warning)
                             .frame(width: 8, height: 8)
                         Text(
@@ -178,20 +175,26 @@ struct AutovisorSettingsView: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(Spacing.s)
-                                .background(
-                                    RoundedRectangle.squircle(CornerRadius.small)
-                                        .fill(Colors.warningTint)
-                                )
+                                .background(Colors.warningTint)
                             }
                         }
                     }
-                } else {
-                    Text(AutovisorDriverPicker.caption(for: .builtInModel))
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
                 }
             }
         }
+    }
+
+    private func driverPicker(for driver: AutovisorDriver) -> some View {
+        AutovisorDriverPicker(selection: driver) { next in
+            Task { await store.setAutovisorDriver(next) }
+        }
+    }
+
+    private var externalAgentsButton: some View {
+        Button("External Agents…") {
+            SettingsNavigation.open(tab: .externalAgents, using: openWindow)
+        }
+        .buttonStyle(.terminalSecondary)
     }
 
     // MARK: - Power + Auto-off
@@ -202,28 +205,16 @@ struct AutovisorSettingsView: View {
             header: "Autovisor"
         ) {
             VStack(spacing: 0) {
-                HStack(spacing: Spacing.standard) {
-                    AutovisorPowerToggle(isOn: isEnabled, isRunning: isRunning) {
-                        let next = !isEnabled
-                        Task { await store.setAutovisorEnabled(next) }
-                    }
-                    VStack(alignment: .leading, spacing: Spacing.xxs) {
-                        HStack(spacing: Spacing.xs) {
-                            StatusGlyph(
-                                glyph: isEnabled ? (isRunning ? TerminalGlyph.working : TerminalGlyph.ready) : TerminalGlyph.skipped,
-                                color: isEnabled ? Colors.success : Colors.textSecondary,
-                                animatesWork: isRunning,
-                                font: Typography.subheadlineSemibold
-                            )
-                            Text(isEnabled ? (isRunning ? "Working…" : "On") : "Off")
-                                .font(Typography.subheadlineSemibold)
-                                .foregroundStyle(isEnabled ? Colors.success : Colors.textSecondary)
-                        }
-                        Text(isEnabled ? "Tap to disable" : "Tap to enable")
-                            .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
-                    }
-                    Spacer()
+                HStack(spacing: Spacing.s) {
+                    SettingsToggleRow(
+                        title: isRunning ? "Enable Autovisor (working…)" : "Enable Autovisor",
+                        icon: AutovisorConstants.symbolName,
+                        isOn: Binding(
+                            get: { isEnabled },
+                            set: { next in Task { await store.setAutovisorEnabled(next) } }
+                        ),
+                        info: driverPresentation.powerCaption
+                    )
                     if pres.showsRunNowInPowerCard, isEnabled, store.autovisorTaskID != nil {
                         SettingsPillButton(title: "Run now", icon: "play") {
                             if let id = store.autovisorTaskID {
@@ -236,17 +227,12 @@ struct AutovisorSettingsView: View {
                         }
                     }
                 }
-                .padding(.vertical, Spacing.xs)
-
-                rowCaption(driverPresentation.powerCaption, indented: false)
 
                 SettingsToggleRow(
                     title: "Turn off automatically",
                     icon: "moon.zzz",
-                    isOn: $activation.autoDisableEnabled
-                )
-                rowCaption(
-                    pres.sleepTimerCountsFromAgentActivity
+                    isOn: $activation.autoDisableEnabled,
+                    info: pres.sleepTimerCountsFromAgentActivity
                         ? pres.sleepTimerCaption
                         : "Sleep timer: Autovisor switches itself off after a set time once turned on. Editing the duration restarts the countdown, and relaunching the app restarts it too."
                 )
@@ -255,8 +241,6 @@ struct AutovisorSettingsView: View {
                     autoOffDurationRow
                     if isEnabled, let at = store.autovisorAutoDisableAt {
                         rowCaption("Autovisor will turn off around \(at.formatted(date: .omitted, time: .shortened)).")
-                    } else {
-                        rowCaption("The countdown starts when you turn Autovisor on.")
                     }
                 }
             }
@@ -272,7 +256,11 @@ struct AutovisorSettingsView: View {
             // `AnyView` is re-wrapped per keystroke, but the wrapped type never
             // changes, so the tip's `@State` identity survives.
             headerTrailing: AnyView(
-                AutovisorGoalLintTip(goal: goalDraft, font: Typography.term2xs)
+                AutovisorGoalLintTip(
+                    goal: goalDraft,
+                    font: Typography.term2xs,
+                    extraNote: "What you want Autovisor to pursue in this folder — injected into its system prompt."
+                )
             )
         ) {
             VStack(spacing: 0) {
@@ -284,11 +272,9 @@ struct AutovisorSettingsView: View {
                     isImproving: $isImprovingGoal
                 )
 
-                rowCaption("What you want Autovisor to pursue in this folder — injected into its system prompt.", indented: false)
-
                 SettingsDisclosureRow(
                     title: "Start from a preset",
-                    icon: "sparkles",
+                    icon: "list.bullet.rectangle",
                     isExpanded: $showPresets
                 ) {
                     // Applying a preset mutates goalDraft → the same debounced
@@ -337,29 +323,33 @@ struct AutovisorSettingsView: View {
     /// hosts a single wide value cell, whose `stepperValueMinWidth` reserve would
     /// also open a large gap between the hour and minute cells.
     private var autoOffDurationRow: some View {
-        HStack(spacing: Spacing.m) {
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevated)
-                .frame(width: SettingsLayout.toggleIconSize, height: SettingsLayout.toggleIconSize)
-                .overlay(
-                    Image(systemName: "timer")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textSecondary)
-                )
-            Text("Turn off after")
-                .font(Typography.subheadline)
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "timer")
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 16)
+            HStack(spacing: Spacing.xs) {
+                Text("Turn off after")
+                    .font(Typography.subheadline)
+                if !isEnabled || store.autovisorAutoDisableAt == nil {
+                    InfoTip(
+                        "The countdown starts when you turn Autovisor on.",
+                        accessibilityLabel: "About sleep timer countdown"
+                    )
+                }
+            }
             Spacer()
             compactStepperCell(value: autoOffHoursBinding, range: 0...999, unit: "h")
             compactStepperCell(value: autoOffMinutesBinding, range: 0...59, unit: "m")
         }
+        .frame(minHeight: Spacing.barHeight)
         .padding(.vertical, Spacing.xs)
-        .padding(.horizontal, Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(isAutoOffRowHovered ? Colors.surfaceHover : .clear)
-        )
+        .padding(.horizontal, Spacing.xs)
+        .contentShape(Rectangle())
+        .background(isAutoOffRowHovered ? Colors.surfaceHover : .clear)
+        .environment(\.infoTipContainerHovered, isAutoOffRowHovered)
         .trackHover($isAutoOffRowHovered)
-        .animation(Animations.quick, value: isAutoOffRowHovered)
+        .animationWithReduceMotion(Animations.quick, value: isAutoOffRowHovered)
     }
 
     /// Value + stepper + unit packed tight (no `stepperValueMinWidth` reserve).
@@ -371,7 +361,7 @@ struct AutovisorSettingsView: View {
             TerminalStepperButtons(value: value, range: range)
             Text(unit)
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
     }
 
@@ -402,40 +392,31 @@ struct AutovisorSettingsView: View {
     private var memoryCard: some View {
         let pres = driverPresentation
         return SettingsCard(
-            header: "Memory"
+            header: "Memory",
+            info: pres.isMemoryReadOnly
+                ? "Read-only while an external agent drives. The built-in manager's notes are kept as they are."
+                : "Autovisor's standing notes, carried across reviews. It writes here itself; you can edit too."
         ) {
             VStack(spacing: 0) {
                 if pres.isMemoryReadOnly {
-                    HStack(alignment: .top, spacing: Spacing.xs) {
-                        PromptMarker()
-                        Text(memoryDraft.isEmpty ? "Memory is empty." : memoryDraft)
-                            .font(Typography.termBase)
-                            .foregroundStyle(Colors.textSecondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-                            .padding(Spacing.s)
-                            .background(
-                                RoundedRectangle.squircle(CornerRadius.small)
-                                    .fill(Colors.surfaceElevated)
-                            )
-                    }
-                    rowCaption("Read-only while an external agent drives. The built-in manager's notes are kept as they are.", indented: false)
+                    Text(memoryDraft.isEmpty ? "Memory is empty." : memoryDraft)
+                        .font(Typography.termBase)
+                        .foregroundStyle(Colors.textSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+                        .padding(Spacing.s)
+                        .background(Colors.surfaceElevatedSubtle)
                 } else {
-                    HStack(alignment: .top, spacing: Spacing.xs) {
-                        PromptMarker()
-                        editor($memoryDraft, minHeight: 140) { newValue in
-                            memorySaveTask?.cancel()
-                            memorySaveTask = Task {
-                                try? await Task.sleep(for: .milliseconds(500))
-                                guard !Task.isCancelled else { return }
-                                if store.workFolder?.settings.autovisorMemory != newValue {
-                                    await store.updateAutovisorMemory(newValue)
-                                }
+                    editor($memoryDraft, minHeight: 140) { newValue in
+                        memorySaveTask?.cancel()
+                        memorySaveTask = Task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            guard !Task.isCancelled else { return }
+                            if store.workFolder?.settings.autovisorMemory != newValue {
+                                await store.updateAutovisorMemory(newValue)
                             }
                         }
                     }
-
-                    rowCaption("Autovisor's standing notes, carried across reviews. It writes here itself; you can edit too.", indented: false)
                 }
             }
         }
@@ -455,16 +436,16 @@ struct AutovisorSettingsView: View {
                         icon: "clock.arrow.circlepath",
                         value: $intervalMinutes,
                         range: 1...1440,
-                        zeroLabel: nil
+                        zeroLabel: nil,
+                        info: "How often Autovisor wakes on a timer to run a review pass."
                     )
-                    rowCaption("How often Autovisor wakes on a timer to run a review pass.")
                 }
 
                 if let badgeText = pres.activationTriggersBuiltInBadgeText {
                     HStack(spacing: Spacing.xs) {
                         Image(systemName: "info.circle")
                             .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                         Text("Activation triggers (\(badgeText)): an external agent always supervises the tasks it created.")
                             .font(Typography.caption)
                             .foregroundStyle(Colors.textSecondary)
@@ -474,20 +455,40 @@ struct AutovisorSettingsView: View {
                     .padding(.vertical, Spacing.xs)
                 }
 
-                SettingsToggleRow(title: "Wake when a task needs supervisor input", icon: "questionmark.bubble", isOn: $activation.onTaskNeedsSupervisor)
-                rowCaption("Lets Autovisor answer folder tasks as their Supervisor. Off restores each task's normal supervisor handling — auto-answer or human wait.")
+                SettingsToggleRow(
+                    title: "Wake when a task needs supervisor input",
+                    icon: "questionmark.bubble",
+                    isOn: $activation.onTaskNeedsSupervisor,
+                    info: "Lets Autovisor answer folder tasks as their Supervisor. Off restores each task's normal supervisor handling — auto-answer or human wait."
+                )
 
-                SettingsToggleRow(title: "Wake when a task fails", icon: "xmark.octagon", isOn: $activation.onTaskFailed)
-                rowCaption("Wake to triage or restart a failed task.")
+                SettingsToggleRow(
+                    title: "Wake when a task fails",
+                    icon: "xmark.octagon",
+                    isOn: $activation.onTaskFailed,
+                    info: "Wake to triage or restart a failed task."
+                )
 
-                SettingsToggleRow(title: "Wake when a task needs a review decision", icon: "checkmark.circle", isOn: $activation.onTaskCompleted)
-                rowCaption("Wake when a task finishes, or when one role finishes and the rest of its team is waiting on your acceptance.")
+                SettingsToggleRow(
+                    title: "Wake when a task needs a review decision",
+                    icon: "checkmark",
+                    isOn: $activation.onTaskCompleted,
+                    info: "Wake when a task finishes, or when one role finishes and the rest of its team is waiting on your acceptance."
+                )
 
-                SettingsToggleRow(title: "Wake when a new task is created", icon: "plus.circle", isOn: $activation.onTaskCreated)
-                rowCaption("Wake when a human adds a top-level task Autovisor hasn't seen yet.")
+                SettingsToggleRow(
+                    title: "Wake when a new task is created",
+                    icon: "plus",
+                    isOn: $activation.onTaskCreated,
+                    info: "Wake when a human adds a top-level task Autovisor hasn't seen yet."
+                )
 
-                SettingsToggleRow(title: "Wake when a task is stuck or looping", icon: "arrow.triangle.2.circlepath", isOn: $activation.onTaskStuck)
-                rowCaption("Wake when a running role hangs or loops — thresholds set under Stuck detection.")
+                SettingsToggleRow(
+                    title: "Wake when a task is stuck or looping",
+                    icon: "arrow.triangle.2.circlepath",
+                    isOn: $activation.onTaskStuck,
+                    info: "Wake when a running role hangs or loops — thresholds set under Stuck detection."
+                )
             }
         }
         .onChange(of: intervalMinutes) { _, minutes in
@@ -512,9 +513,9 @@ struct AutovisorSettingsView: View {
                     icon: "square.stack.3d.up",
                     value: $tuning.maxConcurrentManagedTasks,
                     range: 1...50,
-                    zeroLabel: nil
+                    zeroLabel: nil,
+                    info: "Cap on how many Autovisor-created tasks run concurrently. Each is its own LLM-call stream."
                 )
-                rowCaption("Cap on how many Autovisor-created tasks run concurrently. Each is its own LLM-call stream.")
 
                 if pres.showsExternalLimits {
                     SettingsStepperRow(
@@ -522,36 +523,36 @@ struct AutovisorSettingsView: View {
                         icon: "plus.square.on.square",
                         value: $tuning.maxExternalCreationsPerWindow,
                         range: 1...50,
-                        zeroLabel: nil
+                        zeroLabel: nil,
+                        info: "Most tasks one external agent may create within the window (\(tuning.externalCreationWindowMinutes) min)."
                     )
-                    rowCaption("Most tasks one external agent may create within the window (\(tuning.externalCreationWindowMinutes) min).")
 
                     SettingsStepperRow(
                         title: "Creation window (min)",
                         icon: "clock",
                         value: $tuning.externalCreationWindowMinutes,
                         range: 1...AutovisorConstants.maxExternalCreationWindowMinutes,
-                        zeroLabel: nil
+                        zeroLabel: nil,
+                        info: "Length of the sliding window that limits an external agent's task creation."
                     )
-                    rowCaption("Length of the sliding window that limits an external agent's task creation.")
 
                     SettingsStepperRow(
                         title: "Max open external tasks per agent",
                         icon: "tray.full",
                         value: $tuning.maxOpenExternalTasks,
                         range: 1...50,
-                        zeroLabel: nil
+                        zeroLabel: nil,
+                        info: "Most open (not yet closed) tasks one external agent may hold."
                     )
-                    rowCaption("Most open (not yet closed) tasks one external agent may hold.")
                 } else {
                     SettingsStepperRow(
                         title: "Max new tasks per review",
                         icon: "plus.square.on.square",
                         value: $tuning.maxManagedTasksPerReview,
                         range: 1...20,
-                        zeroLabel: nil
+                        zeroLabel: nil,
+                        info: "Cap on tasks Autovisor may create in a single review pass."
                     )
-                    rowCaption("Cap on tasks Autovisor may create in a single review pass.")
                 }
             }
         }
@@ -579,18 +580,25 @@ struct AutovisorSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SettingsToggleRow(
                     title: "Let Autovisor generate new teams",
-                    icon: "wand.and.stars",
-                    isOn: allowTeamGenerationBinding
+                    icon: "square.grid.2x2",
+                    isOn: allowTeamGenerationBinding,
+                    info: "On: Autovisor may run team generation. Off: existing teams only."
                 )
-                rowCaption("On: Autovisor may run team generation. Off: existing teams only.")
 
-                TerminalDivider()
-                    .padding(.vertical, Spacing.xs)
-
-                MonoLabel(text: "Teams it may create new tasks on")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Spacing.s)
-                    .padding(.bottom, Spacing.xs)
+                HStack(spacing: Spacing.xs) {
+                    MonoLabel(text: "Teams it may create new tasks on")
+                    if !teamRows.isEmpty {
+                        InfoTip(
+                            "Unchecked teams are excluded from `create_managed_task`. A team you add later starts out allowed.",
+                            accessibilityLabel: "About allowed teams"
+                        )
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Spacing.s)
+                .padding(.top, Spacing.s)
+                .padding(.bottom, Spacing.xs)
+                .infoTipHoverScope()
 
                 if teamRows.isEmpty {
                     rowCaption("This folder has no teams the Autovisor could use.", indented: false)
@@ -599,14 +607,13 @@ struct AutovisorSettingsView: View {
                         SettingsToggleRow(
                             title: row.isChatMode ? "\(row.name)  [chat]" : row.name,
                             icon: row.isOrphan ? "questionmark.square.dashed" : "person.3",
-                            isOn: teamAllowedBinding(row)
+                            isOn: teamAllowedBinding(row),
+                            info: row.isOrphan
+                                ? "No longer in this folder — the block is kept in case it comes back. Switch it on to forget it."
+                                : nil,
+                            isMuted: row.isOrphan
                         )
-                        .opacity(row.isOrphan ? 0.6 : 1)
-                        if row.isOrphan {
-                            rowCaption("No longer in this folder — the block is kept in case it comes back. Switch it on to forget it.")
-                        }
                     }
-                    rowCaption("Unchecked teams are excluded from `create_managed_task`. A team you add later starts out allowed.", indented: false)
                 }
 
                 if let warning = teamsWarning {
@@ -615,10 +622,7 @@ struct AutovisorSettingsView: View {
                         .foregroundStyle(Colors.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Spacing.s)
-                        .background(
-                            RoundedRectangle.squircle(CornerRadius.small)
-                                .fill(Colors.warningTint)
-                        )
+                        .background(Colors.warningTint)
                         .padding(.top, Spacing.xs)
                 }
             }
@@ -663,18 +667,18 @@ struct AutovisorSettingsView: View {
                     icon: "clock.badge.exclamationmark",
                     value: hangMinutesBinding,
                     range: 1...30,
-                    zeroLabel: nil
+                    zeroLabel: nil,
+                    info: "Silence (no tokens) on a running role for this long flags it hung. Raise it for slow local models that legitimately think for minutes."
                 )
-                rowCaption("Silence (no tokens) on a running role for this long flags it hung. Raise it for slow local models that legitimately think for minutes.")
 
                 SettingsStepperRow(
                     title: "Loop signal window (min)",
                     icon: "arrow.triangle.2.circlepath",
                     value: loopRecencyMinutesBinding,
                     range: 1...10,
-                    zeroLabel: nil
+                    zeroLabel: nil,
+                    info: "A loop signal counts only if it occurred within this recent window."
                 )
-                rowCaption("A loop signal counts only if it occurred within this recent window.")
             }
         }
     }
@@ -709,11 +713,11 @@ struct AutovisorSettingsView: View {
     private func rowCaption(_ text: String, indented: Bool = true) -> some View {
         Text(LocalizedStringKey(text))
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, indented ? SettingsLayout.toggleIconSize + Spacing.m : Spacing.s)
+            .padding(.leading, indented ? 16 + Spacing.s + Spacing.xs : Spacing.s)
             .padding(.top, indented ? 0 : Spacing.xs)
-            .padding(.bottom, Spacing.s)
+            .padding(.bottom, Spacing.xs)
     }
 
     // Multi-line editor matching the Work Folder Context field (CLAUDE.md #32):
@@ -726,7 +730,7 @@ struct AutovisorSettingsView: View {
     private func editor(_ text: Binding<String>, minHeight: CGFloat, onChange: @escaping (String) -> Void) -> some View {
         TextEditor(text: text)
             .font(Typography.termBase)
-            .inputSurface(.editor, minHeight: minHeight)
+            .inputSurface(.editor, minHeight: minHeight) { PromptMarker() }
             .onChange(of: text.wrappedValue) { _, newValue in onChange(newValue) }
     }
 
@@ -751,4 +755,20 @@ struct AutovisorSettingsView: View {
         }
         // The Model card binds directly to the Manager role's `llmOverride` — no draft to seed.
     }
+}
+
+// MARK: - Previews
+
+#Preview("Autovisor Settings") {
+    @Previewable @State var store = PreviewFixtures.makeStore(for: .watchtowerAllClear)
+    @Previewable @State var catalog = PreviewStore.catalog()
+    @Previewable @State var dictation = DictationService()
+    AutovisorSettingsView()
+        .environment(store)
+        .environment(store.configuration)
+        .environment(catalog)
+        .environment(dictation)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
+        .frame(width: 720, height: 760)
 }

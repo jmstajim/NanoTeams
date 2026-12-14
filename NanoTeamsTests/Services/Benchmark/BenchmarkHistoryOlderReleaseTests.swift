@@ -198,7 +198,7 @@ final class BenchmarkHistoryOlderReleaseTests: XCTestCase {
     /// A still newer build's run in the side file — on a provider this build does not know — is
     /// kept byte for byte by every rewrite here, and its samples with it.
     func testANewerBuildsRunInTheSideFile_isKeptByEveryRewrite() throws {
-        let future = #"{"schemaVersion":1,"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","startedAt":"2020-01-01T00:00:00Z","provider":"warpdrive"}"#
+        let future = #"{"schemaVersion":1,"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","startedAt":"2020-01-01T22:00:00Z","provider":"warpdrive"}"#
         let futureSample = #"{"runID":"6F9619FF-8B86-D011-B42D-00C04FC964FF","sampleIndex":0}"#
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data((future + "\n").utf8).write(to: sut.newerProviderRunsURL)
@@ -222,10 +222,10 @@ final class BenchmarkHistoryOlderReleaseTests: XCTestCase {
     /// prune here.
     func testPrune_keepsTheReadableSamplesOfARunItCannotRead() throws {
         let futureRunID = UUID()
-        let future = #"{"schemaVersion":1,"id":"\#(futureRunID.uuidString)","startedAt":"2020-01-01T00:00:00Z","provider":"warpdrive"}"#
+        let future = #"{"schemaVersion":1,"id":"\#(futureRunID.uuidString)","startedAt":"2020-01-01T22:00:00Z","provider":"warpdrive"}"#
         let futureSample = GenerationBenchmarkSample(
             runID: futureRunID,
-            recordedAt: Date(timeIntervalSince1970: 1_577_836_800),
+            recordedAt: Date(timeIntervalSince1970: 1_577_916_000),
             phase: .measured,
             sampleIndex: 0,
             inputTokens: 800,

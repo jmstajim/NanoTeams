@@ -18,4 +18,36 @@ nonisolated enum ApprovalPresence {
     static func humanPresent(supervisorMode: SupervisorMode, underAutovisor: Bool) -> Bool {
         supervisorMode != .autonomous && !underAutovisor
     }
+
+    /// Overload accounting for an interactive Autovisor pass initiated or continued by a
+    /// Supervisor message (`isAutovisorInteractivePass == true`), where the Supervisor is present
+    /// to answer `ask_supervisor_form` cards and macOS integration approval cards even though
+    /// the Autovisor team's own `supervisorMode` is `.autonomous`.
+    static func humanPresent(
+        supervisorMode: SupervisorMode,
+        underAutovisor: Bool,
+        isAutovisorInteractivePass: Bool
+    ) -> Bool {
+        if isAutovisorInteractivePass { return true }
+        return humanPresent(supervisorMode: supervisorMode, underAutovisor: underAutovisor)
+    }
+
+    /// True when an Autovisor step's current run was initiated or continued by a direct
+    /// non-automated Supervisor turn (queued message, parked answer, or recorded utterance).
+    static func isAutovisorInteractiveStep(
+        step: StepExecution?,
+        hasQueuedSupervisorMessage: Bool
+    ) -> Bool {
+        if hasQueuedSupervisorMessage { return true }
+        guard let step else { return false }
+        if step.effectiveSupervisorAnswer != nil && !step.supervisorAnswerWasAuto {
+            return true
+        }
+        return step.llmConversation.contains { message in
+            !step.supervisorTurnWasAutomated(message)
+                && (message.sourceContext == .supervisorMessage
+                    || message.sourceContext == .supervisorAnswer
+                    || message.sourceContext == .supervisorFeedback)
+        }
+    }
 }

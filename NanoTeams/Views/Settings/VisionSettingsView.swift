@@ -20,7 +20,7 @@ struct VisionSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 LLMVisionCard(
                     config: config,
                     apiToken: $apiToken,
@@ -32,7 +32,7 @@ struct VisionSettingsView: View {
                     }
                 )
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -42,10 +42,25 @@ struct VisionSettingsView: View {
 }
 
 #Preview {
+    @Previewable @State var previewDefaults: UserDefaults = {
+        let suiteName = "com.nanoteams.preview.vision"
+        let storage = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        storage.removePersistentDomain(forName: suiteName)
+        return storage
+    }()
     @Previewable @State var store = PreviewStore.make()
-    @Previewable @State var catalog = PreviewStore.catalog()
+    @Previewable @State var config = PreviewStore.configuration([
+        StoreConfiguration.Keys.llmProvider: LLMProvider.splash.rawValue,
+        StoreConfiguration.Keys.llmBaseURL: "http://127.0.0.1:8000",
+        StoreConfiguration.Keys.llmModel: PreviewStore.servedSplashModel.suggestedName,
+        StoreConfiguration.Keys.visionEnabled: true,
+    ])
+    @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
     VisionSettingsView()
+        .defaultAppStorage(previewDefaults)
         .environment(store)
-        .environment(store.configuration)
+        .environment(config)
         .environment(catalog)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
 }

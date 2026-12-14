@@ -6,10 +6,10 @@ import SwiftUI
 /// Spinner: `NTMSLoader(font: Typography.termXs, color: Colors.accent)`
 /// — matches the caption's line-height (termXs = 11pt) so glyph and text
 /// sit on the same baseline. The accent color is the design's "alive"
-/// signal; the caption stays muted (`textTertiary`) so the spinner reads
-/// as the activity tell.
+/// signal; the caption stays secondary (`textSecondary`) so the spinner reads
+/// as the activity tell while meeting readable caption contrast.
 ///
-/// Typography: `termXs.medium` + `textTertiary`, identical to
+/// Typography: `termXs.medium` + `textSecondary`, identical to
 /// `MessageThinkingSection`'s label (both are the same concept — a
 /// transient status row under a spinner). Italic is intentionally
 /// excluded — in SF Mono italic is a pseudo-slant that breaks the
@@ -28,7 +28,7 @@ struct MessageLoaderLabel: View {
             NTMSLoader(font: Typography.termXs, color: Colors.accent)
             Text(text)
                 .font(Typography.termXs.weight(.medium))
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
     }
 }

@@ -58,6 +58,7 @@ nonisolated enum EffectiveToolset {
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy,
         mcpTools: MCPResolvedTools = .empty,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
         fileManager: FileManager = .default
     ) -> [ToolSchema] {
         let stage1 = LLMExecutionService.resolveToolSchemas(
@@ -68,7 +69,8 @@ nonisolated enum EffectiveToolset {
             isVisionConfigured: isVisionConfigured,
             approval: approval,
             autovisorTeamPolicy: autovisorTeamPolicy,
-            mcpTools: mcpTools
+            mcpTools: mcpTools,
+            macOSPolicy: macOSPolicy
         )
         return applyStorageFilters(stage1, storage: storage, fileManager: fileManager)
     }

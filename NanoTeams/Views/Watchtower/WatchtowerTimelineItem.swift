@@ -102,74 +102,109 @@ struct WatchtowerTimelineItem: View {
         }
     }
 
-    /// Role name in bold + the action text in secondary — the design's
-    /// `ActivityRow` two-tone label. Falls back to a single secondary run when
-    /// the text doesn't lead with the role name (chat-mode phrasing).
-    @ViewBuilder
-    private var activityText: some View {
-        let name = event.role.displayName
-        let full = event.displayText
-        if full.hasPrefix(name) {
-            Text(name).fontWeight(.semibold).foregroundStyle(Colors.textPrimary)
-                + Text(String(full.dropFirst(name.count))).foregroundStyle(Colors.textSecondary)
-        } else {
-            Text(full).foregroundStyle(Colors.textSecondary)
+    private var formattedTime: String {
+        event.timestamp.formatted(date: .omitted, time: .shortened)
+    }
+
+    private var roleDisplayName: String {
+        if let name = event.roleDefinition?.name, !name.isEmpty {
+            return name
         }
+        return event.role.displayName
+    }
+
+    /// Concise action phrase rendered after the role name — strips the leading
+    /// duplicate `event.role.displayName` from `TimelineEvent.displayText` while
+    /// keeping the model property untouched for `WatchtowerTimelineBuilderTests`.
+    private var actionSuffix: String {
+        if event.isChatMode {
+            switch event.eventType {
+            case .started:   return "chat started"
+            case .completed: return "chat ended"
+            case .failed:    return "chat failed"
+            }
+        }
+        let raw = event.displayText
+        let rolePrefix = event.role.displayName + " "
+        let stripped = raw.hasPrefix(rolePrefix) ? String(raw.dropFirst(rolePrefix.count)) : raw
+        if stripped.hasPrefix("started working on ") {
+            return "started " + stripped.dropFirst("started working on ".count)
+        }
+        if stripped.hasPrefix("finished working on ") {
+            return "finished " + stripped.dropFirst("finished working on ".count)
+        }
+        if stripped.hasPrefix("failed on ") {
+            return "failed " + stripped.dropFirst("failed on ".count)
+        }
+        return stripped
     }
 
     var body: some View {
         Button(action: onTap) {
-            HStack(alignment: .top, spacing: Spacing.s) {
+            HStack(spacing: Spacing.s) {
                 StatusGlyph(
                     glyph: statusGlyph.glyph,
                     color: statusGlyph.color,
                     animatesWork: statusGlyph.animates,
                     font: Typography.termSm
                 )
-                .padding(.top, 1)
 
-                ActivityFeedRoleAvatar(
-                    role: event.role,
-                    roleDefinition: event.roleDefinition,
-                    size: 20
-                )
-                .padding(.top, 1)
+                HStack(spacing: Spacing.xs) {
+                    ActivityFeedRoleAvatar(
+                        role: event.role,
+                        roleDefinition: event.roleDefinition,
+                        size: 14
+                    )
 
-                // Event text — role name bold, action text secondary (1:1 ActivityRow).
-                VStack(alignment: .leading, spacing: 2) {
-                    activityText
-                        .font(Typography.termSm)
-                        .lineLimit(2)
-
-                    Text(event.taskTitle)
-                        .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
+                    Text(roleDisplayName)
+                        .font(Typography.termSm.weight(.medium))
+                        .foregroundStyle(Colors.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                .layoutPriority(1)
 
-                Spacer(minLength: Spacing.s)
-
-                // Timestamp
-                Text(event.timestamp.formatted(.relative(presentation: .named)))
-                    .font(Typography.term2xs)
+                Text(actionSuffix)
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
-                    .foregroundStyle(Colors.textTertiary)
-                    .padding(.top, 1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: Spacing.xs)
+
+                Text(event.taskTitle)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(minWidth: 0, maxWidth: 160, alignment: .trailing)
+                    .layoutPriority(-1)
+
+                Text(formattedTime)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: 48, alignment: .trailing)
+                    .layoutPriority(2)
             }
             .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.xsPlus)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(isHovered ? Colors.surfaceHover : Color.clear)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help("\(event.displayText) — \(event.taskTitle)")
         .onHover { hovering in
-            withAnimation(reduceMotion ? .none : Animations.quick) {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
                 isHovered = hovering
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(event.displayText) in \(event.taskTitle), \(event.timestamp.formatted(.relative(presentation: .named)))")
-        .accessibilityHint("Double-click to open task")
+        .accessibilityLabel("\(event.displayText) in \(event.taskTitle), \(formattedTime)")
+        .accessibilityHint("Click to open task")
     }
 }
 
@@ -223,7 +258,7 @@ struct WatchtowerTimelineItem: View {
             onTap: {}
         )
     }
-    .padding()
+    .padding(Spacing.m)
     .frame(width: 400)
     .background(NTMSBackground())
 }

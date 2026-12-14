@@ -120,6 +120,7 @@ private enum QuickCapturePanelPreview {
         let id = UUID()
         let label: String
         let mode: QuickCaptureMode
+        var selectedTarget: QuickCaptureTarget = .tasks
         let formState: QuickCaptureFormState
         let height: CGFloat
     }
@@ -228,6 +229,23 @@ private enum QuickCapturePanelPreview {
                 mode: .taskWorking(roleName: "Tech Lead", isChatMode: true),
                 formState: makeFormState(),
                 height: heightMedium
+            ),
+            Sample(
+                label: "Autovisor · Ready",
+                mode: .autovisorReady(
+                    taskID: workingTaskID,
+                    lastMessage: "All three suites passed at 22:30. Ready to review the release diff or schedule tonight's smoke run."
+                ),
+                selectedTarget: .autovisor,
+                formState: makeFormState(),
+                height: heightCompact
+            ),
+            Sample(
+                label: "Autovisor · Off",
+                mode: .autovisorUnavailable(reason: .disabled),
+                selectedTarget: .autovisor,
+                formState: makeFormState(),
+                height: heightCompact
             )
         ]
     }
@@ -433,6 +451,7 @@ extension View {
     QuickCaptureFormView(
         mode: .taskWorking(roleName: "Tech Lead", isChatMode: false),
         formState: formState,
+        targetTaskID: QuickCapturePanelPreview.workingTaskID,
         onSubmit: {},
         onCancel: {},
         onSelectQuestion: { _ in },
@@ -452,6 +471,7 @@ extension View {
     QuickCaptureFormView(
         mode: .taskWorking(roleName: "Tech Lead", isChatMode: true),
         formState: formState,
+        targetTaskID: QuickCapturePanelPreview.workingTaskID,
         onSubmit: {},
         onCancel: {},
         onSelectQuestion: { _ in },
@@ -484,6 +504,8 @@ extension View {
                     QuickCaptureFormView(
                         mode: sample.mode,
                         formState: sample.formState,
+                        selectedTarget: sample.selectedTarget,
+                        targetTaskID: sample.mode.liveTaskChatMode != nil ? QuickCapturePanelPreview.workingTaskID : nil,
                         onSubmit: {},
                         onCancel: {},
                         onSelectQuestion: { _ in },
@@ -569,6 +591,43 @@ extension View {
     )
     .quickCapturePreviewEnvironment(store: store)
     .quickCapturePreviewChrome(height: QuickCapturePanelPreview.heightTall)
+}
+
+#Preview("Autovisor / Ready") {
+    @Previewable @State var store = QuickCapturePanelPreview.makeStore()
+    @Previewable @State var formState = QuickCapturePanelPreview.makeFormState()
+
+    QuickCaptureFormView(
+        mode: .autovisorReady(
+            taskID: QuickCapturePanelPreview.workingTaskID,
+            lastMessage: "All three suites passed at 22:30. Ready to review the release diff or schedule tonight's smoke run."
+        ),
+        formState: formState,
+        selectedTarget: .autovisor,
+        onSubmit: {},
+        onCancel: {},
+        onSelectQuestion: { _ in },
+        onRequestQuestionnaire: {}
+    )
+    .quickCapturePreviewEnvironment(store: store)
+    .quickCapturePreviewChrome(height: QuickCapturePanelPreview.heightCompact)
+}
+
+#Preview("Autovisor / Off") {
+    @Previewable @State var store = QuickCapturePanelPreview.makeStore()
+    @Previewable @State var formState = QuickCapturePanelPreview.makeFormState()
+
+    QuickCaptureFormView(
+        mode: .autovisorUnavailable(reason: .disabled),
+        formState: formState,
+        selectedTarget: .autovisor,
+        onSubmit: {},
+        onCancel: {},
+        onSelectQuestion: { _ in },
+        onRequestQuestionnaire: {}
+    )
+    .quickCapturePreviewEnvironment(store: store)
+    .quickCapturePreviewChrome(height: QuickCapturePanelPreview.heightCompact)
 }
 
 #endif

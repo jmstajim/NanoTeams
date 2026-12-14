@@ -6,10 +6,11 @@ private typealias JS = JSONSchema
 // MARK: - bash
 
 /// Runs a shell command through the user's login shell, confined by a macOS
-/// Seatbelt sandbox (writes limited to the work folder + temp). Whether a given
-/// command is *allowed* to reach this handler is decided upstream by the command
-/// permission gate (`LLMExecutionService+CommandGate`) — this handler only
-/// executes commands the gate already cleared.
+/// Seatbelt sandbox (writes limited to the work folder + temp) when sandbox
+/// confinement is enabled. Whether a given command is *allowed* to reach this
+/// handler is decided upstream by the command permission gate
+/// (`LLMExecutionService+CommandGate`) — this handler only executes commands
+/// the gate already cleared.
 nonisolated struct BashTool: ToolHandler {
     static let name = TN.bash
     static let schema = ToolSchema(
@@ -18,13 +19,13 @@ nonisolated struct BashTool: ToolHandler {
         Run a shell command in the project work folder via your login shell \
         (supports pipes, &&, globs, redirection). A non-zero exit code is normal output, \
         not a tool error — read `exit_code`/`stderr`. Output is returned verbatim (text); \
-        redirect binary output to a file. Commands run inside a sandbox that confines writes \
-        to the work folder and temp directories.
+        redirect binary output to a file. When sandbox confinement is enabled, commands run inside a sandbox \
+        that confines writes to the work folder and temp directories.
         """,
         parameters: JS.object(
             properties: [
                 "command": JS.string("The shell command to run."),
-                "timeout": JS.integer("Timeout in milliseconds (max 600000)."),
+                "timeout": JS.integer("Timeout in milliseconds (max 600000).", minimum: 1),
                 "working_directory": JS.string(
                     "Directory to run in, relative to the work folder. Defaults to the work folder root."),
                 "run_in_background": JS.boolean(
@@ -43,6 +44,9 @@ nonisolated struct BashTool: ToolHandler {
     static let undeclaredArguments: [String: UndeclaredArgument] = [
         "content": .alias(of: "command"), "text": .alias(of: "command"), "body": .alias(of: "command"),
         "code": .alias(of: "command"), "cmd": .alias(of: "command"), "script": .alias(of: "command"),
+        "cwd": .alias(of: "working_directory"), "workdir": .alias(of: "working_directory"),
+        "dir": .alias(of: "working_directory"),
+        "background": .alias(of: "run_in_background"),
         "description": .ignored(reason: "a command's description is not part of what runs"),
     ]
     // Usable with no work folder open: in default-storage mode the sandbox root is the
@@ -88,7 +92,7 @@ nonisolated struct BashTool: ToolHandler {
                     message: "working_directory does not exist or is not a directory — send a directory relative to the work folder, or omit working_directory to run at its root.",
                     next: NextHint(
                         suggested_cmd: ToolNames.listFiles,
-                        suggested_args: ["path": "."],
+                        suggested_args: ["path": .string(".")],
                         reason: "See the directories under the work folder"
                     ))
             }
@@ -168,7 +172,7 @@ nonisolated struct BashTool: ToolHandler {
                             message: "Command started in the background. Use bash_output with this command_id to read its output or stop it."),
                         next: NextHint(
                             suggested_cmd: TN.bashOutput,
-                            suggested_args: ["command_id": id],
+                            suggested_args: ["command_id": .string(id)],
                             reason: "Read background command output"))
                 } catch {
                     // Classified, not localized: `Process.run()` failures arrive as Cocoa
@@ -443,7 +447,7 @@ nonisolated struct BashOutputTool: ToolHandler {
             properties: [
                 "command_id": JS.string("Id of the background command."),
                 "action": JS.string("read fetches new output; stop terminates the command.",
-                                    enumValues: ["read", "stop"]),
+                                    enumValues: OutputAction.allCases.map(\.rawValue)),
             ],
             required: ["command_id"]
         )
@@ -454,14 +458,27 @@ nonisolated struct BashOutputTool: ToolHandler {
     static let blockedInDefaultStorage = false
     static let excludedInMeetings = true
 
+    /// The verbs the schema advertises — one source for `enumValues`, strict argument
+    /// validation, and exhaustive dispatch below (refusing `"kill"` / `"terminate"` instead
+    /// of silently falling through to `"read"`).
+    enum OutputAction: String, CaseIterable {
+        case read, stop
+    }
+
     static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
             let commandID = try requiredString(args, "command_id")
-            let action = (optionalString(args, "action") ?? "read").lowercased()
+            let action: OutputAction
+            if let raw = args["action"], !(raw is NSNull) {
+                action = try requiredEnum(args, "action", as: OutputAction.self)
+            } else {
+                action = .read
+            }
 
-            if action == "stop" {
+            switch action {
+            case .stop:
                 let stopped = BackgroundBashRegistry.shared.stop(commandID: commandID)
                 guard stopped else {
                     return makeErrorResult(
@@ -473,23 +490,24 @@ nonisolated struct BashOutputTool: ToolHandler {
                     data: BashOutputData(
                         command_id: commandID, command: nil, output: nil,
                         running: false, exit_code: nil, status: "stopped", stop_reason: nil))
-            }
 
-            guard let read = BackgroundBashRegistry.shared.read(commandID: commandID) else {
-                return makeErrorResult(
-                    toolName: Self.name, args: args, code: .invalidArgs,
-                    message: Self.unknownCommandIDMessage(commandID))
+            case .read:
+                guard let read = BackgroundBashRegistry.shared.read(commandID: commandID) else {
+                    return makeErrorResult(
+                        toolName: Self.name, args: args, code: .invalidArgs,
+                        message: Self.unknownCommandIDMessage(commandID))
+                }
+                return makeSuccessResult(
+                    toolName: Self.name, args: args,
+                    data: BashOutputData(
+                        command_id: commandID,
+                        command: read.command,
+                        output: read.newOutput,
+                        running: read.running,
+                        exit_code: read.exitCode.map(Int.init),
+                        status: read.running ? "running" : (read.stopReason == nil ? "finished" : "stopped"),
+                        stop_reason: read.stopReason))
             }
-            return makeSuccessResult(
-                toolName: Self.name, args: args,
-                data: BashOutputData(
-                    command_id: commandID,
-                    command: read.command,
-                    output: read.newOutput,
-                    running: read.running,
-                    exit_code: read.exitCode.map(Int.init),
-                    status: read.running ? "running" : (read.stopReason == nil ? "finished" : "stopped"),
-                    stop_reason: read.stopReason))
         }
     }
 }

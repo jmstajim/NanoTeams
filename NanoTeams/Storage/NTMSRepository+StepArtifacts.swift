@@ -33,7 +33,7 @@ nonisolated extension NTMSRepository {
             throw NTMSRepositoryError.unableToWriteReport(fileURL, underlying: error)
         }
 
-        return paths.relativePathWithinNanoteams(for: fileURL)
+        return paths.relativePathWithinNanoteams(for: fileURL).precomposedStringWithCanonicalMapping
     }
 
     /// Persist a binary-format artifact (PDF, RTF, DOCX) alongside the markdown original.
@@ -56,7 +56,7 @@ nonisolated extension NTMSRepository {
         let fileURL = roleDir.appendingPathComponent("artifact_\(slug).\(fileExtension)", isDirectory: false)
 
         try data.write(to: fileURL, options: [.atomic])
-        return paths.relativePathWithinNanoteams(for: fileURL)
+        return paths.relativePathWithinNanoteams(for: fileURL).precomposedStringWithCanonicalMapping
     }
 
     /// Reads `tasks_index.json` and walks the ancestor chain for the given task ID.

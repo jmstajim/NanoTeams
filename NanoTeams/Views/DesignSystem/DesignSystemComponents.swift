@@ -22,31 +22,33 @@ struct NTMSSectionHeader: View {
     var actionLabel: String?
 
     var body: some View {
-        HStack {
-            HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.xs) {
                 if let systemImage {
                     Image(systemName: systemImage)
                         .font(Typography.termXs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                 }
-                // Signature uppercase-mono section label (MonoLabel treatment).
                 Text(title.uppercased())
                     .font(Typography.termXs)
-                    .fontWeight(.medium)
+                    .fontWeight(.semibold)
                     .tracking(Typography.labelTracking)
                     .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
             }
+            .fixedSize()
             .accessibilityAddTraits(.isHeader)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if let action, let actionLabel {
                 Button(action: action) {
                     Text(actionLabel)
-                        .font(Typography.subheadline)
+                        .font(Typography.termXs.weight(.medium))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Colors.accent)
+                .fixedSize()
             }
         }
         .padding(.bottom, Spacing.xs)
@@ -67,9 +69,9 @@ struct NTMSEmptyState: View {
     var actionLabel: String?
 
     var body: some View {
-        VStack(spacing: Spacing.m) {
+        VStack(spacing: Spacing.s) {
             Image(systemName: systemImage)
-                .font(.system(size: 36, weight: .light))
+                .font(Typography.term2xl.weight(.light))
                 .foregroundStyle(Colors.textTertiary)
                 .accessibilityHidden(true)
 
@@ -91,7 +93,7 @@ struct NTMSEmptyState: View {
                     .padding(.top, Spacing.xs)
             }
         }
-        .padding(Spacing.xl)
+        .padding(Spacing.m)
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
@@ -118,15 +120,41 @@ struct NTMSSearchEmptyState: View {
     }
 }
 
+// MARK: - Info Tip Hover Scope
+
+extension EnvironmentValues {
+    @Entry var infoTipContainerHovered: Bool? = nil
+}
+
+private struct InfoTipHoverScopeModifier: ViewModifier {
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
+            .environment(\.infoTipContainerHovered, isHovered)
+    }
+}
+
+extension View {
+    /// Marks a row or card header as the hover region that reveals nested click-only
+    /// `InfoTip` icons (`opacity: 0 → 1`) with zero layout shift and no responder/focus
+    /// participation (`CLAUDE.md #50`). Attach strictly to compact headers/rows — never
+    /// around `NSScrollView`-backed editors.
+    func infoTipHoverScope() -> some View {
+        modifier(InfoTipHoverScopeModifier())
+    }
+}
+
 // MARK: - Info Tip
 
-/// ⓘ button that shows a help popover with explanatory text.
+/// Hover-revealed, click-only `ⓘ` button that opens a monospaced Markdown popover.
 ///
-/// Every parameter but `text` defaults to the plain-info rendering, so a caller
-/// that just needs a help affordance writes `InfoTip("…")`. The symbol / tint /
-/// font knobs exist so a tip can carry STATE (e.g. the Autovisor goal tip turns
-/// into a warning triangle) and size itself to the label it sits beside, without
-/// a second popover implementation drifting from this one on width or padding.
+/// Resting visibility stays at `opacity: 0` (preserving layout slot and VoiceOver tree)
+/// until its enclosing `.infoTipHoverScope()` row/header is hovered (`Colors.textSecondary`),
+/// or until the icon itself is hovered/open (`tint`, default `Colors.accent`). Pass
+/// `alwaysVisible: true` for active warnings that must stay visible at rest.
 ///
 /// Deliberately carries NO `.keyboardShortcut` / `.focusable`: instances sit in
 /// the ancestor chain of `NSScrollView`-backed editors, where responder-participating
@@ -139,8 +167,12 @@ struct InfoTip: View {
     let tint: Color
     let font: Font
     let accessibilityLabel: String
+    let alwaysVisible: Bool
 
-    @State private var isPresented = false
+    @Environment(\.infoTipContainerHovered) private var containerHovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPresented: Bool
+    @State private var isIconHovered = false
 
     // Explicit rather than memberwise so `text` stays positional-first —
     // `InfoTip("…")` is the common call. Defaults live here only, so there is
@@ -148,15 +180,28 @@ struct InfoTip: View {
     init(
         _ text: String,
         systemImage: String = "info.circle",
-        tint: Color = Colors.textTertiary,
-        font: Font = Typography.subheadline,
-        accessibilityLabel: String = "More information"
+        tint: Color = Colors.accent,
+        font: Font = Typography.termXs.weight(.light),
+        accessibilityLabel: String = "More information",
+        alwaysVisible: Bool = false,
+        initialPresented: Bool = false
     ) {
         self.text = text
         self.systemImage = systemImage
         self.tint = tint
         self.font = font
         self.accessibilityLabel = accessibilityLabel
+        self.alwaysVisible = alwaysVisible
+        self._isPresented = State(initialValue: initialPresented)
+    }
+
+    private var isVisible: Bool {
+        alwaysVisible || isPresented || isIconHovered || (containerHovered == true)
+    }
+
+    private var glyphColor: Color {
+        if isPresented || isIconHovered { return tint }
+        return alwaysVisible ? tint : Colors.textSecondary
     }
 
     var body: some View {
@@ -165,16 +210,50 @@ struct InfoTip: View {
         } label: {
             Image(systemName: systemImage)
                 .font(font)
-                .foregroundStyle(tint)
+                .foregroundStyle(glyphColor)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(isVisible ? 1 : 0)
+        .animation(reduceMotion ? nil : Animations.quick, value: isVisible)
+        .onHover { isIconHovered = $0 }
         .accessibilityLabel(accessibilityLabel)
-        .popover(isPresented: $isPresented) {
-            Text(text)
-                .font(Typography.termBase)
-                .frame(width: 240)
+        .accessibilityHint(plainText)
+        .terminalPopover(isPresented: $isPresented) {
+            popoverText
+                .font(Typography.termSm)
+                .fontDesign(.monospaced)
+                .lineSpacing(2)
+                .foregroundStyle(Colors.textPrimary)
+                .textSelection(.enabled)
+                .frame(idealWidth: 260, maxWidth: 300, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(Spacing.m)
         }
+    }
+
+    @ViewBuilder
+    private var popoverText: some View {
+        if let attributed = Self.parsedMarkdown(text) {
+            Text(attributed)
+        } else {
+            Text(text)
+        }
+    }
+
+    private var plainText: String {
+        if let attributed = Self.parsedMarkdown(text) {
+            return String(attributed.characters)
+        }
+        return text
+    }
+
+    private static func parsedMarkdown(_ raw: String) -> AttributedString? {
+        try? AttributedString(
+            markdown: raw,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )
     }
 }
 
@@ -207,7 +286,7 @@ struct InfoTip: View {
         )
         .frame(height: 200)
 
-        Divider()
+        TerminalDivider()
 
         NTMSEmptyState(
             title: "No Results",
@@ -240,44 +319,106 @@ struct InfoTip: View {
     .background(Colors.surfacePrimary)
 }
 
-extension View {
-    /// Card style: surfaceCard fill, near-sharp corners, 1px hairline box border.
-    /// The terminal pane look — depth is the border, not a shadow.
-    /// Used by settings views (WorkFolder, LLM, General) for consistent card appearance.
-    func cardStyle() -> some View {
-        self
-            .padding(Spacing.standard)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle.squircle(CornerRadius.medium).fill(Colors.surfaceCard))
-            .overlay(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-            )
+#if DEBUG
+// periphery:ignore - used in #Preview macros below
+private struct InfoTipPreviewGallery: View {
+    private static let sampleCopy =
+        "Caps `read_file` responses to keep **prompt context** lean.\n\nSet to `0` for unlimited reads."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            HStack(spacing: Spacing.xs) {
+                Text("Resting row (hidden)")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                InfoTip(Self.sampleCopy)
+                Spacer()
+            }
+            .padding(Spacing.s)
+            .background(Colors.surfaceCard)
+            .environment(\.infoTipContainerHovered, false)
+
+            HStack(spacing: Spacing.xs) {
+                Text("Hovered row (revealed)")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                InfoTip(Self.sampleCopy)
+                Spacer()
+            }
+            .padding(Spacing.s)
+            .background(Colors.surfaceHover)
+            .environment(\.infoTipContainerHovered, true)
+
+            HStack(spacing: Spacing.xs) {
+                Text("Warning (always visible)")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                InfoTip(
+                    Self.sampleCopy,
+                    systemImage: "exclamationmark.triangle",
+                    tint: Colors.warning,
+                    alwaysVisible: true
+                )
+                Spacer()
+            }
+            .padding(Spacing.s)
+            .background(Colors.surfaceCard)
+
+            HStack(spacing: Spacing.xs) {
+                Text("Open popover (clicked)")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                InfoTip(Self.sampleCopy, initialPresented: true)
+                Spacer()
+            }
+            .padding(Spacing.s)
+            .background(Colors.surfaceCard)
+            .environment(\.infoTipContainerHovered, true)
+        }
+        .padding(Spacing.l)
+        .frame(width: 360, height: 280, alignment: .topLeading)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }
 
+#Preview("InfoTip — Resting, Hovered & Open (Dark)") {
+    let _ = PreviewFixtures.applyTheme(.terminal)
+    InfoTipPreviewGallery()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("InfoTip — Resting, Hovered & Open (Blush)") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    InfoTipPreviewGallery()
+        .preferredColorScheme(.light)
+}
+#endif
+
 // MARK: - Settings Card
 
-/// Reusable settings card: a `┤ TITLE ├` box-drawing pane around the content, a caption footer
-/// under it. The title chip is text only — the DS pane carries no icon — and the card has no
-/// `systemImage`: it took one for months and never drew it, so 67 call sites named an icon
-/// nobody saw (removed 2026-11-07).
+/// Reusable settings tiling block: a `TerminalPane` around the content with a caption footer
+/// under it. Preserves horizontal `Spacing.standard` (`16pt`) padding for `MCPServersSettingsViewTests`.
 struct SettingsCard<Content: View>: View {
     let header: String
-    var footer: String?
-    /// A trailing control rendered on the `┤ TITLE ├` chip line — forwarded to the
-    /// slot `TerminalPane` already owns. Must stay a `var` (an Optional `var` gets
-    /// an implicit `nil` in the memberwise init, which is what keeps all existing
-    /// call sites compiling); a `let` with a default would be dropped from that
-    /// init entirely, making the parameter unreachable.
-    var headerTrailing: AnyView?
+    var footer: String? = nil
+    /// A trailing control rendered on the pane's header line — forwarded to the
+    /// slot `TerminalPane` owns. Must stay a `var` so existing memberwise call sites keep compiling.
+    var headerTrailing: AnyView? = nil
+    /// Optional click-only `InfoTip` copy placed beside the header title (hover-revealed on header).
+    var info: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            // Titled box-drawing card — the design's `┤ TITLE ├` cut-in pane.
-            TerminalPane(title: header, contentPadding: Spacing.standard, headerTrailing: headerTrailing) {
-                VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            TerminalPane(
+                title: header,
+                contentPadding: Spacing.s,
+                horizontalContentPadding: Spacing.standard,
+                headerTrailing: headerTrailing,
+                info: info
+            ) {
+                VStack(alignment: .leading, spacing: Spacing.xsPlus) {
                     content()
                 }
             }
@@ -285,17 +426,18 @@ struct SettingsCard<Content: View>: View {
             if let footer {
                 Text(footer)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .padding(.horizontal, Spacing.xs)
             }
         }
+        // Subtle top margin so each floating card header groups visually with the card below.
+        .padding(.top, Spacing.xs)
     }
 }
 
 // MARK: - Settings Pill Button
 
-/// Capsule-shaped action button for settings views.
-/// Replaces duplicated pill button patterns across settings views.
+/// Flat square-edged action button for settings views (`CornerRadius.small`, 1pt border).
 struct SettingsPillButton: View {
     let title: String
     let icon: String
@@ -303,12 +445,14 @@ struct SettingsPillButton: View {
     var isDestructive: Bool = false
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    private var effectiveHovered: Bool { isEnabled && isHovered }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: Spacing.xs) {
-                // `.inline` matches the system-icon footprint (14×14) so the
-                // loader visually replaces the leading icon — button keeps
-                // its resting size and reads as one symbol + label.
                 if isLoading {
                     NTMSLoader(.inline)
                 } else {
@@ -318,20 +462,43 @@ struct SettingsPillButton: View {
                     .lineLimit(1)
             }
             .font(Typography.captionSemibold)
-            .foregroundStyle(isDestructive ? Colors.error : Colors.textSecondary)
-            .padding(.horizontal, Spacing.m)
+            .foregroundStyle(
+                isEnabled
+                    ? (isDestructive ? Colors.error : Colors.textPrimary)
+                    : Colors.textSecondary
+            )
+            .padding(.horizontal, Spacing.s)
             .padding(.vertical, Spacing.xs)
             .background(
                 RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.surfaceElevated)
-                    .overlay(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-                    )
+                    .fill(hoverFill)
+            )
+            .overlay(
+                RoundedRectangle.squircle(CornerRadius.small)
+                    .strokeBorder(borderColor, lineWidth: Spacing.hairline)
             )
             .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .trackHover($isHovered)
+        .animationWithReduceMotion(Animations.quick, value: effectiveHovered)
+    }
+
+    private var hoverFill: Color {
+        guard isEnabled else { return Colors.surfaceElevatedSubtle }
+        if effectiveHovered {
+            return isDestructive ? Colors.errorTint : Colors.surfaceHover
+        }
+        return Colors.surfaceElevated
+    }
+
+    private var borderColor: Color {
+        guard isEnabled else {
+            return isDestructive ? Colors.errorBorder.opacity(0.55) : Colors.borderSubtle.opacity(0.55)
+        }
+        if isDestructive { return Colors.errorBorder }
+        return effectiveHovered ? Colors.borderStrong : Colors.borderSubtle
     }
 }
 
@@ -347,7 +514,7 @@ struct SavingIndicator: View {
             NTMSLoader(.inline)
             Text("Saving...")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
     }
 }
@@ -400,68 +567,60 @@ struct SettingsStepperRow: View {
     /// Forwarded to `SettingsStepperControl`. Defaults to `"Unlimited"` for
     /// limit-style settings; pass `nil` when zero is a real count.
     var zeroLabel: String? = "Unlimited"
+    /// Optional click-only `InfoTip` copy placed beside `title` (revealed on row hover).
+    var info: String? = nil
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevated)
-                .frame(width: SettingsLayout.toggleIconSize, height: SettingsLayout.toggleIconSize)
-                .overlay(
-                    Image(systemName: icon)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textSecondary)
-                )
-            Text(title)
-                .font(Typography.subheadline)
+        HStack(spacing: Spacing.s) {
+            Image(systemName: icon)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 16)
+            HStack(spacing: Spacing.xs) {
+                Text(title)
+                    .font(Typography.subheadline)
+                    .foregroundStyle(Colors.textPrimary)
+                if let info, !info.isEmpty {
+                    InfoTip(info, accessibilityLabel: "About \(title)")
+                }
+            }
             Spacer()
             SettingsStepperControl(value: $value, range: range, step: step, zeroLabel: zeroLabel)
         }
         .padding(.vertical, Spacing.xs)
-        .padding(.horizontal, Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(isHovered ? Colors.surfaceHover : .clear)
-        )
+        .padding(.horizontal, Spacing.xs)
+        .background(isHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+        .contentShape(Rectangle())
         .trackHover($isHovered)
-        .animation(Animations.quick, value: isHovered)
+        .environment(\.infoTipContainerHovered, isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
     }
 }
 
 // MARK: - Settings Item Header
 
-/// Icon-in-rounded-rect + title + subtitle header row for settings cards.
-/// Used in server card (LLMSettingsView) and folder header (WorkFolderSettingsView).
+/// Bare icon + title + subtitle header row for settings panes.
 struct SettingsItemHeader: View {
     let icon: String
     let title: String
     let subtitle: String
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevated)
-                .frame(
-                    width: SettingsLayout.cardIconSize,
-                    height: SettingsLayout.cardIconSize
-                )
-                .overlay(
-                    Image(systemName: icon)
-                        .font(Typography.subheadline)
-                        .foregroundStyle(Colors.textSecondary)
-                )
+        HStack(spacing: Spacing.s) {
+            Image(systemName: icon)
+                .font(Typography.subheadline)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 20)
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                // Mono title — mixed-case + primary. This header carries dynamic
-                // content for some callers (e.g. the work-folder name), so it must
-                // not uppercase/dim or that content becomes an illegible all-caps slug.
                 Text(title)
                     .font(Typography.termSm)
                     .fontWeight(.medium)
                     .foregroundStyle(Colors.textPrimary)
                 Text(subtitle)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -518,10 +677,12 @@ struct SettingsDisclosureRow<Content: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder let content: () -> Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             Button {
-                withAnimation(Animations.quick) { isExpanded.toggle() }
+                withAnimation(reduceMotion ? nil : Animations.quick) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: Spacing.xs) {
                     DisclosureChevron(isExpanded: isExpanded)
@@ -546,33 +707,113 @@ struct SettingsDisclosureRow<Content: View>: View {
 
 // MARK: - Sheet Header
 
-/// Standardized sheet header with icon, title, and subtitle.
-/// Eliminates the duplicated icon-in-rounded-rect + title + subtitle pattern.
+/// Standardized sheet header with bare tinted glyph, title, and subtitle.
 struct SheetHeader: View {
     let title: String
-    let subtitle: String
+    var subtitle: String = ""
     let systemImage: String
     var tintColor: Color = Colors.warning
+    /// Optional click-only `InfoTip` copy placed beside `title` (revealed on header hover).
+    var info: String? = nil
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
-            ZStack {
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(tintColor.opacity(DynamicTintOpacity.background))
-                    .frame(width: SheetLayout.headerIconSize, height: SheetLayout.headerIconSize)
-                Image(systemName: systemImage)
-                    .font(Typography.termXl)
-                    .foregroundStyle(tintColor)
-            }
+        HStack(spacing: Spacing.s) {
+            Image(systemName: systemImage)
+                .font(Typography.termXl)
+                .foregroundStyle(tintColor)
+                .frame(width: 28, alignment: .center)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                Text(title)
-                    .font(Typography.termLg)
-                    .foregroundStyle(Colors.textPrimary)
-                Text(subtitle)
-                    .font(Typography.subheadline)
-                    .foregroundStyle(Colors.textSecondary)
+                HStack(spacing: Spacing.xs) {
+                    Text(title)
+                        .font(Typography.termLg)
+                        .foregroundStyle(Colors.textPrimary)
+                    if let info, !info.isEmpty {
+                        InfoTip(info, accessibilityLabel: "About \(title)")
+                    }
+                }
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(Typography.subheadline)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Spacing.s)
+        .infoTipHoverScope()
+    }
+}
+
+// MARK: - Terminal Flow Layout
+
+/// Left-to-right wrapping layout aligned on each row's first text baseline.
+/// Keeps fixed-size buttons/chips on one line and wraps overflowing items onto
+/// subsequent lines instead of squeezing them mid-label.
+struct TerminalFlowLayout: Layout {
+    var spacing: CGFloat = Spacing.xs
+    var lineSpacing: CGFloat = Spacing.xs
+
+    private struct Arrangement {
+        var origins: [CGPoint] = []
+        var sizes: [CGSize] = []
+        var size: CGSize = .zero
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, maxWidth: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let arrangement = arrange(subviews, maxWidth: bounds.width)
+        for (index, subview) in subviews.enumerated() {
+            let origin = arrangement.origins[index]
+            subview.place(
+                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                proposal: ProposedViewSize(arrangement.sizes[index])
+            )
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, maxWidth: CGFloat) -> Arrangement {
+        var arrangement = Arrangement()
+        var baselines: [CGFloat] = []
+        var lineStart = 0
+        var x: CGFloat = 0
+        var lineTop: CGFloat = 0
+        var widest: CGFloat = 0
+
+        func closeLine(upTo end: Int) {
+            guard lineStart < end else { return }
+            let ascent = baselines[lineStart..<end].max() ?? 0
+            var descent: CGFloat = 0
+            for index in lineStart..<end {
+                arrangement.origins[index].y = lineTop + ascent - baselines[index]
+                descent = max(descent, arrangement.sizes[index].height - baselines[index])
+            }
+            lineTop += ascent + descent + lineSpacing
+        }
+
+        for (index, subview) in subviews.enumerated() {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let proposal = ProposedViewSize(width: min(ideal.width, maxWidth), height: nil)
+            let size = subview.sizeThatFits(proposal)
+            if x > 0, x + size.width > maxWidth {
+                closeLine(upTo: index)
+                lineStart = index
+                x = 0
+            }
+            arrangement.origins.append(CGPoint(x: x, y: 0))
+            arrangement.sizes.append(size)
+            baselines.append(subview.dimensions(in: proposal)[VerticalAlignment.firstTextBaseline])
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+        }
+        closeLine(upTo: subviews.count)
+        arrangement.size = CGSize(width: widest, height: subviews.isEmpty ? 0 : lineTop - lineSpacing)
+        return arrangement
     }
 }
 

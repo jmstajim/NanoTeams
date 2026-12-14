@@ -22,32 +22,32 @@ struct GlobalContextCard: View {
     var body: some View {
         SettingsCard(
             header: "Global Context",
-            footer: "Empty by default — a blank field emits no Global guidance section at all. The one-tool-per-response rule ships inside the Tool Calling section of every call that has tools."
+            info: "Added to every LLM system prompt that has a tool loop (step execution, teammate consultation, team meetings). Use this for cross-cutting instructions you want every role to follow. Edits apply to new sessions — running steps keep the value cached at start.\n\nEmpty by default — a blank field emits no Global guidance section at all. The one-tool-per-response rule ships inside the Tool Calling section of every call that has tools."
         ) {
             VStack(alignment: .leading, spacing: Spacing.m) {
-                Text("Added to every LLM system prompt that has a tool loop (step execution, teammate consultation, team meetings). Use this for cross-cutting instructions you want every role to follow. Edits apply to new sessions — running steps keep the value cached at start.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 TextEditor(text: $config.globalContext)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(Typography.termBase)
+                    .overlay(alignment: .topLeading) {
+                        if config.globalContext.isEmpty {
+                            Text("Optional instructions applied to every role prompt…")
+                                .font(Typography.termBase)
+                                .foregroundStyle(Colors.textTertiary)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .inputSurface(.editor, minHeight: 160) { PromptMarker() }
 
                 HStack {
-                    Button {
+                    Button("Reset to Default") {
                         // NOT `config.globalContext = AppDefaults.globalContext`:
                         // that assignment's `didSet` persists a copy of the default
                         // and pins this install to today's text, which is exactly
                         // the cohort `purgeStaleDefaultGlobalContext` exists to
                         // unwind. The helper assigns, then drops the stored key.
                         config.resetGlobalContextToDefault()
-                    } label: {
-                        Text("Reset to Default")
-                            .font(Typography.caption)
-                            .foregroundStyle(Colors.accent)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.terminalGhostCompact)
                     .disabled(config.globalContext == AppDefaults.globalContext)
 
                     Spacer()
@@ -55,6 +55,7 @@ struct GlobalContextCard: View {
                     Text("\(config.globalContext.count) chars")
                         .font(Typography.caption)
                         .foregroundStyle(Colors.textSecondary)
+                        .monospacedDigit()
                 }
             }
         }

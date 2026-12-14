@@ -12,7 +12,7 @@ struct GenerateTeamSystemPromptCard: View {
     var body: some View {
         SettingsCard(
             header: "System Prompt",
-            footer: "Empty = use the built-in team generation prompt."
+            info: "Empty = use the built-in team generation prompt."
         ) {
             Toggle(isOn: Binding(
                 get: { isUsingDefault },
@@ -30,13 +30,10 @@ struct GenerateTeamSystemPromptCard: View {
             .toggleStyle(.terminal)
 
             if !isUsingDefault {
-                HStack(alignment: .top, spacing: Spacing.xs) {
-                    PromptMarker()
-                    TextEditor(text: $config.teamGenSystemPrompt)
-                        .font(Typography.caption)
-                        .frame(minHeight: 280)
-                        .inputSurface(.editor)
-                }
+                TextEditor(text: $config.teamGenSystemPrompt)
+                    .font(Typography.caption)
+                    .frame(minHeight: 280)
+                    .inputSurface(.editor) { PromptMarker() }
 
                 HStack {
                     SettingsPillButton(title: "Load Built-in Default", icon: "doc.on.doc") {
@@ -47,7 +44,7 @@ struct GenerateTeamSystemPromptCard: View {
 
                     Text("\(config.teamGenSystemPrompt.count) chars")
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .monospacedDigit()
                 }
             }

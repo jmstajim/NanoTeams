@@ -542,8 +542,127 @@ final class StoreConfiguration {
         didSet { persistVisionSlot() }
     }
 
+    /// Called after `adoptServedModel` records a served-model reading so the orchestrator can mirror
+    /// the reading (and its `vision` capability / memo invalidation) into `LLMExecutionService`
+    /// even when `adoptServedModel` was triggered from a Settings card or a secondary Splash server
+    /// that `LLMStatusMonitor` does not poll.
+    @ObservationIgnored
+    var onServedModelAdopted: (@MainActor (_ served: ServedModel, _ baseURL: String, _ provider: LLMProvider) -> Void)?
+
+    /// Session-scoped (never persisted) definitive vision-capability verdicts observed from live
+    /// servers — populated by `adoptServedModel` (Splash `/v1/models` `vision` field) and by
+    /// `LLMExecutionService.onModelVisionObserved` (`modelSupportsVision` probes on any provider).
+    /// Written only when the map changes so periodic reachability polls do not re-render observers.
+    private(set) var observedModelVisionSupport: [ModelSlotReference: Bool] = [:]
+
+    /// Records a server-chosen model's `vision` capability for every name it answers to, replacing
+    /// any earlier entries recorded for `(provider, baseURL)`.
+    func noteServedModelVision(_ served: ServedModel, baseURL: String, provider: LLMProvider) {
+        let normalized = baseURL.normalizedBaseURL
+        guard provider.modelChosenByServer, !normalized.isEmpty else { return }
+        var next = observedModelVisionSupport.filter {
+            !($0.key.provider == provider && $0.key.normalizedBase == normalized)
+        }
+        if let vision = served.vision {
+            for name in served.names {
+                next[ModelSlotReference(
+                    modelName: name, normalizedBase: normalized, provider: provider)] = vision
+            }
+        }
+        if next != observedModelVisionSupport {
+            observedModelVisionSupport = next
+        }
+    }
+
+    /// Records a definitive `modelSupportsVision` probe verdict for `config`.
+    ///
+    /// For server-chosen providers (Splash, one model per process), replaces any earlier entries
+    /// recorded for `(provider, normalizedBase)` so stale verdicts from a prior model never leave
+    /// conflicting values behind. For named-model providers (LM Studio/Ollama), replaces any
+    /// casing-equivalent entry for the same `(provider, normalizedBase)`.
+    func noteModelVisionSupport(_ supportsVision: Bool, for config: LLMConfig) {
+        let normalized = config.baseURLString.normalizedBaseURL
+        let model = config.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty, !model.isEmpty else { return }
+        let key = ModelSlotReference(
+            modelName: model, normalizedBase: normalized, provider: config.provider)
+        var next = observedModelVisionSupport.filter { entry in
+            guard entry.key.provider == config.provider,
+                  entry.key.normalizedBase == normalized
+            else { return true }
+            if config.provider.modelChosenByServer {
+                return false
+            }
+            return !ChatModelEnsurer.sameModel(entry.key.modelName, model)
+        }
+        next[key] = supportsVision
+        if next != observedModelVisionSupport {
+            observedModelVisionSupport = next
+        }
+    }
+
+    /// `true` when the global model — or, when `roleOverride` is supplied, that role's effective
+    /// `(provider, baseURL, model)` — has a definitively observed `vision: true` verdict in this
+    /// session.
+    func modelSupportsVision(for roleOverride: LLMOverride? = nil) -> Bool {
+        let provider = roleOverride?.provider ?? llmProvider
+        let rawBase = roleOverride?.baseURLString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedBase = (rawBase.isEmpty ? llmBaseURLString : rawBase).normalizedBaseURL
+        guard !normalizedBase.isEmpty else { return false }
+        let rawModel = roleOverride?.modelName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if provider.modelChosenByServer {
+            if !rawModel.isEmpty {
+                let exact = ModelSlotReference(
+                    modelName: rawModel, normalizedBase: normalizedBase, provider: provider)
+                if let verdict = observedModelVisionSupport[exact] {
+                    return verdict
+                }
+            }
+            // Splash serves one model per process and auto-resolves blank or stale slot names
+            // (including un-adopted `teams.json` role overrides) to it. Both writers replace all
+            // prior entries for `(provider, normalizedBase)`, so every matching entry agrees.
+            return observedModelVisionSupport.first {
+                $0.key.provider == provider && $0.key.normalizedBase == normalizedBase
+            }?.value == true
+        }
+        let modelName = rawModel.isEmpty
+            ? llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            : rawModel
+        guard !modelName.isEmpty else { return false }
+        let exact = ModelSlotReference(
+            modelName: modelName, normalizedBase: normalizedBase, provider: provider)
+        if let verdict = observedModelVisionSupport[exact] {
+            return verdict
+        }
+        return observedModelVisionSupport.first {
+            $0.key.provider == provider
+                && $0.key.normalizedBase == normalizedBase
+                && ChatModelEnsurer.sameModel($0.key.modelName, modelName)
+        }?.value == true
+    }
+
+    /// `true` when image analysis is available — either because the separate `Settings → Vision`
+    /// slot is configured (`isVisionConfigured`) or because the global model natively supports
+    /// vision (`modelSupportsVision(for: nil)`).
+    ///
+    /// Distinct from `isVisionConfigured`, which remains the strict gate for `visionLLMConfig`
+    /// and residency pinning when `Settings → Vision` is enabled.
+    var isVisionAvailable: Bool {
+        isVisionAvailable(for: nil)
+    }
+
+    /// Role-aware counterpart of `isVisionAvailable`.
+    func isVisionAvailable(for roleOverride: LLMOverride?) -> Bool {
+        isVisionConfigured || modelSupportsVision(for: roleOverride)
+    }
+
     var isVisionConfigured: Bool {
         guard visionEnabled else { return false }
+        // On a server-chosen provider (Splash), the server selects its own model automatically
+        // (`defaultModel` is blank until first probed), so a configured base URL is sufficient.
+        if resolvedVisionProvider.modelChosenByServer {
+            return !resolvedVisionBaseURL.isEmpty
+        }
         // I3: trim both branches symmetrically. Pre-fix the override branch
         // accepted "   " as a real model name while the global-fallback
         // branch trimmed first — caller behaviour diverged on whitespace.
@@ -578,7 +697,7 @@ final class StoreConfiguration {
     /// this one does not know. Kept on disk until the person picks a target, so opening the
     /// benchmark screen (which seeds a missing target) does not overwrite it.
     @ObservationIgnored
-    private var unreadableStoredBenchmarkTarget: Data?
+    private(set) var unreadableStoredBenchmarkTarget: Data?
 
     /// That undecodable target as a newer build stored it — its provider, which this build does
     /// not know, and what can be read beside it. What the benchmark screen's notice names
@@ -889,9 +1008,13 @@ final class StoreConfiguration {
 
     // MARK: - Bash (shell command execution)
 
-    /// How the `bash` tool resolves an "ask" command. Default `.semiAutomatic`.
+    /// How the `bash` tool resolves an "ask" command. Default `.manual`.
     var bashMode: BashExecutionMode {
         didSet { storage.set(bashMode.rawValue, forKey: Keys.bashMode) }
+    }
+    /// Whether the LLM judge evaluates `.ask` commands in Auto mode (and applies custom strictness/override to "Ask AI"). Default on.
+    var bashJudgeEnabled: Bool {
+        didSet { storage.set(bashJudgeEnabled, forKey: Keys.bashJudgeEnabled) }
     }
     /// Strictness fed to the Auto judge. Default `.standard`.
     var bashRestrictionLevel: BashRestrictionLevel {
@@ -946,6 +1069,7 @@ final class StoreConfiguration {
     var bashPolicy: BashPolicy {
         BashPolicy(
             mode: bashMode,
+            judgeEnabled: bashJudgeEnabled,
             restrictionLevel: bashRestrictionLevel,
             allowRules: bashAllowRules,
             askRules: bashAskRules,
@@ -959,9 +1083,13 @@ final class StoreConfiguration {
 
     // MARK: - Computer Use (screen control)
 
-    /// How computer-use actions are resolved. Default `.off`.
+    /// How computer-use actions are resolved. Default `.manual`.
     var computerUseMode: ComputerUseMode {
         didSet { storage.set(computerUseMode.rawValue, forKey: Keys.computerUseMode) }
+    }
+    /// Whether the LLM judge evaluates mutating actions in Auto mode. Default on.
+    var computerUseJudgeEnabled: Bool {
+        didSet { storage.set(computerUseJudgeEnabled, forKey: Keys.computerUseJudgeEnabled) }
     }
     /// Strictness fed to the Auto judge. Default `.standard`.
     var computerUseRestrictionLevel: ComputerUseRestrictionLevel {
@@ -998,6 +1126,7 @@ final class StoreConfiguration {
     var computerUsePolicy: ComputerUsePolicy {
         ComputerUsePolicy(
             mode: computerUseMode,
+            judgeEnabled: computerUseJudgeEnabled,
             restrictionLevel: computerUseRestrictionLevel,
             targetAppAllowlist: computerUseTargetAppAllowlist,
             blockedTypingPatterns: computerUseBlockedTypingPatterns,
@@ -1016,6 +1145,34 @@ final class StoreConfiguration {
         didSet {
             persistOverride(mcpJudgeLLMOverride, Slots.mcpJudgeOverride)
         }
+    }
+
+    // MARK: - Native macOS Integrations (Autovisor only)
+
+    /// Permission matrix, allowlists, and judge switches for `macos_calendar`, `macos_reminders`,
+    /// and `macos_contacts`. `judgeOverride` is persisted separately through `Slots.macOSJudgeOverride`
+    /// so newer providers stay isolated under `OlderReleaseSlotStorage` (DEBTS Q-20).
+    var macOSIntegrationsPolicy: MacOSIntegrationPolicy {
+        didSet {
+            let stripped = macOSIntegrationsPolicy.withoutJudgeOverride()
+            if let data = try? JSONCoderFactory.makePersistenceEncoder().encode(stripped) {
+                storage.set(data, forKey: Keys.macOSIntegrationsPolicy)
+            }
+        }
+    }
+
+    /// Optional dedicated LLM override for the macOS Auto judge and "Ask AI" card advice.
+    var macOSJudgeLLMOverride: LLMOverride? {
+        didSet {
+            persistOverride(macOSJudgeLLMOverride, Slots.macOSJudgeOverride)
+        }
+    }
+
+    /// Live `MacOSIntegrationPolicy` with `macOSJudgeLLMOverride` attached.
+    var effectiveMacOSIntegrationsPolicy: MacOSIntegrationPolicy {
+        var policy = macOSIntegrationsPolicy
+        policy.judgeOverride = macOSJudgeLLMOverride
+        return policy
     }
 
     // MARK: - App Update
@@ -1447,6 +1604,8 @@ final class StoreConfiguration {
         )
         self.bashMode = storage.string(forKey: Keys.bashMode)
             .flatMap(BashExecutionMode.init(rawValue:)) ?? BashConstants.defaultMode
+        self.bashJudgeEnabled = (storage.object(forKey: Keys.bashJudgeEnabled) as? Bool)
+            ?? BashConstants.defaultJudgeEnabled
         self.bashRestrictionLevel = storage.string(forKey: Keys.bashRestrictionLevel)
             .flatMap(BashRestrictionLevel.init(rawValue:)) ?? BashConstants.defaultRestrictionLevel
         self.bashAllowRules = (storage.object(forKey: Keys.bashAllowRules) as? [String]) ?? []
@@ -1484,9 +1643,11 @@ final class StoreConfiguration {
             self.bashJudgeLLMOverride = nil
         }
         self.computerUseMode = storage.string(forKey: Keys.computerUseMode)
-            .flatMap(ComputerUseMode.init(rawValue:)) ?? .manual
+            .flatMap(ComputerUseMode.init(rawValue:)) ?? ComputerUseConstants.defaultMode
+        self.computerUseJudgeEnabled = (storage.object(forKey: Keys.computerUseJudgeEnabled) as? Bool)
+            ?? ComputerUsePolicy.defaultJudgeEnabled
         self.computerUseRestrictionLevel = storage.string(forKey: Keys.computerUseRestrictionLevel)
-            .flatMap(ComputerUseRestrictionLevel.init(rawValue:)) ?? .standard
+            .flatMap(ComputerUseRestrictionLevel.init(rawValue:)) ?? ComputerUseConstants.defaultRestrictionLevel
         self.computerUseTargetAppAllowlist = (storage.object(forKey: Keys.computerUseTargetAppAllowlist) as? [String]) ?? []
         self.computerUseBlockedTypingPatterns = (storage.object(forKey: Keys.computerUseBlockedTypingPatterns) as? [String]) ?? []
         self.computerUseBlockedKeyCombos = (storage.object(forKey: Keys.computerUseBlockedKeyCombos) as? [String]) ?? []
@@ -1495,6 +1656,14 @@ final class StoreConfiguration {
         self.computerUseJudgeLLMOverride = Self.loadOverride(
             OlderReleaseSlotStorage.read(Slots.computerUseJudgeOverride, from: storage))
         self.mcpJudgeLLMOverride = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.mcpJudgeOverride, from: storage))
+        if let rawPolicy = storage.object(forKey: Keys.macOSIntegrationsPolicy) as? Data,
+           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(MacOSIntegrationPolicy.self, from: rawPolicy) {
+            self.macOSIntegrationsPolicy = decoded.withoutJudgeOverride()
+        } else {
+            self.macOSIntegrationsPolicy = .default
+        }
+        self.macOSJudgeLLMOverride = Self.loadOverride(
+            OlderReleaseSlotStorage.read(Slots.macOSJudgeOverride, from: storage))
         self.acknowledgedBetaFeatures = Set(
             (storage.object(forKey: Keys.acknowledgedBetaFeatures) as? [String]) ?? [])
         self.externalAgentsEnabled = (storage.object(forKey: Keys.externalAgentsEnabled) as? Bool)
@@ -1613,6 +1782,7 @@ final class StoreConfiguration {
         storage.removeObject(forKey: Keys.searchIndexWatcherDebounceSeconds)
         storage.removeObject(forKey: Keys.globalContext)
         storage.removeObject(forKey: Keys.bashMode)
+        storage.removeObject(forKey: Keys.bashJudgeEnabled)
         storage.removeObject(forKey: Keys.bashRestrictionLevel)
         storage.removeObject(forKey: Keys.bashAllowRules)
         storage.removeObject(forKey: Keys.bashAskRules)
@@ -1623,6 +1793,7 @@ final class StoreConfiguration {
         storage.removeObject(forKey: Keys.bashJudgeModel)
         storage.removeObject(forKey: Keys.bashJudgeLLMOverride)
         storage.removeObject(forKey: Keys.computerUseMode)
+        storage.removeObject(forKey: Keys.computerUseJudgeEnabled)
         storage.removeObject(forKey: Keys.computerUseRestrictionLevel)
         storage.removeObject(forKey: Keys.computerUseTargetAppAllowlist)
         storage.removeObject(forKey: Keys.computerUseBlockedTypingPatterns)
@@ -1631,6 +1802,8 @@ final class StoreConfiguration {
         storage.removeObject(forKey: Keys.computerUseGateFirstCaptureOnly)
         storage.removeObject(forKey: Keys.computerUseJudgeLLMOverride)
         storage.removeObject(forKey: Keys.mcpJudgeLLMOverride)
+        storage.removeObject(forKey: Keys.macOSIntegrationsPolicy)
+        storage.removeObject(forKey: Keys.macOSJudgeLLMOverride)
         storage.removeObject(forKey: Keys.externalAgentsEnabled)
         acknowledgedBetaFeatures = []
         storage.removeObject(forKey: Keys.acknowledgedBetaFeatures)
@@ -1664,6 +1837,7 @@ final class StoreConfiguration {
         visionProvider = nil
         visionModelName = ""
         visionBaseURLString = ""
+        observedModelVisionSupport = [:]
         dismissedNotificationKeys = []
         dismissedFeatureTipIDs = []
         seenSupervisorInputKeys = []
@@ -1694,6 +1868,7 @@ final class StoreConfiguration {
         // Reset button, so the two can't drift.
         resetGlobalContextToDefault()
         bashMode = BashConstants.defaultMode
+        bashJudgeEnabled = BashConstants.defaultJudgeEnabled
         bashRestrictionLevel = BashConstants.defaultRestrictionLevel
         bashAllowRules = []
         bashAskRules = []
@@ -1702,8 +1877,9 @@ final class StoreConfiguration {
         bashSandboxPermissions = BashSandboxPermissions()
         bashAllowUnsandboxedFallback = false
         bashJudgeLLMOverride = nil
-        computerUseMode = .manual
-        computerUseRestrictionLevel = .standard
+        computerUseMode = ComputerUseConstants.defaultMode
+        computerUseJudgeEnabled = ComputerUsePolicy.defaultJudgeEnabled
+        computerUseRestrictionLevel = ComputerUseConstants.defaultRestrictionLevel
         computerUseTargetAppAllowlist = []
         computerUseBlockedTypingPatterns = []
         computerUseBlockedKeyCombos = []
@@ -1711,6 +1887,9 @@ final class StoreConfiguration {
         computerUseGateFirstCaptureOnly = true
         computerUseJudgeLLMOverride = nil
         mcpJudgeLLMOverride = nil
+        macOSIntegrationsPolicy = .default
+        storage.removeObject(forKey: Keys.macOSIntegrationsPolicy)
+        macOSJudgeLLMOverride = nil
         externalAgentsEnabled = AppDefaults.externalAgentsEnabled
         externalAgentsPort = AppDefaults.externalAgentsPort
         // The URL and model above were reset programmatically. `llmProvider`'s

@@ -3,12 +3,13 @@ import SwiftUI
 // MARK: - Star on GitHub Banner
 
 /// Star-on-GitHub prompt shown on the Watchtower app-update card and in Settings →
-/// Updates. Message on the left, accent-filled "Star on GitHub" capsule CTA
-/// on the right (matches the sibling "Open on GitHub" / "Update Now" CTAs).
-/// Tapping the CTA opens the repo.
+/// Updates. Message on the left, secondary terminal "Star on GitHub" CTA on the right
+/// so primary actions ("Update Now") retain the sole accent fill. Tapping opens the repo.
 struct StarOnGitHubBanner: View {
+    /// Pass `false` when nested inside an already-bordered container (e.g. `WatchtowerAppUpdateCard`).
+    var bordered: Bool = true
+
     @Environment(NTMSOrchestrator.self) private var store
-    @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: Spacing.m) {
@@ -33,24 +34,21 @@ struct StarOnGitHubBanner: View {
                     Image(systemName: "star")
                         .font(Typography.caption)
                     Text("Star on GitHub")
-                        .font(Typography.captionSemibold)
+                        .lineLimit(1)
                 }
-                .foregroundStyle(Colors.textOnAccent)
-                .padding(.horizontal, Spacing.m)
-                .padding(.vertical, Spacing.xs)
-                .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accent))
-                .scaleEffect(isHovered ? 1.03 : 1.0)
-                .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.plain)
-            .trackHover($isHovered)
-            .animation(Animations.quick, value: isHovered)
+            .buttonStyle(.terminalSecondary)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(Spacing.standard)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.medium)
-                .fill(Colors.surfaceCard)
-        )
+        .padding(.horizontal, bordered ? Spacing.standard : 0)
+        .padding(.vertical, bordered ? Spacing.m : Spacing.xs)
+        .background(bordered ? Colors.surfaceCard : Color.clear, ignoresSafeAreaEdges: [])
+        .overlay {
+            if bordered {
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+            }
+        }
     }
 }
 
@@ -58,9 +56,13 @@ struct StarOnGitHubBanner: View {
 
 #Preview("Star on GitHub Banner") {
     @Previewable @State var store = PreviewStore.make()
-    StarOnGitHubBanner()
-        .padding()
-        .frame(width: 600)
-        .background(Colors.surfacePrimary)
-        .environment(store)
+    VStack(spacing: Spacing.m) {
+        StarOnGitHubBanner()
+        StarOnGitHubBanner(bordered: false)
+    }
+    .padding()
+    .frame(width: 600)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .environment(store)
 }

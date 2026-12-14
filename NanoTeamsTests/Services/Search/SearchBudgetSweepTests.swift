@@ -9,12 +9,12 @@ import XCTest
 ///
 ///     cat > /tmp/nt_search_sweep.json <<'JSON'
 ///     { "results": "/path/to/exploratory_search_results_real.json",
-///       "cutoffEpoch": 1789171200 }
+///       "cutoffEpoch": 1789251900 }
 ///     JSON
 ///     xcodebuild test-without-building -project NanoTeams.xcodeproj -scheme NanoTeams \
 ///       -destination 'platform=macOS' -only-testing:NanoTeamsTests/SearchBudgetSweepTests
 ///
-/// (`cutoffEpoch` is the recording's own epoch; the example's is cut to the start of its day.)
+/// (`cutoffEpoch` is the recording's own epoch.)
 ///
 /// **Why a harness and not a re-implementation.** The question D-44 asks — what would recall be
 /// at another page size, another per-term cap, another dedup rule — is a pure function of the

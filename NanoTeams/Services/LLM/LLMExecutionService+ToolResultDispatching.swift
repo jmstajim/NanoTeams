@@ -67,6 +67,7 @@ extension LLMExecutionService {
         conversationMessages: inout [ChatMessage]
     ) async -> Bool {
         let lifecycle = delegate?.currentFolderLifecycle
+        let started = ContinuousClock.now
         // The single `{"ok":…}` envelope shown to the LLM and (when reflected)
         // the card. `cardJSON == nil` leaves the `pending` placeholder untouched
         // (delegation success → graph layers). Attribution-bearing tools also
@@ -248,11 +249,13 @@ extension LLMExecutionService {
         // persisted message alike.
         llmEnvelope = Self.appendingRepairNote(
             result.argumentRepairNote, to: carryingWarnings(from: result.outputJSON, into: llmEnvelope))
+        let wireEnvelope = WireToolOutputGuard.clampIfNeeded(
+            toolName: result.toolName, outputJSON: llmEnvelope)
 
         // In-memory tool result for THIS live iteration — unconditional so the
         // assistant tool_call always has a matching tool result (chain protocol).
         conversationMessages.append(ChatMessage(
-            role: .tool, content: llmEnvelope, toolCallID: result.providerID
+            role: .tool, content: wireEnvelope, toolCallID: result.providerID
         ))
 
         // Durable persistence: card reflect + persisted tool message + attribution
@@ -271,6 +274,20 @@ extension LLMExecutionService {
             attributionContext: attributionContext,
             bubbleText: bubbleText
         )
+        if ToolRuntime.isDeferredFinalizedSignal(result.signal) {
+            let resolvedRunID = task.runs.indices.contains(runIndex)
+                ? task.runs[runIndex].id : (task.runs.last?.id ?? 0)
+            logResolvedDeferredToolCall(
+                stepID: stepID,
+                taskID: task.id,
+                runID: resolvedRunID,
+                toolName: result.toolName,
+                argumentsJSON: result.argumentsJSON,
+                resultJSON: llmEnvelope,
+                isError: cardIsError,
+                durationMS: (ContinuousClock.now - started).milliseconds
+            )
+        }
         return cardIsError
     }
 
@@ -399,13 +416,15 @@ extension LLMExecutionService {
         outcome: inout ToolResultsOutcome
     ) async -> Bool {
         let tagResult = memoryStore.processToolResult(result)
-        let contentForConversation: String
+        let rawWireContent: String
         switch tagResult {
         case .passthrough:
-            contentForConversation = result.outputJSON
+            rawWireContent = result.outputJSON
         case .tagged(let content, _):
-            contentForConversation = content
+            rawWireContent = content
         }
+        let contentForConversation = WireToolOutputGuard.clampIfNeeded(
+            toolName: result.toolName, outputJSON: rawWireContent)
 
         // Conditional, and `nil` is the common case for `edit_file`: the envelope is the
         // same turn, so a direction that only restates it costs context and teaches
@@ -414,6 +433,26 @@ extension LLMExecutionService {
             ? ToolErrorNotePolicy.direction(
                 for: result, allowedToolNames: allowedToolNames, dynamicSchemas: dynamicSchemas)
             : nil
+
+        // Through the shared producer, not a second literal: `TaskMutationService`'s own doc
+        // says two producers of one wire shape is the drift class, and this was the second.
+        let toolCallContent = TaskMutationService.toolResultComposite(
+            toolName: result.toolName,
+            argumentsJSON: result.argumentsJSON,
+            resultJSON: result.outputJSON)
+        await appendLLMMessage(stepID: stepID, taskID: taskID, role: .tool, content: toolCallContent)
+
+        // Process side effects (scratchpad, artifacts, error guidance) for ALL results,
+        // including those in the same batch as a supervisor question. Running scratchpad
+        // before appending the `.tool` message lets any disk-write warning or blank-memory
+        // note ride `update_scratchpad`'s own `.tool` turn (Playbook R3.8.3 / P1.1) with
+        // zero index mutation on `conversationMessages` and zero standalone `.user` turn.
+        let scratchpadWireNote = await processScratchpadResult(
+            result: result,
+            stepID: stepID,
+            taskID: taskID,
+            wireIsMidPlanning: wireIsMidPlanning
+        )
 
         // The direction rides the FAILED CALL'S OWN TURN — envelope, blank line, direction —
         // not a `.user` turn of its own (until 2026-09-14 it did). On the two prompt-taught
@@ -432,31 +471,17 @@ extension LLMExecutionService {
         // Flagging `result.isError` (the first cut, 2026-09-14) widened the repair to
         // nil-direction errors such as a typed `ANCHOR_NOT_FOUND`: a retryable 503 then deleted
         // the whole batch, successful results included, and blamed the calls' arguments.
+        let wireContentWithNotes = Self.appendingDirection(
+            scratchpadWireNote,
+            to: Self.appendingDirection(
+                direction,
+                to: Self.appendingRepairNote(argumentRepairNote, to: contentForConversation)))
         conversationMessages.append(
             ChatMessage(
                 role: .tool,
-                content: Self.appendingDirection(
-                    direction,
-                    to: Self.appendingRepairNote(argumentRepairNote, to: contentForConversation)),
+                content: wireContentWithNotes,
                 toolCallID: result.providerID,
                 carriesErrorDirection: direction != nil ? true : nil)
-        )
-        // Through the shared producer, not a second literal: `TaskMutationService`'s own doc
-        // says two producers of one wire shape is the drift class, and this was the second.
-        let toolCallContent = TaskMutationService.toolResultComposite(
-            toolName: result.toolName,
-            argumentsJSON: result.argumentsJSON,
-            resultJSON: result.outputJSON)
-        await appendLLMMessage(stepID: stepID, taskID: taskID, role: .tool, content: toolCallContent)
-
-        // Process side effects (scratchpad, artifacts, error guidance) for ALL results,
-        // including those in the same batch as a supervisor question.
-        await processScratchpadResult(
-            result: result,
-            stepID: stepID,
-            taskID: taskID,
-            wireIsMidPlanning: wireIsMidPlanning,
-            conversationMessages: &conversationMessages
         )
         await processCreateArtifactResult(result: result, stepID: stepID, taskID: taskID)
 
@@ -600,5 +625,267 @@ extension LLMExecutionService {
                 kind: question.kind, options: question.options,
                 recommendedOptionID: question.recommendedOptionID)
         }
+    }
+
+    // MARK: - Deferred Tool-Call Logging (T27)
+
+    /// Logs ONE resolved `ToolCallLogRecord` to `tool_calls.jsonl` for a non-parking deferred
+    /// signal whose interim `"pending"`/`"exploring"` stub was skipped in `ToolRuntime.executeOne`.
+    /// Writes the raw untagged resolved `resultJSON`, `errorMessage`, and true end-to-end
+    /// `durationMS` (`durationMS != nil ⟺ handler executed`). `JSONLFileLog` serializes per file
+    /// path across instances, so creating a `ToolCallLogger` here is race-free.
+    func logResolvedDeferredToolCall(
+        stepID: String,
+        taskID: Int,
+        runID: Int? = nil,
+        toolName: String,
+        argumentsJSON: String,
+        resultJSON: String,
+        isError: Bool,
+        durationMS: Double
+    ) {
+        guard let delegate,
+              delegate.loggingEnabled,
+              let workFolderRoot = delegate.workFolderURL
+        else { return }
+        let resolvedRunID: Int
+        if let runID {
+            resolvedRunID = runID
+        } else if let task = delegate.loadedTask(taskID), let latest = task.runs.last {
+            resolvedRunID = latest.id
+        } else {
+            resolvedRunID = 0
+        }
+        let paths = NTMSPaths(workFolderRoot: workFolderRoot)
+        let ancestors = delegate.snapshot?.tasksIndex.ancestorIDs(of: taskID) ?? []
+        let logURL = paths.toolCallsJSONL(taskID: taskID, runID: resolvedRunID, ancestors: ancestors)
+        let logger = ToolCallLogger(logURL: logURL)
+        let errorMessage: String? = isError ? envelopeErrorText(in: resultJSON) : nil
+        logger.append(ToolCallLogRecord(
+            createdAt: MonotonicClock.shared.now(),
+            taskID: taskID,
+            runID: resolvedRunID,
+            roleID: stepID,
+            toolName: toolName,
+            argumentsJSON: argumentsJSON,
+            resultJSON: resultJSON,
+            errorMessage: errorMessage,
+            durationMS: durationMS
+        ))
+    }
+}
+
+// MARK: - Anti-DoS Wire Tool Output Ceiling (P0.9 / T14 / P2.2)
+
+/// Wire-layer anti-DoS ceiling for oversized tool results (Playbook R3.5.5 / R2.5.6).
+///
+/// Unbounded non-pageable streams (`bash`, `bash_output`, MCP tools) are clamped at `maxBytes`
+/// (default `100_000` bytes ≈ 25k tokens). Pageable file readers (`read_file`, `read_lines`)
+/// and other bounded tools are NEVER silently truncated below `Self.maxBytes` (100 KB per
+/// R2.5.6), and are clamped only on extreme single-message bombs exceeding `max(maxBytes,
+/// Self.maxBytes)`.
+///
+/// Always returns valid JSON carrying `meta.truncated = true`, a UTF-8-safe head+tail excerpt,
+/// and an R1.8.1 actionable narrowing warning. Shared with `MeetingToolExecutor`.
+nonisolated enum WireToolOutputGuard {
+    static let maxBytes = 100_000
+
+    private static let unboundedTools: Set<String> = [
+        ToolNames.bash,
+        ToolNames.bashOutput,
+    ]
+
+    static func clampIfNeeded(
+        toolName: String,
+        outputJSON: String,
+        maxBytes: Int = Self.maxBytes
+    ) -> String {
+        guard maxBytes > 0 else { return outputJSON }
+        let isUnbounded = unboundedTools.contains(toolName) || toolName.hasPrefix("mcp__")
+        let effectiveLimit = isUnbounded ? maxBytes : max(maxBytes, Self.maxBytes)
+        let originalBytes = outputJSON.utf8.count
+        guard originalBytes > effectiveLimit else { return outputJSON }
+
+        let warning = narrowingWarning(
+            toolName: toolName, originalBytes: originalBytes, limitBytes: effectiveLimit)
+
+        if var dict = JSONUtilities.parseJSONDictionary(outputJSON) {
+            let clamped = clampEnvelopeDictionary(
+                &dict, originalOutput: outputJSON, warning: warning, limitBytes: effectiveLimit)
+            if clamped.utf8.count <= effectiveLimit {
+                return clamped
+            }
+        }
+        return makeFallbackEnvelope(
+            ok: (JSONUtilities.parseJSONDictionary(outputJSON)?["ok"] as? Bool) ?? true,
+            rawText: outputJSON,
+            warning: warning,
+            limitBytes: effectiveLimit)
+    }
+
+    private static func narrowingWarning(
+        toolName: String, originalBytes: Int, limitBytes: Int
+    ) -> String {
+        if unboundedTools.contains(toolName) {
+            return "Output exceeded \(limitBytes) bytes (\(originalBytes) bytes) and was excerpted "
+                + "(head + tail). Narrow the command output (e.g. pipe through head, tail, grep, "
+                + "or redirect to a file)."
+        }
+        if toolName.hasPrefix("mcp__") {
+            return "Output exceeded \(limitBytes) bytes (\(originalBytes) bytes) and was excerpted "
+                + "(head + tail). Narrow the tool arguments or request a smaller slice."
+        }
+        return "Output exceeded \(limitBytes) bytes (\(originalBytes) bytes) and was excerpted "
+            + "(head + tail). Narrow the query or range to inspect a smaller slice."
+    }
+
+    private static func clampEnvelopeDictionary(
+        _ dict: inout [String: Any],
+        originalOutput: String,
+        warning: String,
+        limitBytes: Int
+    ) -> String {
+        var meta = (dict["meta"] as? [String: Any]) ?? [:]
+        meta["truncated"] = true
+        var warnings = (meta["warnings"] as? [String]) ?? []
+        if !warnings.contains(warning) { warnings.append(warning) }
+        meta["warnings"] = warnings
+        dict["meta"] = meta
+
+        // Reserve room for JSON keys, meta, warning, and JSON string escaping overhead.
+        let metaBytes = encodeJSON(meta)?.utf8.count ?? 512
+        let payloadBudget = max(256, (limitBytes - metaBytes - 512) * 3 / 4)
+
+        if var dataDict = dict["data"] as? [String: Any] {
+            let stringKeys = dataDict.keys.sorted().filter { dataDict[$0] is String }
+            let totalStringBytes = stringKeys.reduce(0) {
+                $0 + ((dataDict[$1] as? String)?.utf8.count ?? 0)
+            }
+            if totalStringBytes > payloadBudget, totalStringBytes > 0 {
+                for key in stringKeys {
+                    guard let value = dataDict[key] as? String else { continue }
+                    let bytes = value.utf8.count
+                    let share = max(128, payloadBudget * bytes / totalStringBytes)
+                    if bytes > share {
+                        dataDict[key] = excerptHeadAndTail(value, maxUTF8Bytes: share)
+                    }
+                }
+                dict["data"] = dataDict
+            }
+            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
+                return encoded
+            }
+            // Non-string massive payload inside `data` (e.g. large array/object): excerpt serialized `data`.
+            if let rawDataJSON = encodeJSON(dataDict) {
+                let shrunk = excerptHeadAndTail(rawDataJSON, maxUTF8Bytes: payloadBudget)
+                dict["data"] = ["excerpt": shrunk]
+                if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
+                    return encoded
+                }
+            }
+        } else if let dataString = dict["data"] as? String {
+            dict["data"] = excerptHeadAndTail(dataString, maxUTF8Bytes: payloadBudget)
+            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
+                return encoded
+            }
+        } else if let content = dict["content"] as? String {
+            dict["content"] = excerptHeadAndTail(content, maxUTF8Bytes: payloadBudget)
+            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
+                return encoded
+            }
+        } else if let response = dict["response"] as? String {
+            dict["response"] = excerptHeadAndTail(response, maxUTF8Bytes: payloadBudget)
+            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
+                return encoded
+            }
+        }
+
+        return makeFallbackEnvelope(
+            ok: (dict["ok"] as? Bool) ?? true,
+            rawText: originalOutput,
+            warning: warning,
+            limitBytes: limitBytes)
+    }
+
+    private static func makeFallbackEnvelope(
+        ok: Bool, rawText: String, warning: String, limitBytes: Int
+    ) -> String {
+        let baseMeta: [String: Any] = ["truncated": true, "warnings": [warning]]
+        let overhead = (encodeJSON(["ok": ok, "data": ["excerpt": ""], "meta": baseMeta])?.utf8.count ?? 512) + 64
+        var excerptBudget = max(64, (limitBytes - overhead) * 3 / 4)
+        for _ in 0..<4 {
+            let excerpt = excerptHeadAndTail(rawText, maxUTF8Bytes: excerptBudget)
+            let envelope: [String: Any] = [
+                "ok": ok,
+                "data": ["excerpt": excerpt],
+                "meta": baseMeta,
+            ]
+            if let encoded = encodeJSON(envelope) {
+                if encoded.utf8.count <= limitBytes || excerptBudget <= 64 {
+                    return encoded
+                }
+                // JSON escaping expanded the excerpt; shrink proportionally.
+                let available = max(64, limitBytes - overhead)
+                let excess = max(1, encoded.utf8.count - overhead)
+                excerptBudget = max(64, excerptBudget * available / excess - 32)
+            } else {
+                break
+            }
+        }
+        return encodeJSON(["ok": ok, "data": ["excerpt": ""], "meta": baseMeta])
+            ?? #"{"ok":true,"meta":{"truncated":true}}"#
+    }
+
+    private static func encodeJSON(_ object: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(
+                  withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Slices `text` into head (60%) + marker + tail (40%) strictly on valid UTF-8 scalar
+    /// boundaries, fitting within `maxUTF8Bytes`.
+    static func excerptHeadAndTail(_ text: String, maxUTF8Bytes: Int) -> String {
+        let totalBytes = text.utf8.count
+        guard totalBytes > maxUTF8Bytes else { return text }
+        let reserveMarkerBytes = 64
+        guard maxUTF8Bytes > reserveMarkerBytes + 16 else {
+            return utf8Prefix(of: text, maxBytes: max(0, maxUTF8Bytes))
+        }
+        let contentBudget = maxUTF8Bytes - reserveMarkerBytes
+        let headBudget = contentBudget * 3 / 5
+        let tailBudget = contentBudget - headBudget
+
+        let head = utf8Prefix(of: text, maxBytes: headBudget)
+        let tail = utf8Suffix(of: text, maxBytes: tailBudget)
+        let omitted = max(0, totalBytes - head.utf8.count - tail.utf8.count)
+        return "\(head)\n\n... [\(omitted) bytes omitted] ...\n\n\(tail)"
+    }
+
+    private static func utf8Prefix(of text: String, maxBytes: Int) -> String {
+        var bytes = 0
+        var end = text.startIndex
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let charBytes = text[end..<next].utf8.count
+            if bytes + charBytes > maxBytes { break }
+            bytes += charBytes
+            end = next
+        }
+        return String(text[..<end])
+    }
+
+    private static func utf8Suffix(of text: String, maxBytes: Int) -> String {
+        var bytes = 0
+        var start = text.endIndex
+        while start > text.startIndex {
+            let prev = text.index(before: start)
+            let charBytes = text[prev..<start].utf8.count
+            if bytes + charBytes > maxBytes { break }
+            bytes += charBytes
+            start = prev
+        }
+        return String(text[start...])
     }
 }

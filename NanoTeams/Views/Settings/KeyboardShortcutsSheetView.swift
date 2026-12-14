@@ -16,33 +16,34 @@ struct KeyboardShortcutsSheetView: View {
                         .foregroundStyle(Colors.textPrimary)
                     Spacer()
                     Button("Done") { dismiss() }
-                        .buttonStyle(.terminalSecondary)
-                        .controlSize(.small)
+                        .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
                 }
-                .padding()
-                .background(Colors.surfaceCard)
+                .padding(.horizontal, Spacing.m)
+                .padding(.vertical, Spacing.s)
+                .background(Colors.surfacePrimary)
                 .overlay(alignment: .bottom) { TerminalDivider() }
             }
-            
+
             if embedInSettings {
                 shortcutsContent
             } else {
                 ScrollView {
                     shortcutsContent
-                        .padding()
+                        .padding(Spacing.m)
                 }
             }
         }
         .frame(width: embedInSettings ? nil : 400, height: embedInSettings ? nil : 500)
         .background {
             if !embedInSettings {
-                Rectangle().fill(Colors.surfaceCard)
+                Rectangle().fill(Colors.surfacePrimary)
             }
         }
+        .fontDesign(.monospaced)
     }
-    
+
     private var shortcutsContent: some View {
-        VStack(spacing: Spacing.xl) {
+        VStack(spacing: Spacing.s) {
             shortcutSection(title: "General", shortcuts: [
                 ("Command Palette", "⌘K"),
                 ("New Task or Chat", "⌘N"),
@@ -51,52 +52,70 @@ struct KeyboardShortcutsSheetView: View {
                 ("Settings", "⌘,"),
                 ("Close Window", "⌘W")
             ])
-            
+
             shortcutSection(title: "Navigation", shortcuts: [
                 ("Watchtower", "⌘1"),
-                ("All Tasks", "⌘2"),
+                ("Autovisor", "⌘2"),
                 ("Active Task", "⌘3")
             ])
-            
+
             shortcutSection(title: "Task Board", shortcuts: [
                 ("Run Step", "⌘R"),
                 ("Stop/Pause", "⌘."),
                 ("Approve Step", "⌘Return")
             ])
 
-            shortcutSection(title: "Text Input", shortcuts: [
-                ("Send message", "⌘Return"),
-                ("New line", "Return"),
-            ])
-
-            Text("When \"Enter sends message\" is enabled in Settings, Enter sends and Shift+Return or Cmd+Return inserts a new line.")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+            shortcutSection(
+                title: "Text Input",
+                info: "When \"Enter sends message\" is enabled in Settings, Enter sends and Shift+Return or Cmd+Return inserts a new line.",
+                shortcuts: [
+                    ("Send message", "⌘Return"),
+                    ("New line", "Return"),
+                ]
+            )
         }
     }
-    
-    private func shortcutSection(title: String, shortcuts: [(String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
-            MonoLabel(text: title, rule: true)
 
-            VStack(spacing: 0) {
+    private func shortcutSection(
+        title: String,
+        info: String? = nil,
+        shortcuts: [(String, String)]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
+                Text(title.uppercased())
+                    .font(Typography.termXs.weight(.semibold))
+                    .tracking(Typography.labelTracking)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(title)
+                    .accessibilityAddTraits(.isHeader)
+                if let info, !info.isEmpty {
+                    InfoTip(info, accessibilityLabel: "About \(title)")
+                }
+                Spacer(minLength: 0)
+            }
+            .infoTipHoverScope()
+
+            VStack(spacing: Spacing.xxs) {
                 ForEach(shortcuts, id: \.0) { (label, key) in
                     HStack {
                         Text(label)
+                            .font(Typography.termSm)
+                            .foregroundStyle(Colors.textPrimary)
                         Spacer()
                         KeyboardKeysView(shortcut: key)
                     }
-                    .padding(.vertical, Spacing.s)
-                    .padding(.horizontal, Spacing.m)
-                    
-                    if label != shortcuts.last?.0 {
-                        TerminalDivider()
-                    }
+                    .padding(.vertical, Spacing.xs)
+                    .padding(.horizontal, Spacing.s)
                 }
             }
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(Colors.surfaceCard)
+            .padding(.vertical, Spacing.xxs)
+            .background(Colors.surfaceCard)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
             )
         }
     }
@@ -107,7 +126,7 @@ struct KeyboardKeysView: View {
     let shortcut: String
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Spacing.xs) {
             ForEach(splitKeys, id: \.self) { key in
                 KeyboardKeyView(key: key)
             }
@@ -134,30 +153,32 @@ struct KeyboardKeysView: View {
 
 struct KeyboardKeyView: View {
     let key: String
-    
+
     var body: some View {
         Text(key)
-            .font(Typography.termBase)
+            .font(Typography.termXs)
+            .monospacedDigit()
+            .lineLimit(1)
             .foregroundStyle(Colors.textSecondary)
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.surfacePrimary)
-                    .shadow(.key)
-            )
+            .padding(.horizontal, Spacing.xsPlus)
+            .padding(.vertical, Spacing.xxs)
+            .background(Colors.surfacePrimary)
             .overlay(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
             )
     }
 }
 
 #Preview("Standalone") {
     KeyboardShortcutsSheetView()
+        .fontDesign(.monospaced)
 }
 
 #Preview("Embedded") {
     KeyboardShortcutsSheetView(embedInSettings: true)
+        .padding(Spacing.m)
         .frame(width: 400, height: 500)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
 }

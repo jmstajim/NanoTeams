@@ -430,18 +430,20 @@ nonisolated enum SupervisorAutoAnswerService {
         var collected = ""
         var reasoning = ""
         var ending = ModelReplyEnding()
+        var contentLoop = OneShotContentLoopGuard()
         do {
             // prefix-cache-owner: registered by the caller —
             // `LLMExecutionService+TaskStateMutations` notes `.oneShot("supervisor auto-answer")`.
             // Logged into the asking step's run log under the Supervisor's name: the answer
             // becomes that step's tool result, and a request that shapes the wire must be
             // readable from the wire log (until 2026-09-07 it was invisible there).
+            let effectiveConfig = try await client.resolvingServedModel(for: config)
             for try await event in client.streamChat(
-                config: config, messages: messages, tools: [],
+                config: effectiveConfig, messages: messages, tools: [],
                 logger: logger, stepID: stepID, roleName: answererRoleName)
             {
-                // A reasoning loop ends the read here, as it ends the step's own stream.
-                guard ending.note(event) else { break }
+                // A repetition loop in either reasoning or visible content ends the read here.
+                guard ending.note(event), contentLoop.note(event.contentDelta) else { break }
                 if !event.contentDelta.isEmpty {
                     collected += event.contentDelta
                 }
@@ -486,7 +488,7 @@ nonisolated enum SupervisorAutoAnswerService {
         // alone refuses only the reasoning of a cut reply; a reply looping in CONTENT until the
         // limit would have carried the same size through it. So an adopted answer is always a
         // reply the model finished itself.
-        guard !ending.wasCut else { return .unavailable }
+        guard !ending.wasCut, !contentLoop.hasLoop else { return .unavailable }
         let answer = ModelReplyChannels.answer(
             content: collected,
             reasoning: reasoning,

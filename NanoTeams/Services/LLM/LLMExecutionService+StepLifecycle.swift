@@ -34,11 +34,17 @@ extension LLMExecutionService {
         let globalConfig = stepRuntime.globalConfig
         let effectiveConfig = stepRuntime.effectiveConfig
         let client = stepRuntime.client
-        let tools = stepRuntime.tools
+        var tools = stepRuntime.tools
         let runtime = stepRuntime.runtime
         let networkLogger = stepRuntime.networkLogger
         let supervisorMode = stepRuntime.supervisorMode
         let roleForMessage = stepRuntime.roleForMessage
+        let isAutovisor = stepRuntime.resolvedTeam?.templateID == AutovisorConstants.teamTemplateID
+        if isAutovisor {
+            executionStates[stepKey]?.autovisorToolsSnapshot = .init(
+                humanPresent: stepRuntime.humanPresent,
+                macOSPolicy: stepRuntime.macOSPolicy)
+        }
 
         // Re-entry: continue the conversation this step actually sent instead of
         // re-synthesizing one. `resume` is nil only for a genuinely fresh step.
@@ -100,16 +106,48 @@ extension LLMExecutionService {
             }
 
             // The served model, AFTER the config is final and BEFORE the mode is resolved and
-            // pinned. On a server that chooses its model, a name it does not list makes the
-            // tool-calling probe answer `nil`, the resolver fall closed to prompt-taught, and the
-            // pin below would keep that wrong mode for the life of the step — so a routine model
-            // switch on the server must fail here, with the one error that names the fix. So must
-            // another server answering on the address: the request would run on it under this
-            // provider's name. Re-entries are checked too, before their pin replays a transcript.
-            if let refusal = await self.servedModelRefusal(config: config, client: client) {
+            // pinned. On a server that chooses its own model (Splash), automatically select the
+            // model it currently serves when the configured name is blank or stale, so the
+            // tool-calling probe checks the actual served model instead of answering `nil` and
+            // pinning prompt-taught for the life of the step. Another server answering on the
+            // address still fails here before anything is sent. Re-entries resolve too, keeping
+            // their pinned transcript mode.
+            switch await self.resolveServedModel(config: config, client: client) {
+            case .resolved(let resolvedConfig):
+                config = resolvedConfig
+            case .foreignServer(let message):
                 await self.completeStepFailure(
-                    stepID: stepID, taskID: taskID, errorMessage: refusal.userDescription(slot: slot))
+                    stepID: stepID, taskID: taskID, errorMessage: message)
                 return
+            }
+
+            // Re-evaluate vision availability AFTER `preflightCheck` and `resolveServedModel` so
+            // `analyze_image` stays advertised when the step's own model reports `vision: true`
+            // (even with `Settings → Vision` off) and is withheld if preflight fell back from a
+            // vision override onto a text-only global model. On Splash, `resolveServedModel` has
+            // already populated `mainModelVisionCache` via `noteServedModel` (zero extra probes).
+            var resolvedVisionAvailable = stepRuntime.resolvedVisionAvailable
+            if stepRuntime.roleHoldsAnalyzeImage {
+                let visionAvailable = await self.isVisionAvailable(
+                    for: config, client: client, stepKey: stepKey)
+                if visionAvailable != resolvedVisionAvailable {
+                    resolvedVisionAvailable = visionAvailable
+                    let liveMacOSPolicy = delegate.macOSIntegrationsPolicy
+                    tools = self.resolveStepTools(
+                        roleDefinition: stepRuntime.roleDefinition,
+                        roleForMessage: roleForMessage,
+                        team: stepRuntime.resolvedTeam,
+                        humanPresent: stepRuntime.humanPresent,
+                        workSuperseded: stepRuntime.workSuperseded,
+                        mcpTools: stepRuntime.mcpTools,
+                        storage: stepRuntime.storage,
+                        mainModelSupportsVision: visionAvailable)
+                    if isAutovisor {
+                        executionStates[stepKey]?.autovisorToolsSnapshot = .init(
+                            humanPresent: stepRuntime.humanPresent,
+                            macOSPolicy: liveMacOSPolicy)
+                    }
+                }
             }
 
             // The tool-calling mode, AFTER the config is final: the probe is keyed by
@@ -182,7 +220,8 @@ extension LLMExecutionService {
                     // the transcript containing this envelope, so the next re-entry of
                     // this step takes the plain-replay branch below instead of appending
                     // the answer a second time.
-                    let answer = step.effectiveSupervisorAnswer ?? ""
+                    let rawAnswer = step.effectiveSupervisorAnswer ?? ""
+                    let answer = isAutovisor ? AutovisorClockContext.prepending(to: rawAnswer) : rawAnswer
                     let answerJSON = self.buildCollaborationToolResult(
                         toolName: ToolNames.askSupervisor,
                         response: answer)
@@ -261,6 +300,35 @@ extension LLMExecutionService {
                     }
                 }
 
+                // In `.promptTaught` mode the tool catalog lives inside `conversation[0]`. In
+                // `.native` mode the `tools` array rides the request separately, while the
+                // untrusted-data boundaries (`macOSResultBoundary`, `mcpResultBoundary`) still
+                // live inside `conversation[0]`. When a parked Autovisor step resumes with an
+                // expanded toolset — e.g. a background `wait_for_events` pass woken by a
+                // Supervisor message (`humanPresent`: false → true, adding `ask_supervisor_form`
+                // and `.ask` macOS tools/actions) or a new macOS/MCP integration toggled on
+                // while parked — refresh ONLY the inline tool-calling body. Ordinary
+                // continuations where no catalog entry or boundary is missing keep
+                // `conversation[0]` byte-identical for the append-only prefix cache.
+                if resumeConversation != nil, isAutovisor {
+                    let promptChanged = Self.refreshAutovisorSystemPromptTools(
+                        in: &conversation, tools: tools, mode: toolCallingMode)
+                    let nativeToolsChanged: Bool
+                    if toolCallingMode == .native,
+                       let previousHash = self.lastNativeToolsHashByStep[stepKey]
+                    {
+                        let currentText = NativeLMStudioClient.nativeToolsText(tools: tools)
+                        let currentHash = PromptPrefixFingerprint.fold(
+                            PromptPrefixFingerprint.fnvOffsetBasis, currentText)
+                        nativeToolsChanged = currentHash != previousHash
+                    } else {
+                        nativeToolsChanged = false
+                    }
+                    if promptChanged || nativeToolsChanged {
+                        executionStates[stepKey]?.expectedPrefixResetPending = true
+                    }
+                }
+
                 // A replayed transcript still carries the previous entry's tags,
                 // and this store's counters start at zero — seed them past every
                 // tag already on the wire so a resumed step can never mint a
@@ -334,7 +402,14 @@ extension LLMExecutionService {
                             tracker: tracker,
                             memoryStore: memoryStore,
                             cumulativeUsage: &cumulativeUsage,
-                            networkLogger: networkLogger
+                            networkLogger: networkLogger,
+                            onResolvedModel: { resolvedModel in
+                                config.modelName = resolvedModel
+                            },
+                            mainModelSupportsVision: resolvedVisionAvailable,
+                            onToolsUpdated: { updatedTools in
+                                tools = updatedTools
+                            }
                         )
                     } catch is CancellationError {
                         throw CancellationError()
@@ -367,29 +442,14 @@ extension LLMExecutionService {
                             continue
                         }
                         if !LLMRetryPolicy.isRetryable(error) { throw error }
-                        // LLM server error — retry instead of killing the step. The
-                        // conversation is already the whole request, so the retry needs
-                        // no rebuild; repair below only fixes a poisoned tail.
-                        llmErrorCount += 1
-                        safetyIterations -= 1
-                        let maxRetries = delegate.maxLLMRetries
-                        if maxRetries > 0, llmErrorCount > maxRetries { throw error }
-                        let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        // The server's own wait when it named one (`Retry-After`), else ours.
-                        let retryDelay = LLMRetryPolicy.delaySeconds(
-                            after: error, default: retryDelaySeconds)
-                        let retryNote = LLMRetryNotice.text(
-                            attempt: llmErrorCount, maxRetries: maxRetries,
-                            errorDescription: msg, delaySeconds: retryDelay)
-                        // Collapse a burst of retries into ONE live-updating bubble
-                        // instead of appending a fresh message per attempt.
-                        await appendOrReplaceRetryNotice(stepID: stepID, taskID: taskID, content: retryNote)
-                        // The repair truncates the poisoned tail, which is a DELIBERATE prefix
-                        // reset — necessary, because the alternative is an unrecoverable HTTP 500
-                        // loop. Arm the same one-shot the planning boundary uses so the next
-                        // request is not reported as a cache defect. Only when it actually fired:
-                        // the flag is consumed on the next report, so arming it on a no-op would
-                        // swallow a genuine miss instead.
+                        // The repair truncates a poisoned tail, which is a DELIBERATE prefix
+                        // reset — necessary, because the alternative is an unrecoverable HTTP
+                        // 400/500 loop. Arm the same one-shot the planning boundary uses so the
+                        // next request is not reported as a cache defect. Only when it actually
+                        // fired: the flag is consumed on the next report, so arming it on a no-op
+                        // would swallow a genuine miss instead. When the error requires repair
+                        // (HTTP 400) and nothing was repaired, throw immediately instead of
+                        // looping forever on an unchanged payload.
                         if ConversationRepairService.repairConversationIfNeeded(&conversation) {
                             executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?
                                 .expectedPrefixResetPending = true
@@ -398,7 +458,35 @@ extension LLMExecutionService {
                             // qualifies for the message-loop ring — but `toolCalls == []` would,
                             // so re-derive rather than argue.
                             self.reseedMessageLoopRing(stepKey: stepKey, from: conversation)
+                        } else if LLMRetryPolicy.requiresConversationRepair(error) {
+                            throw error
                         }
+                        // LLM server error — retry instead of killing the step. The
+                        // conversation is already the whole request, so the retry needs
+                        // no rebuild; repair above only fixes a poisoned tail.
+                        llmErrorCount += 1
+                        safetyIterations -= 1
+                        let configuredMaxRetries = delegate.maxLLMRetries
+                        let maxRetries: Int
+                        if isAutovisor {
+                            maxRetries = configuredMaxRetries > 0
+                                ? min(configuredMaxRetries, AutovisorConstants.maxTransientRetriesPerPass)
+                                : AutovisorConstants.maxTransientRetriesPerPass
+                        } else {
+                            maxRetries = configuredMaxRetries
+                        }
+                        if maxRetries > 0, llmErrorCount > maxRetries { throw error }
+                        let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                        // The server's own wait when it named one (`Retry-After`), else
+                        // exponential backoff with bounded jitter.
+                        let retryDelay = LLMRetryPolicy.delaySeconds(
+                            after: error, attempt: llmErrorCount, default: retryDelaySeconds)
+                        let retryNote = LLMRetryNotice.text(
+                            attempt: llmErrorCount, maxRetries: maxRetries,
+                            errorDescription: msg, delaySeconds: retryDelay)
+                        // Collapse a burst of retries into ONE live-updating bubble
+                        // instead of appending a fresh message per attempt.
+                        await appendOrReplaceRetryNotice(stepID: stepID, taskID: taskID, content: retryNote)
                         try await Task.sleep(for: .seconds(retryDelay))
                         continue
                     }
@@ -484,9 +572,9 @@ extension LLMExecutionService {
                     message = mismatch.userDescription(slot: slot)
                 } else if ContextOverflowClassifier.isContextOverflow(error) {
                     message = ContextBudgetPolicy.overflowFailureMessage(
-                        modelName: effectiveConfig.modelName,
+                        modelName: config.modelName,
                         serverMessage: serverMessage,
-                        provider: effectiveConfig.provider,
+                        provider: config.provider,
                         compaction: self.compactionOutcomeForFailure(
                             stepID: stepID, taskID: taskID),
                         shortening: .of(
@@ -535,6 +623,56 @@ extension LLMExecutionService {
         /// catalogue has moved since, which is the only way a mid-step change is detectable
         /// at all: the schema goes on saying what it said at entry, deliberately.
         let mcpTools: MCPResolvedTools
+        /// Frozen schema inputs retained so `startStepExecution` can re-run tool resolution once
+        /// after `preflightCheck` / `resolveServedModel` if the resolved model's vision capability
+        /// differs from the synchronous cache reading.
+        let roleDefinition: TeamRoleDefinition?
+        let resolvedTeam: Team?
+        let humanPresent: Bool
+        let macOSPolicy: MacOSIntegrationPolicy
+        let workSuperseded: Bool
+        let storage: EffectiveToolset.Storage
+        let roleHoldsAnalyzeImage: Bool
+        let resolvedVisionAvailable: Bool
+    }
+
+    /// Refreshes the inline tool catalog (`.promptTaught`) or untrusted-data boundary (`.native`)
+    /// inside `conversationMessages[0]` to match `tools`. Returns `true` iff `conversationMessages[0]`
+    /// actually changed so the caller can arm `expectedPrefixResetPending`.
+    @discardableResult
+    nonisolated static func refreshAutovisorSystemPromptTools(
+        in conversationMessages: inout [ChatMessage],
+        tools: [ToolSchema],
+        mode: ToolCallingMode
+    ) -> Bool {
+        switch mode {
+        case .promptTaught:
+            return NativeLMStudioClient.refreshPromptTaughtToolCatalogIfExpanded(
+                in: &conversationMessages, tools: tools)
+        case .native:
+            return NativeLMStudioClient.refreshNativeToolBoundaryIfNeeded(
+                in: &conversationMessages, tools: tools)
+        }
+    }
+
+    func resolveStepTools(
+        roleDefinition: TeamRoleDefinition?,
+        roleForMessage: Role,
+        team: Team?,
+        humanPresent: Bool,
+        workSuperseded: Bool,
+        mcpTools: MCPResolvedTools,
+        storage: EffectiveToolset.Storage,
+        mainModelSupportsVision: Bool?
+    ) -> [ToolSchema] {
+        let stage1 = roleDefinition.map {
+            toolSchemas(forDefinition: $0, team: team, humanPresent: humanPresent,
+                        workSuperseded: workSuperseded, mcpTools: mcpTools,
+                        mainModelSupportsVision: mainModelSupportsVision)
+        } ?? toolSchemas(for: roleForMessage, team: team, humanPresent: humanPresent,
+                         workSuperseded: workSuperseded, mcpTools: mcpTools,
+                         mainModelSupportsVision: mainModelSupportsVision)
+        return EffectiveToolset.applyStorageFilters(stage1, storage: storage)
     }
 
     func resolveStepRuntime(
@@ -572,7 +710,7 @@ extension LLMExecutionService {
         // Whether a human is there to approve a held `bash` / computer-use action decides
         // which of those tools ship at all (`ApprovalGatedAvailability`) — the same answer the
         // two gates read for this task, so the schema and the gate cannot disagree.
-        let humanPresent = approvalHumanPresent(task: task, supervisorMode: supervisorMode)
+        let humanPresent = approvalHumanPresent(task: task, step: step, supervisorMode: supervisorMode)
         // An approved change request marks this role `.revisionRequested` without cancelling
         // its step, so the step plays on knowing its output will be replaced. While that is
         // true the role must not build: the amendment target is rewriting the same tree.
@@ -583,15 +721,23 @@ extension LLMExecutionService {
         // snapshot at any moment, so two reads could ship a tool the registry has no handler
         // for, or register one the prompt never named.
         let mcpTools = resolvedMCPTools(humanPresent: humanPresent)
-        let stage1 = roleDefinition.map {
-            toolSchemas(forDefinition: $0, team: resolvedTeam, humanPresent: humanPresent,
-                        workSuperseded: workSuperseded, mcpTools: mcpTools)
-        } ?? toolSchemas(for: roleForMessage, team: resolvedTeam, humanPresent: humanPresent,
-                         workSuperseded: workSuperseded, mcpTools: mcpTools)
-        let tools = EffectiveToolset.applyStorageFilters(
-            stage1,
-            storage: isDefaultStorage ? .defaultStorage : .realFolder(root: workFolderRoot)
-        )
+        let storage: EffectiveToolset.Storage =
+            isDefaultStorage ? .defaultStorage : .realFolder(root: workFolderRoot)
+        let roleHoldsAnalyzeImage = roleDefinition?.toolIDs.contains(ToolNames.analyzeImage)
+            ?? (SystemTemplates.fallbackToolIDs[roleForMessage.baseID]
+                ?? SystemTemplates.fallbackCustomRoleToolIDs).contains(ToolNames.analyzeImage)
+        let resolvedVisionAvailable = delegate.visionLLMConfig != nil
+            || cachedMainModelSeesImages(config: effectiveConfig) == true
+        let macOSPolicy = delegate.macOSIntegrationsPolicy
+        let tools = resolveStepTools(
+            roleDefinition: roleDefinition,
+            roleForMessage: roleForMessage,
+            team: resolvedTeam,
+            humanPresent: humanPresent,
+            workSuperseded: workSuperseded,
+            mcpTools: mcpTools,
+            storage: storage,
+            mainModelSupportsVision: resolvedVisionAvailable)
 
         let paths = NTMSPaths(workFolderRoot: workFolderRoot)
         // For delegated child tasks, log paths nest under the parent's directory tree.
@@ -619,7 +765,8 @@ extension LLMExecutionService {
             // Under the task's ATTACHMENTS, not under `internal/`: the point of writing a
             // screenshot out is that a later call can read it back, and `analyze_image`
             // takes the project-relative path this yields.
-            mcpAttachmentsDir: paths.mcpAttachmentsDir(taskID: task.id, ancestors: ancestors)
+            mcpAttachmentsDir: paths.mcpAttachmentsDir(taskID: task.id, ancestors: ancestors),
+            macOSAdapters: delegate.macOSAdapters
         )
         return StepRuntime(
             globalConfig: globalConfig,
@@ -631,6 +778,14 @@ extension LLMExecutionService {
             networkLogger: networkLogger,
             supervisorMode: supervisorMode,
             roleForMessage: roleForMessage,
-            mcpTools: mcpTools)
+            mcpTools: mcpTools,
+            roleDefinition: roleDefinition,
+            resolvedTeam: resolvedTeam,
+            humanPresent: humanPresent,
+            macOSPolicy: macOSPolicy,
+            workSuperseded: workSuperseded,
+            storage: storage,
+            roleHoldsAnalyzeImage: roleHoldsAnalyzeImage,
+            resolvedVisionAvailable: resolvedVisionAvailable)
     }
 }

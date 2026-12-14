@@ -39,8 +39,9 @@ nonisolated enum VisionAnalysisService {
         // prefix-cache-owner: registered by the caller — `LLMExecutionService+Vision` and
         // `+ComputerUse` note `.oneShot("vision")`. The most consequential interleaver on a
         // default setup: a blank vision slot inherits the GLOBAL chat model.
+        let effectiveConfig = try await client.resolvingServedModel(for: config)
         let stream = client.streamChat(
-            config: config,
+            config: effectiveConfig,
             messages: messages,
             tools: [],
             logger: logger,

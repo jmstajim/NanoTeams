@@ -12,15 +12,19 @@ private struct TimelineWatchKey: Equatable {
 
 // MARK: - Watchtower Timeline
 
-/// Right column of watchtower showing chronological activity from all tasks
+/// Collapsible bottom activity tail of Watchtower showing flat hairline mono activity rows.
 struct WatchtowerTimeline: View {
     @Environment(NTMSOrchestrator.self) var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let onTaskSelect: (Int) -> Void
+    /// When `true` (e.g. `NEEDS YOU` is empty), expands to fill remaining vertical space.
+    /// When `false`, stays compact (`140...220pt`) below the urgent notifications list.
+    var fillsAvailableHeight: Bool = false
 
     @State private var selectedTaskFilter: Int? = nil
     @State private var visibleCount: Int = 30
+    @AppStorage(UserDefaultsKeys.watchtowerTimelineExpanded) private var isExpanded: Bool = true
     @Binding var clearedUpToDate: Date?
 
     /// The built timeline, refreshed only when `WatchtowerTimelineBuilder.inputsVersion`
@@ -34,43 +38,107 @@ struct WatchtowerTimeline: View {
     /// used to run per body pass now runs once per store write — see
     /// `timelineWatchKey`.
     @State private var builtInputsVersion: Int?
+    @State private var headerWidth: CGFloat? = nil
+
+    /// Below this width (e.g. 240pt Watchtower beside a 200pt sidebar), collapse the
+    /// filter menu to icon-only and the toggle to `▴`/`▾` so nothing clips.
+    nonisolated static let compactHeaderBreakpoint: CGFloat = 360
+
+    nonisolated static func isCompactHeader(forWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width < compactHeaderBreakpoint
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Filter header
-            filterHeader
-                .padding(Spacing.m)
+            headerBar
 
-            TerminalDivider()
-
-            // Timeline content
-            if cachedEvents.isEmpty {
-                emptyState
-            } else {
-                timelineContent
+            if isExpanded {
+                if cachedEvents.isEmpty {
+                    emptyState
+                } else {
+                    expandedTimelineContent
+                }
             }
         }
-        .background(Colors.surfaceOverlay)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: fillsAvailableHeight ? .infinity : nil,
+            alignment: .top
+        )
+        .background(Colors.surfacePrimary)
         .onAppear { rebuildEvents() }
         .onChange(of: timelineWatchKey) { _, _ in rebuildEvents() }
     }
 
     // MARK: - Components
 
-    /// The shared header row — the same one the External Autovisor pane's log carries, so the
-    /// two activity lists filter and hide alike (`ActivityFilterBar`).
-    private var filterHeader: some View {
-        ActivityFilterBar(
-            options: availableTasks.map { ActivityFilterBar.Option(id: $0.id, title: $0.title) },
-            selection: selectedTaskFilter,
-            onSelect: { selectedTaskFilter = $0 },
-            isHideDisabled: cachedEvents.isEmpty,
-            onHide: { clearedUpToDate = MonotonicClock.shared.now() }
-        )
+    private var headerBar: some View {
+        let compact = Self.isCompactHeader(forWidth: headerWidth)
+        return HStack(spacing: compact ? Spacing.xs : Spacing.s) {
+            Text("RECENT ACTIVITY")
+                .font(Typography.termXs.weight(.semibold))
+                .tracking(Typography.labelTracking)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel("Recent Activity")
+                .accessibilityAddTraits(.isHeader)
+
+            Text("\(cachedEvents.count)")
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+
+            ActivityFilterBar(
+                options: availableTasks.map { ActivityFilterBar.Option(id: $0.id, title: $0.title) },
+                selection: selectedTaskFilter,
+                onSelect: { selectedTaskFilter = $0 },
+                isHideDisabled: cachedEvents.isEmpty,
+                onHide: { clearedUpToDate = MonotonicClock.shared.now() },
+                compact: compact
+            )
+
+            Button {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                Text(compact ? (isExpanded ? "▴" : "▾") : (isExpanded ? "Hide ▴" : "Show ▾"))
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: compact ? 20 : nil, minHeight: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isExpanded ? "Hide recent activity" : "Show recent activity")
+            .accessibilityLabel(isExpanded ? "Hide recent activity" : "Show recent activity")
+        }
+        .padding(.horizontal, compact ? Spacing.s : Spacing.m)
+        .frame(height: Spacing.paneHeaderHeight)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(Colors.surfacePrimary)
+        .overlay(alignment: .bottom) {
+            if isExpanded || fillsAvailableHeight {
+                TerminalDivider()
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs((headerWidth ?? 0) - newWidth) > 0.5 {
+                headerWidth = newWidth
+            }
+        }
     }
 
-    private var timelineContent: some View {
-        ScrollView {
+    @ViewBuilder
+    private var expandedTimelineContent: some View {
+        let scroll = ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(Array(cachedEvents.prefix(visibleCount))) { event in
                     WatchtowerTimelineItem(
@@ -79,54 +147,57 @@ struct WatchtowerTimeline: View {
                     )
                 }
 
-                // Show more button
                 if cachedEvents.count > visibleCount {
                     showMoreButton
                 }
             }
-            .padding(Spacing.m)
+        }
+
+        if fillsAvailableHeight {
+            scroll
+                .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+        } else {
+            scroll
+                .frame(maxWidth: .infinity, minHeight: 140, maxHeight: 220)
         }
     }
 
     private var showMoreButton: some View {
         Button {
-            withAnimation(reduceMotion ? .none : Animations.spring) {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
                 visibleCount += 30
             }
         } label: {
             HStack {
                 Spacer()
                 Text("Show more (\(cachedEvents.count - visibleCount) remaining)")
-                    .font(Typography.termBase)
+                    .font(Typography.termXs)
                     .foregroundStyle(Colors.accent)
+                    .monospacedDigit()
                 Spacer()
             }
-            .padding(Spacing.m)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(Colors.accentTint)
-            )
+            .padding(.vertical, Spacing.xsPlus)
+            .background(Colors.accentTint)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(height: Spacing.hairline)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.top, Spacing.s)
     }
 
     private var emptyState: some View {
-        VStack {
-            Spacer()
-            VStack(spacing: Spacing.m) {
-                Image(systemName: "clock")
-                    .font(.largeTitle)
-                    .foregroundStyle(Colors.textTertiary)
-                    .accessibilityHidden(true)
-
-                Text("No activity")
-                    .font(Typography.termBase)
-                    .foregroundStyle(Colors.textSecondary)
-            }
+        HStack(spacing: Spacing.s) {
+            Text("No recent activity")
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textSecondary)
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Data
@@ -199,7 +270,11 @@ struct WatchtowerTimeline: View {
 
 #Preview {
     @Previewable @State var previewStore = PreviewStore.make()
-    WatchtowerTimeline(onTaskSelect: { _ in }, clearedUpToDate: .constant(nil))
-        .environment(previewStore)
-        .frame(width: 500, height: 600)
+    WatchtowerTimeline(
+        onTaskSelect: { _ in },
+        fillsAvailableHeight: true,
+        clearedUpToDate: .constant(nil)
+    )
+    .environment(previewStore)
+    .frame(width: 500, height: 600)
 }

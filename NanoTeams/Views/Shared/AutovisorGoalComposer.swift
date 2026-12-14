@@ -56,16 +56,19 @@ struct AutovisorGoalComposer: View {
             skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
         )
         .onAppear { seed() }
+        .onChange(of: store.workFolder?.id) { _, _ in seed() }
         // Persist only real changes — the seed assignment matches what's already
         // persisted, so the equality guard keeps it from churning the store /
-        // re-mirroring on every appear.
+        // re-mirroring on every appear or folder switch.
         .onChange(of: attachments) { _, new in
             let paths = new.map(\.stagedRelativePath)
-            guard paths != store.workFolder?.settings.autovisorGoalAttachmentPaths else { return }
+            guard let persisted = store.workFolder?.settings.autovisorGoalAttachmentPaths,
+                  paths != persisted else { return }
             Task { await store.setAutovisorGoalAttachmentPaths(paths) }
         }
         .onChange(of: clips) { _, new in
-            guard new.texts != store.workFolder?.settings.autovisorGoalClips else { return }
+            guard let persisted = store.workFolder?.settings.autovisorGoalClips,
+                  new.texts != persisted else { return }
             Task { await store.setAutovisorGoalClips(new.texts) }
         }
     }

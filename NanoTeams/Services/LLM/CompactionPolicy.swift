@@ -366,17 +366,14 @@ nonisolated enum CompactionPolicy {
 
     // MARK: - Marker neutralization
 
-    /// Collapses every `##`-or-longer run to a single `#`.
-    ///
-    /// The summary is written by a model that has just read a conversation full of `## `
-    /// headings, and models quote what they read. A quoted `## Planning phase` inside the
-    /// seed is indistinguishable — to `PlanningPhasePolicy.briefIndex`, which matches with
-    /// `contains` — from the real brief, and the boundary would then slice the wire at the
-    /// seed on every single iteration. Applied to the MODEL's text only: the Supervisor
-    /// record is verbatim by contract, and the same hazard already rides the original wire.
+    /// Nests every ATX heading inside a model-authored summary or note below the seed's
+    /// `### Summary` / `### Your recorded notes` carrier (`####`/`#####`/`######`), so a summary
+    /// never emits top-level `# ` / `## ` headings (R1.5.2 / A6.9) and a quoted `## Planning phase`
+    /// heading shifts to `#### Planning phase` — which `PlanningPhasePolicy`'s line-start anchored
+    /// matchers never mistake for a live planning brief. Applied to the MODEL's text only: the
+    /// Supervisor record is verbatim by contract, and the same hazard already rides the original wire.
     static func neutralizeWireMarkers(_ text: String) -> String {
-        text.replacingOccurrences(
-            of: "#{2,}", with: "#", options: .regularExpression)
+        SkillConstants.nestedBody(text, under: 3)
     }
 
     // MARK: - Summary extraction
@@ -466,16 +463,20 @@ nonisolated enum CompactionPolicy {
         block += "The earlier turns of this step are folded into what follows. It is the "
         block += "whole record of the work so far — continue from it.\n"
 
-        if isUsableSummary(summary), let summary {
-            block += "\n" + summarySectionHeader + "\n"
-            block += neutralizeWireMarkers(
-                summary.trimmingCharacters(in: .whitespacesAndNewlines)) + "\n"
-        }
-
+        let hasSummary = isUsableSummary(summary)
         let trimmedNotes = (notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedNotes.isEmpty {
             block += "\n" + notesSectionHeader + "\n"
+            if hasSummary {
+                block += "Saved before compaction — where these notes conflict with the Summary below, follow the Summary.\n"
+            }
             block += neutralizeWireMarkers(trimmedNotes) + "\n"
+        }
+
+        if hasSummary, let summary {
+            block += "\n" + summarySectionHeader + "\n"
+            block += neutralizeWireMarkers(
+                summary.trimmingCharacters(in: .whitespacesAndNewlines)) + "\n"
         }
 
         if !record.isEmpty {
@@ -535,5 +536,142 @@ nonisolated enum CompactionPolicy {
         }
         headline += " (\(reason.noticeLabel))."
         return headline + "\n\n" + seedTurn
+    }
+
+    // MARK: - Server-refusal overflow fallback
+
+    /// Minimum UTF-8 byte size for a single tool result to be blamed as the overflow cause
+    /// regardless of its share of total wire bytes (R1.8.5 / R3.8.2).
+    static let oversizedToolBlameMinBytes = 50_000
+
+    /// Minimum percentage of total wire UTF-8 bytes a single tool result must occupy to be
+    /// blamed as the overflow cause when below `oversizedToolBlameMinBytes`.
+    static let oversizedToolBlameMinPercent = 15
+
+    /// Identifies the tool call whose output is largest in the folded wire range (or in
+    /// `toolCalls`), returning only its tool name when that output meets the blame floor
+    /// (`>= 15%` of total wire bytes OR `>= 50_000` bytes) so small early reads are never falsely
+    /// blamed for an overflow driven by reasoning or cumulative turns (R1.8.5 / R3.8.2 / R3.8.3).
+    static func largestToolCallName(
+        in messages: [ChatMessage],
+        discarded: Range<Int>,
+        toolCalls: [StepToolCall]
+    ) -> String? {
+        var totalWireBytes = 0
+        for message in messages {
+            totalWireBytes += message.content?.utf8.count ?? 0
+            totalWireBytes += message.reasoning?.utf8.count ?? 0
+            for call in message.toolCalls ?? [] {
+                totalWireBytes += call.name.utf8.count + call.argumentsJSON.utf8.count
+            }
+        }
+
+        var namesByID: [String: String] = [:]
+        for index in discarded {
+            guard messages[index].role == .assistant,
+                  let calls = messages[index].toolCalls
+            else { continue }
+            for call in calls {
+                namesByID[call.id] = call.name
+            }
+        }
+        var bestName: String?
+        var bestBytes = 0
+        for index in discarded where messages[index].role == .tool {
+            let bytes = (messages[index].content ?? "").utf8.count
+            if bytes > bestBytes, let id = messages[index].toolCallID, let name = namesByID[id] {
+                bestBytes = bytes
+                bestName = name
+            }
+        }
+        if bestName == nil,
+           let fallback = toolCalls.max(by: {
+               ($0.resultJSON?.utf8.count ?? 0) < ($1.resultJSON?.utf8.count ?? 0)
+           })
+        {
+            bestName = fallback.name
+            bestBytes = fallback.resultJSON?.utf8.count ?? 0
+        }
+        guard let candidate = bestName,
+              bestBytes > 0,
+              bestBytes >= oversizedToolBlameMinBytes
+              || (totalWireBytes > 0
+                  && bestBytes * 100 >= totalWireBytes * oversizedToolBlameMinPercent)
+        else { return nil }
+        return candidate
+    }
+
+    /// Deterministic fallback summary when the server refused the prompt as an overflow and no
+    /// LLM summary request can be sent. Names the oversized tool call (no payload quote per
+    /// R3.8.3/R3.8.4) and, when `includeActivityDigest` is true, appends a compact list of files
+    /// read/modified and artifacts submitted from `toolCalls`.
+    /// runtime-prompt
+    static func overflowFallbackSummary(
+        toolCalls: [StepToolCall],
+        oversizedToolName: String?,
+        includeActivityDigest: Bool
+    ) -> String? {
+        var lines: [String] = []
+        if let tool = oversizedToolName?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty {
+            lines.append(
+                "The request before compaction exceeded the context limit after a large output "
+                    + "from `\(tool)` — narrow the scope or arguments rather than repeating that call.")
+        }
+        if includeActivityDigest {
+            lines.append(contentsOf: toolActivityDigestLines(from: toolCalls))
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private static let maxDigestItemsPerCategory = 20
+
+    private static func toolActivityDigestLines(from toolCalls: [StepToolCall]) -> [String] {
+        var filesRead: [String] = []
+        var filesReadSeen = Set<String>()
+        var filesModified: [String] = []
+        var filesModifiedSeen = Set<String>()
+        var artifactsSubmitted: [String] = []
+        var artifactsSeen = Set<String>()
+        var completedTools: [String] = []
+        var completedToolsSeen = Set<String>()
+
+        func appendUnique(_ value: String?, to list: inout [String], seen: inout Set<String>) {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  list.count < maxDigestItemsPerCategory,
+                  seen.insert(trimmed).inserted
+            else { return }
+            list.append(trimmed)
+        }
+
+        for call in toolCalls where call.isError != true {
+            appendUnique(call.name, to: &completedTools, seen: &completedToolsSeen)
+            let args = JSONUtilities.parseJSONDictionary(call.argumentsJSON)
+            switch call.name {
+            case ToolNames.readFile, ToolNames.readLines:
+                appendUnique(args?["path"] as? String, to: &filesRead, seen: &filesReadSeen)
+            case ToolNames.writeFile, ToolNames.editFile, ToolNames.deleteFile:
+                appendUnique(args?["path"] as? String, to: &filesModified, seen: &filesModifiedSeen)
+            case ToolNames.createArtifact:
+                appendUnique(args?["name"] as? String, to: &artifactsSubmitted, seen: &artifactsSeen)
+            default:
+                break
+            }
+        }
+
+        var out: [String] = []
+        if !filesRead.isEmpty {
+            out.append("- Files read: \(filesRead.joined(separator: ", "))")
+        }
+        if !filesModified.isEmpty {
+            out.append("- Files modified: \(filesModified.joined(separator: ", "))")
+        }
+        if !artifactsSubmitted.isEmpty {
+            out.append("- Artifacts submitted: \(artifactsSubmitted.joined(separator: ", "))")
+        }
+        if out.isEmpty, !completedTools.isEmpty {
+            out.append("- Completed tool calls: \(completedTools.joined(separator: ", "))")
+        }
+        return out
     }
 }

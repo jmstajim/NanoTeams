@@ -42,7 +42,11 @@ struct EditorSheetSaveErrorBanner: View {
         }
         .padding(Spacing.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.errorTint))
+        .background(Colors.errorTint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.errorBorder, lineWidth: Spacing.hairline)
+        )
     }
 }
 

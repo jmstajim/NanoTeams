@@ -354,4 +354,18 @@ final class StreamLoopRecoveryDispatchTests: XCTestCase {
         XCTAssertEqual(messages.count, before + 1,
                        "the wire perturbation must not depend on the display-record write")
     }
+
+    func testStreamLoopBreak_withUnregisteredStepKey_startsCountFromZeroAndPerturbsWire() async {
+        var messages = seedConversation()
+        let before = messages.count
+
+        let stop = await service._testHandleStreamLoopBreak(
+            stepID: "unregistered_role", signal: signal, task: task,
+            supervisorMode: .autonomous, conversationMessages: &messages)
+
+        guard case .continueLoop = stop else {
+            return XCTFail("Expected .continueLoop on first break for unregistered step, got \(stop)")
+        }
+        XCTAssertEqual(messages.count, before + 1)
+    }
 }

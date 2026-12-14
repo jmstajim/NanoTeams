@@ -32,6 +32,11 @@ enum QuickCaptureMode {
     /// Everything a live-task mode does with the composer it does here identically —
     /// ask through `liveTaskChatMode`, never by destructuring one of the two.
     case taskInitializing(isChatMode: Bool)
+    /// Autovisor target is enabled and ready to receive a message (idle, parked on
+    /// `wait_for_events`, paused, or finished — no blocking `ask_supervisor_form` pending).
+    case autovisorReady(taskID: Int, lastMessage: String?)
+    /// Autovisor target is selected but unavailable (no real work folder, disabled, or external agent).
+    case autovisorUnavailable(reason: QuickCaptureAutovisorUnavailableReason)
 
     /// A single waiting question, as a session of one.
     ///
@@ -66,7 +71,7 @@ enum QuickCaptureMode {
     /// computed property inherits the type's implicit `@MainActor` unless it says so.
     nonisolated var liveTaskChatMode: Bool? {
         switch self {
-        case .overlay, .supervisorAnswer:
+        case .overlay, .supervisorAnswer, .autovisorReady, .autovisorUnavailable:
             return nil
         case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
             return isChatMode
@@ -80,39 +85,22 @@ enum QuickCaptureMode {
     /// case — every other mode renders a `MessageComposer` and must focus it.
     var expectsFocusableField: Bool {
         switch self {
-        case .overlay, .supervisorAnswer:
+        case .overlay, .supervisorAnswer, .autovisorReady:
             return true
+        case .autovisorUnavailable:
+            return false
         case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
             return isChatMode
         }
     }
 
-    /// Which of the two attachment/clip bucket pairs the composer this mode renders is
-    /// bound to: `true` = `answerAttachments` / `answerClippedTexts`, `false` =
-    /// `attachments` / `clippedTexts`.
-    ///
-    /// Lives here, beside `expectsFocusableField` and the three body functions that do the
-    /// binding, because it answers the same kind of question about the same enum — and
-    /// because the alternative is what shipped: `captureClipboardContent` asked "is this
-    /// answer mode?", which is a DIFFERENT question with a different answer for chat-mode
-    /// `.taskWorking`. That mode docks the same `MessageComposer` against the same two
-    /// buckets (see `chatWorkingBody`, and the prose in
-    /// `QuickCaptureController.applyAnswerModeTransition` that already says so), so a
-    /// ⌃⌥⌘K capture routed by the old question landed where that mode renders nothing —
-    /// and `canSubmit(mode:)`, which reads the same pair, left Send disabled.
-    ///
-    /// Deliberately differs from `expectsFocusableField` at `.overlay`: the new-task form
-    /// renders a composer too, just bound to the other pair.
     var composerBindsAnswerBuckets: Bool {
         switch self {
-        case .overlay:
+        case .overlay, .autovisorUnavailable:
             return false
-        case .supervisorAnswer:
+        case .supervisorAnswer, .autovisorReady:
             return true
         case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
-            // Non-chat working is a loader with no composer at all. Neither pair is
-            // visible; the task draft is the one the user will eventually submit, so it is
-            // the only destination a stray capture can honestly belong to.
             return isChatMode
         }
     }
@@ -128,6 +116,10 @@ enum QuickCaptureMode {
 struct QuickCaptureFormView: View {
     let mode: QuickCaptureMode
     @Bindable var formState: QuickCaptureFormState
+    var selectedTarget: QuickCaptureTarget = .tasks
+    /// Explicit task ID rendered by this overlay (`nil` for new-task / unavailable modes).
+    var targetTaskID: Int? = nil
+    var onSelectTarget: @MainActor @Sendable (QuickCaptureTarget) -> Void = { _ in }
     let onSubmit: @MainActor @Sendable () -> Void
     let onCancel: @MainActor @Sendable () -> Void
     /// The user tapped another waiting question's chip.
@@ -154,6 +146,8 @@ struct QuickCaptureFormView: View {
     /// a bare `NSHostingView` outside every Scene (see `SettingsNavigation`).
     @Environment(\.openWindow) private var openWindow
     @State private var isShowingFilePicker = false
+    @State private var hoveredTarget: QuickCaptureTarget? = nil
+    @State private var isDiscardQueueHovered = false
 
     /// Active theme observed directly — the panel hosts its own SwiftUI tree
     /// inside an NSPanel, so the root `.preferredColorScheme(...)` on the main
@@ -172,11 +166,7 @@ struct QuickCaptureFormView: View {
     @State private var measuredFormHeight: CGFloat = 0
 
     /// Fixed vertical slot reserved for the streaming preview line in `.taskWorking`.
-    /// Scales with Dynamic Type at the `.caption` metric so the preview Text (also
-    /// `.font(Typography.caption)`) never clips and the symmetric loader-centering reserve
-    /// grows in lockstep. Must be a stored property — `@ScaledMetric` only works
-    /// as a property wrapper.
-    @ScaledMetric(relativeTo: .caption) private var previewLineHeight: CGFloat = 18
+    private let previewLineHeight: CGFloat = 18
 
     // MARK: - Mode Derivations
 
@@ -185,6 +175,18 @@ struct QuickCaptureFormView: View {
     /// The question on screen. Every row below it reads this and not the session, so the
     /// question card, the header and the composer did not have to learn that a row exists.
     private var answerPayload: SupervisorAnswerPayload? { answerSession?.selected }
+
+    /// The task this overlay currently observes — explicitly supplied instead of reading
+    /// `store.activeTaskID`, so the Autovisor target stays independent of the main sidebar.
+    private var effectiveTaskID: Int? {
+        if let targetTaskID { return targetTaskID }
+        if case .autovisorReady(let taskID, _) = mode { return taskID }
+        return answerPayload?.taskID
+    }
+
+    private var effectiveTask: NTMSTask? {
+        effectiveTaskID.flatMap { store.loadedTask($0) }
+    }
 
     /// The overlay is watching a live task — running, or its run start in flight.
     private var isWorkingMode: Bool { mode.liveTaskChatMode != nil }
@@ -231,10 +233,14 @@ struct QuickCaptureFormView: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xsPlus) {
             header
-            if isWorkingMode {
-                if isChatWorkingMode, let taskID = store.activeTaskID {
+            if case .autovisorUnavailable(let reason) = mode {
+                autovisorUnavailableBody(reason: reason)
+            } else if case .autovisorReady(let taskID, let lastMessage) = mode {
+                autovisorReadyBody(taskID: taskID, lastMessage: lastMessage)
+            } else if isWorkingMode {
+                if isChatWorkingMode, let taskID = effectiveTaskID {
                     chatWorkingBody(taskID: taskID)
                 } else {
                     taskWorkingBody
@@ -252,7 +258,7 @@ struct QuickCaptureFormView: View {
         // `taskCreationBody` still pushes the composer to the bottom because
         // the VStack now accepts the proposed fill height.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         // Rounded surface fill (NOT a square `.background(Color)`): in the
         // QuickCapture NSPanel the window background is clear and this rounded
         // fill IS what paints the 4pt DS corners. A plain full-frame opaque
@@ -264,8 +270,13 @@ struct QuickCaptureFormView: View {
             RoundedRectangle.squircle(CornerRadius.large)
                 .fill(Colors.surfacePrimary)
         )
+        .overlay(
+            RoundedRectangle.squircle(CornerRadius.large)
+                .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+        )
         .preferredColorScheme(activeTheme.preferredColorScheme)
         .fontDesign(.monospaced)
+        .tint(Colors.accent)
         // Recreate the form (incl. the AppKit-resident composer NSTextView) when
         // the user switches themes. The QuickCapture panel hosts a standalone
         // NSHostingView OUTSIDE the app root's `.id(activeTheme)` scene rebuild, so
@@ -329,7 +340,9 @@ struct QuickCaptureFormView: View {
                     onSelect: { onSelectQuestion($0) })
             }
             if let payload = answerPayload {
+                MacOSApprovalCardList(taskID: payload.taskID)
                 askedContent(payload)
+                TerminalDivider()
             }
             // No `Spacer` here on purpose. The composer hugs the question
             // directly so there is no "black band" between them at any panel
@@ -399,20 +412,147 @@ struct QuickCaptureFormView: View {
         }
     }
 
+    // MARK: - Autovisor Modes
+
+    private func autovisorReadyBody(taskID: Int, lastMessage: String?) -> some View {
+        Group {
+            MacOSApprovalCardList(taskID: taskID)
+            if let lastMessage, !lastMessage.isEmpty {
+                ScrollView {
+                    Text(lastMessage)
+                        .font(Typography.termBase)
+                        .foregroundStyle(Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, Spacing.m + Spacing.xxs)
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Spacer(minLength: 0)
+                    Text("Autovisor is ready. Ask about tasks, schedule, reminders, or contacts.")
+                        .font(Typography.caption)
+                        .foregroundStyle(Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+
+            VStack(alignment: .leading, spacing: Spacing.xsPlus) {
+                if formState.hasQueuedMessage(for: taskID) {
+                    queuedBadge(taskID: taskID)
+                }
+
+                MessageComposer(
+                    text: $formState.answerText,
+                    attachments: $formState.answerAttachments,
+                    clips: $formState.answerClippedTexts,
+                    showsSkillsPicker: true,
+                    placeholder: "Message Autovisor...",
+                    canSubmit: canSubmit,
+                    isSubmitting: false,
+                    onSubmit: onSubmit,
+                    onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
+                    onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
+                    filePickerBinding: $isShowingFilePicker,
+                    autofocusOnAppear: true,
+                    maxTextFieldHeight: taskFieldMaxHeight,
+                    skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
+                ) {
+                    quickCaptureSettingsMenu
+                }
+            }
+            .layoutPriority(1)
+        }
+    }
+
+    private func autovisorUnavailableBody(reason: QuickCaptureAutovisorUnavailableReason) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.xsPlus) {
+            Spacer(minLength: 0)
+            Text(reason.title)
+                .font(Typography.termMd)
+                .foregroundStyle(Colors.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(reason.message)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: Spacing.s) {
+                if reason == .disabled {
+                    Button("Turn On") {
+                        Task {
+                            _ = await store.setAutovisorEnabled(true, by: .person)
+                            QuickCaptureController.shared.refreshPanelIfVisible()
+                        }
+                    }
+                    .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+                }
+                if reason == .disabled || reason == .externalAgent {
+                    Button("Settings…") {
+                        SettingsNavigation.open(tab: .autovisor, using: openWindow)
+                        QuickCaptureController.shared.dismissPanel()
+                    }
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
     // MARK: - Header
 
     private var header: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Spacing.xsPlus) {
+            overlayHeaderRow { targetSwitcher }
             if let payload = answerPayload {
-                overlayHeaderRow { SupervisorAnswerHeaderView(payload: payload) }
+                SupervisorAnswerHeaderView(payload: payload)
+            } else if case .autovisorReady = mode {
+                EmptyView()
+            } else if case .autovisorUnavailable = mode {
+                EmptyView()
             } else if case .taskInitializing = mode {
-                overlayHeaderRow { workingHeader(caption: RunInitializationDisplay.caption) }
+                workingHeader(caption: RunInitializationDisplay.caption)
             } else if case .taskWorking(let roleName, _) = mode {
-                overlayHeaderRow {
-                    workingHeader(roleName: roleName, isCompacting: activeTaskIsCompacting)
-                }
+                workingHeader(roleName: roleName, isCompacting: activeTaskIsCompacting)
             } else {
-                overlayHeaderRow { overlayHeader }
+                overlayHeader
+            }
+        }
+    }
+
+    private var targetSwitcher: some View {
+        HStack(spacing: Spacing.m) {
+            ForEach(QuickCaptureTarget.allCases, id: \.self) { target in
+                let isSelected = target == selectedTarget
+                let isHovered = hoveredTarget == target
+                Button {
+                    onSelectTarget(target)
+                } label: {
+                    Text(target.displayName)
+                        .font(Typography.termXs.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(
+                            isSelected || isHovered ? Colors.textPrimary : Colors.textSecondary
+                        )
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.vertical, Spacing.xxs)
+                        .frame(minHeight: 22)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(isSelected ? Colors.accent : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredTarget = hovering ? target : (hoveredTarget == target ? nil : hoveredTarget)
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
     }
@@ -422,7 +562,12 @@ struct QuickCaptureFormView: View {
             content()
                 .layoutPriority(1)
             Spacer(minLength: 0)
-            CloseButton(action: handleCancel)
+            CloseButton(bordered: false, action: handleCancel)
+                .accessibilityLabel("Close Quick Capture")
+        }
+        .frame(minHeight: 22)
+        .background(alignment: .bottom) {
+            TerminalDivider()
         }
     }
 
@@ -432,6 +577,7 @@ struct QuickCaptureFormView: View {
                 .font(Typography.termMd)
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
+                .fixedSize()
 
             overlayTeamMenu
 
@@ -439,6 +585,7 @@ struct QuickCaptureFormView: View {
                 .font(Typography.termMd)
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
+                .fixedSize()
         }
     }
 
@@ -447,7 +594,7 @@ struct QuickCaptureFormView: View {
             Button {
                 selectGeneratedTeamTemplate()
             } label: {
-                Label("Generate Team...", systemImage: "wand.and.stars")
+                Label("Generate Team...", systemImage: "square.grid.2x2")
             }
 
             Divider()
@@ -463,7 +610,7 @@ struct QuickCaptureFormView: View {
                     // this (see `selectGeneratedTeamTemplate`).
                     Task {
                         await store.mutateWorkFolder { $0.setActiveTeam(team.id) }
-                        withAnimation(Animations.quick) {
+                        withAnimation(reduceMotion ? nil : Animations.quick) {
                             formState.selectedTeamID = team.id
                         }
                     }
@@ -474,6 +621,7 @@ struct QuickCaptureFormView: View {
                         }
                         Text(team.name)
                         Text("(\(team.memberCount) members)")
+                            .monospacedDigit()
                             .foregroundStyle(Colors.textSecondary)
                     }
                 }
@@ -524,7 +672,7 @@ struct QuickCaptureFormView: View {
                 }
             }
             if let id = selectedID {
-                withAnimation(Animations.quick) {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
                     formState.selectedTeamID = id
                 }
             }
@@ -566,7 +714,7 @@ struct QuickCaptureFormView: View {
     /// carries no step id — and a task has exactly one such role on screen, so "this task is
     /// compacting" and "the role named above is compacting" are the same fact here.
     private var activeTaskIsCompacting: Bool {
-        guard let taskID = store.activeTaskID else { return false }
+        guard let taskID = effectiveTaskID else { return false }
         return contextFill.compactingKeys.contains { $0.taskID == taskID }
     }
 
@@ -616,20 +764,33 @@ struct QuickCaptureFormView: View {
     /// automatically when the engine next reaches `.needsSupervisorInput`.
     private func chatWorkingBody(taskID: Int) -> some View {
         let previewGap: CGFloat = Spacing.m
+        let hasMacOSApprovals = !MacOSApprovalCardList
+            .sortedRequests(for: taskID, from: store.macOSApprovalRequests)
+            .isEmpty
 
-        return VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Color.clear.frame(height: previewLineHeight + previewGap)
-                NTMSLoader(.large)
-                Color.clear.frame(height: previewGap)
-                streamingPreviewLine
-                    .frame(height: previewLineHeight)
-                Spacer(minLength: 0)
+        return VStack(spacing: hasMacOSApprovals ? Spacing.xsPlus : 0) {
+            if hasMacOSApprovals {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Spacing.xsPlus) {
+                        MacOSApprovalCardList(taskID: taskID)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Color.clear.frame(height: previewLineHeight + previewGap)
+                    NTMSLoader(.large)
+                    Color.clear.frame(height: previewGap)
+                    streamingPreviewLine
+                        .frame(height: previewLineHeight)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.xsPlus) {
                 if formState.hasQueuedMessage(for: taskID) {
                     queuedBadge(taskID: taskID)
                 }
@@ -662,26 +823,40 @@ struct QuickCaptureFormView: View {
             Image(systemName: "tray.and.arrow.up")
                 .font(Typography.term2xs)
                 .foregroundStyle(Colors.accent)
-            Text("Queued — will send when the team asks for input")
+            Text("Queued — sends on next input")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help("Queued — will send when the team asks for input")
             Spacer()
             Button {
                 store.messageQueue.discardQueuedChatMessage(taskID: taskID)
             } label: {
                 Image(systemName: "xmark")
                     .font(Typography.term2xs.weight(.semibold))
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(isDiscardQueueHovered ? Colors.error : Colors.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        isDiscardQueueHovered ? Colors.errorTint : Color.clear,
+                        ignoresSafeAreaEdges: []
+                    )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { isDiscardQueueHovered = $0 }
+            .accessibilityLabel("Discard queued message")
             .help("Discard the queued message")
         }
         .padding(.horizontal, Spacing.s)
-        .padding(.vertical, 4)
+        .padding(.vertical, Spacing.xs)
         .background(
-            RoundedRectangle.squircle(CornerRadius.small)
+            Rectangle()
                 .fill(Colors.accentTint)
+        )
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
         )
     }
 
@@ -704,7 +879,7 @@ struct QuickCaptureFormView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.horizontal, Spacing.m)
+                .padding(.horizontal, Spacing.s)
                 .animation(nil, value: line)
         }
     }
@@ -724,7 +899,7 @@ struct QuickCaptureFormView: View {
     /// (meetings stream locally in `MeetingStreamingService`, not via `StreamingPreviewManager`),
     /// or between role transitions. The preview line simply disappears.
     private var currentStreamingLine: String? {
-        guard let taskID = store.activeTask?.id, let stepID = runningStepID else { return nil }
+        guard let taskID = effectiveTaskID, let stepID = runningStepID else { return nil }
         return Self.resolveStreamingLine(
             content: streamingManager.streamingContent(stepID: stepID, taskID: taskID),
             thinking: streamingManager.streamingThinking(stepID: stepID, taskID: taskID)
@@ -762,7 +937,7 @@ struct QuickCaptureFormView: View {
     /// step. If a deterministic choice is ever needed, tie-break by most-recent
     /// streaming activity or by the currently selected role.
     private var runningStepID: String? {
-        store.activeTask?
+        effectiveTask?
             .latestRun?
             .steps
             .first(where: { $0.status == .running })?
@@ -895,6 +1070,10 @@ struct QuickCaptureFormView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Keep trailing tags (`PICK ONE` / `PICK ANY` / `FREE TEXT`) clear of the macOS
+            // overlay scrollbar track when the questionnaire overflows vertically.
+            .padding(.trailing, Spacing.m + Spacing.xxs)
+            .padding(.bottom, Spacing.s)
         }
         .frame(maxHeight: .infinity)
     }
@@ -930,7 +1109,7 @@ struct QuickCaptureFormView: View {
     // MARK: - Helpers
 
     private func stageAttachments(from urls: [URL]) {
-        let isAnswerMode = answerPayload != nil
+        let isAnswerMode = mode.composerBindsAnswerBuckets
         for url in urls {
             let didAccess = url.startAccessingSecurityScopedResource()
             defer {
@@ -951,6 +1130,32 @@ struct QuickCaptureFormView: View {
                 }
             }
         }
+    }
+}
+
+/// Mirrors `NanoTeamsApp`'s scene-root theme/design modifiers for the standalone
+/// `QuickCapturePanel` `NSHostingView`, keeping color scheme, accent tint, mono font,
+/// terminal toggle style, and theme-switch rebuild live across Settings theme changes.
+struct QuickCapturePanelThemeHost<Content: View>: View {
+    let content: Content
+    @AppStorage(UserDefaultsKeys.activeTheme)
+    private var activeThemeRaw: String = Theme.defaultTheme.rawValue
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    private var activeTheme: Theme {
+        Theme(rawValue: activeThemeRaw) ?? Theme.defaultTheme
+    }
+
+    var body: some View {
+        content
+            .preferredColorScheme(activeTheme.preferredColorScheme)
+            .fontDesign(.monospaced)
+            .toggleStyle(.terminal)
+            .tint(Colors.accent)
+            .id(activeThemeRaw)
     }
 }
 

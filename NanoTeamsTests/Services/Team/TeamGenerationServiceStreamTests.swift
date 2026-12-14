@@ -202,7 +202,7 @@ final class TeamGenerationServiceStreamTests: XCTestCase {
             taskDescription: "x", config: LLMConfig(), client: stub
         )
 
-        XCTAssertEqual(result.team.roles[1].toolIDs, ["read_file"])
+        XCTAssertEqual(result.team.roles[1].toolIDs, ["read_file", "read_lines"])
         XCTAssertFalse(result.warnings.isEmpty, "Dropped tools must surface in warnings")
         XCTAssertTrue(result.warnings.joined().contains("fake_tool"))
     }

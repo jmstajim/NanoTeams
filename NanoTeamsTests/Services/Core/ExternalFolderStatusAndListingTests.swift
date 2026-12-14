@@ -104,13 +104,13 @@ final class ExternalFolderStatusAndListingTests: NTMSOrchestratorTestBase, @unch
 
         let year = Calendar.current.component(.year, from: Date()) + 1
         _ = try data(await call(ExternalAutovisorToolNames.scheduleTask,
-                                ["task_id": taskID, "run_once_at": "\(year)-03-04T01:30:00"]))
+                                ["task_id": taskID, "run_once_at": "\(year)-03-04T22:30:00"]))
 
         guard case .once(let date)? = sut.loadedTask(taskID)?.recurrence?.rule else {
             return XCTFail("a one-shot rule: \(String(describing: sut.loadedTask(taskID)?.recurrence))")
         }
         let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        XCTAssertEqual(parts, DateComponents(year: year, month: 3, day: 4, hour: 1, minute: 30))
+        XCTAssertEqual(parts, DateComponents(year: year, month: 3, day: 4, hour: 22, minute: 30))
     }
 
     /// `list_tasks` over several closed tasks hydrates none of them and writes nothing.

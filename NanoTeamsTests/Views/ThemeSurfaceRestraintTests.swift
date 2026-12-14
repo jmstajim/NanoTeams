@@ -161,13 +161,12 @@ final class ThemeSurfaceRestraintTests: XCTestCase {
     }
 
     /// `textTertiary` is deliberately quieter — it is the track, the timestamp, the gutter index —
-    /// so it answers to the large-text bound instead. Pinning it at all is what keeps "quiet" from
-    /// drifting into "gone".
+    /// and still meets WCAG AA normal-text contrast (`4.5:1`) across all calibrated palettes.
     func testTheQuietTierIsStillPresent() {
         for (name, p) in Self.palettes {
             let ratio = contrast(p.textTertiary, p.surfaceCard)
             XCTAssertGreaterThanOrEqual(
-                ratio, 3.0,
+                ratio, Self.readableText,
                 "\(name): textTertiary on surfaceCard is \(String(format: "%.2f", ratio)):1")
         }
     }
@@ -197,5 +196,134 @@ final class ThemeSurfaceRestraintTests: XCTestCase {
             "no palette comes near the chroma ceiling any more (loudest is "
                 + "\(String(format: "%.1f", loudest))) — tighten it to the population it describes")
         XCTAssertLessThanOrEqual(loudest, Self.loudestRestingSurface)
+    }
+
+    // MARK: - Tool-call status tokens across all 24 palettes
+
+    /// Every palette must provide unmistakable green (`toolSuccess`), red (`toolError`), and
+    /// low-chroma gray (`toolPending`) that all clear WCAG AA (>= 4.5:1) on every tool-row
+    /// surface (`surfacePrimary`, `surfaceCard`, `surfaceElevatedSubtle`, `surfaceHover`) and
+    /// stay visually distinct from one another.
+    func testToolCallStatusTokens_meetWCAGAAAndHueIdentityAcrossAllPalettes() {
+        for (name, p) in Self.palettes {
+            let surfaces: [(String, UInt64)] = [
+                ("surfacePrimary", p.surfacePrimary),
+                ("surfaceCard", p.surfaceCard),
+                ("surfaceElevatedSubtle", p.surfaceElevatedSubtle),
+                ("surfaceHover", p.surfaceHover),
+            ]
+            for (tokenName, hex) in [
+                ("toolSuccess", p.toolSuccess),
+                ("toolError", p.toolError),
+                ("toolPending", p.toolPending),
+            ] {
+                for (surfaceName, surfaceHex) in surfaces {
+                    let ratio = contrast(hex, surfaceHex)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio, Self.readableText,
+                        "\(name): \(tokenName) (#\(String(format: "%06llX", hex))) on \(surfaceName) "
+                            + "is \(String(format: "%.2f", ratio)):1 — below WCAG AA 4.5:1")
+                }
+            }
+
+            // Hue identity: green has strong negative Lab a*, red has strong positive Lab a*,
+            // pending gray stays close to the neutral axis.
+            let (_, greenA, _) = lab(p.toolSuccess)
+            let (_, redA, _) = lab(p.toolError)
+            let pendingChroma = chroma(p.toolPending)
+
+            XCTAssertLessThan(
+                greenA, -15.0,
+                "\(name): toolSuccess (#\(String(format: "%06llX", p.toolSuccess))) Lab a*=\(String(format: "%.1f", greenA)) is not unmistakably green")
+            XCTAssertGreaterThanOrEqual(
+                chroma(p.toolSuccess), 30.0,
+                "\(name): toolSuccess chroma is too muted to read as green")
+
+            XCTAssertGreaterThan(
+                redA, 20.0,
+                "\(name): toolError (#\(String(format: "%06llX", p.toolError))) Lab a*=\(String(format: "%.1f", redA)) is not unmistakably red")
+            XCTAssertGreaterThanOrEqual(
+                chroma(p.toolError), 25.0,
+                "\(name): toolError chroma is too muted to read as red")
+
+            XCTAssertLessThanOrEqual(
+                pendingChroma, 11.0,
+                "\(name): toolPending (#\(String(format: "%06llX", p.toolPending))) chroma C*=\(String(format: "%.1f", pendingChroma)) is too saturated to read as neutral gray")
+
+            // Pairwise separation across the 3 tool states.
+            XCTAssertGreaterThanOrEqual(
+                deltaE(p.toolSuccess, p.toolPending), 28.0,
+                "\(name): toolSuccess and toolPending are too close in Lab space")
+            XCTAssertGreaterThanOrEqual(
+                deltaE(p.toolError, p.toolPending), 25.0,
+                "\(name): toolError and toolPending are too close in Lab space")
+            XCTAssertGreaterThanOrEqual(
+                deltaE(p.toolSuccess, p.toolError), 50.0,
+                "\(name): toolSuccess and toolError are too close in Lab space")
+        }
+    }
+
+    /// Swift `ThemePalette` tool status hexes stay 1:1 in sync with `DesignSystem/tokens/colors.css`
+    /// across all 24 theme blocks.
+    func testToolCallStatusCSSVariables_matchSwiftPalettesAcrossAll24Themes() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Views/
+            .deletingLastPathComponent() // NanoTeamsTests/
+            .deletingLastPathComponent() // repo root
+        let css = try String(
+            contentsOf: repoRoot.appendingPathComponent("DesignSystem/tokens/colors.css"),
+            encoding: .utf8
+        )
+
+        let expectedBlocks: [(selector: String, palette: ThemePalette)] = [
+            (":root", Theme.terminalDark),
+            ("[data-theme=\"light\"]", Theme.lightPaper),
+            ("[data-theme=\"parchment\"]", Theme.parchmentLight),
+            ("[data-theme=\"mist\"]", Theme.mistLight),
+            ("[data-theme=\"sand\"]", Theme.sandLight),
+            ("[data-theme=\"dawn\"]", Theme.dawnLight),
+            ("[data-theme=\"cream\"]", Theme.creamLight),
+            ("[data-theme=\"daylight\"]", Theme.daylightLight),
+            ("[data-theme=\"blush\"]", Theme.blushLight),
+            ("[data-theme=\"blueprint\"]", Theme.blueprintLight),
+            ("[data-theme=\"oled\"]", Theme.oledDark),
+            ("[data-theme=\"arctic\"]", Theme.arcticDark),
+            ("[data-theme=\"indigo\"]", Theme.indigoDark),
+            ("[data-theme=\"umber\"]", Theme.umberDark),
+            ("[data-theme=\"lilac\"]", Theme.lilacDark),
+            ("[data-theme=\"marine\"]", Theme.marineDark),
+            ("[data-theme=\"steel\"]", Theme.steelDark),
+            ("[data-theme=\"plum\"]", Theme.plumDark),
+            ("[data-theme=\"forest\"]", Theme.forestDark),
+            ("[data-theme=\"amber\"]", Theme.amberDark),
+            ("[data-theme=\"amethyst\"]", Theme.amethystDark),
+            ("[data-theme=\"neon\"]", Theme.neonDark),
+            ("[data-theme=\"rose\"]", Theme.roseDark),
+            ("[data-theme=\"cobalt\"]", Theme.cobaltDark),
+        ]
+
+        for (selector, palette) in expectedBlocks {
+            let selectorRange = try XCTUnwrap(css.range(of: selector), "Missing CSS block \(selector)")
+            let openBrace = try XCTUnwrap(css[selectorRange.upperBound...].firstIndex(of: "{"))
+            let closeBrace = try XCTUnwrap(css[openBrace...].firstIndex(of: "}"))
+            let block = String(css[css.index(after: openBrace)..<closeBrace])
+
+            for (varName, expectedHex) in [
+                ("--nt-tool-success", palette.toolSuccess),
+                ("--nt-tool-error", palette.toolError),
+                ("--nt-tool-pending", palette.toolPending),
+            ] {
+                let expected = String(format: "#%06llX", expectedHex)
+                let pattern = NSRegularExpression.escapedPattern(for: varName) + #"\s*:\s*(#[0-9A-Fa-f]{6})\s*;"#
+                let regex = try NSRegularExpression(pattern: pattern)
+                let nsBlock = block as NSString
+                let match = try XCTUnwrap(
+                    regex.firstMatch(in: block, range: NSRange(location: 0, length: nsBlock.length)),
+                    "\(selector) missing \(varName)"
+                )
+                let actual = nsBlock.substring(with: match.range(at: 1)).uppercased()
+                XCTAssertEqual(actual, expected, "\(selector) \(varName) drifted from Swift palette")
+            }
+        }
     }
 }

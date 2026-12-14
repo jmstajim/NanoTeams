@@ -25,6 +25,51 @@ enum MeetingToolExecutor {
     /// stored handle."
     typealias BatchCancellationRegistrar = @MainActor (Task<[ToolExecutionResult], Never>?) -> Void
 
+    /// Maximum consecutive transient retries for a single meeting LLM stream call.
+    static let maxTransientRetries = 2
+
+    /// Wraps `MeetingStreamingService.streamParticipantResponse` in a bounded transient
+    /// retry loop (up to `maxRetries` retries on retryable, non-cancellation errors).
+    static func streamParticipantResponseWithRetry(
+        messages: [ChatMessage],
+        client: any LLMClient,
+        config: LLMConfig,
+        tools: [ToolSchema],
+        logger: NetworkLogger? = nil,
+        stepID: String? = nil,
+        maxRetries: Int = maxTransientRetries,
+        retryDelaySeconds: UInt64 = 1
+    ) async throws -> TeamMeetingService.MeetingStreamResult {
+        var attempt = 0
+        while true {
+            do {
+                return try await MeetingStreamingService.streamParticipantResponse(
+                    messages: messages,
+                    client: client,
+                    config: config,
+                    tools: tools,
+                    logger: logger,
+                    stepID: stepID
+                )
+            } catch {
+                guard attempt < maxRetries,
+                      !Task.isCancelled,
+                      !CancellationClassifier.isCancellation(error),
+                      LLMRetryPolicy.isRetryable(error) else {
+                    throw error
+                }
+                attempt += 1
+                let delay = LLMRetryPolicy.delaySeconds(
+                    after: error,
+                    attempt: attempt,
+                    default: retryDelaySeconds)
+                if delay > 0 {
+                    try await Task.sleep(for: .seconds(delay))
+                }
+            }
+        }
+    }
+
     /// Executes tool calls for a single meeting turn. If the LLM returns tool calls,
     /// executes them and re-calls the LLM with results, up to maxToolIterationsPerTurn.
     ///
@@ -55,7 +100,8 @@ enum MeetingToolExecutor {
         /// the call site is also what guarantees the initial stream and its follow-ups land on the
         /// SAME chain — recomputing the id in two frames is how a key comes to disagree with
         /// itself (CLAUDE.md Грабли 2026-07-26).
-        recordPrefixChain: (([ChatMessage]) async -> Void)? = nil
+        recordPrefixChain: (([ChatMessage]) async -> Void)? = nil,
+        transientRetryDelaySeconds: UInt64 = 1
     ) async throws -> (
         content: String, thinking: String,
         /// How the LAST stream of the turn ended — the one whose `content` is returned.
@@ -186,11 +232,16 @@ enum MeetingToolExecutor {
             ))
 
             // Add tool results — pair by position (allCalls order matches
-            // validCalls + rejectedCalls, and toolResults matches that order)
+            // validCalls + rejectedCalls, and toolResults matches that order).
+            // Apply the shared anti-DoS ceiling on oversized outputs without adding
+            // `<§R1§>` memory tags (meeting system prompts do not carry the tag legend).
             for (call, result) in zip(allCalls, toolResults) {
+                let wireContent = WireToolOutputGuard.clampIfNeeded(
+                    toolName: result.toolName,
+                    outputJSON: result.outputJSON)
                 conversation.append(ChatMessage(
                     role: .tool,
-                    content: result.outputJSON,
+                    content: wireContent,
                     toolCallID: result.providerID ?? call.providerID ?? call.id.uuidString
                 ))
             }
@@ -201,13 +252,14 @@ enum MeetingToolExecutor {
             // the ledger exists to track.
             await recordPrefixChain?(conversation)
 
-            currentResult = try await MeetingStreamingService.streamParticipantResponse(
+            currentResult = try await streamParticipantResponseWithRetry(
                 messages: conversation,
                 client: client,
                 config: config,
                 tools: tools,
                 logger: networkLogger,
-                stepID: stepID
+                stepID: stepID,
+                retryDelaySeconds: transientRetryDelaySeconds
             )
 
             if !currentResult.thinking.isEmpty {

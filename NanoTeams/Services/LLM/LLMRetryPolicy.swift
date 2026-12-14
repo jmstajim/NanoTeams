@@ -40,9 +40,13 @@ nonisolated enum LLMRetryPolicy {
         case .rateLimited:
             // Throttling is transient; the loop backs off and retries.
             return true
-        case .missingResponse, .providerError:
+        case .missingResponse:
             // Could be a transient server hiccup — retry.
             return true
+        case .providerError(let message):
+            // Model-load failures ("no free memory to load", "failed to load model", …)
+            // arrive as mid-stream provider errors too — never spin on them.
+            return !ModelLoadFailureClassifier.matches(message)
         case .nativeToolCallRejected:
             // The MODEL wrote a call the server's grammar could not read. A byte-identical
             // resend re-rolls the same dice; the step's malformed-call branch nudges instead
@@ -80,20 +84,24 @@ nonisolated enum LLMRetryPolicy {
         }
     }
 
+    /// `true` for errors whose ONLY recoverable path is repairing a poisoned conversation
+    /// tail (HTTP 400). If `ConversationRepairService.repairConversationIfNeeded` found
+    /// nothing to repair, resending the byte-identical wire cannot succeed — throw instead
+    /// of looping forever.
+    static func requiresConversationRepair(_ error: Error) -> Bool {
+        guard case .badHTTPStatus(400, _)? = error as? LLMClientError else {
+            return false
+        }
+        return true
+    }
+
     /// The longest a server's own `Retry-After` is honoured for, and the shortest. A server
     /// that names a wait is believed — it knows how long its engine takes to come back — but
     /// within bounds: an absurd value must not park a step for an hour, and zero must not turn
     /// the loop into a spin. Splash sends 1…59 s (`supervision.py`, 1.7.4).
     static let serverNamedDelayRange: ClosedRange<Double> = 1...60
 
-    /// How long to wait before the retry of `error`: the server's own figure when the failure
-    /// carried one, else `defaultSeconds`.
-    ///
-    /// Until 2026-11-30 the loop slept `defaultSeconds` whatever the server said — a
-    /// `.rateLimited(retryAfter:)` carried its figure all the way here and nothing read it.
-    /// Rounded UP to whole seconds: the notice shows whole seconds, and retrying a moment
-    /// early is the one way to waste the attempt.
-    static func delaySeconds(after error: Error, default defaultSeconds: UInt64) -> UInt64 {
+    private static func serverNamedDelay(for error: Error) -> UInt64? {
         let named: Double?
         switch error as? LLMClientError {
         case .rateLimited(let retryAfter)?:
@@ -103,8 +111,44 @@ nonisolated enum LLMRetryPolicy {
         default:
             named = nil
         }
-        guard let named, named.isFinite else { return defaultSeconds }
+        guard let named, named.isFinite else { return nil }
         let clamped = min(max(named, serverNamedDelayRange.lowerBound), serverNamedDelayRange.upperBound)
         return UInt64(clamped.rounded(.up))
+    }
+
+    /// How long to wait before the retry of `error`: the server's own figure when the failure
+    /// carried one, else `defaultSeconds`.
+    ///
+    /// Until 2026-11-30 the loop slept `defaultSeconds` whatever the server said — a
+    /// `.rateLimited(retryAfter:)` carried its figure all the way here and nothing read it.
+    /// Rounded UP to whole seconds: the notice shows whole seconds, and retrying a moment
+    /// early is the one way to waste the attempt.
+    static func delaySeconds(after error: Error, default defaultSeconds: UInt64) -> UInt64 {
+        serverNamedDelay(for: error) ?? defaultSeconds
+    }
+
+    /// Exponential backoff with bounded jitter for repeated retry attempts.
+    /// Honors a server-named `Retry-After` (clamped to `1...60`) verbatim when present;
+    /// otherwise scales `defaultSeconds * 2^min(max(0, attempt - 1), 6)` capped at `maxSeconds`
+    /// plus bounded jitter (injectable RNG for deterministic tests).
+    static func delaySeconds(
+        after error: Error,
+        attempt: Int,
+        default defaultSeconds: UInt64,
+        maxSeconds: UInt64 = 60,
+        jitter: (UInt64) -> UInt64 = { maxJitter in
+            maxJitter > 0 ? UInt64.random(in: 0...maxJitter) : 0
+        }
+    ) -> UInt64 {
+        if let named = serverNamedDelay(for: error) {
+            return named
+        }
+        guard defaultSeconds > 0 else { return 0 }
+        let shift = min(max(0, attempt - 1), 6)
+        let scaled = defaultSeconds.multipliedReportingOverflow(by: UInt64(1) << shift)
+        let backoff = scaled.overflow ? maxSeconds : min(maxSeconds, scaled.partialValue)
+        let jitterBound = min(backoff / 4, maxSeconds > backoff ? maxSeconds - backoff : 0)
+        let addedJitter = jitterBound > 0 ? min(jitter(jitterBound), jitterBound) : 0
+        return backoff + addedJitter
     }
 }

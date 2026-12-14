@@ -51,6 +51,17 @@ nonisolated struct AnalyzeImageTool: ToolHandler {
 
             let fileURL = try resolver.resolveFileURL(relativePath: path)
 
+            var isDir: ObjCBool = false
+            let exists = fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir)
+            if exists, isDir.boolValue {
+                return makeErrorResult(
+                    toolName: Self.name, args: args,
+                    code: .notAFile,
+                    message: "Path is a directory: \(path) — analyze_image reads an image file; pass a file path.",
+                    next: NextHint.listing(path)
+                )
+            }
+
             let ext = fileURL.pathExtension.lowercased()
             guard VisionConstants.supportedExtensions.contains(ext) else {
                 return makeErrorResult(
@@ -60,7 +71,7 @@ nonisolated struct AnalyzeImageTool: ToolHandler {
                 )
             }
 
-            guard fileManager.fileExists(atPath: fileURL.path) else {
+            guard exists else {
                 return makeErrorResult(
                     toolName: Self.name, args: args,
                     code: .fileNotFound,

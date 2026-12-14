@@ -45,13 +45,15 @@ private struct ComputerUseApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.xxs) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xxs) {
                 Image(systemName: "cursorarrow.rays")
+                    .foregroundStyle(Colors.warning)
                     .accessibilityHidden(true)
                 Text("\(roleName) wants to control the screen")
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .font(Typography.caption.weight(.medium))
-            .foregroundStyle(Colors.textSecondary)
+            .font(Typography.termSm.weight(.semibold))
+            .foregroundStyle(Colors.textPrimary)
 
             Text(request.actionSummary)
                 .font(Typography.monoCaption)
@@ -60,7 +62,11 @@ private struct ComputerUseApprovalCard: View {
                 .lineLimit(3)
                 .padding(Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceOverlay))
+                .background(Colors.surfaceOverlay)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
 
             if let preview = previewImage {
                 preview
@@ -68,9 +74,8 @@ private struct ComputerUseApprovalCard: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity)
                     .frame(maxHeight: 200)
-                    .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
                     .overlay(
-                        RoundedRectangle.squircle(CornerRadius.micro).strokeBorder(Colors.borderSubtle, lineWidth: 1))
+                        Rectangle().strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline))
             }
 
             ApprovalActionRow(
@@ -80,8 +85,14 @@ private struct ComputerUseApprovalCard: View {
                 onAlways: { resolve(.alwaysAllowApp) })
         }
         .padding(Spacing.s)
+        .padding(.leading, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
+        .background(Colors.surfaceElevated)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Colors.warning)
+                .frame(width: 2)
+        }
     }
 
     private var previewImage: Image? {
@@ -95,4 +106,91 @@ private struct ComputerUseApprovalCard: View {
         store.resolveComputerUseApproval(
             taskID: taskID, stepID: request.stepID, actionKey: request.actionKey, choice: choice)
     }
+}
+
+// periphery:ignore - used in #Preview macro below
+private func computerUsePreviewScreenshotBase64(targetX: Int, targetY: Int) -> String? {
+    let width = 320
+    let height = 180
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: width,
+        pixelsHigh: height,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .calibratedRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+        return nil
+    }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = ctx
+
+    NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+    // Titlebar and mock window surface
+    NSColor(calibratedWhite: 0.18, alpha: 1).setFill()
+    NSRect(x: 0, y: height - 24, width: width, height: 24).fill()
+    NSColor(calibratedWhite: 0.26, alpha: 1).setStroke()
+    let panel = NSBezierPath(rect: NSRect(x: 24, y: 28, width: width - 48, height: height - 68))
+    panel.lineWidth = 1
+    panel.stroke()
+
+    // Mock target button centered on (targetX, targetY) in top-left image coordinates
+    let cx = CGFloat(targetX)
+    let cy = CGFloat(height - targetY)
+    NSColor(calibratedWhite: 0.22, alpha: 1).setFill()
+    NSRect(x: cx - 38, y: cy - 12, width: 76, height: 24).fill()
+    NSColor(calibratedWhite: 0.36, alpha: 1).setStroke()
+    NSBezierPath(rect: NSRect(x: cx - 38, y: cy - 12, width: 76, height: 24)).stroke()
+
+    // Target crosshair overlay
+    let crosshairColor = NSColor(calibratedRed: 0.90, green: 0.28, blue: 0.26, alpha: 1)
+    crosshairColor.setStroke()
+    let ring = NSBezierPath(ovalIn: NSRect(x: cx - 10, y: cy - 10, width: 20, height: 20))
+    ring.lineWidth = 1.5
+    ring.stroke()
+    let lines = NSBezierPath()
+    lines.lineWidth = 1.5
+    lines.move(to: NSPoint(x: cx - 16, y: cy))
+    lines.line(to: NSPoint(x: cx - 4, y: cy))
+    lines.move(to: NSPoint(x: cx + 4, y: cy))
+    lines.line(to: NSPoint(x: cx + 16, y: cy))
+    lines.move(to: NSPoint(x: cx, y: cy - 16))
+    lines.line(to: NSPoint(x: cx, y: cy - 4))
+    lines.move(to: NSPoint(x: cx, y: cy + 4))
+    lines.line(to: NSPoint(x: cx, y: cy + 16))
+    lines.stroke()
+
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.representation(using: .png, properties: [:])?.base64EncodedString()
+}
+
+#Preview("Computer Use Approval — Crosshair") {
+    @Previewable @State var store = PreviewStore.make()
+    let previewDate = Calendar.current.date(
+        from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
+    ) ?? Date()
+    let req = ComputerUseApprovalRequest(
+        taskID: 1,
+        stepID: "software_engineer",
+        actionKey: "preview-cu-1",
+        actionSummary: "left_click(x: 210, y: 95) — Click \"Submit\" in Safari",
+        targetApp: "Safari",
+        offerAlways: true,
+        screenshotBase64: computerUsePreviewScreenshotBase64(targetX: 210, targetY: 95),
+        targetX: 210,
+        targetY: 95,
+        createdAt: previewDate
+    )
+    ComputerUseApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+        .environment(store)
+        .padding(Spacing.m)
+        .frame(width: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
 }

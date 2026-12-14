@@ -9,10 +9,12 @@ nonisolated struct UpdateScratchpadTool: ToolHandler {
     static let name = TN.updateScratchpad
     static let schema = ToolSchema(
         name: TN.updateScratchpad,
-        description: "Working scratchpad for plan + progress. Markdown numbered list; mark done items with ~~strikethrough~~. Max ~2 calls per step.",
+        description: "Write full updated content for persistent memory or working scratchpad.",
         parameters: JS.object(
             properties: [
-                "content": JS.string("Full scratchpad markdown."),
+                "content": JS.string(
+                    "Complete updated markdown (replaces the stored note); merge and keep prior entries you intend to preserve."
+                ),
             ],
             required: ["content"]
         )
@@ -21,7 +23,6 @@ nonisolated struct UpdateScratchpadTool: ToolHandler {
     static let undeclaredArguments = ToolArgumentVocabulary.aliases(
         ToolArgumentVocabulary.bodyAlternatives, of: "content")
 
-    
     static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
         Self()
     }

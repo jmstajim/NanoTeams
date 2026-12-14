@@ -20,28 +20,28 @@ struct FinalReviewDetailPane: View {
                 }
             }
             .transition(.opacity)
-            .animationWithReduceMotion(.easeInOut(duration: 0.2), value: selectedArtifactName)
+            .animationWithReduceMotion(Animations.quick, value: selectedArtifactName)
         }
         .background(Colors.surfacePrimary)
     }
 
     private func artifactDetail(_ item: FinalReviewItem) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 headerRow(for: item)
 
                 if item.isReady {
                     if let produced = item.produced {
                         producerByline(roleID: produced.roleID)
+                        TerminalDivider()
                         contentPane(
-                            title: item.name,
                             content: contentCache[item.name],
                             artifact: produced.artifact
                         )
                     } else if item.name == SystemTemplates.supervisorTaskArtifactName {
                         producerByline(roleID: nil)
+                        TerminalDivider()
                         contentPane(
-                            title: item.name,
                             content: supervisorTask.trimmingCharacters(in: .whitespacesAndNewlines),
                             artifact: nil
                         )
@@ -50,7 +50,7 @@ struct FinalReviewDetailPane: View {
                     missingArtifactBanner
                 }
             }
-            .padding(Spacing.l)
+            .padding(Spacing.m)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -59,15 +59,11 @@ struct FinalReviewDetailPane: View {
 
     private func headerRow(for item: FinalReviewItem) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            HStack(spacing: 0) {
-                Text("artifact/")
-                    .font(Typography.termLg)
-                    .foregroundStyle(Colors.textTertiary)
-                Text(item.name)
-                    .font(Typography.termLg)
-                    .foregroundStyle(Colors.textPrimary)
-            }
-            .lineLimit(1)
+            Text(item.name)
+                .font(Typography.termLg)
+                .foregroundStyle(Colors.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             Spacer()
 
@@ -99,7 +95,7 @@ struct FinalReviewDetailPane: View {
         )
         .overlay(
             RoundedRectangle.squircle(CornerRadius.micro)
-                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: 1)
+                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
         )
         .fixedSize()
     }
@@ -111,55 +107,50 @@ struct FinalReviewDetailPane: View {
         HStack(spacing: Spacing.xs) {
             Text("produced by")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
             Text(roleID.map { roleDefinitions.roleName(for: $0) } ?? "Supervisor")
                 .font(Typography.captionSemibold)
-                .foregroundStyle(Colors.textSecondary)
+                .foregroundStyle(Colors.textPrimary)
         }
     }
 
     // MARK: - Content pane
 
-    private func contentPane(title: String, content: String?, artifact: Artifact?) -> some View {
-        TerminalPane(
-            title: title,
-            fill: Colors.surfaceCard,
-            contentPadding: Spacing.m
-        ) {
-            Group {
-                if let content {
-                    if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("(no content)")
-                            .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
-                    } else if isMarkdown(artifact: artifact) {
-                        Text(.init(content))
-                            .font(Typography.termBase)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(content)
-                            .font(Typography.termBase)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+    private func contentPane(content: String?, artifact: Artifact?) -> some View {
+        Group {
+            if let content {
+                if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("(no content)")
+                        .font(Typography.caption)
+                        .foregroundStyle(Colors.textSecondary)
+                } else if isMarkdown(artifact: artifact) {
+                    Text(.init(content))
+                        .font(Typography.termBase)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    HStack(spacing: Spacing.s) {
-                        NTMSLoader(.small)
-                        Text("Loading artifact content…")
-                            .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
-                    }
+                    Text(content)
+                        .font(Typography.termBase)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                HStack(spacing: Spacing.s) {
+                    NTMSLoader(.small)
+                    Text("Loading artifact content…")
+                        .font(Typography.caption)
+                        .foregroundStyle(Colors.textSecondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.top, Spacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Missing banner
 
     private var missingArtifactBanner: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.xs) {
                 Text(TerminalGlyph.failed)
                     .font(Typography.termSm)
@@ -173,16 +164,15 @@ struct FinalReviewDetailPane: View {
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle.squircle(CornerRadius.small)
+            Rectangle()
                 .fill(Colors.warningTint)
         )
-        .overlay(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .strokeBorder(Colors.warning.opacity(DynamicTintOpacity.stroke), lineWidth: 1)
-        )
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Colors.warning).frame(width: 2)
+        }
     }
 
     // MARK: - Empty
@@ -239,6 +229,7 @@ struct FinalReviewDetailPane: View {
     )
     .frame(width: 600, height: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 #Preview("Missing Artifact") {
@@ -251,6 +242,7 @@ struct FinalReviewDetailPane: View {
     )
     .frame(width: 600, height: 300)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 #Preview("No Selection") {
@@ -263,4 +255,5 @@ struct FinalReviewDetailPane: View {
     )
     .frame(width: 600, height: 300)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

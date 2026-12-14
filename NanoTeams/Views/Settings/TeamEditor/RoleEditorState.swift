@@ -216,26 +216,37 @@ nonisolated struct RoleEditorState: Equatable {
     }
 }
 
-// MARK: - The override's model slot
+// MARK: - Auto-selecting a server-chosen model
 
 extension RoleEditorState {
-    /// The draft override's target, resolved against the global slot as a step resolves it
-    /// (`LLMExecutionService.resolveEffectiveConfig`: an empty field inherits), or `nil` when the
-    /// draft overrides nothing. A role without an override runs on Settings → LLM, whose own row
-    /// already says what its server serves; a second row here would act on a slot the role does
-    /// not own — its "Use" would CREATE an override where the person made none.
-    func overrideModelSlot(
-        globalProvider: LLMProvider, globalBaseURL: String, globalModel: String
-    ) -> ModelFieldTarget? {
+    /// Updates the draft override's `llmModelName` to `served.suggestedName` when the role
+    /// already carries an override pointing at `(provider, baseURL)` and its model is not answered
+    /// by `served`. Leaves roles without an override (and roles keeping an unreadable override
+    /// from a newer build) untouched so inheritance and kept settings stay intact.
+    mutating func adoptServedModel(
+        _ served: ServedModel,
+        baseURL: String,
+        provider: LLMProvider,
+        globalProvider: LLMProvider,
+        globalBaseURL: String,
+        globalModel: String
+    ) {
+        let normalized = baseURL.normalizedBaseURL
+        guard provider.modelChosenByServer, !normalized.isEmpty,
+              draftLLMOverride?.unreadable == nil
+        else { return }
         let url = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty || !model.isEmpty || llmProviderOverride != nil else { return nil }
-        // The model as the request will SEND it — untrimmed, as the override saves it
-        // (`draftLLMOverride`): Splash matches the name exactly, so the row must compare the same
-        // bytes (`ServedModel.answers(to:)`).
-        return ModelFieldTarget(
-            provider: llmProviderOverride ?? globalProvider,
-            baseURL: url.isEmpty ? globalBaseURL : url,
-            model: model.isEmpty ? globalModel : llmModelName)
+        guard !url.isEmpty || !llmModelName.isEmpty || llmProviderOverride != nil else { return }
+        let effectiveProvider = llmProviderOverride ?? globalProvider
+        let effectiveURL = (url.isEmpty ? globalBaseURL : url).normalizedBaseURL
+        guard effectiveProvider == provider, effectiveURL == normalized else { return }
+        let globalMatches = globalProvider == provider
+            && globalBaseURL.normalizedBaseURL == normalized
+        if !llmModelName.isEmpty {
+            guard !served.answers(to: llmModelName) else { return }
+            llmModelName = served.suggestedName
+        } else if !globalMatches || !served.answers(to: globalModel) {
+            llmModelName = served.suggestedName
+        }
     }
 }

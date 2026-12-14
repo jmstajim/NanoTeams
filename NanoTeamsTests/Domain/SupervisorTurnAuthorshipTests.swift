@@ -10,7 +10,7 @@ import XCTest
 final class SupervisorTurnAuthorshipTests: XCTestCase {
 
     private func date(_ offset: TimeInterval) -> Date {
-        Date(timeIntervalSince1970: 1_799_971_200 + offset)
+        Date(timeIntervalSince1970: 1_800_050_400 + offset)
     }
 
     private func turn(
@@ -66,7 +66,7 @@ final class SupervisorTurnAuthorshipTests: XCTestCase {
         XCTAssertNil(keys["authorLabel"], "a message that records no author keeps its bytes")
         XCTAssertNil(keys["isFromAutomatedSupervisor"])
 
-        let old = #"{"id":"00000000-0000-0000-0000-0000000000AB","createdAt":"2026-01-01T00:00:00Z","role":"supervisor","content":"x"}"#
+        let old = #"{"id":"00000000-0000-0000-0000-0000000000AB","createdAt":"2026-01-01T22:00:00Z","role":"supervisor","content":"x"}"#
         let oldDecoded = try JSONCoderFactory.makeDateDecoder().decode(StepMessage.self, from: Data(old.utf8))
         XCTAssertNil(oldDecoded.authorLabel)
         XCTAssertNil(oldDecoded.isFromAutomatedSupervisor)

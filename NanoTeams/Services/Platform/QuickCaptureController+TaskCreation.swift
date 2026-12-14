@@ -125,6 +125,7 @@ extension QuickCaptureController {
                 answer: inquiryAnswer ?? SupervisorInquiryAnswer(), note: answer)
         }
 
+        isSubmittingAnswer = true
         let success = await store.answerSupervisorQuestion(
             stepID: payload.stepID,
             taskID: payload.taskID,
@@ -132,10 +133,11 @@ extension QuickCaptureController {
             attachments: formState.answerAttachments,
             submission: submission
         )
+        isSubmittingAnswer = false
         guard success else { return }
 
         advanceAfterQuestionResolved(
-            payload: payload, session: session, isChatMode: isChatMode, store: store)
+            payload: payload, session: session, isChatMode: isChatMode)
     }
 
     /// Asks the role to re-ask its plain question as a form, instead of answering it.
@@ -155,7 +157,7 @@ extension QuickCaptureController {
         formState.discardAnswerDraft(for: QuickCaptureFormState.draftKey(for: payload))
         formState.clearAnswerFields()
         advanceAfterQuestionResolved(
-            payload: payload, session: session, isChatMode: payload.isChatMode, store: store)
+            payload: payload, session: session, isChatMode: payload.isChatMode)
     }
 
     /// What the panel does once a waiting question stops waiting — answered, or sent back to
@@ -168,8 +170,7 @@ extension QuickCaptureController {
     private func advanceAfterQuestionResolved(
         payload: SupervisorAnswerPayload,
         session: SupervisorAnswerSession?,
-        isChatMode: Bool,
-        store: NTMSOrchestrator
+        isChatMode: Bool
     ) {
         // Discard this branch's draft on successful submit
         formState.discardAnswerDraft(for: QuickCaptureFormState.draftKey(for: payload))
@@ -188,7 +189,7 @@ extension QuickCaptureController {
         // Supervisor has already left.
         let panelStillOnThisQuestion =
             isPanelVisible && formState.isInAnswerMode
-                && store.activeTaskID == payload.taskID
+                && resolvedTargetTaskID(for: resolveMode()) == payload.taskID
                 && session?.selected.taskID == payload.taskID
         let next = panelStillOnThisQuestion
             ? session.flatMap {
@@ -220,26 +221,54 @@ extension QuickCaptureController {
         }
     }
 
+    // MARK: - Autovisor Chat Message
+
+    /// Sends a message from Quick Capture to Autovisor via `store.sendMessageToAutovisor`,
+    /// preserving the draft when the store refuses delivery and respecting `keepOpenInChat`.
+    @discardableResult
+    func submitAutovisorMessage() -> Bool {
+        guard let store else { return false }
+        let trimmed = formState.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !formState.answerAttachments.isEmpty || !formState.answerClippedTexts.isEmpty else {
+            return false
+        }
+        let sent = store.sendMessageToAutovisor(
+            trimmed,
+            attachments: formState.answerAttachments,
+            clippedTexts: formState.answerClippedTexts.texts
+        )
+        guard sent else { return false }
+        if let managerID = store.autovisorTaskID {
+            formState.discardAnswerDraft(for: .taskChat(managerID))
+        }
+        formState.clearAnswerFields()
+        formState.draftID = UUID()
+        if keepOpenInChat {
+            updatePanelContent()
+        } else {
+            dismissPanel()
+        }
+        return true
+    }
+
     // MARK: - Cancel
 
     func cancelDraft() {
         if let payload = formState.pendingAnswer {
-            // Answer mode: discard THIS answer's own staged copies, never the directory.
-            // `formState.draftID` names one `.nanoteams/staged/<id>/` that the task draft and
-            // every saved answer draft also write into, and none of their `StagedAttachment`
-            // values — nor the chips rendered from them — are touched by a cancel here. Deleting
-            // the directory therefore left the panel showing files that were no longer on disk,
-            // and the first thing to notice was `finalizeAttachments`, minutes later, with
-            // nothing connecting the failure to the Escape key.
-            //
-            // `removeStagedAttachment` and not a direct delete: an in-project attachment is a
-            // reference to the user's own file, and refusing to delete those is its job.
             for attachment in formState.answerAttachments {
                 store?.removeStagedAttachment(attachment)
             }
             formState.discardAnswerDraft(for: QuickCaptureFormState.draftKey(for: payload))
             formState.clearAnswerFields()
             formState.exitAnswerMode()
+        } else if selectedTarget == .autovisor {
+            for attachment in formState.answerAttachments {
+                store?.removeStagedAttachment(attachment)
+            }
+            if let managerID = store?.autovisorTaskID {
+                formState.discardAnswerDraft(for: .taskChat(managerID))
+            }
+            formState.clearAnswerFields()
         } else {
             // Task mode: original behavior
             let draftToCleanup = formState.draftID

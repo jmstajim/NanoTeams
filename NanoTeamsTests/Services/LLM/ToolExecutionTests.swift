@@ -1009,6 +1009,280 @@ final class ToolExecutionTests: XCTestCase {
         XCTAssertTrue(service.activeModelKeys().isEmpty)
     }
 
+    // MARK: - P0.9 / T14: WireToolOutputGuard
+
+    func testWireToolOutputGuard_clampsUnboundedStreamsToValidJSONWithHeadTailAndWarning() throws {
+        // Multi-byte Cyrillic + ASCII payload exceeding the custom limit for `bash`, `bash_output`, and MCP tools.
+        let headMarker = "HEAD_MARKER_ПРИВЕТ_"
+        let tailMarker = "_TAIL_MARKER_КОНЕЦ"
+        let hugeStdout = headMarker + String(repeating: "строка вывода лога 0123456789\n", count: 600) + tailMarker
+        let rawEnvelope = makeSuccessEnvelope(data: ["stdout": hugeStdout, "exit_code": "0"])
+        XCTAssertGreaterThan(rawEnvelope.utf8.count, 4_000)
+
+        for tool in [ToolNames.bash, ToolNames.bashOutput, "mcp__logs__dump"] {
+            let clamped = WireToolOutputGuard.clampIfNeeded(toolName: tool, outputJSON: rawEnvelope, maxBytes: 4_000)
+            XCTAssertLessThanOrEqual(clamped.utf8.count, 4_000, "\(tool) output must stay <= maxBytes")
+            let parsed = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(clamped.utf8)) as? [String: Any],
+                "\(tool) clamped output must remain valid JSON")
+            let meta = try XCTUnwrap(parsed["meta"] as? [String: Any])
+            XCTAssertEqual(meta["truncated"] as? Bool, true)
+            let warnings = meta["warnings"] as? [String] ?? []
+            XCTAssertFalse(warnings.isEmpty, "\(tool) must include an actionable R1.8.1 narrowing warning")
+            let data = try XCTUnwrap(parsed["data"] as? [String: Any])
+            let excerpt = (data["stdout"] as? String) ?? (data["output_excerpt"] as? String) ?? ""
+            XCTAssertTrue(excerpt.contains("HEAD_MARKER"), "\(tool) must preserve head: \(excerpt)")
+            XCTAssertTrue(excerpt.contains("TAIL_MARKER"), "\(tool) must preserve tail: \(excerpt)")
+        }
+    }
+
+    func testWireToolOutputGuard_neverTruncatesReadFileBelow100KB_butClampsExtremeBomb() throws {
+        let twentyKB = makeSuccessEnvelope(data: ["content": String(repeating: "a", count: 20_000)])
+        for tool in [ToolNames.readFile, ToolNames.readLines] {
+            let untouched = WireToolOutputGuard.clampIfNeeded(toolName: tool, outputJSON: twentyKB, maxBytes: 2_000)
+            XCTAssertEqual(untouched, twentyKB,
+                           "R2.5.6: \(tool) must never be silently truncated below WireToolOutputGuard.maxBytes (100 KB)")
+        }
+
+        let bomb = makeSuccessEnvelope(data: ["content": String(repeating: "x", count: 140_000)])
+        let clampedBomb = WireToolOutputGuard.clampIfNeeded(toolName: ToolNames.readFile, outputJSON: bomb)
+        XCTAssertLessThanOrEqual(clampedBomb.utf8.count, WireToolOutputGuard.maxBytes)
+        let parsed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedBomb.utf8)) as? [String: Any])
+        XCTAssertEqual((parsed["meta"] as? [String: Any])?["truncated"] as? Bool, true)
+    }
+
+    func testWireToolOutputGuard_clampsNonStringDataAndAlternateTopLevelKeys() throws {
+        // 1. Massive non-string payload inside `data` (array of ints) without a `meta` key:
+        //    clamps by excerpting the serialized `data` dictionary and creating `meta`.
+        let numbers = Array(0..<800)
+        let arrayData = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["items": numbers]])
+        let arrayJSON = try XCTUnwrap(String(data: arrayData, encoding: .utf8))
+        let clampedArray = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: arrayJSON, maxBytes: 1_500)
+        XCTAssertLessThanOrEqual(clampedArray.utf8.count, 1_500)
+        let parsedArray = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedArray.utf8)) as? [String: Any])
+        XCTAssertEqual((parsedArray["meta"] as? [String: Any])?["truncated"] as? Bool, true)
+        XCTAssertNotNil((parsedArray["data"] as? [String: Any])?["excerpt"] as? String)
+
+        // 2. Top-level string `data`, `content`, and `response` shapes each get excerpted in place.
+        let bigText = "START_" + String(repeating: "payload_chunk_", count: 300) + "_FINISH"
+        for key in ["data", "content", "response"] {
+            let objData = try JSONSerialization.data(withJSONObject: ["ok": true, key: bigText])
+            let objJSON = try XCTUnwrap(String(data: objData, encoding: .utf8))
+            let clamped = WireToolOutputGuard.clampIfNeeded(
+                toolName: ToolNames.bash, outputJSON: objJSON, maxBytes: 1_500)
+            XCTAssertLessThanOrEqual(clamped.utf8.count, 1_500, "key=\(key)")
+            let parsed = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(clamped.utf8)) as? [String: Any])
+            let field = try XCTUnwrap(parsed[key] as? String, "expected excerpted string for \(key)")
+            XCTAssertTrue(field.contains("START_"), "head missing for \(key)")
+            XCTAssertTrue(field.contains("_FINISH"), "tail missing for \(key)")
+            XCTAssertEqual((parsed["meta"] as? [String: Any])?["truncated"] as? Bool, true)
+        }
+
+        // 3. Unknown top-level key with no `ok` field falls through to makeFallbackEnvelope (`ok ?? true`).
+        let unknownData = try JSONSerialization.data(withJSONObject: ["payload": bigText])
+        let unknownJSON = try XCTUnwrap(String(data: unknownData, encoding: .utf8))
+        let clampedUnknown = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: unknownJSON, maxBytes: 1_500)
+        XCTAssertLessThanOrEqual(clampedUnknown.utf8.count, 1_500)
+        let parsedUnknown = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedUnknown.utf8)) as? [String: Any])
+        XCTAssertEqual(parsedUnknown["ok"] as? Bool, true)
+        XCTAssertNotNil((parsedUnknown["data"] as? [String: Any])?["excerpt"] as? String)
+    }
+
+    func testWireToolOutputGuard_fallbackEnvelopeHandlesRawTextEscapingAndShortBudget() throws {
+        // Non-JSON raw text bypasses dictionary clamping and lands in makeFallbackEnvelope.
+        let rawText = "RAW_HEAD_" + String(repeating: "plain log line\n", count: 200) + "_RAW_TAIL"
+        let clampedRaw = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: rawText, maxBytes: 1_200)
+        XCTAssertLessThanOrEqual(clampedRaw.utf8.count, 1_200)
+        let parsedRaw = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedRaw.utf8)) as? [String: Any])
+        XCTAssertEqual(parsedRaw["ok"] as? Bool, true)
+        let rawExcerpt = try XCTUnwrap((parsedRaw["data"] as? [String: Any])?["excerpt"] as? String)
+        XCTAssertTrue(rawExcerpt.contains("RAW_HEAD_"))
+        XCTAssertTrue(rawExcerpt.contains("_RAW_TAIL"))
+
+        // Control-character raw text expands 6x under JSON escaping (`\u0001`), driving the
+        // proportional shrink loop inside makeFallbackEnvelope.
+        let escapedRaw = String(repeating: "\u{0001}", count: 1_500)
+        let clampedEscaped = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: escapedRaw, maxBytes: 1_000)
+        XCTAssertLessThanOrEqual(clampedEscaped.utf8.count, 1_000)
+
+        // Tight limit where even the 64-byte floor expands past `limitBytes` returns via `excerptBudget <= 64`.
+        let clampedFloor = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: escapedRaw, maxBytes: 300)
+        let parsedFloor = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedFloor.utf8)) as? [String: Any])
+        XCTAssertEqual((parsedFloor["meta"] as? [String: Any])?["truncated"] as? Bool, true)
+
+        // Control-character-bracketed payload stays over `limitBytes` through all 4 shrink attempts
+        // while keeping `excerptBudget > 64`, exercising the post-loop empty-excerpt fallback.
+        let bracketed = String(repeating: "\u{0001}", count: 400)
+            + String(repeating: "a", count: 4_000)
+            + String(repeating: "\u{0001}", count: 400)
+        let clampedBracketed = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: bracketed, maxBytes: 4_000)
+        let parsedBracketed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedBracketed.utf8)) as? [String: Any])
+        XCTAssertEqual((parsedBracketed["data"] as? [String: Any])?["excerpt"] as? String, "")
+
+        // Valid JSON dictionary under an ultra-tight limit exceeds `effectiveLimit` after
+        // `clampEnvelopeDictionary` and falls back through `clampIfNeeded`'s outer fallback.
+        let tinyDictData = try JSONSerialization.data(
+            withJSONObject: ["ok": false, "data": ["stdout": String(repeating: "z", count: 400)]])
+        let tinyDictJSON = try XCTUnwrap(String(data: tinyDictData, encoding: .utf8))
+        let clampedTiny = WireToolOutputGuard.clampIfNeeded(
+            toolName: ToolNames.bash, outputJSON: tinyDictJSON, maxBytes: 120)
+        let parsedTiny = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(clampedTiny.utf8)) as? [String: Any])
+        XCTAssertEqual(parsedTiny["ok"] as? Bool, false)
+
+        // Tiny `maxUTF8Bytes` (<= reserveMarkerBytes + 16) returns a direct UTF-8 prefix.
+        let shortPrefix = WireToolOutputGuard.excerptHeadAndTail(
+            "hello world this string is well past twenty bytes", maxUTF8Bytes: 20)
+        XCTAssertLessThanOrEqual(shortPrefix.utf8.count, 20)
+        XCTAssertTrue(shortPrefix.hasPrefix("hello"))
+    }
+
+    func testLogResolvedDeferredToolCall_fallsBackToRunZero_andAppendCollaborationHandlesEmptyRuns() async {
+        // Explicit nil runID with no loaded task resolves to runID 0 and writes to run 0's log.
+        mockDelegate.loggingEnabled = true
+        mockDelegate.workFolderURL = tempDir
+        mockDelegate.taskToMutate = nil
+        service.logResolvedDeferredToolCall(
+            stepID: "step1",
+            taskID: 77,
+            runID: nil,
+            toolName: ToolNames.search,
+            argumentsJSON: #"{"query":"x"}"#,
+            resultJSON: #"{"ok":true}"#,
+            isError: false,
+            durationMS: 12
+        )
+        let expectedLog = NTMSPaths(workFolderRoot: tempDir)
+            .toolCallsJSONL(taskID: 77, runID: 0, ancestors: [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedLog.path))
+
+        // `appendCollaborationResult` with a deferred-finalized signal on a task with empty `runs`
+        // resolves `resolvedRunID` via `task.runs.last?.id ?? 0`.
+        let emptyRunsTask = NTMSTask(id: 78, title: "Empty", supervisorTask: "Goal", runs: [])
+        service._testRegisterStepTask(stepID: "autovisor", taskID: emptyRunsTask.id)
+        let listResult = ToolExecutionResult(
+            providerID: "tc_list",
+            toolName: ToolNames.listTasks,
+            argumentsJSON: "{}",
+            outputJSON: #"{"ok":true,"data":{"status":"pending"}}"#,
+            isError: false,
+            signal: .listTasks
+        )
+        var conversation: [ChatMessage] = []
+        _ = await service.appendCollaborationResult(
+            result: listResult,
+            toolCallID: UUID(),
+            roleForMessage: .autovisor,
+            stepID: "autovisor",
+            task: emptyRunsTask,
+            runIndex: 0,
+            stepIndex: 0,
+            client: NativeLMStudioClient(),
+            config: LLMConfig(),
+            networkLogger: nil,
+            conversationMessages: &conversation
+        )
+        XCTAssertEqual(conversation.count, 1)
+        XCTAssertEqual(conversation[0].role, .tool)
+    }
+
+    // MARK: - P1.1: update_scratchpad wire note folds into `.tool` turn
+
+    func testProcessRegularToolResult_foldsScratchpadFailureWarningIntoToolTurn() async {
+        let team = TeamTemplateFactory.autovisor()
+        let managerStep = StepExecution(id: "autovisor", role: .autovisor, title: "Manager", status: .running)
+        var task = NTMSTask(
+            id: 42, title: "T", supervisorTask: "G",
+            runs: [Run(id: 0, steps: [managerStep], roleStatuses: ["autovisor": .working])])
+        task.preferredTeamID = team.id
+        mockDelegate.taskToMutate = task
+        mockDelegate.snapshot = WorkFolderContext(
+            projection: WorkFolderProjection(
+                state: WorkFolderState(name: "T", activeTeamID: team.id),
+                settings: .defaults, teams: [team]),
+            tasksIndex: TasksIndex(), toolDefinitions: [],
+            activeTaskID: task.id, activeTask: task)
+        mockDelegate.persistAutovisorMemoryResult = false
+        service._testRegisterStepTask(stepID: "autovisor", taskID: task.id)
+
+        let result = ToolExecutionResult(
+            providerID: "tc_mem",
+            toolName: ToolNames.updateScratchpad,
+            argumentsJSON: #"{"content":"Standing memory note"}"#,
+            outputJSON: #"{"ok":true,"data":{"status":"saved"}}"#,
+            isError: false)
+        var conversation: [ChatMessage] = []
+        var outcome = LLMExecutionService.ToolResultsOutcome()
+        let memoryStore = MemoryTagStore(workFolderRoot: tempDir)
+
+        await service.processRegularToolResult(
+            result: result,
+            stepID: "autovisor",
+            taskID: task.id,
+            memoryStore: memoryStore,
+            wireIsMidPlanning: false,
+            allowedToolNames: [],
+            conversationMessages: &conversation,
+            outcome: &outcome)
+
+        XCTAssertEqual(conversation.count, 1,
+                       "Memory write failure warning must fold into update_scratchpad's .tool turn (zero standalone .user turn)")
+        XCTAssertEqual(conversation[0].role, .tool)
+        XCTAssertEqual(conversation[0].toolCallID, "tc_mem")
+        XCTAssertTrue((conversation[0].content ?? "").contains("Memory write to disk failed"),
+                      "got: \(conversation[0].content ?? "nil")")
+    }
+
+    // MARK: - P0.4: processToolResults mirrors exploratory search error into effectiveResults
+
+    func testProcessToolResults_mirrorsExploratorySearchErrorIntoEffectiveResults() async throws {
+        setupDelegateWithTask(stepID: "test_step")
+        mockDelegate.exploratorySearchEnabled = false
+        let payload = try ExploratorySearchPayload(
+            query: "x", mode: .substring, paths: ["/etc/passwd"],
+            fileGlob: nil, contextBefore: 0, contextAfter: 0, maxResults: 10)
+        let call = StepToolCall(providerID: "tc_es", name: ToolNames.search, argumentsJSON: #"{"query":"x","exploratory":true}"#)
+        let interimResult = ToolExecutionResult(
+            providerID: "tc_es", toolName: ToolNames.search,
+            argumentsJSON: call.argumentsJSON,
+            outputJSON: #"{"ok":true,"data":{"status":"exploring"}}"#,
+            isError: false, signal: .exploratorySearch(payload))
+        var conversation: [ChatMessage] = []
+        let outcome = await service.processToolResults(
+            resolvedToolCalls: [call],
+            results: [interimResult],
+            stepID: "test_step",
+            roleForMessage: .softwareEngineer,
+            task: mockDelegate.taskToMutate!,
+            runIndex: 0,
+            stepIndex: 0,
+            assistantContent: "",
+            client: NativeLMStudioClient(),
+            config: LLMConfig(),
+            tracker: tracker,
+            memoryStore: MemoryTagStore(workFolderRoot: tempDir),
+            wireIsMidPlanning: false,
+            allowedToolNames: [ToolNames.search],
+            conversationMessages: &conversation)
+
+        XCTAssertEqual(outcome.effectiveResults.count, 1)
+        XCTAssertTrue(outcome.effectiveResults[0].isError,
+                      "processToolResults must mirror appendExploratorySearchResult's isError == true into effectiveResults")
+    }
+
     // MARK: - Private Helpers
 
     private func setupProjectWithTask() async {

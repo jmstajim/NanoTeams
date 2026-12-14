@@ -117,7 +117,11 @@ final class GenerationBenchmarkRunner {
     /// quietly reinstates a run measured beside a model on the other provider's server.
     @discardableResult
     func run(
-        config: LLMConfig, repeats: Int, otherServers: [BenchmarkServer]
+        config: LLMConfig,
+        repeats: Int,
+        otherServers: [BenchmarkServer],
+        resolveServedModel: Bool = false,
+        onServedModelResolved: (@MainActor (ServedModel, String, LLMProvider) -> Void)? = nil
     ) async -> BenchmarkRunOutcome {
         // The guard lives HERE, on the shared resource, not only on the sequencer that normally
         // calls it. There is one machine and one model may be resident on it; two overlapping runs
@@ -128,6 +132,30 @@ final class GenerationBenchmarkRunner {
         phase = .preparing
         summary = nil
 
+        var config = config
+        var prefetchedServedModel: ServedModelReading?
+        if resolveServedModel, config.provider.modelChosenByServer {
+            let reading = await client.servedModel(config: config)
+            guard !Task.isCancelled else {
+                phase = .idle
+                return .nothingRecorded
+            }
+            prefetchedServedModel = reading
+            switch reading {
+            case .served(let served):
+                config.modelName = served.resolvedModelName(for: config.modelName)
+                onServedModelResolved?(served, config.baseURLString, config.provider)
+            case .foreignServer:
+                let failure = ServedModelRefusal.foreignServer(
+                    provider: config.provider, baseURLString: config.baseURLString
+                ).userDescription
+                phase = .failed(failure)
+                return BenchmarkRunOutcome(run: nil, summary: nil, failure: failure)
+            case .unknown:
+                break
+            }
+        }
+
         // Clear the machine BEFORE anything is measured: a co-resident model competes for memory
         // bandwidth and unified memory, so a figure taken beside one describes the pair rather
         // than the model. What this achieved rides into the run's provenance either way — a
@@ -136,7 +164,12 @@ final class GenerationBenchmarkRunner {
         let residency = await BenchmarkResidencyPreparer.prepare(
             target: BenchmarkTarget(seededFrom: config),
             otherServers: otherServers,
-            client: client)
+            client: client,
+            prefetchedServedModel: prefetchedServedModel)
+        guard !Task.isCancelled else {
+            phase = .idle
+            return .nothingRecorded
+        }
 
         // The target's server serves another model, and said so — or another server answered on
         // its address: every sample would be refused or measure that server, so nothing was

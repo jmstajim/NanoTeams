@@ -14,24 +14,23 @@ struct LLMRoleConcurrencyCard: View {
     var body: some View {
         SettingsCard(
             header: "Parallel Roles",
-            footer: Self.footer
+            info: Self.footer
         ) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                HStack {
-                    Text("Roles running at once (per task)")
-                        .font(Typography.subheadline)
-                    Spacer()
-                    TerminalPicker(
-                        selection: $config.roleConcurrencyMode,
-                        options: RoleConcurrencyMode.allCases.map { ($0, $0.displayName) }
-                    )
-                    .frame(maxWidth: 260)
-                }
-
-                Text(config.roleConcurrencyMode.explanation)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+            HStack(spacing: Spacing.xs) {
+                Text("Roles running at once (per task)")
+                    .font(Typography.subheadline)
+                InfoTip(
+                    config.roleConcurrencyMode.explanation,
+                    accessibilityLabel: "About parallel roles mode"
+                )
+                Spacer()
+                TerminalPicker(
+                    selection: $config.roleConcurrencyMode,
+                    options: RoleConcurrencyMode.allCases.map { ($0, $0.displayName) }
+                )
+                .frame(maxWidth: 260)
             }
+            .infoTipHoverScope()
         }
     }
 

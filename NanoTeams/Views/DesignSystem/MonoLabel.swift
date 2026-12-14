@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - MonoLabel
 
 /// The design system's signature labelling device: small UPPERCASE monospace
-/// text with wide tracking and an optional `▌` marker / trailing hairline rule.
+/// text with wide tracking and an optional trailing hairline rule.
 /// Use it for section headers, field labels, and graph annotations.
 ///
 /// Write the text in normal case — it's uppercased here.
@@ -12,39 +12,24 @@ struct MonoLabel: View {
 
     let text: String
     var size: Size = .sm
-    /// Tint the label with the lavender accent instead of tertiary text.
+    /// Tint the label with the accent instead of secondary text.
     var accent: Bool = false
-    /// Stretch full-width with a hairline rule after the text (section separator).
+    /// Kept for source compatibility; decorative trailing hairline wires are retired.
     var rule: Bool = false
-    /// Leading `▌` accent marker.
+    /// Kept for source compatibility; decorative `▌` block bars are disabled per Phosphor Tiling.
     var marker: Bool = false
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
-            HStack(spacing: Spacing.xs) {
-                if marker {
-                    Text("▌")
-                        .font(font)
-                        .foregroundStyle(Colors.accent)
-                        .accessibilityHidden(true)
-                }
-                Text(text.uppercased())
-                    .font(font)
-                    .fontWeight(.medium)
-                    .tracking(Typography.labelTracking)
-                    .foregroundStyle(accent ? Colors.accent : Colors.textTertiary)
-            }
+        Text(text.uppercased())
+            .font(font)
+            .fontWeight(.medium)
+            .tracking(Typography.labelTracking)
+            .foregroundStyle(accent ? Colors.accent : Colors.textSecondary)
+            .lineLimit(1)
             .fixedSize()
-
-            if rule {
-                Rectangle()
-                    .fill(Colors.borderSubtle)
-                    .frame(height: 1)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(text)
-        .accessibilityAddTraits(.isHeader)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var font: Font {
@@ -57,41 +42,30 @@ struct MonoLabel: View {
 
 // MARK: - Prompt Marker
 
-/// A leading terminal prompt marker (`›`) in the accent color, optionally with a
-/// blinking block cursor. Used in inputs and command surfaces.
+/// A leading terminal prompt marker (`›`) in the accent color.
+/// Used in text-entry inputs and command surfaces.
 struct PromptMarker: View {
-    var cursor: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var blink = true
+    /// Kept for source compatibility; blinking `█` cursors are retired per `DesignSystem/SKILL.md`.
+    init(cursor _: Bool = false) {}
 
     var body: some View {
-        HStack(spacing: Spacing.xs) {
-            Text(TerminalGlyph.prompt)
-                .foregroundStyle(Colors.accent)
-            if cursor {
-                Text(TerminalGlyph.cursor)
-                    .foregroundStyle(Colors.accent)
-                    .opacity(blink ? 1 : 0)
-                    .onAppear {
-                        guard !reduceMotion else { return }
-                        withAnimation(.easeInOut(duration: 0.55).repeatForever()) { blink.toggle() }
-                    }
-            }
-        }
-        .font(Typography.termBase)
-        .accessibilityHidden(true)
+        Text(TerminalGlyph.prompt)
+            .font(Typography.termBase)
+            .foregroundStyle(Colors.accent)
+            .accessibilityHidden(true)
     }
 }
 
 #Preview("MonoLabel") {
     VStack(alignment: .leading, spacing: Spacing.m) {
         MonoLabel(text: "Activity feed")
-        MonoLabel(text: "Live", accent: true, marker: true)
+        MonoLabel(text: "Live", accent: true)
         MonoLabel(text: "Roles", rule: true)
         MonoLabel(text: "run #4", size: .xs)
-        HStack { PromptMarker(cursor: true); Text("describe your task…").font(Typography.termBase).foregroundStyle(Colors.textTertiary) }
+        HStack { PromptMarker(); Text("describe your task…").font(Typography.termBase).foregroundStyle(Colors.textSecondary) }
     }
     .padding(Spacing.l)
     .frame(width: 360, alignment: .leading)
     .background(Colors.surfaceCard)
+    .fontDesign(.monospaced)
 }

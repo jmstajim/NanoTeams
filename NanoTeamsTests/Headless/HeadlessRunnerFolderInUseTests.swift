@@ -42,7 +42,7 @@ final class HeadlessRunnerFolderInUseTests: XCTestCase {
         otherProcessFD = open(paths.instanceLockFile.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         XCTAssertGreaterThanOrEqual(otherProcessFD, 0)
         XCTAssertEqual(flock(otherProcessFD, LOCK_EX | LOCK_NB), 0)
-        let record = Data(#"{"pid":\#(pid),"since":"2026-11-12T01:00:00Z"}"#.utf8)
+        let record = Data(#"{"pid":\#(pid),"since":"2026-11-12T22:00:00Z"}"#.utf8)
         _ = record.withUnsafeBytes { pwrite(otherProcessFD, $0.baseAddress, record.count, 0) }
     }
 

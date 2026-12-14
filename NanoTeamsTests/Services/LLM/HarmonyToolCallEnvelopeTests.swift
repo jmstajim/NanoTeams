@@ -202,6 +202,22 @@ final class HarmonyToolCallEnvelopeTests: XCTestCase {
             #"read "file""#)
     }
 
+    /// T21 / `#9 §5.3`: JSONSerialization defaults to escaping `/` as `\/`, wasting tokens on
+    /// every path/URL and diverging from provider-normalized JSON. Both envelope rendering and
+    /// `canonicalToolCallSignature` pass `.withoutEscapingSlashes`.
+    func testWithoutEscapingSlashes_preservesLiteralSlashesInNameAndCanonicalSignature() {
+        let envelope = HarmonyToolCallEnvelope.text(name: "mcp/server/tool", argumentsJSON: #"{"path":"a/b/c.swift"}"#)
+        XCTAssertFalse(envelope.contains(#"\/"#), "Envelope must not escape `/`: \(envelope)")
+        XCTAssertTrue(envelope.contains(#""name":"mcp/server/tool""#), envelope)
+
+        let call = StepToolCall(name: "read_file", argumentsJSON: #"{"path":"src/app/Main.swift"}"#)
+        let signature = LLMExecutionService.canonicalToolCallSignature(call)
+        XCTAssertNotNil(signature)
+        XCTAssertFalse(signature?.contains(#"\/"#) ?? true,
+                       "canonicalToolCallSignature must not escape `/`: \(signature ?? "nil")")
+        XCTAssertTrue(signature?.contains("src/app/Main.swift") ?? false, signature ?? "nil")
+    }
+
     // MARK: - Helper
 
     /// Strips the `<|call|>` / `<|end|>` markers, leaving the JSON object between them.

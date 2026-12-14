@@ -14,25 +14,27 @@ struct ChangeRequestItemView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-            ActivityFeedIconAvatar(icon: "arrow.triangle.2.circlepath", color: Colors.warning)
-
-            VStack(alignment: .leading, spacing: ActivityCardTokens.contentSpacing) {
-                HStack(spacing: Spacing.s) {
-                    Text(requesterName)
-                        .font(Typography.captionSemibold)
-                        .foregroundStyle(requesterRole.tintColor)
-                    Image(systemName: "arrow.right").font(Typography.term2xs).foregroundStyle(Colors.textSecondary)
-                    Text(targetRoleName).font(Typography.captionSemibold).foregroundStyle(Colors.textSecondary)
-                    statusBadge(request.status)
-                    Spacer()
-                    Text(request.createdAt.formatted(date: .omitted, time: .shortened))
-                        .font(Typography.term2xs)
-                        .lineLimit(1).foregroundStyle(Colors.textTertiary)
-                }
-
-                contentCard
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
+                ActivityFeedIconAvatar(
+                    icon: "arrow.triangle.2.circlepath",
+                    color: Colors.warning,
+                    size: 14
+                )
+                Text(requesterName)
+                    .font(Typography.captionSemibold)
+                    .foregroundStyle(requesterRole.tintColor)
+                Image(systemName: "arrow.right").font(Typography.term2xs).foregroundStyle(Colors.textSecondary)
+                Text(targetRoleName).font(Typography.captionSemibold).foregroundStyle(Colors.textSecondary)
+                statusBadge(request.status)
+                Spacer()
+                Text(request.createdAt.formatted(date: .omitted, time: .shortened))
+                    .font(Typography.term2xs.monospacedDigit())
+                    .lineLimit(1)
+                    .foregroundStyle(Colors.textSecondary)
             }
+
+            contentCard
         }
     }
 
@@ -57,10 +59,10 @@ struct ChangeRequestItemView: View {
         .padding(.vertical, Spacing.xs)
         .padding(.leading, Spacing.s)
         .overlay(alignment: .leading) {
-            RoundedRectangle.squircle(CornerRadius.accent)
+            Rectangle()
                 .fill(Colors.warning)
                 .frame(width: 2)
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
         }
     }
 
@@ -74,7 +76,8 @@ struct ChangeRequestItemView: View {
             .foregroundStyle(status.statusColor)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(RoundedRectangle.squircle(CornerRadius.micro).fill(status.statusTintColor))
+            .background(Rectangle().fill(status.statusTintColor))
+            .overlay(Rectangle().strokeBorder(status.statusColor.opacity(DynamicTintOpacity.stroke), lineWidth: 1))
     }
 }
 

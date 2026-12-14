@@ -351,6 +351,119 @@ final class NTMSOrchestratorMCPApprovalTests: XCTestCase {
             sut.mcpApprovalRequests[key],
             "Ask AI is read-only — the held card must stay published for the human")
     }
+
+    /// When the server's live `judgeEnabled` is `false` (including when toggled off after the
+    /// card was already held), `isMCPJudgeEnabled(forServerSlug:)` returns `false`, yet on-demand
+    /// `requestMCPJudgeAdvice` ("Ask AI") still evaluates the held call using `globalLLMConfig`
+    /// (ignoring the hidden/unreferenced `mcpJudgeLLMOverride`), keeps the card published, and
+    /// records the `"mcp advice"` prefix-cache interleaving note.
+    func testRequestMCPJudgeAdviceStillEvaluatesUsingGlobalModelWhenLiveServerJudgeIsDisabled() async throws {
+        // Without a manager, UI/layout fixtures default to `true`.
+        XCTAssertTrue(sut.isMCPJudgeEnabled(forServerSlug: "folio"))
+
+        let (manager, config) = try await connectAndApproveGetMetadata()
+        XCTAssertTrue(sut.isMCPJudgeEnabled(forServerSlug: "folio"))
+
+        sut.configuration.llmModelName = "global-chat-model"
+        sut.configuration.mcpJudgeLLMOverride = LLMOverride(modelName: "disabled-mcp-judge-override")
+        let llmConfig = sut.configuration.globalLLMConfig
+        _ = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: llmConfig.baseURLString,
+            model: llmConfig.modelName,
+            owner: .step(taskID: 1, stepID: "engineer"),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+
+        let held = request()
+        sut.mcpApprovalDidBegin(held)
+
+        // Disable the judge on the live server (with non-default hidden strictness) while the card is held.
+        var disabled = config
+        disabled.judgeStrictness = .strict
+        disabled.judgeEnabled = false
+        try await manager.save(disabled, secrets: MCPServerSecretEdit())
+        XCTAssertFalse(sut.isMCPJudgeEnabled(forServerSlug: "folio"))
+
+        let stubClient = CountingMCPAdviceLLMClient(
+            reply: #"{"decision":"OK","reason":"Read-only lookup"}"#)
+        let verdict = await sut.requestMCPJudgeAdvice(
+            taskID: 1, stepID: "engineer", callKey: held.callKey, client: stubClient)
+        XCTAssertEqual(verdict, MCPJudgeService.Decision(allowed: true, reason: "Read-only lookup"))
+        XCTAssertEqual(stubClient.callCount, 1)
+        XCTAssertEqual(
+            stubClient.modelNames,
+            ["global-chat-model"],
+            "Ask AI must ignore mcpJudgeLLMOverride when server judgeEnabled == false")
+        XCTAssertEqual(
+            stubClient.systemPrompts,
+            [MCPJudgeService.systemPrompt(strictness: .standard)],
+            "Ask AI must fall back to .standard strictness when server judgeEnabled == false")
+        XCTAssertNotNil(sut.mcpApprovalRequests[key])
+
+        let nextObservation = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: llmConfig.baseURLString,
+            model: llmConfig.modelName,
+            owner: .step(taskID: 1, stepID: "engineer"),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        XCTAssertEqual(
+            nextObservation.suspect,
+            LLMCallOwner.oneShot(label: "mcp advice").key,
+            "on-demand Ask AI must still record 'mcp advice' interleaving")
+
+        // Re-enabling the judge restores custom strictness + override on Ask AI.
+        var reenabled = disabled
+        reenabled.judgeEnabled = true
+        try await manager.save(reenabled, secrets: MCPServerSecretEdit())
+        XCTAssertTrue(sut.isMCPJudgeEnabled(forServerSlug: "folio"))
+
+        let enabledClient = CountingMCPAdviceLLMClient(
+            reply: #"{"decision":"DENY","reason":"Strict denial"}"#)
+        let enabledVerdict = await sut.requestMCPJudgeAdvice(
+            taskID: 1, stepID: "engineer", callKey: held.callKey, client: enabledClient)
+        XCTAssertEqual(enabledVerdict, MCPJudgeService.Decision(allowed: false, reason: "Strict denial"))
+        XCTAssertEqual(enabledClient.modelNames, ["disabled-mcp-judge-override"])
+        XCTAssertEqual(enabledClient.systemPrompts, [MCPJudgeService.systemPrompt(strictness: .strict)])
+    }
+}
+
+private final class CountingMCPAdviceLLMClient: LLMClient, @unchecked Sendable {
+    let reply: String
+    private let lock = NSLock()
+    private var _callCount = 0
+    private var _modelNames: [String] = []
+    private var _systemPrompts: [String] = []
+    var callCount: Int { lock.withLock { _callCount } }
+    var modelNames: [String] { lock.withLock { _modelNames } }
+    var systemPrompts: [String] { lock.withLock { _systemPrompts } }
+
+    init(reply: String) {
+        self.reply = reply
+    }
+
+    func modelContextLength(config _: LLMConfig) async -> Int? { 16_384 }
+
+    func streamChat(
+        config: LLMConfig,
+        messages: [ChatMessage],
+        tools _: [ToolSchema],
+        logger _: NetworkLogger?,
+        stepID _: String?,
+        roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock {
+            _callCount += 1
+            _modelNames.append(config.modelName)
+            _systemPrompts.append(messages.first { $0.role == .system }?.content ?? "")
+        }
+        let text = reply
+        return AsyncThrowingStream { continuation in
+            continuation.yield(StreamEvent(contentDelta: text))
+            continuation.finish()
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
 }
 
 private final class StubMCPAdviceLLMClient: LLMClient, @unchecked Sendable {

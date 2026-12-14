@@ -35,8 +35,8 @@ final class NTMSTaskDelegationTests: XCTestCase {
             "supervisorTask": "Old task",
             "clippedTexts": [],
             "status": "running",
-            "createdAt": "2026-01-01T00:00:00Z",
-            "updatedAt": "2026-01-01T00:00:00Z",
+            "createdAt": "2026-01-01T22:00:00Z",
+            "updatedAt": "2026-01-01T22:00:00Z",
             "runs": [],
             "attachmentPaths": [],
             "isChatMode": false
@@ -71,7 +71,7 @@ final class NTMSTaskDelegationTests: XCTestCase {
             "id": 5,
             "title": "Legacy summary",
             "status": "running",
-            "updatedAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T22:00:00Z",
             "isChatMode": false
         }
         """

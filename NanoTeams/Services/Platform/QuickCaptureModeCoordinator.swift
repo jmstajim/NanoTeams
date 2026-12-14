@@ -120,11 +120,15 @@ enum QuickCaptureVisualMode: Equatable {
     case newTask
     case answer
     case working
+    case autovisorReady
+    case autovisorUnavailable
 
     init(_ mode: QuickCaptureMode) {
         switch mode {
         case .supervisorAnswer: self = .answer
         case .taskWorking, .taskInitializing: self = .working
+        case .autovisorReady: self = .autovisorReady
+        case .autovisorUnavailable: self = .autovisorUnavailable
         case .overlay: self = .newTask
         }
     }

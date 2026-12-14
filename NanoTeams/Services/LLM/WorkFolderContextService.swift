@@ -35,6 +35,10 @@ nonisolated final class WorkFolderContextService: @unchecked Sendable {
             ? AppDefaults.workFolderContextPrompt
             : trimmedCustom
 
+        // Resolve the currently served model once before probing context length and streaming,
+        // so both the window probe and any overflow error name the actual served Splash model.
+        let config = try await client.resolvingServedModel(for: config)
+
         // Size the prompt to the model's context window (nil probe → conservative
         // fallback inside the planner).
         let contextTokens = await client.modelContextLength(config: config)

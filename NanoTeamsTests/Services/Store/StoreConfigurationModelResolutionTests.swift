@@ -121,10 +121,10 @@ final class StoreConfigurationModelResolutionTests: XCTestCase {
     }
 
     /// A judge override counts only while its judge would actually be
-    /// consulted — the judge runs in Auto approval, and Safety=Off
-    /// short-circuits to allow before it is ever called.
+    /// consulted — the judge runs when `bashMode != .off && bashJudgeEnabled`.
     func testReferencesModel_bashJudgeOverride_whenActive() {
         config.bashMode = .auto
+        config.bashJudgeEnabled = true
         config.bashRestrictionLevel = .standard
         config.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
         XCTAssertTrue(config.referencesModel("judge-model", base: base))
@@ -135,6 +135,7 @@ final class StoreConfigurationModelResolutionTests: XCTestCase {
     /// unloaded a model Manual mode actively uses.
     func testReferencesModel_bashJudgeOverride_inManualApproval_isStillReferenced() {
         config.bashMode = .manual
+        config.bashJudgeEnabled = true
         config.bashRestrictionLevel = .standard
         config.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
         XCTAssertTrue(config.referencesModel("judge-model", base: base))
@@ -143,6 +144,7 @@ final class StoreConfigurationModelResolutionTests: XCTestCase {
     /// Bash off entirely does retire it — no path can reach the judge.
     func testReferencesModel_bashJudgeOverride_whenBashIsOff_isFalse() {
         config.bashMode = .off
+        config.bashJudgeEnabled = true
         config.bashRestrictionLevel = .standard
         config.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
         XCTAssertFalse(
@@ -150,18 +152,49 @@ final class StoreConfigurationModelResolutionTests: XCTestCase {
             "A judge that can never run must not pin its model in memory")
     }
 
-    func testReferencesModel_bashJudgeOverride_whenSafetyOff_isFalse() {
+    func testReferencesModel_bashJudgeOverride_whenJudgeDisabled_isFalse() {
         config.bashMode = .auto
-        config.bashRestrictionLevel = .off
+        config.bashJudgeEnabled = false
+        config.bashRestrictionLevel = .standard
         config.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
+        XCTAssertFalse(config.referencesModel("judge-model", base: base))
+    }
+
+    func testReferencesModel_bashJudgeOverride_independentOfSandboxEnabled() {
+        config.bashMode = .auto
+        config.bashJudgeEnabled = true
+        config.bashSandboxEnabled = false
+        config.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
+        XCTAssertTrue(config.referencesModel("judge-model", base: base))
+
+        config.bashJudgeEnabled = false
+        config.bashSandboxEnabled = true
         XCTAssertFalse(config.referencesModel("judge-model", base: base))
     }
 
     func testReferencesModel_computerUseJudgeOverride_whenActive() {
         config.computerUseMode = .auto
+        config.computerUseJudgeEnabled = true
         config.computerUseRestrictionLevel = .standard
         config.computerUseJudgeLLMOverride = LLMOverride(modelName: "cu-judge-model")
         XCTAssertTrue(config.referencesModel("cu-judge-model", base: base))
+    }
+
+    func testReferencesModel_computerUseJudgeOverride_whenJudgeDisabled_isFalse() {
+        config.computerUseMode = .auto
+        config.computerUseJudgeEnabled = false
+        config.computerUseRestrictionLevel = .standard
+        config.computerUseJudgeLLMOverride = LLMOverride(modelName: "cu-judge-model")
+        XCTAssertFalse(config.referencesModel("cu-judge-model", base: base))
+    }
+
+    func testReferencesModel_computerUseJudgeOverride_inNonAutoModes_isFalse() {
+        config.computerUseJudgeEnabled = true
+        config.computerUseJudgeLLMOverride = LLMOverride(modelName: "cu-judge-model")
+        for mode in [ComputerUseMode.off, .manual, .semiAutomatic] {
+            config.computerUseMode = mode
+            XCTAssertFalse(config.referencesModel("cu-judge-model", base: base), "\(mode) must not activate CU judge override")
+        }
     }
 
     func testReferencesModel_computerUseJudgeOverride_whenDisabled_isFalse() {

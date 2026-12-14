@@ -174,6 +174,7 @@ nonisolated enum ConversationRepairService {
             #if DEBUG
             MessageLoopScanProbe.noteExamined()
             #endif
+            if message.role == .assistant, !(message.toolCalls?.isEmpty ?? true) { break }
             guard qualifiesForMessageLoop(message), let content = message.content else { continue }
             tail.append(content)
             if tail.count >= window { break }

@@ -62,6 +62,7 @@ nonisolated enum UserDefaultsKeys {
     static let bashJudgeLLMOverrideNewerProvider = "NanoTeams.bash.judgeLLMOverride.newerProvider.v1"
     static let computerUseJudgeLLMOverrideNewerProvider = "NanoTeams.computerUse.judgeLLMOverride.newerProvider.v1"
     static let mcpJudgeLLMOverrideNewerProvider = "NanoTeams.mcp.judgeLLMOverride.newerProvider.v1"
+    static let macOSJudgeLLMOverrideNewerProvider = "NanoTeams.macOSIntegrations.judgeLLMOverride.newerProvider.v1"
     static let quickCapturePanelFrame = "NanoTeams.QuickCapturePanel"
     /// Persisted Watchtower inbox dismissals, as `"<workFolderUUID>:<WatchtowerDismissKey.storageKey>"`.
     /// Namespaced by work folder for the same reason as `seenSupervisorInputKeys`:
@@ -83,7 +84,11 @@ nonisolated enum UserDefaultsKeys {
     /// seen state to unrelated tasks.
     static let seenSupervisorInputKeys = "NanoTeams.ui.seenSupervisorInputKeys.v1"
     static let graphPanelVisible = "NanoTeams.ui.graphPanelVisible.v1"
+    static let watchtowerAutovisorExpanded = "NanoTeams.ui.watchtowerAutovisorExpanded.v1"
+    static let watchtowerSetupExpanded = "NanoTeams.ui.watchtowerSetupExpanded.v1"
+    static let watchtowerTimelineExpanded = "NanoTeams.ui.watchtowerTimelineExpanded.v1"
     static let quickCaptureKeepOpenInChat = "NanoTeams.ui.quickCaptureKeepOpenInChat.v1"
+    static let quickCaptureSelectedTarget = "NanoTeams.ui.quickCaptureSelectedTarget.v1"
     static let enterSendsMessage = "NanoTeams.ui.enterSendsMessage.v1"
     static let loggingEnabled = "NanoTeams.debug.loggingEnabled.v1"
     static let sidebarTaskFilter = "NanoTeams.ui.sidebarTaskFilter.v1"
@@ -116,6 +121,7 @@ nonisolated enum UserDefaultsKeys {
     static let roleConcurrencyMode = "NanoTeams.llm.roleConcurrencyMode.v1"
     // Bash (shell command execution) policy.
     static let bashMode = "NanoTeams.bash.mode.v1"
+    static let bashJudgeEnabled = "NanoTeams.bash.judgeEnabled.v1"
     static let bashRestrictionLevel = "NanoTeams.bash.restrictionLevel.v1"
     static let bashAllowRules = "NanoTeams.bash.allowRules.v1"
     static let bashAskRules = "NanoTeams.bash.askRules.v1"
@@ -129,6 +135,7 @@ nonisolated enum UserDefaultsKeys {
     // Computer Use (screen control) policy. Declared here (not as inline literals) so the
     // token-leak guard's `UserDefaultsKeys` scan covers them, matching every other setting.
     static let computerUseMode = "NanoTeams.computerUse.mode.v1"
+    static let computerUseJudgeEnabled = "NanoTeams.computerUse.judgeEnabled.v1"
     static let computerUseRestrictionLevel = "NanoTeams.computerUse.restrictionLevel.v1"
     static let computerUseTargetAppAllowlist = "NanoTeams.computerUse.targetAppAllowlist.v1"
     static let computerUseBlockedTypingPatterns = "NanoTeams.computerUse.blockedTypingPatterns.v1"
@@ -138,6 +145,9 @@ nonisolated enum UserDefaultsKeys {
     static let computerUseJudgeLLMOverride = "NanoTeams.computerUse.judgeLLMOverride.v1"
     // MCP Auto-mode judge override (model + endpoint URL; bearer token lives in Keychain by URL).
     static let mcpJudgeLLMOverride = "NanoTeams.mcp.judgeLLMOverride.v1"
+    // Native macOS integrations policy (Autovisor only; judge override uses its own Q-20 slot).
+    static let macOSIntegrationsPolicy = "NanoTeams.macOSIntegrations.policy.v1"
+    static let macOSJudgeLLMOverride = "NanoTeams.macOSIntegrations.judgeLLMOverride.v1"
     // External Agents server settings (agent tokens live in Keychain + Application Support).
     // Spelled with the tab's pre-2026-11-08 name, Agent Access: a stored name is not renamed,
     // or every install would read its switch as off and its port as the default.

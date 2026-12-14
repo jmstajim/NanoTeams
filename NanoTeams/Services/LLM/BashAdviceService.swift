@@ -43,6 +43,15 @@ nonisolated enum BashAdviceService {
         client: any LLMClient = LLMClientRouter(),
         logger: NetworkLogger? = nil
     ) async -> [BashAdvice] {
+        // On-demand "Ask AI" stays available even when the automatic LLM judge is off;
+        // when the judge settings are inactive (`!policy.judgeEnabled` or `mode == .off`),
+        // reset hidden strictness to `.standard` and drop the hidden/unreferenced judge
+        // override so advice runs on the caller's active model while still honoring sandbox settings.
+        var effectivePolicy = policy
+        if !effectivePolicy.judgeEnabled || effectivePolicy.mode == .off {
+            effectivePolicy.restrictionLevel = .standard
+            effectivePolicy.judgeOverride = nil
+        }
         var results: [BashAdvice] = []
         results.reserveCapacity(commands.count)
         for (index, command) in commands.enumerated() {
@@ -51,18 +60,6 @@ nonisolated enum BashAdviceService {
             // advisory, so the loop checks here too, and Stop stops issuing further
             // per-command calls instead of draining the whole batch.
             if Task.isCancelled { break }
-            // Strictness Off: the configured judge approves everything without
-            // review, so advice "identical to what Auto would conclude" (the
-            // contract above) is a constant — return it without spending an LLM
-            // round-trip. The explain pass is skipped too; the reason is
-            // self-explanatory.
-            if policy.restrictionLevel == .off {
-                results.append(BashAdvice(
-                    id: index, command: command, allowed: true,
-                    reason: "Judge strictness is Off — every command is approved without review. Decide yourself.",
-                    explanation: ""))
-                continue
-            }
             // Parallel array, defensively bounded: a length mismatch falls back to
             // the project root rather than crashing.
             let workingDirectory = index < workingDirectories.count ? workingDirectories[index] : nil
@@ -72,7 +69,7 @@ nonisolated enum BashAdviceService {
             let ruling = await BashJudgeService.judge(
                 command: command,
                 workingDirectory: workingDirectory,
-                policy: policy,
+                policy: effectivePolicy,
                 config: config,
                 client: client,
                 logger: logger)
@@ -82,7 +79,7 @@ nonisolated enum BashAdviceService {
             let explanation = await BashExplainService.explain(
                 command: command,
                 workingDirectory: workingDirectory,
-                policy: policy,
+                policy: effectivePolicy,
                 config: config,
                 client: client,
                 logger: logger)

@@ -89,8 +89,24 @@ extension NTMSOrchestrator {
             tool: entry.descriptor.originalName, allowed: true, expectedHash: request.pinHash)
     }
 
+    /// Live judge-enablement lookup for `slug`, reading `serverRows` (covers configured
+    /// servers even before a connection attaches) then `connections`, defaulting to `true`
+    /// when no `MCPServerManager` is attached (preserving UI/layout fixtures).
+    func isMCPJudgeEnabled(forServerSlug slug: String) -> Bool {
+        mcpServerManager?.serverRows
+            .first(where: { $0.config.slug.rawValue == slug })?
+            .config.judgeEnabled
+            ?? mcpServerManager?.connections
+            .first(where: { $0.config.slug.rawValue == slug })?
+            .config.judgeEnabled
+            ?? true
+    }
+
     /// Evaluates a held MCP approval call through `MCPJudgeService` as a read-only advisor
-    /// ("Ask AI") without resolving or withdrawing the held call.
+    /// ("Ask AI") without resolving or withdrawing the held call. Remains available even when
+    /// the server's automatic LLM judge is off (falling back to `.standard` strictness and the
+    /// global LLM configuration instead of hidden strictness or the unreferenced
+    /// `mcpJudgeLLMOverride`).
     func requestMCPJudgeAdvice(
         taskID: Int,
         stepID: String,
@@ -101,11 +117,18 @@ extension NTMSOrchestrator {
         guard let request = mcpApprovalRequests[key] else { return nil }
         if let callKey, request.callKey != callKey { return nil }
 
-        let strictness = mcpServerManager?.connections
-            .first(where: { $0.config.slug.rawValue == request.serverSlug })?
-            .config.judgeStrictness ?? .standard
+        let judgeEnabled = isMCPJudgeEnabled(forServerSlug: request.serverSlug)
+        let strictness: MCPJudgeStrictness = judgeEnabled
+            ? (mcpServerManager?.serverRows
+                .first(where: { $0.config.slug.rawValue == request.serverSlug })?
+                .config.judgeStrictness
+                ?? mcpServerManager?.connections
+                .first(where: { $0.config.slug.rawValue == request.serverSlug })?
+                .config.judgeStrictness
+                ?? .standard)
+            : .standard
         let stepConfig = configuration.globalLLMConfig
-        let override = configuration.mcpJudgeLLMOverride
+        let override = judgeEnabled ? configuration.mcpJudgeLLMOverride : nil
         await llmExecutionService.noteInterleavingCall(
             label: "mcp advice",
             config: JudgeConfig.forVerdict(stepConfig, override: override))

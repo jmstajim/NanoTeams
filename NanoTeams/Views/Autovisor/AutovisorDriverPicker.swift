@@ -7,22 +7,29 @@ import SwiftUI
 struct AutovisorDriverPicker: View {
     let selection: AutovisorDriver
     var isDisabled: Bool = false
+    var fillsWidth: Bool = false
     let onSelect: @MainActor (AutovisorDriver) -> Void
 
-    var body: some View {
-        HStack(spacing: Spacing.s) {
-            ForEach(AutovisorDriver.allCases, id: \.self) { driver in
-                Button(Self.label(for: driver)) {
-                    // Re-selecting changes nothing, and `setAutovisorDriver` would still pause
-                    // a parked manager on the way.
-                    guard driver != selection else { return }
-                    onSelect(driver)
-                }
-                .buttonStyle(driver == selection ? .terminalPrimary : .terminalSecondary)
-                .accessibilityAddTraits(driver == selection ? .isSelected : [])
+    private var pickerBinding: Binding<AutovisorDriver> {
+        Binding(
+            get: { selection },
+            set: { driver in
+                // Re-selecting changes nothing, and `setAutovisorDriver` would still pause
+                // a parked manager on the way.
+                guard driver != selection else { return }
+                onSelect(driver)
             }
-        }
+        )
+    }
+
+    var body: some View {
+        TerminalSegmentedPicker(
+            selection: pickerBinding,
+            options: AutovisorDriver.allCases.map { ($0, Self.label(for: $0)) }
+        )
+        .frame(maxWidth: fillsWidth ? .infinity : 360)
         .disabled(isDisabled)
+        .foregroundStyle(isDisabled ? Colors.textTertiary : Colors.textPrimary)
     }
 
     nonisolated static func label(for driver: AutovisorDriver) -> String {

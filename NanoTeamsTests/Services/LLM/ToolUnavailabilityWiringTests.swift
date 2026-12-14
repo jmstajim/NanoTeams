@@ -224,6 +224,68 @@ final class ToolUnavailabilityWiringTests: XCTestCase {
         )
     }
 
+    /// With `visionLLMConfig == nil`, if the step's own model is known to support vision (cached
+    /// via `noteServedModel` or probed via `client`), rejecting `analyze_image` on a role that does
+    /// not hold the tool must report `tool_not_authorized`, never the false `.visionNotConfigured`.
+    func testWiring_visionNil_mainModelSupportsVisionViaCache_returnsNotInRoleConfig() async throws {
+        try FileManager.default.createDirectory(
+            at: tempDir.appendingPathComponent(".git"),
+            withIntermediateDirectories: true
+        )
+        mockDelegate.workFolderURL = tempDir
+        mockDelegate.visionLLMConfig = nil
+        mockDelegate.globalLLMConfig = LLMConfig(
+            provider: .splash,
+            baseURLString: "http://127.0.0.1:8000",
+            modelName: "org/vlm:Q4"
+        )
+        let served = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true))
+        service.noteServedModel(served, baseURLString: "http://127.0.0.1:8000")
+
+        let result = await runRejection(toolName: ToolNames.analyzeImage)
+        XCTAssertTrue(
+            result.outputJSON.contains("\"error\":\"tool_not_authorized\""),
+            "Main model supports vision → must not blame missing vision model. Got: \(result.outputJSON)"
+        )
+    }
+
+    func testWiring_visionNil_mainModelSupportsVisionViaClientProbe_returnsNotInRoleConfig() async throws {
+        try FileManager.default.createDirectory(
+            at: tempDir.appendingPathComponent(".git"),
+            withIntermediateDirectories: true
+        )
+        mockDelegate.workFolderURL = tempDir
+        mockDelegate.visionLLMConfig = nil
+        let stepConfig = LLMConfig(
+            provider: .lmStudio,
+            baseURLString: "http://127.0.0.1:1234",
+            modelName: "qwen-vl"
+        )
+        let client = ServedModelStubClient()
+        client.visionAnswer = true
+
+        let task = makeStep()
+        let batch = await service.executeToolCalls(
+            resolvedToolCalls: [StepToolCall(name: ToolNames.analyzeImage, argumentsJSON: "{}")],
+            gateRefusals: [],
+            allowedToolNames: [],
+            runtime: runtime,
+            tracker: ToolCallTracker(),
+            task: task,
+            runIndex: 0,
+            roleID: "role",
+            stepConfig: stepConfig,
+            client: client
+        )
+        XCTAssertEqual(batch.count, 1)
+        XCTAssertTrue(
+            batch[0].outputJSON.contains("\"error\":\"tool_not_authorized\""),
+            "Live vision probe true → must not return precondition_failed. Got: \(batch[0].outputJSON)"
+        )
+        XCTAssertEqual(client.visionProbes, 1)
+    }
+
     // MARK: - xcodeSchemeNotSelected wiring
 
     /// `delegate.snapshot?.workFolder.settings.selectedScheme` keypath risk —

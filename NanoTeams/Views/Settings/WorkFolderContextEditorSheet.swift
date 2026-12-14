@@ -30,25 +30,30 @@ struct WorkFolderContextEditorSheet: View {
                     WorkFolderContextReplacedBanner(onUseNewText: onUseNewText, onKeepMine: onKeepMine)
                 }
 
-                Text("Roles read it on every team whose prompt includes it. Describe what this folder is and how the team should work in it.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-
                 TextEditor(text: $contextDraft)
                     .font(Typography.termBase)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .inputSurface(.editor) { PromptMarker() }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 640, minHeight: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 
     private var headerBar: some View {
         HStack(spacing: Spacing.s) {
-            MonoLabel(text: "Work Folder Context", marker: true)
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Work Folder Context")
+                InfoTip(
+                    "Roles read it on every team whose prompt includes it. Describe what this folder is and how the team should work in it.",
+                    accessibilityLabel: "About work folder context"
+                )
+            }
+            .infoTipHoverScope()
 
             Spacer()
 
@@ -63,8 +68,8 @@ struct WorkFolderContextEditorSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.terminalSecondary)
         }
-        .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
     }
 }
 
@@ -88,9 +93,13 @@ struct WorkFolderContextReplacedBanner: View {
             Button("Keep mine", action: onKeepMine)
                 .buttonStyle(.terminalPrimary)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.warningTint))
+        .background(Colors.warningTint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.warning.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+        )
     }
 }
 

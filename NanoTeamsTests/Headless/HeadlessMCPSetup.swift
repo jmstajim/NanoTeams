@@ -17,6 +17,7 @@ struct HeadlessMCPServer: Codable, Equatable {
     /// unattended says `semiAutomatic` and marks the server trusted, or `auto` to route
     /// non-fast-path calls through `MCPJudgeService`.
     var approvalMode: MCPApprovalMode?
+    var judgeEnabled: Bool?
     var judgeStrictness: MCPJudgeStrictness?
     var isTrusted: Bool?
     /// The server's OWN names for the tools this run may use. Anything else it publishes stays
@@ -88,6 +89,7 @@ enum HeadlessMCPSetup {
             isEnabled: true,
             isTrusted: server.isTrusted ?? false,
             approvalMode: server.approvalMode ?? .manual,
+            judgeEnabled: server.judgeEnabled ?? true,
             judgeStrictness: server.judgeStrictness ?? .standard)
     }
 

@@ -166,7 +166,8 @@ enum FirstPromptRenderer {
                 // Read from the on-disk folder settings (the renderer scans the real
                 // folder) so a create_managed_task render for the Autovisor Manager
                 // reflects whether generation is enabled for this folder.
-                autovisorTeamPolicy: AutovisorTeamPolicy(settings: snapshot.projection.settings)
+                autovisorTeamPolicy: AutovisorTeamPolicy(settings: snapshot.projection.settings),
+                macOSPolicy: config.resolvedMacOSPolicy
             )
 
             toolSchemas = LLMExecutionService.filterForGitAvailability(
@@ -206,6 +207,7 @@ enum FirstPromptRenderer {
                 selectedScheme: config.selectedScheme,
                 isVisionConfigured: config.resolvedVisionConfigured,
                 approval: approval,
+                macOSPolicy: config.resolvedMacOSPolicy,
                 globalContext: config.resolvedGlobalContext,
                 isCoordinator: team.meetingCoordinatorID == roleDefinition.id,
                 agentInstructions: agentInstructions,

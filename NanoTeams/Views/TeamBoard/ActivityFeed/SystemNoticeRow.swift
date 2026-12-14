@@ -31,15 +31,15 @@ struct SystemNoticeRow: View {
             HStack(spacing: Spacing.xs) {
                 Text("#")
                     .font(Typography.termXs)
-                    .foregroundStyle(Colors.textQuaternary)
+                    .foregroundStyle(Colors.textSecondary)
                 Text(notice.rowLabel)
                     .font(Typography.termXs.weight(.medium))
-                    .foregroundStyle(notice.isError ? Colors.error : Colors.textTertiary)
+                    .foregroundStyle(notice.isError ? Colors.error : Colors.textSecondary)
                     .lineLimit(1)
                 if !notice.preview.isEmpty {
                     Text(notice.preview)
                         .font(Typography.termXs)
-                        .foregroundStyle(Colors.textQuaternary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                         // Tail, not middle: the opening of a nudge carries the
                         // reason. `.middle` is the idiom for paths, where the

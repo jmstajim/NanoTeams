@@ -45,6 +45,9 @@ extension LLMExecutionService {
         /// The mode this request ran under, so the no-call branches can word a correction in
         /// the protocol the model is actually using.
         var toolCallingMode: ToolCallingMode = .promptTaught
+        /// Non-nil when the client resolved or replaced `config.modelName` before opening the
+        /// 2xx stream (e.g. Splash blank resolution or one-shot `404 model_not_found` retry).
+        var resolvedModelName: String?
     }
 
     // MARK: - Stream-content helpers
@@ -134,7 +137,8 @@ extension LLMExecutionService {
         tools: [ToolSchema],
         conversationMessages: [ChatMessage],
         networkLogger: NetworkLogger?,
-        roleName: String? = nil
+        roleName: String? = nil,
+        onResolvedModel: ((String) -> Void)? = nil
     ) async throws -> StreamingResult {
         guard let delegate else {
             return StreamingResult(
@@ -237,6 +241,7 @@ extension LLMExecutionService {
         var capturedPrefill: ServerPrefillReport?
         var capturedResidency: ClientResidencyFacts?
         var capturedDoneReason: String?
+        var capturedResolvedModelName: String?
         var nativeCallRejection: String?
         var nativeCallAttempt: String?
         /// Once a byte-identical duplicate has arrived among native deltas, further tool deltas
@@ -576,6 +581,12 @@ extension LLMExecutionService {
                 if let p = event.serverPrefill { capturedPrefill = p }
                 if let r = event.clientResidency { capturedResidency = r }
                 if let d = event.serverDoneReason { capturedDoneReason = d }
+                if let m = event.resolvedModelName {
+                    capturedResolvedModelName = m
+                    if !m.isEmpty, m != config.modelName {
+                        onResolvedModel?(m)
+                    }
+                }
 
                 // In-stream loop scan (cadence-throttled). For child tasks this fires
                 // the parent interrupt and returns false (no break). For top-level it
@@ -723,7 +734,8 @@ extension LLMExecutionService {
             serverDoneReason: capturedDoneReason,
             nativeCallRejection: nativeCallRejection,
             nativeCallAttempt: nativeCallAttempt,
-            toolCallingMode: config.toolCallingMode
+            toolCallingMode: config.toolCallingMode,
+            resolvedModelName: capturedResolvedModelName
         )
     }
 
@@ -751,7 +763,8 @@ extension LLMExecutionService {
     /// of a partial argument blob) — caller treats nil as "skip, not yet comparable".
     nonisolated static func canonicalToolCallSignature(_ call: StepToolCall) -> String? {
         guard let dict = ToolCallDataUtils.parseJSON(call.argumentsJSON),
-              let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+              let data = try? JSONSerialization.data(
+                  withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]),
               let canonical = String(data: data, encoding: .utf8)
         else { return nil }
         return "\(call.name)\u{1F}\(canonical)"
@@ -974,6 +987,10 @@ extension LLMExecutionService {
         _ turn: ChatMessage, stepKey: TaskStepKey, to conversationMessages: inout [ChatMessage]
     ) {
         conversationMessages.append(turn)
+        if turn.role == .assistant, !(turn.toolCalls?.isEmpty ?? true) {
+            executionStates[stepKey]?.recentNoToolAssistantContents = []
+            return
+        }
         guard ConversationRepairService.qualifiesForMessageLoop(turn),
               let content = turn.content,
               var ring = executionStates[stepKey]?.recentNoToolAssistantContents

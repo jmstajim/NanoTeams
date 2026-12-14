@@ -60,7 +60,7 @@ nonisolated struct Artifact: Codable, Identifiable, Hashable {
               !rel.isEmpty else { return nil }
         guard !rel.hasPrefix("internal/") else { return nil }
         guard rel.contains("/") else { return nil }
-        return ".nanoteams/" + rel
+        return (".nanoteams/" + rel).precomposedStringWithCanonicalMapping
     }
 
     // MARK: - Initialization
@@ -117,7 +117,9 @@ nonisolated struct Artifact: Codable, Identifiable, Hashable {
 nonisolated extension Artifact {
     /// Slugify an artifact name for use as id and file paths
     static func slugify(_ name: String) -> String {
-        name.lowercased()
+        name.precomposedStringWithCanonicalMapping
+            .lowercased()
+            .precomposedStringWithCanonicalMapping
             .replacingOccurrences(of: " ", with: "_")
             .filter { $0.isLetter || $0.isNumber || $0 == "_" }
     }

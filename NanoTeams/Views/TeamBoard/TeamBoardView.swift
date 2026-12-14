@@ -1,8 +1,15 @@
 import SwiftUI
 
+// MARK: - Right Rail Mode
+
+nonisolated enum TeamBoardRightRailMode: String, CaseIterable, Hashable {
+    case graph
+    case inspector
+}
+
 // MARK: - Team Board View
 
-/// Main view for task execution with team graph on the left and chat on the right.
+/// Main view for task execution with activity feed on the left and graph/inspector on the right.
 /// Uses HSplitView with layout wrappers so content does not dictate split widths.
 ///
 /// Split across extension files:
@@ -14,13 +21,16 @@ struct TeamBoardView: View {
 
     @Environment(NTMSOrchestrator.self) var store
     @Environment(OrchestratorEngineState.self) var engineState
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     /// Reactive task from store - ensures UI updates when task changes
     var task: NTMSTask? {
         store.activeTask
     }
-    // Note: selectedRoleID, isShowingFinalReviewSheet, isGraphPanelVisible accessed from TeamBoardToolbar/TeamBoardView+Actions extensions
+    // Note: selectedRoleID, isShowingFinalReviewSheet, isGraphPanelVisible, boardWidth accessed from TeamBoardToolbar/TeamBoardView+Actions extensions
     @AppStorage(UserDefaultsKeys.graphPanelVisible) var isGraphPanelVisible: Bool = true
+    @State var boardWidth: CGFloat? = nil
+    @State private var rightRailMode: TeamBoardRightRailMode = .graph
     @State var selectedRoleID: String?
     @State private var resizeMonitor = WindowResizeMonitor()
     @State private var restartRoleID: String?
@@ -30,48 +40,18 @@ struct TeamBoardView: View {
     @State private var correctRoleID: String?
     @State private var isShowingCorrectSheet: Bool = false
     @State private var correctComment: String = ""
-    // Accessed from TeamBoardToolbar's `automationButton` (extension, separate file) — keep internal.
+    // Accessed from TeamBoardToolbar's `automationButton` / `moreActionsMenu` (extension, separate file) — keep internal.
     @State var isShowingAutomationSheet: Bool = false
+    @State var isShowingMoreActions: Bool = false
 
-    /// Whether the displayed run's audit logs exist — probed when the SELECTION changes,
-    /// not on every body pass.
-    ///
-    /// Read by `TeamBoardToolbar`'s two log menu items (extension, separate file), which
-    /// is why it is `internal`. They used to call `store.conversationLogExists` /
-    /// `store.networkLogExists` directly from inside a `Menu`'s `@ViewBuilder` — content
-    /// SwiftUI builds EAGERLY — so up to four `stat(2)` syscalls and two whole-index
-    /// `parentLinks()` allocations ran on the MainActor on every pass of this body, i.e.
-    /// on every `mutateTask`. See `NTMSOrchestrator.runLogAvailability`.
     @State var runLogAvailability = RunLogAvailability()
 
-    /// `.task(id:)` key for the probe above. A plain `(taskID, runID)` would never
-    /// re-probe when the ACTIVE run starts writing its logs a moment after it is
-    /// selected, so the engine state joins the key: it moves on exactly the discrete
-    /// transitions (start / pause / finish) around which a log first appears, and it is
-    /// a cheap `Equatable` enum, not a projection (CLAUDE.md #113 — the mistake this
-    /// whole change is undoing was an expensive key).
     private struct RunLogProbeKey: Equatable {
         var taskID: Int?
         var runID: Int?
         var engineState: TeamEngineState?
     }
 
-    /// Everything one body pass derives from the store, computed ONCE at the top of
-    /// `content(for:)` and threaded down.
-    ///
-    /// These were computed properties, and SwiftUI re-evaluates a computed property at
-    /// EVERY reference. Measured on the graph-plus-chat layout: `isHistoricalRun` ≈ 16
-    /// evaluations per pass (a `Menu`'s content ViewBuilder is eager, and so is
-    /// `TeamBoardTopBar`'s stored `@ViewBuilder` actions), each of which called
-    /// `displayedRun` — itself ≈ 8 more directly, and every one a
-    /// `RunService.selectedRunSnapshot` linear scan plus a whole `Run` copy. `resolvedTeam`
-    /// was worse per call: ≈ 9 + `teams.count` evaluations, each a linear scan plus a whole
-    /// `Team` copy (roles, artifacts, settings, layout, three prompt templates). This
-    /// board reads `store.snapshot`, so the pass runs on every `mutateTask`.
-    ///
-    /// The multiplier here is the REFERENCE COUNT, not N (CLAUDE.md #109) — runs and
-    /// teams are both small. Fixing one of the two and leaving the other in the same body
-    /// would be a guard at one of N sites (#51), so both moved together.
     nonisolated struct BoardContext {
         let run: Run?
         let team: Team
@@ -105,6 +85,52 @@ struct TeamBoardView: View {
     nonisolated static func isFinalReviewStage(task: NTMSTask?, isHistoricalRun: Bool) -> Bool {
         guard let task, !isHistoricalRun else { return false }
         return task.isReadyForFinalAcceptance
+    }
+
+    /// Whether the right rail (`HSplitView` + Graph/Inspector) can mount right now without
+    /// forcing `NSSplitView` overflow. Suppresses the rail while the board is narrower than
+    /// `WindowLayout.teamBoardSplitMinWidth` (e.g. a 440pt window with the 200pt sidebar open)
+    /// without mutating `@AppStorage`, so widening or collapsing the sidebar restores it.
+    nonisolated static func shouldRenderRightRail(
+        isGraphPanelVisible: Bool,
+        availableWidth: CGFloat?
+    ) -> Bool {
+        guard isGraphPanelVisible, let availableWidth, availableWidth.isFinite else { return false }
+        return availableWidth >= WindowLayout.teamBoardSplitMinWidth
+    }
+
+    /// Outcome of tapping the top-bar right-panel toggle button.
+    nonisolated struct RightPanelToggleResult: Equatable {
+        let nextGraphPanelVisible: Bool
+        let shouldCollapseSidebar: Bool
+    }
+
+    /// Hides the right rail when it is currently rendered; otherwise enables it — and when the
+    /// board is too narrow for both panes, also requests collapsing the sidebar so a 440pt
+    /// window immediately shows Chat + Graph side by side.
+    nonisolated static func toggleRightPanel(
+        isGraphPanelVisible: Bool,
+        availableWidth: CGFloat?
+    ) -> RightPanelToggleResult {
+        if shouldRenderRightRail(
+            isGraphPanelVisible: isGraphPanelVisible,
+            availableWidth: availableWidth
+        ) {
+            return RightPanelToggleResult(
+                nextGraphPanelVisible: false,
+                shouldCollapseSidebar: false
+            )
+        }
+        let needsSidebarCollapse: Bool
+        if let availableWidth, availableWidth.isFinite {
+            needsSidebarCollapse = availableWidth < WindowLayout.teamBoardSplitMinWidth
+        } else {
+            needsSidebarCollapse = false
+        }
+        return RightPanelToggleResult(
+            nextGraphPanelVisible: true,
+            shouldCollapseSidebar: needsSidebarCollapse
+        )
     }
 
     var body: some View {
@@ -142,39 +168,18 @@ struct TeamBoardView: View {
         let probeKey = RunLogProbeKey(taskID: task.id,
                                       runID: run?.id,
                                       engineState: store.taskEngineStates[task.id])
+        let isRightRailRendered = Self.shouldRenderRightRail(
+            isGraphPanelVisible: isGraphPanelVisible,
+            availableWidth: boardWidth
+        )
 
         VStack(spacing: 0) {
-            Group {
-                if isGraphPanelVisible {
-                    HSplitView {
-                        chatPanel(for: task, ctx: ctx)
-                            .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
-                        graphPanel(for: task, ctx: ctx)
-                            .frame(minWidth: WindowLayout.teamBoardGraphMinWidth)
-                    }
-                } else {
-                    chatPanel(for: task, ctx: ctx)
-                        .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
-                }
-            }
-            .frame(maxHeight: .infinity)
-            .background(WindowResizeMonitorAccessor(monitor: resizeMonitor))
-            .environment(\.windowResizeMonitor, resizeMonitor)
-            .background(NTMSBackground())
-            .overlay(alignment: .top) {
-                historicalRunBanner(isHistorical: ctx.isHistorical)
-            }
-        }
-        // `TeamBoardTopBar` is the SOLE navbar — task/title + pause/resume +
-        // all right-side actions. Replaces the native `.toolbar` block so there's no round
-        // AppKit chrome sitting above the in-view bar.
-        .safeAreaInset(edge: .top, spacing: 0) {
             TeamBoardTopBar(
                 taskTitle: task.title,
                 teamName: ctx.team.name,
-                runLabel: ctx.run.map { "run #\($0.id)" },
                 engineState: engineState.taskEngineStates[task.id],
                 isHistoricalRun: ctx.isHistorical,
+                isChatMode: ctx.team.isChatMode,
                 isInitializingRun: engineState.isInitializingRun(task.id),
                 onPause: { Task { await store.pauseRun(taskID: task.id) } },
                 onResume: { Task { await store.resumeRun(taskID: task.id) } },
@@ -184,7 +189,33 @@ struct TeamBoardView: View {
                 acceptTaskButton(ctx: ctx)
                 automationButton(ctx: ctx)
                 moreActionsMenu(ctx: ctx)
-                graphToggleButton
+                rightPanelToggleButton(isRendered: isRightRailRendered)
+            }
+
+            historicalRunBanner(isHistorical: ctx.isHistorical)
+
+            Group {
+                if isRightRailRendered {
+                    HSplitView {
+                        chatPanel(for: task, ctx: ctx, isRightRailRendered: true)
+                            .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
+                        rightRailPanel(for: task, ctx: ctx)
+                            .frame(minWidth: WindowLayout.teamBoardGraphMinWidth)
+                    }
+                } else {
+                    chatPanel(for: task, ctx: ctx, isRightRailRendered: false)
+                        .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .background(WindowResizeMonitorAccessor(monitor: resizeMonitor))
+            .environment(\.windowResizeMonitor, resizeMonitor)
+            .background(NTMSBackground())
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs((boardWidth ?? 0) - newWidth) > 0.5 {
+                boardWidth = newWidth
             }
         }
         .navigationTitle("")
@@ -195,11 +226,6 @@ struct TeamBoardView: View {
             }
         }
         .task(id: probeKey) {
-            // Read the identifiers off the KEY, not off `task`/`ctx.run` again: the probe
-            // must describe the selection the key was formed from, and re-deriving them
-            // here would let the two drift on a mid-await change. The key is now the
-            // CAPTURED local rather than a recomputed property, which makes that stronger
-            // — there is only one value, formed once with the rest of the pass.
             guard let taskID = probeKey.taskID, let runID = probeKey.runID else {
                 runLogAvailability = RunLogAvailability()
                 return
@@ -207,7 +233,6 @@ struct TeamBoardView: View {
             runLogAvailability = store.runLogAvailability(taskID: taskID, runID: runID)
         }
         .onChange(of: ctx.roleStatuses) { _, newStatuses in
-            // Auto-select role that needs attention
             autoSelectAttentionRole(statuses: newStatuses)
         }
         .sheet(isPresented: $isShowingRestartSheet) {
@@ -274,29 +299,79 @@ struct TeamBoardView: View {
         if isHistorical {
             HStack(spacing: Spacing.s) {
                 Image(systemName: "clock.arrow.circlepath")
+                    .font(Typography.termXs)
                     .foregroundStyle(Colors.warning)
                 Text("Viewing historical run")
-                    .font(Typography.caption)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textPrimary)
+                    .lineLimit(1)
                 Spacer()
                 Button("Back to current") {
                     store.selectedRunID = nil
                 }
-                .font(Typography.caption)
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.warningTint)
-            )
             .padding(.horizontal, Spacing.s)
-            .padding(.top, Spacing.s)
+            .padding(.vertical, Spacing.xs)
+            .background(Colors.warningTint)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(height: Spacing.hairline)
+            }
         }
     }
 
     // MARK: - Panels
+
+    private func rightRailPanel(for task: NTMSTask, ctx: BoardContext) -> some View {
+        VStack(spacing: 0) {
+            rightRailHeaderStrip
+            Group {
+                if rightRailMode == .graph {
+                    graphPanel(for: task, ctx: ctx)
+                } else {
+                    RoleInspectorPanel(
+                        taskID: task.id,
+                        run: ctx.run,
+                        roleDefinitions: ctx.team.roles,
+                        selectedRoleID: $selectedRoleID,
+                        isPaused: engineState.taskEngineStates[task.id] == .paused,
+                        meetingParticipants: engineState.activeMeetingParticipants[task.id] ?? [],
+                        queuedRoles: engineState.queuedRoleIDs[task.id] ?? [],
+                        isReadOnly: ctx.isHistorical,
+                        onRestartRole: ctx.isHistorical ? nil : { roleID in
+                            restartRoleID = roleID
+                            isShowingRestartSheet = true
+                        },
+                        onCorrectRole: ctx.isHistorical ? nil : { roleID in
+                            correctRoleID = roleID
+                            isShowingCorrectSheet = true
+                        }
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Colors.surfacePrimary)
+    }
+
+    private var rightRailHeaderStrip: some View {
+        TerminalSegmentedPicker(
+            selection: $rightRailMode,
+            options: [
+                (.graph, "Graph"),
+                (.inspector, "Inspector")
+            ]
+        )
+        .padding(.horizontal, Spacing.s)
+        .padding(.vertical, Spacing.xs)
+        .background(Colors.surfacePrimary)
+        .overlay(alignment: .bottom) {
+            TerminalDivider()
+        }
+    }
 
     private func graphPanel(for task: NTMSTask, ctx: BoardContext) -> some View {
         let restartClosure: ((String) -> Void)? = ctx.isHistorical ? nil : { roleID in
@@ -333,7 +408,11 @@ struct TeamBoardView: View {
         )
     }
 
-    private func chatPanel(for task: NTMSTask, ctx: BoardContext) -> some View {
+    private func chatPanel(
+        for task: NTMSTask,
+        ctx: BoardContext,
+        isRightRailRendered: Bool
+    ) -> some View {
 
         let restartClosure: ((String, String) -> Void)? = ctx.isHistorical ? nil : { roleID, comment in
             handleRestartRole(roleID: roleID, comment: comment)
@@ -356,11 +435,12 @@ struct TeamBoardView: View {
             onCorrectRole: correctClosure,
             isPaused: engineState.taskEngineStates[task.id] == .paused,
             meetingParticipants: engineState.activeMeetingParticipants[task.id] ?? [],
-            queuedRoles: engineState.queuedRoleIDs[task.id] ?? []
+            queuedRoles: engineState.queuedRoleIDs[task.id] ?? [],
+            isGraphPanelVisible: isRightRailRendered,
+            rightRailMode: rightRailMode
         )
     }
 
     // Actions (handleRevisionRequest, handleRestartRole, handleCorrectRole,
-    // autoSelectAttentionRole, supervisorReviewArtifacts) live in TeamBoardView+Actions.swift.
+    // autoSelectAttentionRole) live in TeamBoardView+Actions.swift.
 }
-

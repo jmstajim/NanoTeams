@@ -89,14 +89,18 @@ final class DefaultToolSchemasTests: XCTestCase {
         XCTAssertEqual(count(in: .computerUse), 5)
     }
 
+    func testMacOSToolsCount() {
+        // macos_calendar, macos_reminders, macos_contacts (Autovisor-only native integrations)
+        XCTAssertEqual(count(in: .macOS), 3)
+    }
+
     // MARK: - Total Count
 
-    func testDefaultToolsCountIs51() {
-        // 45 + 5 computer-use tools (screen_capture, ui_click, ui_type, ui_key, ui_scroll —
-        // default-OFF per role, gated by the computer-use permission layer)
-        // + ask_supervisor_form. Update whenever a tool is added / removed from
-        // `ToolHandlerRegistry.allTypes`.
-        XCTAssertEqual(tools.count, 51)
+    func testDefaultToolsCountIs54() {
+        // 51 + 3 Autovisor-only native macOS integration tools
+        // (macos_calendar, macos_reminders, macos_contacts).
+        // Update whenever a tool is added / removed from `ToolHandlerRegistry.allTypes`.
+        XCTAssertEqual(tools.count, 54)
     }
 
     /// Shell tools stay usable with no work folder open (unlike write/git/xcode) but
@@ -573,8 +577,8 @@ final class DefaultToolSchemasTests: XCTestCase {
         XCTAssertEqual(propertyNames(for: "delete_file").count, 2)
     }
 
-    func testSearchProjectHasNineProperties() {
-        XCTAssertEqual(propertyNames(for: "search").count, 9)
+    func testSearchProjectHasElevenProperties() {
+        XCTAssertEqual(propertyNames(for: "search").count, 11)
     }
 
     func testGitCommitHasTwoProperties() {
@@ -598,7 +602,8 @@ final class DefaultToolSchemasTests: XCTestCase {
     }
 
     func testUpdateScratchpadHasOneProperty() {
-        XCTAssertEqual(propertyNames(for: "update_scratchpad").count, 1)
+        XCTAssertEqual(propertyNames(for: "update_scratchpad"), ["content"])
+        XCTAssertEqual(requiredFields(for: "update_scratchpad"), ["content"])
     }
 
     func testAskTeammateHasThreeProperties() {
@@ -629,7 +634,7 @@ final class DefaultToolSchemasTests: XCTestCase {
         XCTAssertEqual(
             propertyNames(for: "search"),
             ["query", "mode", "paths", "file_glob", "max_results", "offset",
-             "context_before", "context_after", "exploratory"])
+             "context_before", "context_after", "case_sensitive", "count_only", "exploratory"])
     }
 
     func testGitBranchPropertyNames() {
@@ -652,10 +657,16 @@ final class DefaultToolSchemasTests: XCTestCase {
     }
 
     func testUpdateScratchpadDescriptionMentionsScratchpad() {
-        let desc = tool(named: "update_scratchpad")?.description ?? ""
+        let schema = tool(named: "update_scratchpad")
+        let desc = schema?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("scratchpad"),
-            "update_scratchpad description should mention scratchpad")
+            desc.lowercased().contains("persistent memory or working scratchpad"),
+            "update_scratchpad description should mention persistent memory or working scratchpad, got: \(desc)")
+        let contentDesc = schema?.parameters.properties?["content"]?.description ?? ""
+        XCTAssertTrue(contentDesc.contains("replaces the stored note") && contentDesc.contains("merge"),
+                      "update_scratchpad.content should document merge-preserving replace semantics")
+        XCTAssertNil(schema?.parameters.properties?["scope"],
+                     "update_scratchpad must not carry the removed scope parameter")
     }
 
     func testAskTeammateDescriptionMentionsTeammate() {

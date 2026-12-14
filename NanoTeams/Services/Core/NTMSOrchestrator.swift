@@ -245,6 +245,18 @@ final class NTMSOrchestrator {
     /// `LLMStateDelegate` computer-use approval hooks (see `NTMSOrchestrator+ComputerUseApproval`).
     var computerUseApprovalRequests: [TaskStepKey: ComputerUseApprovalRequest] = [:]
 
+    /// Native macOS integration calls (Autovisor only) currently HELD awaiting Supervisor decision.
+    /// Mutated only via the `LLMStateDelegate` macOS approval hooks (`NTMSOrchestrator+MacOSApproval`).
+    var macOSApprovalRequests: [TaskStepKey: MacOSApprovalRequest] = [:]
+
+    /// Headless refresh hook for `QuickCaptureController` so the overlay refreshes when state
+    /// changes even while the main window (`MainLayoutView`) is closed.
+    @ObservationIgnored var onQuickCaptureStateChanged: (() -> Void)?
+
+    func notifyQuickCaptureStateChanged() {
+        onQuickCaptureStateChanged?()
+    }
+
     // MARK: - Computed Properties
 
     /// Engine states keyed by task ID.
@@ -271,6 +283,36 @@ final class NTMSOrchestrator {
     /// Editor's previews and generate button, and the orchestrator's own team generation.
     func resolveToolCallingMode(for config: LLMConfig) async -> ToolCallingMode {
         await llmExecutionService.resolveToolCallingMode(config: config)
+    }
+
+    /// Resolves `config.modelName` to what a server-chosen provider (Splash) currently serves,
+    /// noting the reading and syncing matching persisted settings slots.
+    func resolveServedModel(
+        for config: LLMConfig,
+        client: (any LLMClient)? = nil
+    ) async throws -> LLMConfig {
+        try await llmExecutionService.resolvingServedModel(config, client: client)
+    }
+
+    /// Whether image analysis (`analyze_image`) is available for `config` — either via the
+    /// separate `Settings → Vision` override or because `config`'s own model reports `vision: true`.
+    func resolveVisionAvailability(for config: LLMConfig) async -> Bool {
+        await llmExecutionService.isVisionAvailable(for: config, stepKey: nil)
+    }
+
+    /// Cache-only vision availability for a role (configured `Settings → Vision` slot or an
+    /// already-observed definitive verdict for the role's effective model).
+    ///
+    /// Prefers `llmExecutionService.cachedMainModelSeesImages` when definitive (so a fresh `false`
+    /// is never masked by a stale `true` via `||`), falling back to `configuration` only on a miss.
+    func cachedVisionAvailable(for roleOverride: LLMOverride?) -> Bool {
+        if visionLLMConfig != nil { return true }
+        let effective = LLMExecutionService.buildEffectiveConfig(
+            globalConfig: globalLLMConfig, roleOverride: roleOverride)
+        if let cached = llmExecutionService.cachedMainModelSeesImages(config: effective) {
+            return cached
+        }
+        return configuration.modelSupportsVision(for: roleOverride)
     }
 
     // periphery:ignore - protocol conformance (LLMStateDelegate)
@@ -313,6 +355,16 @@ final class NTMSOrchestrator {
 
     var mcpJudgeOverride: LLMOverride? {
         configuration.mcpJudgeLLMOverride
+    }
+
+    var macOSIntegrationsPolicy: MacOSIntegrationPolicy {
+        configuration.effectiveMacOSIntegrationsPolicy
+    }
+
+    // periphery:ignore - protocol conformance (LLMStateDelegate)
+    func hasQueuedHumanMessage(forTaskID taskID: Int) -> Bool {
+        let queued = messageQueue.activeFormState?.queuedMessages(for: taskID) ?? []
+        return queued.contains { !$0.isFromAutomatedSupervisor }
     }
 
     var loggingEnabled: Bool {
@@ -391,6 +443,10 @@ final class NTMSOrchestrator {
     /// The DI seam. `.live` is named once, in `NanoTeamsApp`; every test and preview
     /// passes `.inert`, which cannot open a socket or reach the Keychain.
     @ObservationIgnored let mcpEnvironment: MCPEnvironment
+
+    /// Native macOS platform adapters (`EventKit`, `Contacts`). `.live` is named ONLY in
+    /// `NanoTeamsApp`; tests, previews, and headless runs inherit `.inert`.
+    @ObservationIgnored let macOSAdapters: MacOSSystemAdapters
 
     /// Where `servers.json` lives. Injected so a test gets a temp directory rather than the
     /// developer's own configured servers.
@@ -935,6 +991,7 @@ final class NTMSOrchestrator {
         hostedMCPEnvironment: HostedMCPEnvironment = .inert,
         hostedMCPAgentStore: HostedMCPAgentStore? = nil,
         hostedMCPFrameLog: HostedMCPFrameLog? = nil,
+        macOSAdapters: MacOSSystemAdapters = .inert,
         taskSnapshotService: (any TaskSnapshotProtocol)? = nil,
         taskSnapshotWaitBudget: Duration? = nil,
         workFolderLocking: WorkFolderInstanceLocking = .system
@@ -949,6 +1006,7 @@ final class NTMSOrchestrator {
         // Keychain (CLAUDE.md #49 is about the other direction, and this is the reason it
         // cost 93 sites). `.live` is named once, in `NanoTeamsApp`.
         self.mcpEnvironment = mcpEnvironment
+        self.macOSAdapters = macOSAdapters
         self.mcpCatalogueStore = mcpCatalogueStore
             ?? MCPServerCatalogueStore(directory: mcpEnvironment.trustDirectory)
         self.hostedMCPEnvironment = hostedMCPEnvironment
@@ -985,6 +1043,15 @@ final class NTMSOrchestrator {
         self.embeddingLifecycle = embeddingLifecycle ?? EmbeddingModelLifecycleService()
         self.searchEmbeddingClient = searchEmbeddingClient ?? LMStudioEmbeddingClient()
         self.llmExecutionService.attach(delegate: self)
+        self.llmExecutionService.onServedModelObserved = { [weak self] served, baseURL, provider in
+            self?.configuration.adoptServedModel(served, baseURL: baseURL, provider: provider)
+        }
+        self.llmExecutionService.onModelVisionObserved = { [weak self] config, supportsVision in
+            self?.configuration.noteModelVisionSupport(supportsVision, for: config)
+        }
+        self.configuration.onServedModelAdopted = { [weak self] served, baseURL, _ in
+            self?.llmExecutionService.noteServedModel(served, baseURLString: baseURL)
+        }
         self.messageQueue.store = self
         self.autovisorEventFeed.store = self
         self.taskFacts.onRowUpdated = { [weak self] previous, current in
@@ -1281,6 +1348,7 @@ final class NTMSOrchestrator {
         // the chat shows nothing new"). Reset to the new task's latest run.
         if previousTaskID != newSnapshot.activeTaskID || previousFolderID != newSnapshot.projection.id {
             selectedRunID = newSnapshot.activeTask?.runs.last?.id
+            notifyQuickCaptureStateChanged()
             return
         }
 
@@ -1289,6 +1357,7 @@ final class NTMSOrchestrator {
             previousActiveRunID: previousActiveRunID,
             previousSelectedRunID: previousSelectedRunID
         )
+        notifyQuickCaptureStateChanged()
     }
 
     /// The inverse of `apply(_:)`: drop every field that describes a work folder's CONTENTS,
@@ -1359,6 +1428,7 @@ final class NTMSOrchestrator {
         // folder-local task ids the QuickCapture queue and answer drafts are keyed by
         // belong to a folder that is no longer described by anything here.
         messageQueue.discardFolderScopedState()
+        notifyQuickCaptureStateChanged()
     }
 
     /// Update the in-memory snapshot with a modified active task without rebuilding from disk.
@@ -1383,6 +1453,7 @@ final class NTMSOrchestrator {
             previousActiveRunID: previousActiveRunID,
             previousSelectedRunID: previousSelectedRunID
         )
+        notifyQuickCaptureStateChanged()
     }
 
     /// The ONE way an in-memory index row is written — and the one per-row path by which

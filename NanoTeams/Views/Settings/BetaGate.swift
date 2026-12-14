@@ -99,7 +99,7 @@ struct BetaGateScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.l) {
+            VStack(alignment: .leading, spacing: Spacing.m) {
                 header
                 Text(copy.whatItDoes)
                     .font(Typography.termBase)
@@ -107,7 +107,7 @@ struct BetaGateScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: Spacing.s) {
-                    MonoLabel(text: "Before you start", marker: true)
+                    MonoLabel(text: "Before you start", rule: true)
                     ForEach(copy.risks, id: \.self) { risk in
                         HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
                             StatusGlyph(
@@ -124,28 +124,23 @@ struct BetaGateScreen: View {
 
                 Text(BetaGateCopy.disclaimer)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(Spacing.m)
+                    .padding(Spacing.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceOverlay))
+                    .background(Colors.surfaceOverlay)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                    )
 
-                Button(action: onAccept) {
-                    Text(copy.buttonTitle)
-                        .font(Typography.subheadlineMedium)
-                        .foregroundStyle(Colors.textOnAccent)
-                        .padding(.horizontal, Spacing.standard)
-                        .padding(.vertical, Spacing.s)
-                        .background(
-                            RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accent))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help("\(copy.buttonTitle) (⌘↩)")
+                Button(copy.buttonTitle, action: onAccept)
+                    .buttonStyle(.terminalPrimary)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("\(copy.buttonTitle) (⌘↩)")
             }
-            .padding(.horizontal, Spacing.xl)
-            .padding(.vertical, Spacing.xl)
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.m)
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -168,8 +163,11 @@ struct BetaGateScreen: View {
                 .foregroundStyle(Colors.warning)
                 .padding(.horizontal, Spacing.xs)
                 .padding(.vertical, Spacing.xxs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small).fill(Colors.warningTint))
+                .background(Colors.warningTint)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.warning.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+                )
         }
     }
 }

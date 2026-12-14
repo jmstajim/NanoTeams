@@ -63,9 +63,10 @@ nonisolated protocol OpenAIChatStreamPolicy: Sendable {
     func requestBegan(config: LLMConfig) async
     func requestEnded(config: LLMConfig) async
 
-    /// Make the server ready for `config.modelName`, or throw. Returns what this app did to
-    /// the model's residency for this request when it did something (an explicit load).
-    func prepareServer(config: LLMConfig) async throws -> ClientResidencyFacts?
+    /// Make the server ready for `config.modelName`, optionally resolving `config` (for a server
+    /// that chooses its own model when `config.modelName` is blank), or throw. Returns what this
+    /// app did to the model's residency for this request when it did something (an explicit load).
+    func prepareServer(config: inout LLMConfig) async throws -> ClientResidencyFacts?
 
     func chatRequest(
         config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
@@ -73,6 +74,15 @@ nonisolated protocol OpenAIChatStreamPolicy: Sendable {
 
     /// The error a non-2xx response becomes.
     func error(forHTTP failure: OpenAIChatHTTPFailure, config: LLMConfig) async -> Error
+
+    /// Returns a replacement config for a single transparent retry after a non-2xx HTTP response
+    /// (on Splash, `404 model_not_found` after a server restart when `allowsServedModelFallback`
+    /// is enabled), or `nil` to surface `mappedError`. Called at most once per `stream` invocation.
+    func fallbackConfig(
+        afterHTTP failure: OpenAIChatHTTPFailure,
+        mappedError: Error,
+        config: LLMConfig
+    ) -> LLMConfig?
 
     /// The error a `data: {"error": …}` frame becomes. `sawGeneration` — whether any content,
     /// reasoning or call piece had streamed before it.
@@ -113,16 +123,18 @@ nonisolated enum OpenAIChatStreamRunner {
                 var accumulatedContent = ""
                 var accumulatedThinking = ""
                 var accumulatedToolCalls: [StreamEvent.ToolCallDelta] = []
-                await policy.requestBegan(config: config)
+                let initialConfig = config
+                var config = config
+                await policy.requestBegan(config: initialConfig)
                 defer {
-                    Task { await policy.requestEnded(config: config) }
+                    Task { await policy.requestEnded(config: initialConfig) }
                 }
                 do {
                     guard let baseURL = URL(string: config.baseURLString) else {
                         throw LLMClientError.invalidBaseURL(config.baseURLString)
                     }
 
-                    if let residency = try await policy.prepareServer(config: config) {
+                    if let residency = try await policy.prepareServer(config: &config) {
                         capturedResidency = residency
                         continuation.yield(StreamEvent(clientResidency: residency))
                     }
@@ -132,50 +144,113 @@ nonisolated enum OpenAIChatStreamRunner {
                         url.append(path: component)
                     }
 
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: policy.tokenResolver)
-                    request.timeoutInterval = config.requestTimeoutSeconds > 0
-                        ? TimeInterval(config.requestTimeoutSeconds)
-                        : TimeInterval(Int32.max)
-
-                    let payload = policy.chatRequest(config: config, messages: messages, tools: tools)
-                    let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
-                    request.httpBody = bodyData
-
-                    if let logger {
-                        logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
-                        requestRecord = NetworkLogger.createRequestRecord(
-                            url: url, method: "POST", body: bodyData,
-                            stepID: stepID, roleName: roleName)
-                        logger.append(requestRecord!)
+                    enum AttemptOutcome {
+                        case opened(URLSession.AsyncBytes, HTTPURLResponse)
+                        case failed(OpenAIChatHTTPFailure, Error, String?)
                     }
 
-                    try Task.checkCancellation()
+                    func sendAttempt(using config: LLMConfig) async throws -> AttemptOutcome {
+                        var request = URLRequest(url: url)
+                        request.httpMethod = "POST"
+                        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        request.applyLLMServerBearer(
+                            baseURL: config.baseURLString, resolver: policy.tokenResolver)
+                        request.timeoutInterval = config.requestTimeoutSeconds > 0
+                            ? TimeInterval(config.requestTimeoutSeconds)
+                            : TimeInterval(Int32.max)
 
-                    startTime = Date()
-                    let (bytes, response) = try await policy.session.sessionBytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw LLMClientError.missingResponse
-                    }
+                        let payload = policy.chatRequest(config: config, messages: messages, tools: tools)
+                        let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
+                        request.httpBody = bodyData
 
-                    if !(200..<300).contains(http.statusCode) {
+                        if let logger {
+                            logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
+                            requestRecord = NetworkLogger.createRequestRecord(
+                                url: url, method: "POST", body: bodyData,
+                                stepID: stepID, roleName: roleName)
+                            logger.append(requestRecord!)
+                        }
+
+                        try Task.checkCancellation()
+
+                        startTime = Date()
+                        let (attemptBytes, response) = try await policy.session.sessionBytes(for: request)
+                        guard let attemptHTTP = response as? HTTPURLResponse else {
+                            throw LLMClientError.missingResponse
+                        }
+                        if (200..<300).contains(attemptHTTP.statusCode) {
+                            return .opened(attemptBytes, attemptHTTP)
+                        }
+
                         var errorBody = ""
-                        for try await line in bytes.lines {
+                        for try await line in attemptBytes.lines {
                             errorBody += line + "\n"
                             if errorBody.utf8.count > 500 { break }
                         }
                         let body = errorBody.isEmpty
                             ? nil
                             : errorBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                        throw await policy.error(
-                            forHTTP: OpenAIChatHTTPFailure(
-                                status: http.statusCode, body: body,
-                                retryAfterSeconds: http.value(forHTTPHeaderField: "Retry-After")
-                                    .flatMap(Double.init)),
-                            config: config)
+                        let failure = OpenAIChatHTTPFailure(
+                            status: attemptHTTP.statusCode, body: body,
+                            retryAfterSeconds: attemptHTTP.value(forHTTPHeaderField: "Retry-After")
+                                .flatMap(Double.init))
+                        let mappedError = await policy.error(forHTTP: failure, config: config)
+                        try Task.checkCancellation()
+                        return .failed(failure, mappedError, body)
                     }
+
+                    func yieldResolvedModelIfChanged(for error: Error? = nil) {
+                        guard config.modelName != initialConfig.modelName else { return }
+                        if case .modelNotServed? = error as? LLMClientError { return }
+                        continuation.yield(StreamEvent(resolvedModelName: config.modelName))
+                    }
+
+                    func logHTTPFailure(
+                        _ failure: OpenAIChatHTTPFailure, body: String?, error: Error
+                    ) {
+                        guard let logger, let reqRecord = requestRecord else { return }
+                        let durationMs = Date().timeIntervalSince(startTime) * 1000
+                        logger.append(NetworkLogger.createResponseRecord(
+                            for: reqRecord,
+                            statusCode: failure.status,
+                            durationMs: durationMs,
+                            body: body,
+                            error: error
+                        ))
+                        requestRecord = nil
+                    }
+
+                    let bytes: URLSession.AsyncBytes
+                    let http: HTTPURLResponse
+                    switch try await sendAttempt(using: config) {
+                    case .opened(let openedBytes, let openedHTTP):
+                        bytes = openedBytes
+                        http = openedHTTP
+                    case .failed(let failure, let mappedError, let body):
+                        // Strictly close this attempt's requestRecord with the real HTTP status
+                        // (400, 404, 503, …) and error body before either throwing or retrying —
+                        // otherwise the catch arm logs a synthetic `statusCode: 0` (rule #331).
+                        logHTTPFailure(failure, body: body, error: mappedError)
+                        guard let retryConfig = policy.fallbackConfig(
+                            afterHTTP: failure, mappedError: mappedError, config: config)
+                        else {
+                            yieldResolvedModelIfChanged(for: mappedError)
+                            throw mappedError
+                        }
+                        try Task.checkCancellation()
+                        config = retryConfig
+                        switch try await sendAttempt(using: config) {
+                        case .opened(let retryBytes, let retryHTTP):
+                            bytes = retryBytes
+                            http = retryHTTP
+                        case .failed(let retryFailure, let retryError, let retryBody):
+                            logHTTPFailure(retryFailure, body: retryBody, error: retryError)
+                            yieldResolvedModelIfChanged(for: retryError)
+                            throw retryError
+                        }
+                    }
+
+                    yieldResolvedModelIfChanged()
 
                     var capturedUsage: TokenUsage?
                     var capturedReasoningTokens: Int?

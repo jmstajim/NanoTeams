@@ -247,7 +247,7 @@ final class ExternalNextCallTests: NTMSOrchestratorTestBase, @unchecked Sendable
         XCTAssertEqual((envelope["meta"] as? [String: Any])?["warnings"] as? [String], ["w"])
         let next = try XCTUnwrap(envelope["next"] as? [String: Any])
         XCTAssertEqual(next["suggested_cmd"] as? String, ExternalAutovisorToolNames.taskLog)
-        XCTAssertEqual(next["suggested_args"] as? [String: String], ["task_id": "12"], "a string task id is read too")
+        XCTAssertEqual(next["suggested_args"] as? [String: Int], ["task_id": 12], "a string task id is read too")
         XCTAssertTrue(ensured.isError)
     }
 
@@ -256,17 +256,17 @@ final class ExternalNextCallTests: NTMSOrchestratorTestBase, @unchecked Sendable
     func testHint_carriesTheTaskOnlyWhereTheToolTakesIt() {
         XCTAssertNil(ExternalNextCall.taskIDs.hint(taskID: 3).suggested_args, "list_tasks takes no task_id")
         XCTAssertNil(ExternalNextCall.folderChanged.hint(taskID: 3).suggested_args)
-        XCTAssertEqual(ExternalNextCall.foreignTask.hint(taskID: 3).suggested_args, ["task_id": "3"])
+        XCTAssertEqual(ExternalNextCall.foreignTask.hint(taskID: 3).suggested_args, ["task_id": .int(3)])
         XCTAssertNil(ExternalNextCall.foreignTask.hint().suggested_args, "no task, no argument")
-        XCTAssertEqual(ExternalNextCall.firstPage.hint(taskID: 3).suggested_args, ["task_id": "3", "page": "1"])
+        XCTAssertEqual(ExternalNextCall.firstPage.hint(taskID: 3).suggested_args, ["task_id": .int(3), "page": .int(1)])
         XCTAssertEqual(
             ExternalNextCall.waitTimeout.hint().suggested_args,
-            ["timeout_seconds": "\(HostedMCPConstants.defaultWaitSeconds)"])
+            ["timeout_seconds": .int(HostedMCPConstants.defaultWaitSeconds)])
         for call in ExternalNextCall.allCases where call.command == nil {
             XCTAssertEqual(call.hint(after: ExternalAutovisorToolNames.scheduleTask, taskID: 3).suggested_cmd,
                            ExternalAutovisorToolNames.scheduleTask, "\(call)")
             XCTAssertEqual(call.hint(after: ExternalAutovisorToolNames.scheduleTask, taskID: 3).suggested_args,
-                           ["task_id": "3"], "\(call)")
+                           ["task_id": .int(3)], "\(call)")
             XCTAssertNil(call.hint(after: ExternalAutovisorToolNames.listTeams, taskID: 3).suggested_args, "\(call)")
         }
     }
@@ -508,7 +508,10 @@ final class ExternalNextCallTests: NTMSOrchestratorTestBase, @unchecked Sendable
             args: ["folder_id": "F", "task_id": 4, "after": 9, "limit": 10])
         let refused = try Self.refusal(of: ensured.outputJSON)
         XCTAssertEqual(refused.nextCommand, ExternalAutovisorToolNames.taskLog)
-        XCTAssertEqual(refused.nextArgs as? [String: String], ["folder_id": "F", "task_id": "4", "after": "9"])
+        XCTAssertEqual(refused.nextArgs["folder_id"] as? String, "F")
+        XCTAssertEqual(refused.nextArgs["task_id"] as? Int, 4)
+        XCTAssertEqual(refused.nextArgs["after"] as? Int, 9)
+        XCTAssertEqual(refused.nextArgs.count, 3)
     }
 
     // MARK: - Texts (F6 T11)

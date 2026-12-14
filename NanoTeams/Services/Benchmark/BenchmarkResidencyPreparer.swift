@@ -131,7 +131,8 @@ nonisolated enum BenchmarkResidencyPreparer {
     static func prepare(
         target: BenchmarkTarget,
         otherServers: [BenchmarkServer],
-        client: any LLMClient
+        client: any LLMClient,
+        prefetchedServedModel: ServedModelReading? = nil
     ) async -> Report {
         var report = Report()
 
@@ -139,8 +140,23 @@ nonisolated enum BenchmarkResidencyPreparer {
             let config = LLMConfig(
                 provider: target.provider, baseURLString: target.baseURLString,
                 modelName: target.modelName)
-            if let refusal = await client.servedModel(config: config).refusal(for: config) {
+            let reading: ServedModelReading
+            if let prefetchedServedModel {
+                reading = prefetchedServedModel
+            } else {
+                reading = await client.servedModel(config: config)
+            }
+            if let refusal = reading.refusal(for: config) {
                 report.targetRefusal = refusal
+                return report
+            }
+            // Even when the listing could not be read (`.unknown`), a blank target must never
+            // reach `SplashClient.prepareServer`, which auto-resolves blank names to whatever the
+            // server serves — that would record a benchmark run under `modelName == ""`.
+            if target.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                report.targetRefusal = .notServed(ModelNotServed(
+                    provider: target.provider, baseURLString: target.baseURLString,
+                    requested: target.modelName, served: nil))
                 return report
             }
         }

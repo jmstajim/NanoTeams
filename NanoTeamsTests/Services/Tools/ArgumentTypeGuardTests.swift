@@ -224,6 +224,68 @@ final class ArgumentTypeGuardTests: XCTestCase {
         XCTAssertTrue(r.outputJSON.contains("send the folder in `path`"), r.outputJSON)
     }
 
+    // MARK: - String & array enum validation (T3 / P1.4)
+
+    func testViolations_stringEnum_rejectsUnknownAndAcceptsTrimmedCaseInsensitive() {
+        let schema = JSONSchema.object(properties: [
+            "mode": JSONSchema.string("mode", enumValues: ["substring", "regex"]),
+            "tags": JSONSchema.array(items: JSONSchema.string(enumValues: ["alpha", "beta"]), description: "tags"),
+        ])
+        XCTAssertEqual(argumentTypeViolations(args: ["mode": " REGEX ", "tags": ["ALPHA", " beta "]], schema: schema), [])
+
+        let badString = argumentTypeViolations(args: ["mode": "fuzzy"], schema: schema)
+        XCTAssertEqual(badString, ["`mode` must be one of: substring, regex; received 'fuzzy'."])
+
+        let badArray = argumentTypeViolations(args: ["tags": ["alpha", "gamma"]], schema: schema)
+        XCTAssertEqual(badArray, ["`tags` elements must be one of: alpha, beta; received 'gamma'."])
+    }
+
+    func testSearch_invalidModeEnum_isRefusedAsInvalidArgs() async {
+        let r = await run(ToolNames.search, #"{"query":"alpha","mode":"fuzzy"}"#)
+        XCTAssertTrue(r.isError, r.outputJSON)
+        XCTAssertEqual(code(r), ToolErrorCode.invalidArgs.rawValue, r.outputJSON)
+        XCTAssertTrue(r.outputJSON.contains("`mode` must be one of: substring, regex; received 'fuzzy'."), r.outputJSON)
+    }
+
+    func testSearch_trimmedUppercaseModeEnum_isAcceptedAndNormalized() async {
+        let r = await run(ToolNames.search, #"{"query":"alph.","mode":" REGEX "}"#)
+        XCTAssertFalse(r.isError, r.outputJSON)
+        XCTAssertTrue(r.outputJSON.contains("a.txt"), r.outputJSON)
+    }
+
+    // MARK: - CFBoolean guard on integer parameters (T17b)
+
+    func testReadLines_jsonBooleanForInteger_isRefusedNotCoercedToOne() async {
+        let r = await run(ToolNames.readLines, #"{"path":"a.txt","start_line":true,"end_line":2}"#)
+        XCTAssertTrue(r.isError, r.outputJSON)
+        XCTAssertEqual(code(r), ToolErrorCode.invalidArgs.rawValue, r.outputJSON)
+        XCTAssertTrue(r.outputJSON.contains("`start_line` must be an integer; received a boolean."), r.outputJSON)
+    }
+
+    // MARK: - read_file -> read_lines routing (T15)
+
+    func testReadFile_withLineRange_routesToReadLinesWithWarning() async {
+        let r = await run(ToolNames.readFile, #"{"path":"a.txt","start_line":1,"end_line":1}"#)
+        XCTAssertFalse(r.isError, r.outputJSON)
+        XCTAssertEqual(r.toolName, ToolNames.readLines)
+        XCTAssertTrue(r.outputJSON.contains("alpha"), r.outputJSON)
+        XCTAssertFalse(r.outputJSON.contains("beta"), r.outputJSON)
+        XCTAssertTrue(
+            metaWarnings(in: r.outputJSON).contains(ToolCallArguments.routedToReadLinesNote),
+            r.outputJSON)
+    }
+
+    func testReadFile_withStringLineRange_routesToReadLinesWithWarning() async {
+        let r = await run(ToolNames.readFile, #"{"path":"a.txt","start_line":"1","end_line":"1"}"#)
+        XCTAssertFalse(r.isError, r.outputJSON)
+        XCTAssertEqual(r.toolName, ToolNames.readLines)
+        XCTAssertTrue(r.outputJSON.contains("alpha"), r.outputJSON)
+        XCTAssertFalse(r.outputJSON.contains("beta"), r.outputJSON)
+        XCTAssertTrue(
+            metaWarnings(in: r.outputJSON).contains(ToolCallArguments.routedToReadLinesNote),
+            r.outputJSON)
+    }
+
     private func writeTwoFilesWithTheSameLine() throws {
         let line = "check('5 / 0 = clear', '0');\n"
         try line.write(to: workDir.appendingPathComponent("engine.test.js"), atomically: true, encoding: .utf8)

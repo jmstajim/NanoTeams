@@ -82,6 +82,23 @@ final class AutovisorHandlersTests: XCTestCase {
         XCTAssertTrue(r.outputJSON.contains("INVALID_ARGS"))
     }
 
+    func testControlTask_timeoutSecondsAlias_routesToArgAndRefusesTwoSpellings() async throws {
+        let ok = try await invoke(
+            makeRuntime(), ToolNames.controlTask,
+            ["task_id": 3, "action": "set_timeout", "timeout_seconds": 120])
+        XCTAssertFalse(ok.isError, ok.outputJSON)
+        guard case .controlTask(let id, let verb)? = ok.signal,
+              id == 3, verb == .setTimeout(seconds: 120)
+        else { return XCTFail("expected setTimeout(120), got \(String(describing: ok.signal))") }
+
+        let both = try await invoke(
+            makeRuntime(), ToolNames.controlTask,
+            ["task_id": 3, "action": "set_timeout", "arg": "60", "timeout_seconds": 120])
+        XCTAssertTrue(both.isError, both.outputJSON)
+        XCTAssertTrue(both.outputJSON.contains("INVALID_ARGS"), both.outputJSON)
+        XCTAssertEqual(ScheduleTaskTool.schema.parameters.properties?["interval_minutes"]?.minimum, 0)
+    }
+
     func testManageRole_validVerb_emitsSignal() async throws {
         let r = try await invoke(makeRuntime(), ToolNames.manageRole, ["task_id": 3, "role_id": "engineer", "action": "restart", "comment": "redo"])
         XCTAssertFalse(r.isError)
@@ -419,5 +436,33 @@ final class AutovisorHandlersTests: XCTestCase {
         XCTAssertNotNil(schema.parameters.properties?["team_id"],
                         "team_id stays available (for existing/active-team selection)")
         XCTAssertFalse((schema.parameters.properties?["team_id"]?.description ?? "").contains("generated"))
+    }
+
+    func testCreateManagedTaskSchema_avoidsAllCapsAndProseSupervisorEscalation() async {
+        XCTAssertTrue(CreateManagedTaskTool.schema.description.contains("do not"))
+        XCTAssertFalse(CreateManagedTaskTool.schema.description.contains("do NOT"))
+
+        let blocked = CreateManagedTaskTool.buildSchema(
+            allTeams: [probeTeam()],
+            policy: AutovisorTeamPolicy(blockedTeamIDs: ["catalog-probe"], allowGeneration: false)
+        )
+        XCTAssertFalse(blocked.description.contains("Report this to your Supervisor"), blocked.description)
+        XCTAssertTrue(blocked.description.contains("Skip creating new tasks and continue"), blocked.description)
+    }
+
+    func testScheduleTask_directDecodeNegativeInterval_refusesWithInvalidArgs() {
+        let decoded = AutovisorToolDecoding.decode(
+            tool: ToolNames.scheduleTask,
+            args: ["task_id": 1, "interval_minutes": -5],
+            surface: .inApp,
+            checkSchemaTypes: false
+        )
+        guard case .failure(let failure) = decoded else {
+            return XCTFail("expected .failure for negative interval_minutes, got \(decoded)")
+        }
+        XCTAssertTrue(failure.isError)
+        XCTAssertTrue(failure.outputJSON.contains("INVALID_ARGS"), failure.outputJSON)
+        XCTAssertTrue(failure.outputJSON.contains("interval_minutes"), failure.outputJSON)
+        XCTAssertTrue(failure.outputJSON.contains(">= 0"), failure.outputJSON)
     }
 }

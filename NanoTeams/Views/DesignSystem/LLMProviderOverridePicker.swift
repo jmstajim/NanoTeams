@@ -15,9 +15,9 @@ struct LLMProviderOverridePicker: View {
                 .foregroundStyle(Colors.textSecondary)
             TerminalSegmentedPicker(
                 selection: $selection,
-                options: [(nil, "Global")] + LLMProvider.allCases.map { ($0, $0.displayName) }
+                options: [(nil, "Global")] + LLMProvider.allCases.map { ($0, $0.displayName) },
+                fillsWidth: false
             )
-            .frame(maxWidth: 320)
             Spacer(minLength: 0)
         }
     }

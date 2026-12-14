@@ -313,7 +313,7 @@ final class ProcessToolResultsTests: XCTestCase {
         XCTAssertEqual(conversation.count, 1, "one tool turn: envelope + direction (a user turn of its own is a re-prefill on a hybrid model)")
         let toolTurn = conversation.last?.content ?? ""
         XCTAssertTrue(toolTurn.hasPrefix(denied), "the envelope leads the turn. Got: \(toolTurn)")
-        XCTAssertTrue(toolTurn.contains("\n\nDo NOT retry"), "the direction closes it. Got: \(toolTurn)")
+        XCTAssertTrue(toolTurn.contains("\n\nDo not retry"), "the direction closes it. Got: \(toolTurn)")
         XCTAssertFalse(toolTurn.contains("ask_supervisor"),
                        "APPROVAL_UNAVAILABLE names no channel — the answerer cannot approve. Got: \(toolTurn)")
     }

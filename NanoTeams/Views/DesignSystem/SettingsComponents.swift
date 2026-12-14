@@ -136,6 +136,7 @@ struct SearchFieldView: View {
     let placeholder: String
     @Binding var text: String
     var onSubmit: (() -> Void)? = nil
+    @State private var isClearHovered = false
 
     var body: some View {
         TextField(placeholder, text: $text)
@@ -152,11 +153,20 @@ struct SearchFieldView: View {
                     Button {
                         text = ""
                     } label: {
-                        Image(systemName: "xmark.circle")
-                            .foregroundStyle(Colors.textSecondary)
-                            .font(Typography.termBase)
+                        Image(systemName: "xmark")
+                            .font(Typography.termXs.weight(.medium))
+                            .foregroundStyle(isClearHovered ? Colors.textPrimary : Colors.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .background(
+                                isClearHovered ? Colors.surfaceHover : Color.clear,
+                                ignoresSafeAreaEdges: []
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { isClearHovered = $0 }
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
                 }
             }
     }

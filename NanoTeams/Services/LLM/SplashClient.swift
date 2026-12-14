@@ -13,10 +13,10 @@ import Foundation
 ///   conversation here) and a tool-less one-shot, choosing the wire per request
 ///   (`ChatWireProjection.usesNativeWire`).
 /// - **The server chooses the model**, and changes it by restarting. A name it does not serve
-///   is refused (`404 model_not_found`), and an EMPTY name is accepted as "whatever I serve" —
-///   which would answer under a label this app never chose, so a blank selection is refused
-///   here before anything is sent. Either way the failure says what the server serves now
-///   (`ModelNotServed`).
+///   is refused (`404 model_not_found`, mapped to `ModelNotServed`), and an EMPTY name is
+///   resolved via `GET /v1/models` to the served model's own name before anything is sent — so
+///   the wire body, logs and provenance always carry an explicit model name, never `""`. If the
+///   listing cannot be read for a blank selection, the request is refused before sending.
 /// - **It manages its own memory.** No load call exists: weights released after an idle
 ///   period come back on the next request, under keep-alives. Nothing here loads, pins or
 ///   counts requests, and `keepAliveSeconds` is not read.
@@ -68,12 +68,26 @@ nonisolated struct SplashClient: LLMClient, OpenAIChatStreamPolicy {
 
     func requestEnded(config _: LLMConfig) async {}
 
-    /// The server needs no preparing. The one thing checked is that a model was SELECTED: an
-    /// empty `model` is "the served model" to Splash, so sending it would succeed under a name
-    /// nobody chose — and every label, log line and benchmark key downstream would be blank.
-    func prepareServer(config: LLMConfig) async throws -> ClientResidencyFacts? {
+    /// Resolves a blank `modelName` to the server's currently served model before sending, so the
+    /// wire body, network log and provenance record always carry an explicit name rather than `""`
+    /// (which Splash would otherwise treat as "whatever I serve"). Preserves auth (`401`), Host/
+    /// Origin (`403`), transient HTTP (`503`) and transport failures instead of flattening them
+    /// into "no model selected", and rejects another server answering on the address.
+    func prepareServer(config: inout LLMConfig) async throws -> ClientResidencyFacts? {
         guard config.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        throw await modelNotServed(config: config)
+        guard config.allowsServedModelFallback else {
+            throw LLMClientError.modelNotServed(ModelNotServed(
+                provider: .splash, baseURLString: config.baseURLString,
+                requested: config.modelName, served: nil))
+        }
+        let response = try await listing(baseURLString: config.baseURLString)
+        guard let model = response.servedModel else {
+            throw LLMClientError.modelNotServed(ModelNotServed(
+                provider: .splash, baseURLString: config.baseURLString,
+                requested: config.modelName, served: nil))
+        }
+        config.modelName = model.suggestedName
+        return nil
     }
 
     func chatRequest(
@@ -87,6 +101,23 @@ nonisolated struct SplashClient: LLMClient, OpenAIChatStreamPolicy {
             status: failure.status, body: failure.body, retryAfterSeconds: failure.retryAfterSeconds)
         guard SplashErrorMapper.isModelNotFound(mapped) else { return mapped }
         return await modelNotServed(config: config)
+    }
+
+    func fallbackConfig(
+        afterHTTP failure: OpenAIChatHTTPFailure,
+        mappedError: Error,
+        config: LLMConfig
+    ) -> LLMConfig? {
+        guard failure.status == 404,
+              config.allowsServedModelFallback,
+              case .modelNotServed(let mismatch)? = mappedError as? LLMClientError,
+              let served = mismatch.served,
+              let replacement = ServedModel(names: served, contextLength: nil)?.suggestedName,
+              replacement != config.modelName
+        else { return nil }
+        var updated = config
+        updated.modelName = replacement
+        return updated
     }
 
     /// Never a rejected tool call: Splash does not refuse a call it cannot read — a call

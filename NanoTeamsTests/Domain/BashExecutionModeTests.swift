@@ -54,9 +54,11 @@ final class BashExecutionModeTests: XCTestCase {
         for mode in BashExecutionMode.allCases {
             XCTAssertFalse(mode.settingDescription.isEmpty, "\(mode) needs a settings description")
         }
-        // Manual emphasizes "every"; semi-automatic mentions the read-only carve-out.
+        // Manual emphasizes "every"; semi-automatic mentions the read-only carve-out and Ask AI without gating on judge enablement.
         XCTAssertTrue(BashExecutionMode.manual.settingDescription.lowercased().contains("every"))
         XCTAssertTrue(BashExecutionMode.semiAutomatic.settingDescription.lowercased().contains("read-only"))
+        XCTAssertTrue(BashExecutionMode.semiAutomatic.settingDescription.contains("Ask AI"))
+        XCTAssertFalse(BashExecutionMode.semiAutomatic.settingDescription.lowercased().contains("judge is enabled"))
         XCTAssertNotEqual(
             BashExecutionMode.manual.settingDescription,
             BashExecutionMode.semiAutomatic.settingDescription)

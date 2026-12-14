@@ -222,7 +222,7 @@ nonisolated enum ToolErrorNotePolicy {
             // would have nowhere to go. The escalation channel IS offered: a decision
             // can be revisited by whoever holds the channel.
             let channel = escalation.map { ", or call \($0)" } ?? ""
-            return "Do NOT retry this command — the block is set by policy, not by your "
+            return "Do not retry this command — the block is set by policy, not by your "
                 + "arguments. Choose a different approach or use a read-only or "
                 + "already-approved command\(channel)."
 
@@ -235,8 +235,13 @@ nonisolated enum ToolErrorNotePolicy {
             // answerer that cannot approve, and pointing at it is how the 2026-09-07
             // audit's role spent three turns asking for a permission nobody could grant
             // (KNOWN_ISSUES A15). The envelope already says what runs without approval.
-            return "Do NOT retry — no one in this run can approve it, and nothing you send "
-                + "changes that. Take a different step."
+            let message = ((dict?["error"] as? [String: Any])?["message"] as? String)
+                ?? (dict?["message"] as? String)
+                ?? ""
+            let nextStep = message.localizedCaseInsensitiveContains("take a different step")
+                ? "" : " Take a different step."
+            return "Do not retry — no one in this run can approve it, and nothing you send "
+                + "changes that.\(nextStep)"
 
         case "mcp_server_unavailable":
             // Nothing ran. The envelope carries the server's reachability failure in this
@@ -251,11 +256,11 @@ nonisolated enum ToolErrorNotePolicy {
 
         case "mcp_denied":
             // A person or the Auto judge was asked about THIS call and said no. A decision,
-            // like `bash_denied`, so the same two halves: the block is not in the arguments,
-            // and a decision can be revisited by whoever holds the channel.
+            // like `bash_denied` and `macos_denied`, so the same two halves: the block is not
+            // in the arguments, and a decision can be revisited by whoever holds the channel.
             let channel = escalation.map { ", or call \($0)" } ?? ""
-            return "Do not retry this call — a person reviewed it and declined. Take a "
-                + "different step\(channel)."
+            return "Do not retry this call — it was declined by policy, the Auto judge, or "
+                + "Supervisor decision. Take a different step\(channel)."
 
         case "mcp_judge_unavailable":
             // The Auto judge failed closed (transport failure, unparseable reply, or oversized
@@ -264,6 +269,16 @@ nonisolated enum ToolErrorNotePolicy {
             let channel = escalation.map { ", or call \($0)" } ?? ""
             return "Do not retry this call — the Auto judge could not verify it, and re-sending "
                 + "the call will not fix the judge. Take a different step\(channel)."
+
+        case "macos_denied":
+            let channel = escalation.map { ", or call \($0)" } ?? ""
+            return "Do not retry this macOS integration call — it is blocked by policy, allowlist, "
+                + "or Supervisor decision. Take a different step\(channel)."
+
+        case "macos_judge_unavailable":
+            let channel = escalation.map { ", or call \($0)" } ?? ""
+            return "Do not retry this macOS integration call — the Auto judge could not verify it, "
+                + "and re-sending the call will not fix the judge. Take a different step\(channel)."
 
         case "questionnaire_required":
             // Nothing to add: the envelope states the defect (a questionnaire sent as prose)
@@ -323,7 +338,7 @@ nonisolated enum ToolErrorNotePolicy {
             let path = (argsDict?["path"] as? String)
                 .flatMap { $0.isEmpty ? nil : $0 }
             let target = path.map { "'\($0)'" } ?? "the file"
-            var guidance = "old_text not found in \(target). It must match the file's current content exactly, character for character — including whitespace, indentation, and slash direction (`/` vs `\\`). If you edited this file after reading it, your copy is stale — re-read the region first. Otherwise compare your old_text against the content you read and fix the transcription."
+            var guidance = "old_text not found in \(target). Check slash direction (`/` vs `\\`) and include a neighbouring line to anchor it. If you edited this file after reading it, your copy is stale — re-read the region first. Otherwise compare your old_text against the content you read and fix the transcription."
             // `hint` is appended ONLY when no envelope message carried it — a legacy
             // replayed envelope composes its message as `<generic> + " " + hint`, so
             // restating it here put the same sentence on the wire twice.
@@ -374,6 +389,7 @@ nonisolated enum ToolErrorNotePolicy {
             case let c? where c.hasSuffix("_DENIED") || c == "tool_not_authorized":
                 direction = "Do not retry this call — choose a different approach."
             default:
+                if dict?["next"] is [String: Any] { return nil }
                 direction = "If the message indicates bad arguments, fix them and retry; otherwise choose a different approach."
             }
             return "Tool '\(result.toolName)': \(codePrefix)\(direction)"

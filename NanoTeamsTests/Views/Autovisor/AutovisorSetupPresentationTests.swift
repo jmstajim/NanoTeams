@@ -11,7 +11,10 @@ final class AutovisorSetupPresentationTests: XCTestCase {
         persistedGoal: String = "",
         externalAgentsEnabled: Bool = true,
         listenerState: HostedMCPListenerState = .listening(port: 47321),
-        agentCount: Int = 1
+        agentCount: Int = 1,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
+        macOSPermissionStatuses: [MacOSIntegrationKind: MacOSPermissionStatus] = [:],
+        requestingMacOSPermissions: Set<MacOSIntegrationKind> = []
     ) -> AutovisorSetupPresentation {
         AutovisorSetupPresentation.make(
             driver: driver,
@@ -19,7 +22,10 @@ final class AutovisorSetupPresentationTests: XCTestCase {
             externalAgentsEnabled: externalAgentsEnabled,
             listenerState: listenerState,
             configuredPort: 47321,
-            agentCount: agentCount)
+            agentCount: agentCount,
+            macOSPolicy: macOSPolicy,
+            macOSPermissionStatuses: macOSPermissionStatuses,
+            requestingMacOSPermissions: requestingMacOSPermissions)
     }
 
     // MARK: - Driver picker copy
@@ -142,5 +148,86 @@ final class AutovisorSetupPresentationTests: XCTestCase {
 
     func testInitialGoalDraft_realGoal_isKeptVerbatim() {
         XCTAssertEqual(AutovisorSetupPresentation.initialGoalDraft(persisted: "Keep tests green.\n"), "Keep tests green.\n")
+    }
+
+    // MARK: - Simplified macOS Integrations
+
+    func testMacOSIntegrations_visibleOnlyUnderBuiltInDriver() {
+        var activePolicy = MacOSIntegrationPolicy.default
+        activePolicy.masterEnabled = true
+        activePolicy.calendar.enabled = true
+
+        let builtIn = make(driver: .builtInModel, macOSPolicy: activePolicy)
+        XCTAssertNotNil(builtIn.macOSIntegrations)
+        XCTAssertEqual(builtIn.macOSIntegrations?.rows.map(\.kind), MacOSIntegrationKind.allCases)
+
+        let external = make(driver: .externalAgent, macOSPolicy: activePolicy)
+        XCTAssertNil(external.macOSIntegrations, "External agents never receive native macOS integration tools")
+    }
+
+    func testMacOSIntegrations_defaultPolicyRowsAreQuietAndOff() throws {
+        let p = make(
+            driver: .builtInModel,
+            macOSPolicy: .default,
+            macOSPermissionStatuses: [.calendar: .denied, .reminders: .notDetermined, .contacts: .restricted]
+        )
+        let section = try XCTUnwrap(p.macOSIntegrations)
+        XCTAssertEqual(section.rows.count, 3)
+        for row in section.rows {
+            XCTAssertEqual(row.id, row.kind)
+            XCTAssertEqual(row.access, .off)
+            XCTAssertFalse(row.isEnabled)
+            XCTAssertFalse(row.needsPermissionAttention, "disabled rows stay quiet regardless of permission status")
+            XCTAssertFalse(row.hasEmptyAllowlist)
+            XCTAssertFalse(row.isRequestingPermission)
+        }
+    }
+
+    func testMacOSIntegrations_rowStatesAllowlistWarningAndRequestingFlag() throws {
+        var policy = MacOSIntegrationPolicy.default
+            .applyingQuickAccess(.readAndAskWrite, for: .calendar)
+            .applyingQuickAccess(.readOnly, for: .reminders)
+            .applyingQuickAccess(.readOnly, for: .contacts)
+        policy.calendar.allowlistScope = .selectedOnly
+        policy.calendarNames = []
+        policy.reminders.allowlistScope = .selectedOnly
+        policy.reminderListNames = ["Inbox"]
+        policy.contacts.allowlistScope = .selectedOnly
+
+        let p = make(
+            driver: .builtInModel,
+            macOSPolicy: policy,
+            macOSPermissionStatuses: [
+                .reminders: .authorized,
+                .contacts: .denied,
+            ],
+            requestingMacOSPermissions: [.calendar]
+        )
+        let rows = try XCTUnwrap(p.macOSIntegrations?.rows)
+        let cal = try XCTUnwrap(rows.first { $0.kind == .calendar })
+        let rem = try XCTUnwrap(rows.first { $0.kind == .reminders })
+        let con = try XCTUnwrap(rows.first { $0.kind == .contacts })
+
+        // Missing status entry falls back to .notDetermined.
+        XCTAssertEqual(cal.access, .readAndAskWrite)
+        XCTAssertTrue(cal.isEnabled)
+        XCTAssertEqual(cal.permissionStatus, .notDetermined)
+        XCTAssertTrue(cal.needsPermissionAttention)
+        XCTAssertTrue(cal.hasEmptyAllowlist)
+        XCTAssertTrue(cal.isRequestingPermission)
+
+        // Authorized Reminders stays quiet and non-empty allowlist clears warning.
+        XCTAssertEqual(rem.access, .readOnly)
+        XCTAssertEqual(rem.permissionStatus, .authorized)
+        XCTAssertFalse(rem.needsPermissionAttention)
+        XCTAssertFalse(rem.hasEmptyAllowlist)
+        XCTAssertFalse(rem.isRequestingPermission)
+
+        // Denied Contacts flags permission attention, never allowlist (Contacts has no allowlist).
+        XCTAssertEqual(con.access, .readOnly)
+        XCTAssertEqual(con.permissionStatus, .denied)
+        XCTAssertTrue(con.needsPermissionAttention)
+        XCTAssertFalse(con.hasEmptyAllowlist)
+        XCTAssertFalse(con.isRequestingPermission)
     }
 }

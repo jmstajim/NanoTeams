@@ -57,10 +57,17 @@ nonisolated enum AutovisorGoalLint {
     /// silently blinding the lint to a real tool name.
     static let verbExemptions: Set<String> = [ToolNames.requestChanges]
 
+    /// Dynamically auto-injected tools the Autovisor can hold at runtime without storing
+    /// them in `managerDefaultToolIDs`: `ask_supervisor_form` (interactive passes) and the
+    /// native macOS integrations (when enabled in Settings → Autovisor).
+    static let managerDynamicToolIDs: Set<String> =
+        ToolNames.macOSIntegrationTools.union([ToolNames.askSupervisorForm])
+
     /// Every registry tool the manager lacks.
     static let unavailableToolNames: Set<String> =
         Set(ToolHandlerRegistry.allTypes.map { $0.name })
             .subtracting(AutovisorConstants.managerDefaultToolIDs)
+            .subtracting(managerDynamicToolIDs)
             .subtracting(verbExemptions)
 
     /// Identifier-shaped spellings a model invents for a shell it does not

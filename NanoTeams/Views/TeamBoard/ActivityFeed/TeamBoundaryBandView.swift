@@ -29,8 +29,16 @@ struct TeamBoundaryBandView: View {
         }
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, Spacing.xs)
-        .background(Colors.purpleTint, in: RoundedRectangle.squircle(CornerRadius.small))
-        .padding(.vertical, Spacing.xs)
+        .background(Colors.purpleTint, in: Rectangle())
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Colors.purple).frame(width: 2)
+        }
+        .overlay(alignment: .top) {
+            Rectangle().fill(Colors.borderSubtle.opacity(0.55)).frame(height: Spacing.hairline)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Colors.borderSubtle.opacity(0.55)).frame(height: Spacing.hairline)
+        }
     }
 
     private var directionIcon: String {

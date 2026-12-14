@@ -201,8 +201,8 @@ nonisolated struct ProcessRunner {
 
         // Decode the drained pipes BEFORE the throws so a timeout can carry the
         // partial output captured before the deadline.
-        let stdout = String(data: stdoutBox.data, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrBox.data, encoding: .utf8) ?? ""
+        let stdout = String(decoding: stdoutBox.data, as: UTF8.self)
+        let stderr = String(decoding: stderrBox.data, as: UTF8.self)
 
         if didCancel {
             throw ProcessRunnerError.cancelled
@@ -489,10 +489,10 @@ nonisolated struct ProcessRunner {
     /// `POSIX_SPAWN_CLOEXEC_DEFAULT`, so fd 3 is closed without explicit `posix_spawn`
     /// file actions) and re-implementing `run`'s timeout loop, cancellation, SIGTERM/SIGKILL
     /// grace and bounded pipe drain — the most safety-critical loop here — to buy a fact this
-    /// already yields. A stdout nonce is worse than the defect it fixes: `run` decodes with
-    /// `String(data:encoding:.utf8) ?? ""`, so ONE invalid UTF-8 byte anywhere in the stream
-    /// erases the nonce, the run reads as "the child never started", and with the fallback on
-    /// it is re-executed unconfined — reachable by accident, not only by malice.
+    /// already yields. A stdout nonce is worse than the defect it fixes: a command that
+    /// truncates, redirects, or collides with a nonce marker on stdout can confuse whether
+    /// the child started, and with the fallback on it risks re-executing unconfined —
+    /// reachable by accident, not only by malice.
     ///
     /// Honest weakness, stated rather than buried: this answers "would the child start",
     /// which is a re-derivation, not an observation of the run that failed. It is

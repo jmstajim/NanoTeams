@@ -8,7 +8,7 @@ final class ExternalCreationWindowStoreTests: XCTestCase {
     private var url: URL { dir.appendingPathComponent("autovisor/external_creations.json") }
     private let agent = UUID(uuidString: "eeeeeeee-6666-2222-3333-444444444441")!
     private let other = UUID(uuidString: "eeeeeeee-6666-2222-3333-444444444442")!
-    private let now = Date(timeIntervalSince1970: 1_799_971_200)
+    private let now = Date(timeIntervalSince1970: 1_800_052_200)
 
     override func setUp() {
         super.setUp()

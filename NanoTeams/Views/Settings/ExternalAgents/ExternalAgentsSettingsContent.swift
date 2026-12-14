@@ -47,7 +47,7 @@ struct ExternalAgentsSettingsContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.xl) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 intro
                 if let warning = presentation.environmentTokenWarning {
                     environmentTokenCard(warning)
@@ -62,7 +62,7 @@ struct ExternalAgentsSettingsContent: View {
                     agentsCard
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .onAppear {
             portDraft = String(storedPort)
@@ -107,7 +107,7 @@ struct ExternalAgentsSettingsContent: View {
 
     private var serverCard: some View {
         SettingsCard(header: "Server", footer: presentation.listenerStatusDetail) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 SettingsToggleRow(
                     title: "Allow external agents to use NanoTeams",
                     icon: HostedMCPConstants.symbolName,
@@ -125,6 +125,7 @@ struct ExternalAgentsSettingsContent: View {
                         Text(address)
                             .font(Typography.monoCaption)
                             .foregroundStyle(Colors.textSecondary)
+                            .monospacedDigit()
                             .lineLimit(1)
                             .textSelection(.enabled)
                     }
@@ -164,10 +165,7 @@ struct ExternalAgentsSettingsContent: View {
                     }
                     .padding(Spacing.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.errorTint)
-                    )
+                    .background(Colors.errorTint)
                 }
 
                 portRow
@@ -249,14 +247,21 @@ struct ExternalAgentsSettingsContent: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Spacing.m)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.warningTint))
+        .padding(Spacing.s)
+        .background(Colors.warningTint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.warning.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+        )
     }
 
     private func bashWarningsCard(_ warnings: [BashSecurityWarning]) -> some View {
         SettingsCard(header: "Bash sandbox warnings") {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 ForEach(warnings, id: \.self) { warning in
+                    if warning != warnings.first {
+                        TerminalDivider()
+                    }
                     HStack(alignment: .top, spacing: Spacing.s) {
                         StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
                         VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -271,10 +276,7 @@ struct ExternalAgentsSettingsContent: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Spacing.s)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.warningTint)
-                    )
+                    .background(Colors.warningTint)
                 }
                 SettingsPillButton(title: "Open Bash settings", icon: "terminal") {
                     actions.openBashSettings()
@@ -303,8 +305,11 @@ struct ExternalAgentsSettingsContent: View {
                     .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
                     ForEach(presentation.agentRows) { row in
+                        if row.id != presentation.agentRows.first?.id {
+                            TerminalDivider()
+                        }
                         agentRowView(row)
                     }
                 }
@@ -337,7 +342,8 @@ struct ExternalAgentsSettingsContent: View {
             if !row.detailLine.isEmpty {
                 Text(row.detailLine)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -345,10 +351,7 @@ struct ExternalAgentsSettingsContent: View {
         }
         .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevated)
-        )
+        .background(Colors.surfaceElevatedSubtle)
     }
 
     private func agentIdentity(_ row: ExternalAgentRow) -> some View {
@@ -363,7 +366,8 @@ struct ExternalAgentsSettingsContent: View {
                 .lineLimit(1)
             Text("ntm_\(row.shortID)_…")
                 .font(Typography.termXs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
                 .lineLimit(1)
         }
     }
@@ -383,7 +387,7 @@ struct ExternalAgentsSettingsContent: View {
                     .foregroundStyle(Colors.textPrimary)
                 Text(ExternalAgentsConnectionFacts.contextPermissionCaption)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

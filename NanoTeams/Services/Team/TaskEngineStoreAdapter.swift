@@ -109,6 +109,11 @@ final class TaskEngineStoreAdapter: TeamEngineStore {
         return await orchestrator?.findOrCreateStep(taskID: taskID, roleID: roleID, within: lifecycle)
     }
 
+    /// Fallback comment when a step resets for revision with neither a stored `revisionComment`
+    /// nor a prior supervisor message (imperative, no politeness tokens per R4.3.1).
+    nonisolated static let fallbackRevisionComment =
+        "Revise your work based on the requested changes."
+
     /// Resets a completed step for revision (append-only continuation).
     /// Preserves all state (messages, artifacts, llmConversation, wireTranscript, scratchpad,
     /// toolCalls, amendments) so the LLM continues the conversation with full context.
@@ -148,7 +153,7 @@ final class TaskEngineStoreAdapter: TeamEngineStore {
                 }
                 let feedback = storedComment
                     ?? step.messages.last(where: { $0.role == .supervisor })?.content
-                    ?? "Please revise your work based on the requested changes."
+                    ?? Self.fallbackRevisionComment
                 task.runs[location.runIndex].steps[location.stepIndex].status = .pending
                 task.runs[location.runIndex].steps[location.stepIndex].completedAt = nil
                 task.runs[location.runIndex].steps[location.stepIndex].revisionComment = feedback

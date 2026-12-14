@@ -4,6 +4,7 @@ import SwiftUI
 
 #Preview("New Role") {
     @Previewable @State var store = PreviewStore.make()
+    @Previewable @State var catalog = PreviewStore.catalog()
     let team = Team.default
     let lifecycle = store.currentFolderLifecycle
     RoleEditorSheet(
@@ -14,10 +15,14 @@ import SwiftUI
     )
     .environment(store)
     .environment(store.configuration)
+    .environment(catalog)
+    .fontDesign(.monospaced)
+    .background(Colors.surfacePrimary)
 }
 
 #Preview("Save Refused") {
     @Previewable @State var store = PreviewStore.make()
+    @Previewable @State var catalog = PreviewStore.catalog()
     let team = Team.default
     let role = team.roles.first { !$0.isSupervisor } ?? team.roles[0]
     let lifecycle = store.currentFolderLifecycle
@@ -30,4 +35,7 @@ import SwiftUI
     )
     .environment(store)
     .environment(store.configuration)
+    .environment(catalog)
+    .fontDesign(.monospaced)
+    .background(Colors.surfacePrimary)
 }

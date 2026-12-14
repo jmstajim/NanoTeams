@@ -447,6 +447,28 @@ final class XcodeSchemeRunAggregationTests: XCTestCase {
         XCTAssertEqual(data.log.components(separatedBy: "\n").count, 5)
     }
 
+    /// T25: On a green build or green test run, `log` is intentionally withheld as `""`, so
+    /// `truncated` must be `false` even when the raw xcodebuild output exceeded `maxLines`.
+    func testGreenBuildAndTests_longRawOutput_neverFlagTruncated() {
+        let longOutput = (1...80).map { "step \($0)" }.joined(separator: "\n")
+
+        let (buildData, buildTruncated) = XcodeBuildRunner.aggregateBuild(
+            runs: [run("App", longOutput, success: true, exitCode: 0)],
+            workFolderRoot: root, duration: 1, maxLines: 5)
+        XCTAssertTrue(buildData.success)
+        XCTAssertEqual(buildData.log, "")
+        XCTAssertFalse(buildTruncated, "withheld green build log must not report truncated:true")
+
+        let longGreenTests = longOutput
+            + "\nTest case 'A.testB()' passed on 'My Mac' (0.01 seconds)\n"
+        let (testData, testTruncated) = XcodeBuildRunner.aggregateTests(
+            runs: [run("App", longGreenTests, success: true, exitCode: 0)],
+            workFolderRoot: root, duration: 1, maxLines: 5)
+        XCTAssertTrue(testData.success)
+        XCTAssertEqual(testData.log, "")
+        XCTAssertFalse(testTruncated, "withheld green test log must not report truncated:true")
+    }
+
     // MARK: - Envelope shape
 
     /// Both payloads are what `makeSuccessResult` encodes, so their key names are a wire

@@ -11,44 +11,56 @@ struct TeamPromptsDetailView: View {
 
     @Environment(NTMSOrchestrator.self) private var store
     @State private var selectedTemplate: PromptTemplate = .system
+    @State private var hoveredTemplate: PromptTemplate? = nil
     @State private var showPreview = false
     @State private var pendingInsertion: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            // Underline tab bar
-            HStack(spacing: Spacing.standard) {
+            // Underline sub-tab bar (each tab hugs its label; underline sits in overlay
+            // so Rectangle() never forces equal-width sibling division with Spacer)
+            HStack(spacing: Spacing.m) {
                 ForEach(availablePromptTemplates) { template in
+                    let isSelected = selectedTemplate == template
+                    let isHovered = hoveredTemplate == template
                     Button {
                         selectedTemplate = template
                     } label: {
-                        VStack(spacing: 4) {
-                            Text(template.label)
-                                .font(Typography.subheadlineSemibold)
-                                .foregroundStyle(selectedTemplate == template ? Colors.textPrimary : Colors.textSecondary)
-
-                            Rectangle()
-                                .fill(selectedTemplate == template ? Colors.accent : .clear)
-                                .frame(height: 2)
-                        }
+                        Text(template.label)
+                            .font(Typography.termXs.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected || isHovered ? Colors.textPrimary : Colors.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.vertical, Spacing.xs)
+                            .frame(minHeight: 26)
+                            .overlay(alignment: .bottom) {
+                                Rectangle()
+                                    .fill(isSelected ? Colors.accent : .clear)
+                                    .frame(height: 2)
+                            }
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredTemplate = hovering ? template : (hoveredTemplate == template ? nil : hoveredTemplate)
+                    }
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.top, Spacing.s)
+            .overlay(alignment: .bottom) {
+                TerminalDivider()
+            }
 
             // Description
-            HStack(alignment: .top, spacing: Spacing.xs) {
-                PromptMarker()
-                Text(selectedTemplate.description)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.standard)
-            .padding(.top, Spacing.s)
+            Text(selectedTemplate.description)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Spacing.standard)
+                .padding(.top, Spacing.s)
 
             // Editor
             PromptTemplateEditor(
@@ -83,11 +95,13 @@ struct TeamPromptsDetailView: View {
                     showPreview = true
                 }
                 .buttonStyle(.terminalSecondary)
+                .fixedSize(horizontal: true, vertical: false)
 
                 Button("Reset to Default") {
                     resetCurrentTemplate()
                 }
                 .buttonStyle(.terminalSecondary)
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.s)

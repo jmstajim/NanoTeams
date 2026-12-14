@@ -239,7 +239,7 @@ extension NTMSOrchestrator {
         // protect an already-written answer and to keep session continuity.
         if state == .running || isGeneratingTeam(taskID: taskID)
             || (taskID == autovisorTaskID && state == .needsSupervisorInput
-                && autovisorHasPendingHumanContinuation(taskID)) {
+                && (autovisorHasPendingHumanContinuation(taskID) || taskHasPendingHumanInquiry(taskID))) {
             await mutateTask(taskID: taskID) { $0.recurrence?.reschedule(after: now) }
             evictIfReclaimable(taskID, within: lifecycle)
             return
@@ -369,6 +369,9 @@ extension NTMSOrchestrator {
         case 0: break
         case 1: lastInfoMessage = "Task '\(timedOutTitles[0])' paused — it exceeded its run timeout."
         default: lastInfoMessage = "\(timedOutTitles.count) tasks paused — they exceeded their run timeouts."
+        }
+        if !timedOutTitles.isEmpty {
+            scheduleAutovisorWake()
         }
     }
 

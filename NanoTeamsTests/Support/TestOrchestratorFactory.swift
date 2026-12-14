@@ -83,6 +83,7 @@ enum TestOrchestrator {
         hostedMCPEnvironment: HostedMCPEnvironment? = nil,
         hostedMCPAgentStore: HostedMCPAgentStore? = nil,
         hostedMCPFrameLog: HostedMCPFrameLog? = nil,
+        macOSAdapters: MacOSSystemAdapters? = nil,
         taskSnapshotService: (any TaskSnapshotProtocol)? = nil,
         taskSnapshotWaitBudget: Duration? = nil,
         workFolderLocking: WorkFolderInstanceLocking? = nil
@@ -162,6 +163,7 @@ enum TestOrchestrator {
                                             isDirectory: true),
                 secretStorage: InMemorySecureTokenStorage()),
             hostedMCPFrameLog: hostedMCPFrameLog ?? HostedMCPFrameLog(),
+            macOSAdapters: macOSAdapters ?? .inert,
             taskSnapshotService: taskSnapshotService,
             taskSnapshotWaitBudget: taskSnapshotWaitBudget,
             // The real `flock` on every temp folder a suite opens; default storage — the

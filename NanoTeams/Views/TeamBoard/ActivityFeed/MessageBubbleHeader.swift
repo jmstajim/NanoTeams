@@ -23,13 +23,16 @@ struct MessageBubbleHeader: View {
     let roleName: String
     var teamSuffix: String? = nil
     let tintColor: Color
+    var role: Role? = nil
+    var roleDefinition: TeamRoleDefinition? = nil
+    var onAvatarTap: (() -> Void)? = nil
     /// What kind of turn it is — `consultation`, `supervisor answer`, … — drawn in parentheses.
     var contextLabel: String? = nil
     /// Who wrote it when that was not the person — drawn as `TerminalStatusBadge.agent`.
     var authorLabel: String? = nil
     let timestamp: Date
     let isStreaming: Bool
-    /// The terminal prompt mark the Supervisor's task card opens with.
+    /// The terminal prompt mark (`›`) that opens the Supervisor's task card and utterance bubbles.
     var showsPromptMarker: Bool = false
 
     private var author: String? {
@@ -103,6 +106,14 @@ struct MessageBubbleHeader: View {
 
     @ViewBuilder
     private var speaker: some View {
+        if let role {
+            ActivityFeedRoleAvatar(
+                role: role,
+                roleDefinition: roleDefinition,
+                size: 14,
+                onTap: onAvatarTap
+            )
+        }
         if showsPromptMarker {
             PromptMarker()
         }
@@ -126,9 +137,9 @@ struct MessageBubbleHeader: View {
             // in the view's environment locale — so a preview can render the 12-hour clock the
             // narrow layouts are sized against.
             Text(timestamp, format: Date.FormatStyle(date: .omitted, time: .shortened))
-                .font(Typography.term2xs)
+                .font(Typography.term2xs.monospacedDigit())
                 .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 // The time keeps its width; the name and the context share what is left.
                 .layoutPriority(1)
         }

@@ -14,6 +14,7 @@ struct SidebarView: View {
     @Environment(NTMSOrchestrator.self) var store
     @Environment(OrchestratorEngineState.self) var engineState
     @Environment(\.openWindow) var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Note: isPresentingFolderPicker and recentProjects are intentionally
     // internal — accessed from SidebarWorkFolderCards.swift.
@@ -24,6 +25,7 @@ struct SidebarView: View {
     @State private var isWatchtowerHovered = false
     @State private var isAutovisorHovered = false
     @State private var isSearchButtonHovered = false
+    @State private var isNewTaskHovered = false
     @FocusState private var isSearchFieldFocused: Bool
 
     // MARK: - Body
@@ -53,7 +55,6 @@ struct SidebarView: View {
                 VStack(spacing: 0) {
                     // Watchtower — primary nav (full-width flat row)
                     watchtowerButton
-                        .padding(.top, Spacing.m)
 
                     // Autovisor — full-width flat nav row, shown only while enabled.
                     // Sits directly under Watchtower so the two top-level nav
@@ -62,7 +63,9 @@ struct SidebarView: View {
                         autovisorButton(info)
                     }
 
-                    // Work folder — flat full-width DS block (bottom border, no card)
+                    TerminalDivider()
+
+                    // Work folder — flat full-width DS block
                     if let folder = store.workFolderURL {
                         if store.hasRealWorkFolder {
                             projectInfoCard(folder: folder)
@@ -73,28 +76,26 @@ struct SidebarView: View {
 
                     // Tasks section header
                     tasksHeader(tasks)
-                        .padding(.leading, Spacing.m)
-                        .padding(.trailing, Spacing.m)
-                        .padding(.top, Spacing.m)
-                        .padding(.bottom, Spacing.s)
+                        .padding(.horizontal, Spacing.s)
+                        .padding(.top, Spacing.s)
+                        .padding(.bottom, Spacing.xs)
 
                     if !tasks.isEmpty || taskState.taskFilter != .all || taskState.isSearchExpanded {
                         taskFilterRow(tasks, visibleTasks)
-                            .padding(.horizontal, Spacing.m)
-                            .padding(.bottom, Spacing.s)
+                            .padding(.horizontal, Spacing.s)
                     }
+
+                    TerminalDivider()
                 }
                 .background(Colors.surfaceBackground)
             }
-            // Flat DS sidebar — fill the whole column (incl. the titlebar strip
-            // behind the traffic lights) with the opaque `void` surface so the
-            // native NavigationSplitView vibrancy never shows, and draw the
-            // design's hairline right border.
+            // Flat DS sidebar — fill the whole L0 rail column with `surfaceBackground`
+            // and draw the 1pt right hairline border.
             .background(Colors.surfaceBackground.ignoresSafeArea())
             .overlay(alignment: .trailing) {
                 Rectangle()
-                    .fill(Colors.borderSubtle)
-                    .frame(width: 1)
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(width: Spacing.hairline)
                     .ignoresSafeArea()
             }
             .confirmationDialog(
@@ -277,29 +278,29 @@ struct SidebarView: View {
         isSelected: Bool,
         status: NavRowStatus
     ) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.xsPlus) {
             Image(systemName: icon)
                 // Fixed-width slot keeps title baseline aligned across rows
                 // even when icons have different intrinsic widths.
-                .font(Typography.subheadlineMedium)
+                .font(Typography.termSm)
                 .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
-                .frame(width: 18, alignment: .center)
+                .frame(width: 16, alignment: .center)
                 .accessibilityHidden(true)
             Text(title)
                 // Fixed weight across selected / unselected so the cell
                 // doesn't reflow on selection.
-                .font(Typography.subheadlineMedium)
-                .foregroundStyle(isSelected ? Colors.accent : Colors.textPrimary)
+                .font(Typography.termBase.weight(.medium))
+                .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
                 .lineLimit(1)
                 .accessibilityLabel(accessibilityName)
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.xs)
             navStatusIndicator(for: status)
         }
     }
 
     /// Trailing status badge for `terminalNavRow`. `NTMSLoader` carries
     /// motion (mid-stream LLM work); the `◆` glyph + `WAITING` label calls out
-    /// human-blocking states without re-using the accent color (info hue).
+    /// human-blocking states without re-using the accent color (warning hue).
     @ViewBuilder
     private func navStatusIndicator(for status: NavRowStatus) -> some View {
         switch status {
@@ -307,12 +308,12 @@ struct SidebarView: View {
             EmptyView()
         case .working:
             HStack(spacing: Spacing.xs) {
-                NTMSLoader(font: Typography.term2xs, color: Colors.accent)
+                NTMSLoader(font: Typography.termXs, color: Colors.info, allowGlitch: false)
                 Text("WORKING")
-                    .font(Typography.term2xs)
+                    .font(Typography.termXs)
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.accent)
+                    .foregroundStyle(Colors.info)
             }
             // Breathing room so the label doesn't butt against a trailing ⋯ menu.
             .padding(.trailing, Spacing.xs)
@@ -320,14 +321,14 @@ struct SidebarView: View {
         case .needsInput:
             HStack(spacing: Spacing.xs) {
                 Text(TerminalGlyph.review)
-                    .font(Typography.term2xs)
+                    .font(Typography.termXs)
                     .lineLimit(1)
-                    .foregroundStyle(Colors.info)
+                    .foregroundStyle(Colors.warning)
                 Text("WAITING")
-                    .font(Typography.term2xs)
+                    .font(Typography.termXs)
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.info)
+                    .foregroundStyle(Colors.warning)
             }
             .padding(.trailing, Spacing.xs)
             .accessibilityLabel("Waiting on Supervisor input")
@@ -338,30 +339,48 @@ struct SidebarView: View {
 
     private func tasksHeader(_ tasks: [SidebarTaskItem]) -> some View {
         HStack(spacing: Spacing.xs) {
-            MonoLabel(text: "Tasks", marker: true)
-            // `(N)` count chip per the design's tmux ledger heading.
-            Text("(\(tasks.count))")
-                .font(Typography.term2xs)
-                .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
-                .monospacedDigit()
-                .accessibilityHidden(true)
-            Spacer()
+            HStack(spacing: Spacing.xsPlus) {
+                Text("TASKS")
+                    .font(Typography.termXs.weight(.semibold))
+                    .tracking(Typography.labelTracking)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text("\(tasks.count)")
+                    .font(Typography.termXs.weight(.medium))
+                    .lineLimit(1)
+                    .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Tasks, \(tasks.count)")
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: Spacing.xs)
+            if !tasks.isEmpty || taskState.isSearchExpanded {
+                searchToggleButton
+            }
             Button { QuickCaptureController.shared.showNewTask() } label: {
                 Image(systemName: "plus")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .frame(width: 26, height: 26)
+                    .font(Typography.termXs.weight(.medium))
+                    .foregroundStyle(isNewTaskHovered ? Colors.textPrimary : Colors.textSecondary)
+                    .frame(width: 20, height: 20)
                     .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.surfaceElevated)
-                            .overlay(
-                                RoundedRectangle.squircle(CornerRadius.small)
-                                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                        isNewTaskHovered ? Colors.surfaceHover : Colors.surfaceCard,
+                        ignoresSafeAreaEdges: []
+                    )
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(
+                                isNewTaskHovered ? Colors.borderStrong : Colors.borderSubtle,
+                                lineWidth: Spacing.hairline
                             )
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { isNewTaskHovered = $0 }
+            .accessibilityLabel("New Task")
             .help("Create new task (⌘N)")
         }
     }
@@ -372,26 +391,25 @@ struct SidebarView: View {
         ZStack {
             if taskState.isSearchExpanded {
                 expandedSearchField(visibleTasks)
+                    .padding(.bottom, Spacing.xs)
                     .transition(.opacity)
             } else {
-                HStack(spacing: Spacing.xs) {
-                    searchToggleButton
-                        .fixedSize()
+                ScrollView(.horizontal) {
                     filterChips(SidebarViewLogic.filterCounts(from: tasks))
-                        .fixedSize()
-                    Spacer()
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
+                .scrollIndicators(.never)
                 .transition(.opacity)
             }
         }
-        .frame(height: 28)
+        .frame(height: taskState.isSearchExpanded ? 28 : 26)
     }
 
     /// Takes the already-counted pills rather than the item array: the `ForEach`
     /// below runs its body once per filter, so a per-filter count here was four
     /// whole-array passes (three of them allocating) per body pass.
     private func filterChips(_ counts: SidebarViewLogic.FilterCounts) -> some View {
-        HStack(spacing: Spacing.xs) {
+        HStack(spacing: Spacing.xxs) {
             ForEach(TaskFilter.allCases, id: \.self) { filter in
                 SidebarFilterButton(
                     title: filter.displayName,
@@ -400,47 +418,60 @@ struct SidebarView: View {
                     isSelected: taskState.taskFilter == filter,
                     iconOnly: filter.isIconOnly
                 ) {
-                    withAnimation(Animations.quick) { taskState.taskFilter = filter }
+                    withAnimation(reduceMotion ? nil : Animations.quick) { taskState.taskFilter = filter }
                 }
             }
         }
     }
 
-    /// Flat DS — drop the rounded card / border / surfaceCard fill. The chip is
-    /// just the SF Symbol glyph; selection chrome is reserved for the filters
-    /// themselves. Hover supplies the only ambient affordance.
+    /// Flat DS — square hover affordance.
     private var searchToggleButton: some View {
         Button {
-            withAnimation(Animations.quick) {
-                taskState.isSearchExpanded = true
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                if taskState.isSearchExpanded {
+                    taskState.collapseSearch()
+                } else {
+                    taskState.isSearchExpanded = true
+                }
             }
         } label: {
             Image(systemName: "magnifyingglass")
-                .font(Typography.captionSemibold)
-                .foregroundStyle(Colors.textTertiary)
-                .padding(.horizontal, Spacing.xs)
-                .padding(.vertical, Spacing.xxs)
-                .background {
-                    if isSearchButtonHovered {
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.surfaceHover)
-                    }
-                }
+                .font(Typography.termXs.weight(.medium))
+                .foregroundStyle(
+                    taskState.isSearchExpanded
+                        ? Colors.accent
+                        : (isSearchButtonHovered ? Colors.textPrimary : Colors.textSecondary)
+                )
+                .frame(width: 20, height: 20)
+                .background(
+                    taskState.isSearchExpanded
+                        ? Colors.accentTint
+                        : (isSearchButtonHovered ? Colors.surfaceHover : Color.clear),
+                    ignoresSafeAreaEdges: []
+                )
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            taskState.isSearchExpanded
+                                ? Colors.accentBorder
+                                : (isSearchButtonHovered ? Colors.borderStrong : .clear),
+                            lineWidth: Spacing.hairline
+                        )
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isSearchButtonHovered = $0 }
-        .accessibilityLabel("Search tasks")
-        .help("Search tasks")
+        .accessibilityLabel(taskState.isSearchExpanded ? "Close search" : "Search tasks")
+        .help(taskState.isSearchExpanded ? "Close search" : "Search tasks")
     }
 
-    /// Terminal search input: `/` prompt prefix (vim/less idiom) + mono field,
-    /// no rounded card. An accent hairline along the bottom marks the focused
-    /// element; a mono `ESC` mini-label on the right doubles as a tap target
-    /// AND teaches the keyboard shortcut (canonical terminal pattern).
+    /// Terminal search input: `/` prompt prefix (vim/less idiom) + mono field.
+    /// An accent hairline along the bottom marks the focused element.
     private func expandedSearchField(_ visibleTasks: [SidebarTaskItem]) -> some View {
         HStack(spacing: Spacing.xs) {
             Text("/")
-                .font(Typography.termBase)
+                .font(Typography.termSm)
                 .foregroundStyle(Colors.accent)
                 .accessibilityHidden(true)
 
@@ -449,7 +480,7 @@ struct SidebarView: View {
             // ds:allow-custom-input vim-`/` prompt line, deliberately unboxed
             TextField("search…", text: $taskState.taskSearchText)
                 .textFieldStyle(.plain)
-                .font(Typography.termSm)
+                .font(Typography.termXs)
                 .focused($isSearchFieldFocused)
                 .onSubmit {
                     if let firstTask = visibleTasks.first {
@@ -457,13 +488,13 @@ struct SidebarView: View {
                     }
                 }
                 .onExitCommand {
-                    withAnimation(Animations.quick) {
+                    withAnimation(reduceMotion ? nil : Animations.quick) {
                         taskState.collapseSearch()
                     }
                 }
 
             Button {
-                withAnimation(Animations.quick) {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
                     taskState.collapseSearch()
                 }
             } label: {
@@ -471,18 +502,23 @@ struct SidebarView: View {
                     .font(Typography.term2xs)
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close search")
         }
         .padding(.horizontal, Spacing.xs)
-        .frame(height: 28)
-        .background(Colors.surfaceElevated)
+        .frame(height: 24)
+        .background(Colors.surfaceCard)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+        )
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Colors.accent)
-                .frame(height: 1)
+                .frame(height: Spacing.hairline)
         }
         .task {
             isSearchFieldFocused = true
@@ -493,11 +529,11 @@ struct SidebarView: View {
 
     private func taskList(_ visibleTasks: [SidebarTaskItem]) -> some View {
         ScrollView {
-            LazyVStack(spacing: Spacing.xxs) {
+            LazyVStack(spacing: 1) {
                 if visibleTasks.isEmpty {
                     taskEmptyState
                 } else {
-                    ForEach(Array(visibleTasks.enumerated()), id: \.element.id) { offset, task in
+                    ForEach(visibleTasks) { task in
                         Button { selectedItem = .task(task.id) } label: {
                             SidebarTaskRow(
                                 task: task,
@@ -506,8 +542,7 @@ struct SidebarView: View {
                                 // non-nil for every index row; `.distantPast` renders as a
                                 // visibly wrong date rather than a fabricated "just now".
                                 updatedAt: store.taskFacts.updatedAtByTaskID[task.id] ?? .distantPast,
-                                isSelected: selectedItem == .task(task.id),
-                                displayIndex: offset + 1
+                                isSelected: selectedItem == .task(task.id)
                             )
                             .contentShape(Rectangle())
                         }
@@ -541,6 +576,7 @@ struct SidebarView: View {
                     }
                 }
             }
+            .padding(.vertical, Spacing.xxs)
         }
         .background(Colors.surfaceBackground)
     }
@@ -598,8 +634,9 @@ struct SidebarView: View {
                         systemImage: "arrow.right.circle"
                     )
                 }
-                // Disable / Delete only make sense for a configured manager —
-                // an unconfigured row has nothing to disable or delete.
+                // Disable / Delete only make sense for an enabled manager;
+                // when disabled, offer Enable with the same setup-intercept rule
+                // as Watchtower so toggling on from any screen works cleanly.
                 if info.isEnabled {
                     Divider()
                     Button {
@@ -618,6 +655,17 @@ struct SidebarView: View {
                         showDeleteManagerConfirmation = true
                     } label: {
                         Label("Delete", systemImage: "trash")
+                    }
+                } else {
+                    Divider()
+                    Button {
+                        if store.autovisorRequiresSetupBeforeEnabling {
+                            selectedItem = .autovisor
+                        } else {
+                            Task { await store.setAutovisorEnabled(true) }
+                        }
+                    } label: {
+                        Label("Enable", systemImage: "power")
                     }
                 }
                 Divider()
@@ -639,16 +687,9 @@ struct SidebarView: View {
             .menuStyle(.borderlessButton)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            // Both ⋯ menus share the same SidebarIconButton + .borderlessButton
-            // label. This row's chrome trails by `chromeHInset`; the folder card
-            // trails by `menuTrailingInset`. Nudge this ⋯ LEFT by the difference
-            // (`autovisorMenuNudge`, derived) so the two line up at the same x.
-            .offset(x: -SidebarNavRowMetrics.autovisorMenuNudge)
+            .padding(.trailing, SidebarNavRowMetrics.menuTrailingInset)
         }
-        // Shared chrome: inset squircle accentTint fill on selection, hover
-        // fill, outer horizontal margin. The trailing ⋯ menu sits inside the
-        // same selection envelope so the row reads as one unit; tap routing
-        // still splits between the row's Button and the Menu.
+        // Flat full-width row: 2pt left accent bar, accentTint / surfaceHover fill, 1pt bottom hairline.
         .terminalNavRowChrome(
             isSelected: isSelected,
             isHovered: isAutovisorHovered
@@ -659,42 +700,34 @@ struct SidebarView: View {
     @ViewBuilder
     private var taskEmptyState: some View {
         let emptyState = TaskFilterEmptyState.for(taskState.taskFilter, searchText: taskState.taskSearchText)
-        VStack(spacing: Spacing.l) {
+        let hasActiveFilterOrSearch = !taskState.taskSearchText.isEmpty || taskState.taskFilter != .all
+        VStack(spacing: Spacing.s) {
             Image(systemName: emptyState.icon)
-                .font(Typography.term2xl)
-                .foregroundStyle(Colors.textTertiary)
+                .font(Typography.termXl)
+                .foregroundStyle(Colors.textSecondary)
             VStack(spacing: Spacing.xs) {
-                Text(emptyState.title).font(Typography.subheadlineSemibold)
+                Text(emptyState.title)
+                    .font(Typography.termSm.weight(.semibold))
+                    .foregroundStyle(Colors.textPrimary)
                 Text(emptyState.subtitle)
-                    .font(Typography.caption)
+                    .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
                     .multilineTextAlignment(.center)
             }
-            Button {
-                if !taskState.taskSearchText.isEmpty {
-                    withAnimation(Animations.quick) { taskState.collapseSearch() }
-                } else if taskState.taskFilter != .all {
-                    withAnimation(Animations.quick) { taskState.taskFilter = .all }
-                } else {
-                    QuickCaptureController.shared.showNewTask()
-                }
-            } label: {
-                HStack(spacing: Spacing.xs) {
-                    if taskState.taskSearchText.isEmpty && taskState.taskFilter == .all {
-                        Image(systemName: "plus")
-                            .font(Typography.captionSemibold)
+            if hasActiveFilterOrSearch {
+                Button {
+                    if !taskState.taskSearchText.isEmpty {
+                        withAnimation(reduceMotion ? nil : Animations.quick) { taskState.collapseSearch() }
+                    } else {
+                        withAnimation(reduceMotion ? nil : Animations.quick) { taskState.taskFilter = .all }
                     }
+                } label: {
                     Text(emptyStateCTALabel)
-                        .font(Typography.captionSemibold)
                 }
-                .foregroundStyle(Colors.textOnAccent)
-                .padding(.horizontal, Spacing.standard)
-                .padding(.vertical, Spacing.s)
-                .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accent))
+                .buttonStyle(.terminalGhostCompact)
             }
-            .buttonStyle(.plain)
         }
-        .padding(.vertical, Spacing.xl)
+        .padding(Spacing.m)
     }
 
     private var emptyStateCTALabel: String {
@@ -745,9 +778,9 @@ private extension View {
     /// suggest a full-width target but only the label's intrinsic frame (icon +
     /// title + status badge) would actually tap.
     func terminalNavRowLabelInset(
-        leading: CGFloat = Spacing.s,
-        trailing: CGFloat = Spacing.s,
-        vertical: CGFloat = Spacing.s
+        leading: CGFloat = SidebarNavRowMetrics.chromeHInset,
+        trailing: CGFloat = SidebarNavRowMetrics.chromeHInset,
+        vertical: CGFloat = Spacing.xsPlus
     ) -> some View {
         self
             .padding(.leading, leading)
@@ -756,30 +789,23 @@ private extension View {
             .contentShape(Rectangle())
     }
 
-    /// Background + outer margin for a terminal nav-row. Inner padding is the
-    /// responsibility of each Button/Menu label (via `terminalNavRowLabelInset`)
-    /// so the padded area is tappable. Splitting chrome from row content also
-    /// lets rows include a trailing affordance (e.g. the Autovisor ⋯ menu)
-    /// inside the SAME selection envelope, so the row reads as one unit
-    /// visually while tap routing still splits between the row's Button and
-    /// the trailing control.
-    ///
-    /// Deliberately NOT the flat edge-to-edge fill + 2px left accent bar pattern
-    /// used by `SidebarTaskRow` — that vocabulary is reserved for list items.
-    /// Nav destinations get the squircle "pill" treatment so they read as
-    /// destinations, not list rows.
+    /// Flat full-width nav-row chrome: `2pt` left `Colors.accent` bar when active and
+    /// `Colors.accentTint` / `Colors.surfaceHover` fill (separated from the section
+    /// below by a single block divider in `SidebarView.body`).
     @ViewBuilder
     func terminalNavRowChrome(isSelected: Bool, isHovered: Bool) -> some View {
         self
-            .background {
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(
-                        isSelected
-                            ? Colors.accentTint
-                            : (isHovered ? Colors.surfaceHover : Color.clear)
-                    )
+            .background(
+                isSelected
+                    ? Colors.accentTint
+                    : (isHovered ? Colors.surfaceHover : Color.clear),
+                ignoresSafeAreaEdges: []
+            )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : Color.clear)
+                    .frame(width: 2)
             }
-            .padding(.horizontal, SidebarNavRowMetrics.chromeHInset)
     }
 }
 
@@ -891,7 +917,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Work Folder") {
@@ -904,7 +930,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Engine Running") {
@@ -917,7 +943,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — With Tasks") {
@@ -930,7 +956,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Autovisor Enabled (Idle)") {
@@ -943,7 +969,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Autovisor Running") {
@@ -956,7 +982,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Autovisor Needs Input") {
@@ -969,7 +995,7 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }
 
 #Preview("Sidebar — Autovisor Selected") {
@@ -982,5 +1008,5 @@ private func makePreviewStoreWithAutovisor(
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 600)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 600)
 }

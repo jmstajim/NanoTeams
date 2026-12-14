@@ -70,10 +70,12 @@ extension NTMSOrchestrator {
     ///
     /// Replays the gate's exact judge inputs: each command's snapshotted working
     /// directory and the effective config (global + role override) captured when the
-    /// gate paused, plus the LIVE restriction level + sandbox via `bashPolicy` (the
-    /// human wants advice under their CURRENT settings). Returns `[]` when nothing is
-    /// pending. `client` defaults to the execution service's production client; tests
-    /// inject a stub.
+    /// gate paused, preserving the held batch's sandbox confinement (`withWritesDisabled()`
+    /// during planning) while applying live strictness and the dedicated judge model override
+    /// only when the judge settings are active (`bashMode != .off && bashJudgeEnabled`),
+    /// falling back to `.standard` and the active role/global model otherwise. Returns `[]`
+    /// only when nothing is pending. `client` defaults to the execution service's production
+    /// client; tests inject a stub.
     func requestBashJudgeAdvice(
         taskID: Int,
         stepID: String,
@@ -82,20 +84,26 @@ extension NTMSOrchestrator {
         guard let pending = llmExecutionService.pendingBashApproval(stepID: stepID, taskID: taskID) else {
             return []
         }
+        // Preserve `pending.judgePolicy`'s batch sandbox state (`withWritesDisabled()`,
+        // `sandboxPermissions`, `allowUnsandboxedFallback`) while applying live judge
+        // strictness and dedicated model override only when judge settings are active.
+        let useJudgeSettings = configuration.bashMode != .off && configuration.bashJudgeEnabled
+        var livePolicy = pending.judgePolicy
+        livePolicy.judgeEnabled = configuration.bashJudgeEnabled
+        livePolicy.restrictionLevel = useJudgeSettings ? configuration.bashRestrictionLevel : .standard
+        livePolicy.judgeOverride = useJudgeSettings ? configuration.bashJudgeLLMOverride : nil
+
         // Two sequential LLM calls (judge + explain) on the judge config, which inherits the
-        // global model unless an override is set. Registered once for the pair: the point is to
-        // be nameable as a suspect, not to count round-trips.
+        // role/global model unless an active judge override is set. Registered once for the pair
+        // against the effective target model: the point is to be nameable as a suspect, not to
+        // count round-trips.
         await llmExecutionService.noteInterleavingCall(
-            label: "bash advice", config: pending.judgeConfig)
+            label: "bash advice",
+            config: JudgeConfig.forVerdict(pending.judgeConfig, override: livePolicy.judgeOverride))
         return await BashAdviceService.advise(
             commands: pending.commands,
             workingDirectories: pending.workingDirectories,
-            // The SNAPSHOTTED policy, not the live one: while a planning-phase hold is active
-            // the real confinement is the write-disabled profile `BashTool` will apply, and
-            // `sandboxConfinementDescription` renders whatever it gets straight into the
-            // advisor's prompt. Reading `bashPolicy` here would show the human an "Ask AI"
-            // verdict reasoned about a sandbox that is not in force.
-            policy: pending.judgePolicy,
+            policy: livePolicy,
             config: pending.judgeConfig,
             client: client ?? llmExecutionService.clientFactory(),
             logger: nil)

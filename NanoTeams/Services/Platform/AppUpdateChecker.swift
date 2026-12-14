@@ -14,8 +14,71 @@ final class AppUpdateChecker {
 
     struct Release: Equatable, Codable {
         let tag: String
+        let name: String?
         let htmlURL: URL
         let body: String
+
+        init(tag: String, name: String? = nil, htmlURL: URL, body: String) {
+            self.tag = tag
+            self.name = name
+            self.htmlURL = htmlURL
+            self.body = body
+        }
+
+        /// Human-readable release title derived from `name`, omitting names that
+        /// merely repeat `tag` (or `"NanoTeams <tag>"`) and stripping redundant
+        /// leading version prefixes such as `"v1.3.0 — "`.
+        var displayTitle: String? {
+            guard let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { return nil }
+
+            let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bareTag: String
+            if let first = trimmedTag.first, first == "v" || first == "V" {
+                bareTag = String(trimmedTag.dropFirst())
+            } else {
+                bareTag = trimmedTag
+            }
+
+            var prefixes: [String] = []
+            if !trimmedTag.isEmpty {
+                prefixes.append("NanoTeams \(trimmedTag)")
+            }
+            if !bareTag.isEmpty && bareTag != trimmedTag {
+                prefixes.append("NanoTeams \(bareTag)")
+            }
+            if !trimmedTag.isEmpty {
+                prefixes.append(trimmedTag)
+            }
+            if !bareTag.isEmpty && bareTag != trimmedTag {
+                prefixes.append(bareTag)
+            }
+
+            for candidate in prefixes {
+                if raw.compare(candidate, options: .caseInsensitive) == .orderedSame {
+                    return nil
+                }
+            }
+
+            let separators = [" — ", " – ", " - ", ": ", " · "]
+            for candidate in prefixes {
+                for separator in separators {
+                    let token = candidate + separator
+                    if let match = raw.range(of: token, options: [.anchored, .caseInsensitive]) {
+                        let remainder = raw[match.upperBound...]
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        return remainder.isEmpty ? nil : remainder
+                    }
+                    let bareToken = String(token.dropLast())
+                    if raw.compare(bareToken, options: .caseInsensitive) == .orderedSame {
+                        return nil
+                    }
+                }
+            }
+
+            return raw
+        }
     }
 
     enum CheckerError: LocalizedError {
@@ -70,7 +133,14 @@ final class AppUpdateChecker {
         do {
             let decoded = try JSONCoderFactory.makeWireDecoder()
                 .decode(LatestReleasePayload.self, from: data)
-            return Release(tag: decoded.tag_name, htmlURL: decoded.html_url, body: decoded.body ?? "")
+            let trimmedName = decoded.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedName = (trimmedName?.isEmpty == false) ? trimmedName : nil
+            return Release(
+                tag: decoded.tag_name,
+                name: normalizedName,
+                htmlURL: decoded.html_url,
+                body: decoded.body ?? ""
+            )
         } catch {
             throw CheckerError.decodeFailed(underlying: error)
         }
@@ -84,6 +154,7 @@ final class AppUpdateChecker {
 // swiftlint:disable identifier_name
 private struct LatestReleasePayload: Decodable {
     let tag_name: String
+    let name: String?
     let html_url: URL
     let body: String?
 }

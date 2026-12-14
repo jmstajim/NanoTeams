@@ -12,34 +12,38 @@ struct ExploratorySearchIndexStatusCard: View {
     var body: some View {
         SettingsCard(
             header: "Index Status",
-            footer: "Indexing watches the work folder and auto-rebuilds when files change."
+            info: "Indexing watches the work folder and auto-rebuilds when files change."
         ) {
             if let coordinator {
-                statusRow(
-                    label: "Files indexed",
-                    value: coordinator.fileCount.map { String($0) } ?? "—"
-                )
-                statusRow(
-                    label: "Unique tokens",
-                    value: coordinator.tokenCount.map { String($0) } ?? "—"
-                )
-                statusRow(
-                    label: "Last built",
-                    value: coordinator.lastBuiltAt.map { lastBuiltString(for: $0) } ?? "—"
-                )
-                HStack {
-                    Text("Status")
-                        .font(Typography.subheadline)
-                        .foregroundStyle(Colors.textSecondary)
-                    Spacer()
-                    StatusGlyph(
-                        glyph: coordinator.isBuilding ? TerminalGlyph.working : (coordinator.lastError != nil ? TerminalGlyph.failed : TerminalGlyph.idle),
-                        color: coordinator.isBuilding ? Colors.accent : (coordinator.lastError != nil ? Colors.error : Colors.neutral),
-                        animatesWork: coordinator.isBuilding
+                VStack(spacing: Spacing.xs) {
+                    statusRow(
+                        label: "Files indexed",
+                        value: coordinator.fileCount.map { String($0) } ?? "—"
                     )
-                    Text(coordinator.isBuilding ? "Indexing…" : "Idle (auto-updating)")
-                        .font(Typography.subheadlineMedium)
-                        .foregroundStyle(Colors.textPrimary)
+                    statusRow(
+                        label: "Unique tokens",
+                        value: coordinator.tokenCount.map { String($0) } ?? "—"
+                    )
+                    statusRow(
+                        label: "Last built",
+                        value: coordinator.lastBuiltAt.map { lastBuiltString(for: $0) } ?? "—"
+                    )
+                    HStack {
+                        Text("Status")
+                            .font(Typography.subheadline)
+                            .foregroundStyle(Colors.textSecondary)
+                        Spacer()
+                        StatusGlyph(
+                            glyph: coordinator.isBuilding ? TerminalGlyph.working : (coordinator.lastError != nil ? TerminalGlyph.failed : TerminalGlyph.idle),
+                            color: coordinator.isBuilding ? Colors.accent : (coordinator.lastError != nil ? Colors.error : Colors.neutral),
+                            animatesWork: coordinator.isBuilding
+                        )
+                        Text(coordinator.isBuilding ? "Indexing…" : "Idle (auto-updating)")
+                            .font(Typography.subheadlineMedium)
+                            .foregroundStyle(Colors.textPrimary)
+                    }
+                    .frame(minHeight: Spacing.barHeight)
+                    .padding(.vertical, Spacing.xs)
                 }
                 if let err = coordinator.lastError {
                     Text(err)
@@ -56,7 +60,7 @@ struct ExploratorySearchIndexStatusCard: View {
             } else {
                 Text("Exploratory Search is disabled. Enable it above to build an index.")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 if let clearFailure {
                     Text("\(clearFailure) The index files are still on disk.")
                         .font(Typography.caption)
@@ -77,6 +81,8 @@ struct ExploratorySearchIndexStatusCard: View {
                 .monospacedDigit()
                 .foregroundStyle(Colors.textPrimary)
         }
+        .frame(minHeight: Spacing.barHeight)
+        .padding(.vertical, Spacing.xs)
     }
 
     private func lastBuiltString(for date: Date) -> String {

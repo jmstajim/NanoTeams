@@ -11,17 +11,10 @@ nonisolated struct ShadowStyle {
     // Flat terminal: depth comes from borders + the surface ladder, not blur.
     // Only modals/popovers keep a real drop shadow.
 
-    /// Near-flat hairline — default resting card (depth is the border, not this)
-    static let card = ShadowStyle(color: .black.opacity(0.35), radius: 1, x: 0, y: 1)
+    /// Flat hairline — default resting card/pane (depth is the 1pt border, zero shadow)
+    static let card = ShadowStyle(color: .clear, radius: 0, x: 0, y: 0)
     /// Elevated — modals, popovers, dragging
     static let elevated = ShadowStyle(color: .black.opacity(0.45), radius: 12, x: 0, y: 8)
-    /// Key shadow for keyboard-like elements
-    static let key = ShadowStyle(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
-    /// Minimal UI shadow (theme preview thumbnails)
-    static let ui = ShadowStyle(color: .black.opacity(0.12), radius: 1, x: 0, y: 1)
-    /// Floating notification banner — softer than `.elevated` (lower opacity,
-    /// smaller y-offset) so it doesn't overpower the always-visible chrome below.
-    static let banner = ShadowStyle(color: .black.opacity(0.25), radius: 12, x: 0, y: 4)
 }
 
 extension View {

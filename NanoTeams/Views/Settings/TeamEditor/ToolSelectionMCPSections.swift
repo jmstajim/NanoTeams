@@ -246,7 +246,7 @@ struct MCPToolSectionView: View {
             if let line = section.emptyLine {
                 Text(line)
                     .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
                     .padding(.horizontal, Spacing.s)
                     .padding(.vertical, 5)
@@ -265,7 +265,7 @@ struct MCPToolSectionView: View {
         HStack(spacing: Spacing.xs) {
             Image(systemName: "server.rack")
                 .font(Typography.term2xs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .frame(width: 14)
 
             MonoLabel(text: section.displayName)
@@ -282,7 +282,8 @@ struct MCPToolSectionView: View {
             Text(grantsWholeServer ? "all" : "\(selectedCount)/\(section.rows.count)")
                 .font(Typography.term2xs)
                 .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
+                .monospacedDigit()
+                .foregroundStyle(Colors.textSecondary)
 
             Button {
                 if grantsWholeServer {
@@ -323,7 +324,7 @@ private struct MCPToolRowView: View {
             isSelected.toggle()
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-                Image(systemName: isOn ? "checkmark.circle" : "circle")
+                Image(systemName: isOn ? "checkmark.square" : "square")
                     .font(Typography.termBase)
                     .foregroundStyle(isOn ? Colors.accent : Colors.textTertiary)
                     .frame(width: 16, alignment: .center)
@@ -336,7 +337,7 @@ private struct MCPToolRowView: View {
                     if let description, !description.isEmpty {
                         Text(description)
                             .font(Typography.term2xs)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -346,7 +347,7 @@ private struct MCPToolRowView: View {
                 if let trailingNote = row.trailingNote {
                     Text(trailingNote)
                         .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                 }
             }

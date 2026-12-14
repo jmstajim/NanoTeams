@@ -60,7 +60,11 @@ struct ModelChipsRow: View {
                 .foregroundStyle(Colors.textSecondary)
                 .padding(.horizontal, Spacing.xs)
                 .padding(.vertical, Spacing.xxs)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.neutralTint))
+                .background(Colors.neutralTint)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
                 .fixedSize()
         }
     }

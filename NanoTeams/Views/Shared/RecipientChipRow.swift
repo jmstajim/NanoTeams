@@ -67,6 +67,8 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
     let onSelect: (ID) -> Void
     @ViewBuilder let accessory: (RecipientChip<ID>) -> Accessory
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     /// Owned here rather than by each surface. The composer used to keep this beside its own
     /// selection and sanitize it whenever the row changed; a hover that names a chip which is
     /// no longer in `chips` simply matches nothing, so the sanitize was upkeep for a state that
@@ -84,8 +86,23 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
     /// that does nothing.
     @State private var geometry: EdgeFade.AxisGeometry = .zero
 
+    /// Scroll anchor when bringing the selected chip into view. Single-chip rows anchor to
+    /// `.leading` so a long role name never centers its leading icon off the left edge.
+    nonisolated static func scrollAnchor(chipCount: Int) -> UnitPoint {
+        chipCount <= 1 ? .leading : .center
+    }
+
+    /// Maximum width of a single pill so no chip can exceed the ScrollView's visible viewport
+    /// and get sliced on both sides. Returns `nil` prior to geometry measurement.
+    nonisolated static func maxPillWidth(forContainerWidth containerWidth: CGFloat) -> CGFloat? {
+        guard containerWidth.isFinite, containerWidth > 0 else { return nil }
+        return floor(containerWidth)
+    }
+
     var body: some View {
         if !chips.isEmpty {
+            let maxPill = Self.maxPillWidth(forContainerWidth: geometry.container)
+            let anchor = Self.scrollAnchor(chipCount: chips.count)
             HStack(spacing: Spacing.xs) {
                 if let leadingLabel {
                     MonoLabel(text: leadingLabel, size: .xs)
@@ -101,7 +118,7 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: Spacing.xs) {
                         ForEach(chips) { chip in
-                            pill(chip, isSelected: selection == chip.id)
+                            pill(chip, isSelected: selection == chip.id, maxWidth: maxPill)
                         }
                     }
                     .padding(.vertical, Spacing.xxs)
@@ -115,13 +132,13 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
                 .scrollPosition($scrollPosition)
                 .onChange(of: selection) { _, current in
                     guard let current else { return }
-                    scrollPosition.scrollTo(id: current, anchor: .center)
+                    scrollPosition.scrollTo(id: current, anchor: anchor)
                 }
                 .task(id: selection) {
                     // `onChange` covers a live row; this covers the freshly-hosted one, where
                     // the selection did not change — the whole view did.
                     guard let selection else { return }
-                    scrollPosition.scrollTo(id: selection, anchor: .center)
+                    scrollPosition.scrollTo(id: selection, anchor: anchor)
                 }
                 .onScrollGeometryChange(for: EdgeFade.AxisGeometry.self) { geo in
                     EdgeFade.AxisGeometry(
@@ -139,7 +156,11 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
 
     // MARK: - Pill
 
-    private func pill(_ chip: RecipientChip<ID>, isSelected: Bool) -> some View {
+    private func pill(
+        _ chip: RecipientChip<ID>,
+        isSelected: Bool,
+        maxWidth: CGFloat?
+    ) -> some View {
         let isHovered = hovered == chip.id
         let fill: Color = isSelected
             ? chip.tint
@@ -150,14 +171,16 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
         // resolution on macOS.
         return HStack(spacing: 0) {
             Button {
-                withAnimation(Animations.quick) { onSelect(chip.id) }
+                withAnimation(reduceMotion ? nil : Animations.quick) { onSelect(chip.id) }
             } label: {
                 HStack(spacing: Spacing.xxs) {
                     Image(systemName: chip.icon)
                         .font(Typography.caption2.weight(.semibold))
+                        .fixedSize()
                     Text(chip.label)
                         .font(Typography.termXs.weight(.semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if chip.hasUnsentDraft {
                         // The dot says "your unfinished reply to this one is still here". Amber
                         // rather than the accent: the accent IS the selected pill's fill, and a
@@ -167,12 +190,13 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
                         Text(TerminalGlyph.bullet)
                             .font(Typography.term2xs)
                             .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(isSelected ? Colors.textOnAccent : Colors.warning)
                     }
                 }
                 .foregroundStyle(isSelected ? Colors.textOnAccent : Colors.textPrimary)
-                .padding(.horizontal, Spacing.s - 2)
-                .padding(.vertical, Spacing.xs)
+                .padding(.horizontal, Spacing.xs)
+                .padding(.vertical, Spacing.xxs)
                 // The fill spans both zones, so this zone needs a shape of its own or the
                 // selection target collapses to the icon-and-text box (CLAUDE.md #12).
                 // `IconButtonHitAreaPinTests` does not cover a composite label, so this is held
@@ -180,6 +204,7 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(chip.label)
             // The dot's own `accessibilityLabel` would be swallowed: this `Button` overrides the
             // label of its whole subtree, so a child's label never reaches the element. The
             // state has to be spelled on the element that carries it.
@@ -188,16 +213,16 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
 
             accessory(chip)
+                .fixedSize()
         }
+        .frame(maxWidth: maxWidth, alignment: .leading)
         // ONE fill for the whole pill, both zones. An accessory draws no ground of its own —
         // it adapts its ink to this one.
         .background(fill)
-        .clipShape(RoundedRectangle.squircle(CornerRadius.small))
         .overlay(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .strokeBorder(isSelected ? Color.clear : Colors.borderSubtle, lineWidth: 0.5)
+            Rectangle()
+                .strokeBorder(isSelected ? chip.tint : Colors.borderSubtle, lineWidth: Spacing.hairline)
         )
-        .scaleEffect(isHovered && !isSelected ? 1.02 : 1.0)
         .onHover { hovering in
             hovered = hovering ? chip.id : nil
         }
@@ -249,5 +274,31 @@ extension RecipientChipRow where Accessory == EmptyView {
     .padding(Spacing.l)
     .frame(width: 460)
     .background(Colors.surfaceCard)
+}
+
+#Preview("Recipient Chips — Narrow 224pt") {
+    @Previewable @State var selection: String? = "auditor"
+    let _ = PreviewFixtures.applyTheme(.blush)
+    VStack(alignment: .leading, spacing: Spacing.m) {
+        RecipientChipRow(
+            chips: [
+                RecipientChip(
+                    id: "auditor",
+                    label: "Initial State & Architecture Auditor",
+                    icon: "person",
+                    tint: Colors.accent,
+                    hasUnsentDraft: true
+                ),
+            ],
+            selection: selection,
+            leadingLabel: "To",
+            onSelect: { selection = $0 }
+        )
+    }
+    .padding(Spacing.s)
+    .frame(width: 240)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .preferredColorScheme(.light)
 }
 #endif

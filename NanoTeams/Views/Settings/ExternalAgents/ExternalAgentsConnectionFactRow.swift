@@ -27,7 +27,11 @@ struct ExternalAgentsConnectionFactRow: View {
                 .textSelection(.enabled)
                 .padding(Spacing.s)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
+                .background(Colors.surfaceElevated)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+                )
             Text(field.caption)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)

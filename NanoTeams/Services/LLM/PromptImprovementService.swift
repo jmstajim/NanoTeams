@@ -59,8 +59,9 @@ nonisolated enum PromptImprovementService {
                     // "Settings only" — that was wrong: the button also sits in `MessageComposer`,
                     // i.e. in the activity feed, where a role step is quite likely streaming on
                     // the very same global model.
+                    let effectiveConfig = try await client.resolvingServedModel(for: config)
                     let stream = client.streamChat(
-                        config: config,
+                        config: effectiveConfig,
                         messages: messages,
                         tools: [],
                         logger: logger,

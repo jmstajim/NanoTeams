@@ -1841,9 +1841,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
             XCTAssertEqual(error.code, .invalidArgs, message)
             XCTAssertEqual(error.message, message)
             XCTAssertEqual(error.next?.suggested_cmd, command, message)
-            XCTAssertEqual(error.next?.suggested_args?["task_id"], "503", message)
+            XCTAssertEqual(error.next?.suggested_args?["task_id"], .int(503), message)
         }
-        XCTAssertEqual(cases[1].0.next?.suggested_args?["page"], "1", "a page below 1 points at the first")
+        XCTAssertEqual(cases[1].0.next?.suggested_args?["page"], .int(1), "a page below 1 points at the first")
     }
 
     func testDiffChanges_nonExistentRoundExplicitlyProvided_throwsInvalidArgs() async throws {

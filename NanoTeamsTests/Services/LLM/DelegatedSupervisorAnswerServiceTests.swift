@@ -25,6 +25,15 @@ final class DelegatedSupervisorAnswerServiceTests: XCTestCase {
         // Captures
         var answerSupervisorCalls: [(taskID: Int, stepID: String, answer: String)] = []
         var lastInfoMessages: [String] = []
+        var recordedPrefixConfigs: [LLMConfig] = []
+
+        func recordPrefixChainForTasklessCall(
+            owner _: LLMCallOwner,
+            config: LLMConfig,
+            messages _: [ChatMessage]
+        ) async {
+            recordedPrefixConfigs.append(config)
+        }
 
         // Scripted return values — answerSupervisorQuestion success
         var answerSupervisorReturn: Bool = true
@@ -169,6 +178,11 @@ final class DelegatedSupervisorAnswerServiceTests: XCTestCase {
         /// transport failure, which the service must NOT conflate.
         var capturedConfigs: [LLMConfig] = []
         var shouldThrow: Error?
+        var servedReading: ServedModelReading = .unknown
+
+        func servedModel(config _: LLMConfig) async -> ServedModelReading {
+            servedReading
+        }
 
         func streamChat(
             config: LLMConfig,
@@ -1202,5 +1216,229 @@ extension DelegatedSupervisorAnswerServiceTests {
             globalConfig: delegate.globalLLMConfig, delegate: delegate)
 
         XCTAssertEqual(client.capturedConfigs.map(\.toolCallingMode), [.promptTaught])
+    }
+
+    func testExchange_onSplash_recordsPrefixChainWithResolvedModel_andSkipsOnForeignServer() async throws {
+        let delegate = MultiTaskDelegateStub()
+        let parentTeam = makeParentTeam()
+        delegate.workFolderProjection = makeProjection(teams: [parentTeam])
+        delegate.tasks[1] = makeParentTask(seedConversation: [LLMMessage(role: .system, content: "You are PM.")])
+        delegate.tasks[2] = makeChildTask(question: "Which one?")
+        let splashStale = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "org/old:Q4")
+
+        let client = ScriptedLLMClient()
+        client.servedReading = .served(try XCTUnwrap(ServedModel(names: ["org/new:Q4"], contextLength: nil)))
+        client.script = [.init(content: "The first.", toolCalls: [])]
+
+        _ = await DelegatedSupervisorAnswerService.handleChildQuestion(
+            childTID: 2, parentTaskID: 1, parentRoleID: "pm", parentTeam: parentTeam,
+            targetTeamName: "Engineering", client: client,
+            globalConfig: splashStale, delegate: delegate)
+
+        XCTAssertEqual(client.capturedConfigs.map(\.modelName), ["org/new:Q4"])
+        XCTAssertEqual(delegate.recordedPrefixConfigs.map(\.modelName), ["org/new:Q4"])
+
+        // Foreign server rejects before recording into the prefix ledger or streaming.
+        delegate.recordedPrefixConfigs.removeAll()
+        client.capturedConfigs.removeAll()
+        client.servedReading = .foreignServer
+        delegate.tasks[2] = makeChildTask(question: "Second?")
+
+        _ = await DelegatedSupervisorAnswerService.handleChildQuestion(
+            childTID: 2, parentTaskID: 1, parentRoleID: "pm", parentTeam: parentTeam,
+            targetTeamName: "Engineering", client: client,
+            globalConfig: splashStale, delegate: delegate)
+
+        XCTAssertTrue(client.capturedConfigs.isEmpty)
+        XCTAssertTrue(delegate.recordedPrefixConfigs.isEmpty)
+    }
+
+    // MARK: - P1.3: Wire seed, Q2+ prefix stability, FinishedReplyToolCallResolver
+
+    func testBareJSONEscalation_isSalvagedViaFinishedReplyResolver() async {
+        let delegate = MultiTaskDelegateStub()
+        let parentTeam = makeParentTeam()
+        delegate.workFolderProjection = makeProjection(teams: [parentTeam])
+        delegate.tasks[1] = makeParentTask(seedConversation: [LLMMessage(role: .system, content: "PM")])
+        delegate.tasks[2] = makeChildTask(question: "Cannot answer from PM context")
+
+        let client = ScriptedLLMClient()
+        client.script = [
+            .init(
+                content: #"{"name":"ask_supervisor","arguments":{"question":"Need exec approval"}}"#,
+                toolCalls: []
+            ),
+        ]
+
+        let success = await DelegatedSupervisorAnswerService.handleChildQuestion(
+            childTID: 2, parentTaskID: 1, parentRoleID: "pm",
+            parentTeam: parentTeam, targetTeamName: "Engineering",
+            client: client, globalConfig: delegate.globalLLMConfig, delegate: delegate
+        )
+
+        XCTAssertFalse(success, "bare JSON escalation at top of chain must abort, not leak as answer")
+        XCTAssertTrue(delegate.answerSupervisorCalls.isEmpty)
+        XCTAssertEqual(delegate.tasks[1]?.runs[0].steps[0].ancillaryQuestion, "Need exec approval")
+    }
+
+    func testSecondQuestion_isByteExactSupersetOfFirstQuestion_onWireTranscriptSeed() async {
+        let delegate = MultiTaskDelegateStub()
+        let parentTeam = makeParentTeam()
+        delegate.workFolderProjection = makeProjection(teams: [parentTeam])
+        let wireTranscript: [ChatMessage] = [
+            ChatMessage(role: .system, content: "You are PM."),
+            ChatMessage(role: .user, content: "Build a calculator."),
+            ChatMessage(
+                role: .assistant,
+                content: "Delegating to Engineering.",
+                toolCalls: [ChatToolCall(id: "call_del_1", name: ToolNames.delegateToTeam, argumentsJSON: #"{"team":"Engineering"}"#)]
+            ),
+        ]
+        var parentTask = makeParentTask(seedConversation: [LLMMessage(role: .system, content: "You are PM.")])
+        parentTask.runs[0].steps[0].wireTranscript = wireTranscript
+        delegate.tasks[1] = parentTask
+
+        let client = ScriptedLLMClient()
+        client.script = [
+            .init(content: "Support negative numbers.", toolCalls: []),
+            .init(content: "Throw DivisionByZeroError.", toolCalls: []),
+        ]
+
+        delegate.tasks[2] = makeChildTask(question: "Support negative numbers?")
+        let firstOK = await DelegatedSupervisorAnswerService.handleChildQuestion(
+            childTID: 2, parentTaskID: 1, parentRoleID: "pm",
+            parentTeam: parentTeam, targetTeamName: "Engineering",
+            client: client, globalConfig: delegate.globalLLMConfig, delegate: delegate
+        )
+        XCTAssertTrue(firstOK)
+
+        delegate.tasks[2] = makeChildTask(question: "What about division by zero?")
+        let secondOK = await DelegatedSupervisorAnswerService.handleChildQuestion(
+            childTID: 2, parentTaskID: 1, parentRoleID: "pm",
+            parentTeam: parentTeam, targetTeamName: "Engineering",
+            client: client, globalConfig: delegate.globalLLMConfig, delegate: delegate
+        )
+        XCTAssertTrue(secondOK)
+
+        XCTAssertEqual(client.captures.count, 2)
+        let q1Messages = client.captures[0].messages
+        let q2Messages = client.captures[1].messages
+        // Q1: wireTranscript (3) + synthetic tool (1) + Q1 turn (1) = 5
+        XCTAssertEqual(q1Messages.count, 5)
+        XCTAssertEqual(q1Messages[3].role, .tool)
+        XCTAssertEqual(q1Messages[3].toolCallID, "call_del_1")
+        XCTAssertEqual(q1Messages[3].content, #"{"status":"delegation_in_progress"}"#)
+
+        // Q2 must be a byte-exact superset of Q1: prefix == Q1, followed by A1 and Q2.
+        XCTAssertEqual(q2Messages.count, 7)
+        XCTAssertEqual(Array(q2Messages.prefix(q1Messages.count)), q1Messages,
+                       "Q2 must preserve Q1's exact message prefix for cache reuse")
+        XCTAssertEqual(q2Messages[5], ChatMessage(role: .assistant, content: "Support negative numbers."))
+        XCTAssertEqual(
+            q2Messages[6].content,
+            DelegatedSupervisorAnswerService.questionTurn(
+                targetTeamName: "Engineering", question: "What about division by zero?"))
+        // Parent step's wireTranscript itself stays unpolluted by the side exchange.
+        XCTAssertEqual(delegate.tasks[1]?.runs[0].steps[0].wireTranscript, wireTranscript)
+    }
+
+    func testBuildSeed_wireTranscriptWithPartiallyAnsweredBatch_pairsOnlyUnansweredCalls() {
+        var step = StepExecution(id: "pm", role: .productManager, title: "PM")
+        step.wireTranscript = [
+            ChatMessage(role: .system, content: "PM"),
+            ChatMessage(
+                role: .assistant,
+                content: nil,
+                toolCalls: [
+                    ChatToolCall(id: "c_read", name: ToolNames.readFile, argumentsJSON: #"{"path":"a"}"#),
+                    ChatToolCall(id: "c_del", name: ToolNames.delegateToTeam, argumentsJSON: "{}"),
+                ]
+            ),
+            ChatMessage(role: .tool, content: #"{"ok":true}"#, toolCallID: "c_read"),
+        ]
+        let q = ChatMessage(role: .user, content: "Q?")
+        let seed = DelegatedSupervisorAnswerService.buildSeed(step: step, questionTurn: q)
+
+        XCTAssertEqual(seed.count, 5)
+        XCTAssertEqual(seed[3].role, .tool)
+        XCTAssertEqual(seed[3].toolCallID, "c_del")
+        XCTAssertEqual(seed[3].content, #"{"status":"delegation_in_progress"}"#)
+        XCTAssertEqual(seed[4], q)
+    }
+
+    func testBuildSeed_wireTranscriptWithAllCallsAnswered_addsNoSyntheticTool() {
+        var step = StepExecution(id: "pm", role: .productManager, title: "PM")
+        step.wireTranscript = [
+            ChatMessage(role: .system, content: "PM"),
+            ChatMessage(
+                role: .assistant,
+                content: nil,
+                toolCalls: [ChatToolCall(id: "c1", name: ToolNames.readFile, argumentsJSON: "{}")]
+            ),
+            ChatMessage(role: .tool, content: #"{"ok":true}"#, toolCallID: "c1"),
+        ]
+        let q = ChatMessage(role: .user, content: "Q?")
+        let seed = DelegatedSupervisorAnswerService.buildSeed(step: step, questionTurn: q)
+
+        XCTAssertEqual(seed.count, 4)
+        XCTAssertEqual(seed[3], q)
+    }
+
+    func testBuildSeed_wireTranscriptEndingWithoutToolCalls_addsNoSyntheticTool() {
+        var step = StepExecution(id: "pm", role: .productManager, title: "PM")
+        step.wireTranscript = [
+            ChatMessage(role: .system, content: "PM"),
+            ChatMessage(role: .assistant, content: "Checking status."),
+        ]
+        let q = ChatMessage(role: .user, content: "Q?")
+        let seed = DelegatedSupervisorAnswerService.buildSeed(step: step, questionTurn: q)
+
+        XCTAssertEqual(seed.count, 3)
+        XCTAssertEqual(seed[2], q)
+    }
+
+    func testBuildSeed_wireTranscriptPairsPositionalNilToolCallID_andReplaysEscalationHistory() {
+        var step = StepExecution(id: "pm", role: .productManager, title: "PM")
+        step.wireTranscript = [
+            ChatMessage(role: .system, content: "PM"),
+            ChatMessage(
+                role: .assistant,
+                content: nil,
+                toolCalls: [
+                    ChatToolCall(id: "c1", name: ToolNames.readFile, argumentsJSON: #"{"path":"a"}"#),
+                    ChatToolCall(id: "c2", name: ToolNames.readFile, argumentsJSON: #"{"path":"b"}"#),
+                    ChatToolCall(id: "c3", name: ToolNames.delegateToTeam, argumentsJSON: "{}"),
+                ]
+            ),
+            // First tool matches c1 by ID; second carries nil toolCallID (legacy positional reply)
+            // and must advance past index 0 to pair with c2, leaving only c3 unanswered.
+            ChatMessage(role: .tool, content: #"{"ok":true,"a":1}"#, toolCallID: "c1"),
+            ChatMessage(role: .tool, content: #"{"ok":true,"b":2}"#, toolCallID: nil),
+        ]
+        step.llmConversation = [
+            LLMMessage(
+                role: .user,
+                content: "Prior escalated question",
+                sourceRole: nil,
+                sourceContext: .delegationEscalation
+            ),
+            LLMMessage(
+                role: .assistant,
+                content: "(escalated to supervisor)",
+                sourceRole: nil,
+                sourceContext: nil
+            ),
+        ]
+        let q = ChatMessage(role: .user, content: "Next question?")
+        let seed = DelegatedSupervisorAnswerService.buildSeed(step: step, questionTurn: q)
+
+        // 4 wire messages + 1 synthetic tool for c3 + 2 replayed escalation turns + 1 new question = 8
+        XCTAssertEqual(seed.count, 8)
+        XCTAssertEqual(seed[4].role, .tool)
+        XCTAssertEqual(seed[4].toolCallID, "c3")
+        XCTAssertEqual(seed[4].content, #"{"status":"delegation_in_progress"}"#)
+        XCTAssertEqual(seed[5], ChatMessage(role: .user, content: "Prior escalated question"))
+        XCTAssertEqual(seed[6], ChatMessage(role: .assistant, content: "(escalated to supervisor)"))
+        XCTAssertEqual(seed[7], q)
     }
 }

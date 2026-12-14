@@ -98,9 +98,12 @@ extension NTMSOrchestrator {
             // Mode resolved AFTER the override, for the model the override names — the
             // generator's one tool (`create_team`) reaches the model natively or as prose
             // depending on what that model was trained for.
-            var effectiveConfig = LLMExecutionService.buildEffectiveConfig(
-                globalConfig: globalLLMConfig,
-                roleOverride: configuration.teamGenLLMOverride
+            var effectiveConfig = try await resolveServedModel(
+                for: LLMExecutionService.buildEffectiveConfig(
+                    globalConfig: globalLLMConfig,
+                    roleOverride: configuration.teamGenLLMOverride
+                ),
+                client: teamGenerationClient
             )
             effectiveConfig.toolCallingMode = await resolveToolCallingMode(for: effectiveConfig)
             // Construct a logger pointed at the same per-task `network_log.json`

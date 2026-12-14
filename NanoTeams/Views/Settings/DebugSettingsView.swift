@@ -7,10 +7,10 @@ struct DebugSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 debugCard
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -21,24 +21,20 @@ struct DebugSettingsView: View {
         return SettingsCard(
             header: "Debug"
         ) {
-            VStack(spacing: 0) {
-                SettingsToggleRow(title: "Debug mode", icon: "ladybug", isOn: $config.debugModeEnabled)
+            VStack(spacing: Spacing.xsPlus) {
+                SettingsToggleRow(
+                    title: "Debug mode",
+                    icon: "ladybug",
+                    isOn: $config.debugModeEnabled,
+                    info: "Shows model input messages and artifacts in Team Activity view."
+                )
 
-                Text("Shows model input messages and artifacts in Team Activity view.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
-
-                SettingsToggleRow(title: "Network logs", icon: "doc.text", isOn: $config.loggingEnabled)
-
-                Text("Saves request and tool call logs locally for debugging. Logs are never sent anywhere — share them manually if needed.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
+                SettingsToggleRow(
+                    title: "Network logs",
+                    icon: "doc.text",
+                    isOn: $config.loggingEnabled,
+                    info: "Saves request and tool call logs locally for debugging. Logs are never sent anywhere — share them manually if needed."
+                )
             }
         }
     }

@@ -18,17 +18,21 @@ struct NewTeamSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             // Header
-            VStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.xs) {
+                Color.clear
+                    .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
                 Text("New Team")
                     .font(Typography.termXl)
                     .foregroundStyle(Colors.textPrimary)
-
-                Text("Choose a starting point for your team")
-                    .font(Typography.subheadline)
-                    .foregroundStyle(Colors.textSecondary)
+                InfoTip(
+                    "Choose a starting point for your team.",
+                    accessibilityLabel: "About new team"
+                )
             }
-            .padding(.top, Spacing.xl)
-            .padding(.bottom, Spacing.l)
+            .padding(.top, Spacing.standard)
+            .padding(.bottom, Spacing.m)
+            .infoTipHoverScope()
 
             // Team name
             VStack(alignment: .leading, spacing: Spacing.s) {
@@ -38,19 +42,19 @@ struct NewTeamSheet: View {
                     .textFieldStyle(.plain)
                     .terminalField()
             }
-            .padding(.horizontal, Spacing.xl)
-            .padding(.bottom, Spacing.l)
+            .padding(.horizontal, Spacing.standard)
+            .padding(.bottom, Spacing.m)
 
             // Template grid
             VStack(alignment: .leading, spacing: Spacing.s) {
                 MonoLabel(text: "Template", rule: true)
-                    .padding(.horizontal, Spacing.xl)
+                    .padding(.horizontal, Spacing.standard)
 
                 ScrollView {
                     LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: Spacing.m),
-                        GridItem(.flexible(), spacing: Spacing.m)
-                    ], spacing: Spacing.m) {
+                        GridItem(.flexible(), spacing: Spacing.s),
+                        GridItem(.flexible(), spacing: Spacing.s)
+                    ], spacing: Spacing.s) {
                         ForEach(templates, id: \.id) { template in
                             TemplateCard(
                                 name: template.name,
@@ -62,7 +66,7 @@ struct NewTeamSheet: View {
                             }
                         }
                     }
-                    .padding(.horizontal, Spacing.xl)
+                    .padding(.horizontal, Spacing.standard)
                     .padding(.bottom, Spacing.m)
                 }
             }
@@ -90,6 +94,8 @@ struct NewTeamSheet: View {
             .padding(Spacing.standard)
         }
         .frame(width: 520, height: 520)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }
 
@@ -97,6 +103,7 @@ struct NewTeamSheet: View {
     NewTeamSheet { name, templateID in
         print("Created: \(name), template: \(templateID)")
     }
+    .fontDesign(.monospaced)
 }
 
 // `TemplateCard` lives in Views/DesignSystem/TemplateCard.swift — shared with

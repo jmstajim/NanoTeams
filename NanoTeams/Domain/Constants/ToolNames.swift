@@ -1,6 +1,6 @@
 import Foundation
 
-/// Compile-time string constants for all 51 tool names.
+/// Compile-time string constants for all 54 tool names.
 /// Use these instead of string literals to get compile-time checking on tool identifiers.
 nonisolated enum ToolNames {
     // File System (7)
@@ -80,6 +80,11 @@ nonisolated enum ToolNames {
     static let uiType = "ui_type"
     static let uiKey = "ui_key"
     static let uiScroll = "ui_scroll"
+    // Native macOS Integrations (3) — Calendar, Reminders, Contacts. category=.macOS,
+    // excludedInMeetings, auto-injected exclusively for Autovisor when enabled in settings.
+    static let macOSCalendar = "macos_calendar"
+    static let macOSReminders = "macos_reminders"
+    static let macOSContacts = "macos_contacts"
 
     /// Every canonical tool name. Used where code must answer "is this string a
     /// known tool?" without reaching into the (`@MainActor`) handler registry —
@@ -103,7 +108,11 @@ nonisolated enum ToolNames {
         answerTaskQuestion, messageTask, scheduleTask, setWorkFolderContext, waitForEvents,
         bash, bashOutput,
         screenCapture, uiClick, uiType, uiKey, uiScroll,
+        macOSCalendar, macOSReminders, macOSContacts,
     ]
+
+    /// Native macOS integration tools (exclusive to Autovisor, auto-injected from policy).
+    static let macOSIntegrationTools: Set<String> = [macOSCalendar, macOSReminders, macOSContacts]
 
     /// Tools whose call PARKS the step waiting for the Supervisor — the closed set that
     /// every behavioural site must test against instead of spelling one name.

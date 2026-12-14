@@ -97,7 +97,7 @@ final class ThemeSwitchColorFreshnessTests: XCTestCase {
         let terminalWarning = hex(Colors.warning)
         use(.cobalt)
         XCTAssertNotEqual(hex(Colors.warning), terminalWarning)
-        XCTAssertEqual(hex(Colors.warning), "F2E85C")
+        XCTAssertEqual(hex(Colors.warning), "FFB044")
     }
 
     // MARK: - The maps that hold status colour
@@ -142,5 +142,21 @@ final class ThemeSwitchColorFreshnessTests: XCTestCase {
     func testRoleCompletionTypeColourFollowsASwitch() {
         assertFollowsSwitch("RoleCompletionType.producing", { RoleCompletionType.producing.displayColor }, matches: { Colors.success })
         assertFollowsSwitch("RoleCompletionType.advisory", { RoleCompletionType.advisory.displayColor }, matches: { Colors.teal })
+    }
+
+    func testToolCallStatusColoursFollowASwitch() {
+        use(.terminal)
+        let before = [hex(Colors.toolSuccess), hex(Colors.toolError), hex(Colors.toolPending)]
+        use(.cobalt)
+        let after = [hex(Colors.toolSuccess), hex(Colors.toolError), hex(Colors.toolPending)]
+        for (a, b) in zip(before, after) {
+            XCTAssertNotEqual(a, b, "terminal and cobalt should differ on tool status tokens")
+        }
+
+        assertFollowsSwitch("ToolCallCardModel.Status.success", { ToolCallCardModel.Status.success.color }, matches: { Colors.toolSuccess })
+        assertFollowsSwitch("ToolCallCardModel.Status.error", { ToolCallCardModel.Status.error.color }, matches: { Colors.toolError })
+        assertFollowsSwitch("ToolCallCardModel.Status.inFlight", { ToolCallCardModel.Status.inFlight.color }, matches: { Colors.toolPending })
+        assertFollowsSwitch("ToolCallCardModel.Status.inFlight.leadingGlyph", { ToolCallCardModel.Status.inFlight.leadingGlyphColor }, matches: { Colors.toolPending })
+        assertFollowsSwitch("ToolCallCardModel.Status.success.leadingGlyph", { ToolCallCardModel.Status.success.leadingGlyphColor }, matches: { Colors.textTertiary })
     }
 }

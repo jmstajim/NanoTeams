@@ -76,13 +76,28 @@ nonisolated extension SplashClient {
             data.first { $0.id == name }
         }
 
-        /// The listing as the one model it describes: every name, and the context the model's
-        /// own entry states (an alias's entry states the same number, and is the fallback for a
-        /// listing that carries only aliases). `nil` for a listing with no entries.
+        /// The model's own entry (`root == nil`), falling back to the first entry when the listing
+        /// carries only aliases.
+        var primaryEntry: Entry? {
+            data.first { $0.root == nil } ?? data.first
+        }
+
+        /// The entry matching `name`, or `primaryEntry` when `name` is blank or stale. Splash
+        /// serves one model per process, so capability queries against a live server describe that
+        /// served model rather than returning `nil` before a slot has adopted the new name.
+        func servedOrPrimaryEntry(named name: String) -> Entry? {
+            entry(named: name) ?? primaryEntry
+        }
+
+        /// The listing as the one model it describes: every name, the context window and the
+        /// vision flag the model's own entry states (an alias's entry states the same facts, and
+        /// is the fallback for a listing that carries only aliases). `nil` for a listing with no
+        /// entries.
         var servedModel: ServedModel? {
             let own = data.first { $0.root == nil }
             let context = own?.servedContextLength ?? data.lazy.compactMap(\.servedContextLength).first
-            return ServedModel(names: servedNames, contextLength: context)
+            let vision = own?.vision ?? data.lazy.compactMap(\.vision).first
+            return ServedModel(names: servedNames, contextLength: context, vision: vision)
         }
     }
 

@@ -8,19 +8,40 @@ nonisolated extension MemoryTagStore {
     /// envelope; both are rendered identically. Every read gets a fresh tag —
     /// there is deliberately no "unchanged" detection.
     func processRangedRead(_ result: ToolExecutionResult) -> TagProcessingResult {
-        // One parse of the (potentially large) envelope; all three keys read off it.
+        // One parse of the (potentially large) envelope; all keys read off it.
         guard !result.isError,
               let path = extractPath(from: result.argumentsJSON),
-              let data = dataObject(from: result.outputJSON),
+              let envelope = parseJSON(result.outputJSON),
+              let data = envelope["data"] as? [String: Any],
               let content = data["content"] as? String else {
             return .passthrough
         }
 
         let startLine = data["start_line"] as? Int ?? 0
         let endLine = data["end_line"] as? Int ?? 0
+        let totalLines = data["total_lines"] as? Int
+        let nextStartLine = data["next_start_line"] as? Int
+        let isTruncated = (envelope["meta"] as? [String: Any])?["truncated"] as? Bool == true
 
         let tag = nextTag(.read)
-        let taggedContent = "{\"tag\":\"\(tag)\",\"path\":\(jsonEscape(path)),\"lines\":\"\(startLine)-\(endLine)\",\"content\":\(jsonEscape(content))"
+        // Strict alphabetical key order (R4.2.4 / REC.3):
+        // content, lines, next_start_line?, path, tag, total_lines?, truncated?, warnings?
+        var members: [String] = [
+            "\"content\":\(jsonEscape(content))",
+            "\"lines\":\"\(startLine)-\(endLine)\"",
+        ]
+        if let nextStartLine {
+            members.append("\"next_start_line\":\(nextStartLine)")
+        }
+        members.append("\"path\":\(jsonEscape(path))")
+        members.append("\"tag\":\"\(tag)\"")
+        if let totalLines {
+            members.append("\"total_lines\":\(totalLines)")
+        }
+        if isTruncated {
+            members.append("\"truncated\":true")
+        }
+        let taggedContent = "{" + members.joined(separator: ",")
             + warningsMember(of: result.outputJSON) + "}"
         return .tagged(content: taggedContent, tag: tag)
     }
@@ -77,22 +98,27 @@ nonisolated extension MemoryTagStore {
         let tag = nextTag(.edit)
         let envelope = parseJSON(result.outputJSON)
         let data = envelope?["data"] as? [String: Any]
-        var taggedContent =
-            "{\"tag\":\"\(tag)\",\"status\":\"success\",\"path\":\(jsonEscape(path))"
-        if let replacements = data?["replacements_made"] as? Int {
-            taggedContent += ",\"replacements_made\":\(replacements)"
-        }
-        if data?["matched_ignoring_trailing_whitespace"] as? Bool == true {
-            taggedContent += ",\"matched_ignoring_trailing_whitespace\":true"
-        }
+        // Strict alphabetical key order (R4.2.4 / REC.3):
+        // matched_ignoring_indentation?, matched_ignoring_interior_whitespace?,
+        // matched_ignoring_trailing_whitespace?, path, replacements_made?, status, tag, warnings?
+        var members: [String] = []
         if data?["matched_ignoring_indentation"] as? Bool == true {
-            taggedContent += ",\"matched_ignoring_indentation\":true"
+            members.append("\"matched_ignoring_indentation\":true")
         }
         if data?["matched_ignoring_interior_whitespace"] as? Bool == true {
-            taggedContent += ",\"matched_ignoring_interior_whitespace\":true"
+            members.append("\"matched_ignoring_interior_whitespace\":true")
         }
-        taggedContent += warningsMember(of: result.outputJSON)
-        taggedContent += "}"
+        if data?["matched_ignoring_trailing_whitespace"] as? Bool == true {
+            members.append("\"matched_ignoring_trailing_whitespace\":true")
+        }
+        members.append("\"path\":\(jsonEscape(path))")
+        if let replacements = data?["replacements_made"] as? Int {
+            members.append("\"replacements_made\":\(replacements)")
+        }
+        members.append("\"status\":\"success\"")
+        members.append("\"tag\":\"\(tag)\"")
+        let taggedContent = "{" + members.joined(separator: ",")
+            + warningsMember(of: result.outputJSON) + "}"
         return .tagged(content: taggedContent, tag: tag)
     }
 
@@ -114,7 +140,8 @@ nonisolated extension MemoryTagStore {
         let lines = TextLines.count(newContent)
 
         let tag = nextTag(.write)
-        let taggedContent = "{\"tag\":\"\(tag)\",\"status\":\"success\",\"path\":\(jsonEscape(path)),\"lines\":\(lines)"
+        // Strict alphabetical key order (R4.2.4 / REC.3): lines, path, status, tag, warnings?
+        let taggedContent = "{\"lines\":\(lines),\"path\":\(jsonEscape(path)),\"status\":\"success\",\"tag\":\"\(tag)\""
             + warningsMember(of: result.outputJSON) + "}"
         return .tagged(content: taggedContent, tag: tag)
     }

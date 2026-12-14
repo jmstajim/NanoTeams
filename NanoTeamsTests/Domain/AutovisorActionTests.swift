@@ -342,7 +342,7 @@ final class AutovisorActionTests: XCTestCase {
                     XCTAssertTrue(
                         AutovisorGoalLint.scanStrict(cmd ?? "").isEmpty,
                         "\(ctx): next hint names '\(cmd ?? "")', which the manager's schema does not carry")
-                    XCTAssertEqual(a.next.suggested_args?["task_id"], "7",
+                    XCTAssertEqual(a.next.suggested_args?["task_id"], .int(7),
                                    "\(ctx): the hint must carry the task it applies to")
                     XCTAssertFalse(a.next.reason?.isEmpty ?? true, "\(ctx): hint has no reason")
                 }
@@ -360,7 +360,7 @@ final class AutovisorActionTests: XCTestCase {
         let shared = AutovisorStatus.closeTaskHint(taskID: 7, reason: a.next.reason ?? "")
         XCTAssertEqual(a.next, shared,
                        "the accept-rejection close hint must BE the shared factory's value, not a copy of it")
-        XCTAssertEqual(a.next.suggested_args, ["task_id": "7", "action": "close"])
+        XCTAssertEqual(a.next.suggested_args, ["task_id": .int(7), "action": .string("close")])
     }
 
     func testAcceptAdvice_restartHint_carriesRoleAndNoGhostComment() throws {

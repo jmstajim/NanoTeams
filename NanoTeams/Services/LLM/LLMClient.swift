@@ -162,12 +162,10 @@ nonisolated protocol LLMClient: Sendable {
     /// there is no "served model" to state.
     ///
     /// The question the step loop asks BEFORE it pins a tool-calling mode
-    /// (`LLMExecutionService.servedModelRefusal`): a name the server does not list makes
-    /// `toolCallingSupport` answer `nil`, the resolver fall closed to prompt-taught, and that
-    /// mode would then be pinned for the step — so a routine model switch on the server would
-    /// silently pin the wrong mode instead of failing with the one error that names the fix.
-    /// `.unknown` is never read as a refusal: the request then goes, and the server's own
-    /// refusal decides.
+    /// (`LLMExecutionService.resolveServedModel`): adopting the served model name first ensures
+    /// `toolCallingSupport` checks the model Splash actually serves instead of answering `nil`
+    /// for a blank or stale name and pinning prompt-taught for the step. `.unknown` is never read
+    /// as a refusal: the request then goes, and the server's own refusal decides.
     func servedModel(config: LLMConfig) async -> ServedModelReading
 
     // Facts about the SERVER PROCESS rather than about a model on it — its version, its build,

@@ -249,6 +249,7 @@ nonisolated struct MCPToolsSnapshot: Sendable {
         let slug: MCPServerSlug
         let serverDisplayName: String
         let approvalMode: MCPApprovalMode
+        let judgeEnabled: Bool
         let judgeStrictness: MCPJudgeStrictness
         let serverTrusted: Bool
         /// The user marked this exact tool, at this exact hash, always-allowed.
@@ -270,6 +271,7 @@ nonisolated struct MCPToolsSnapshot: Sendable {
             slug: MCPServerSlug,
             serverDisplayName: String,
             approvalMode: MCPApprovalMode,
+            judgeEnabled: Bool = true,
             judgeStrictness: MCPJudgeStrictness = .standard,
             serverTrusted: Bool,
             alwaysAllowed: Bool,
@@ -281,6 +283,7 @@ nonisolated struct MCPToolsSnapshot: Sendable {
             self.slug = slug
             self.serverDisplayName = serverDisplayName
             self.approvalMode = approvalMode
+            self.judgeEnabled = judgeEnabled
             self.judgeStrictness = judgeStrictness
             self.serverTrusted = serverTrusted
             self.alwaysAllowed = alwaysAllowed

@@ -1268,39 +1268,161 @@ final class OrchestratorCoreTailWorkFolderTests: NTMSOrchestratorTestBase, @unch
                      "an all-blank override must clear the slot, not persist an empty struct")
     }
 
-    /// The served-model row under the Autovisor's model field (DEBTS D-B43): its action writes the
-    /// served name into the Manager role's override through the card's own setter — the address
-    /// and provider stay, and the global slot does not move.
-    /// RED: drop `current?.baseURLString` from the setter call → the override loses its address.
-    func testUseServedModelForAutovisorManager_writesOnlyTheManagersModel() async throws {
-        await sut.openWorkFolder(tempDir)
-        await sut.ensureAutovisorTeam()
-        await sut.setAutovisorLLMOverride(
-            baseURL: "http://127.0.0.1:8000", model: "org/old:Q4", provider: .splash)
-        let globalModel = sut.configuration.llmModelName
-        let notice = try XCTUnwrap(ServedModelMismatch.notice(
-            provider: .splash, configuredModel: "org/old:Q4",
-            served: ServedModel(names: ["org/new:Q4"], contextLength: nil)))
+    /// `NTMSOrchestrator.resolveServedModel(for:)` forwards to `LLMExecutionService.resolvingServedModel`.
+    func testResolveServedModel_forwardsToExecutionService() async throws {
+        let lms = LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "qwen")
+        let resolvedLMS = try await sut.resolveServedModel(for: lms)
+        XCTAssertEqual(resolvedLMS, lms)
 
-        await sut.useServedModelForAutovisorManager(notice)
+        let splash = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "")
+        let resolvedSplash = try await sut.resolveServedModel(for: splash)
+        XCTAssertEqual(resolvedSplash, splash, "inert client returns .unknown, leaving config unchanged")
 
-        XCTAssertEqual(sut.autovisorRole?.llmOverride, LLMOverride(
-            baseURLString: "http://127.0.0.1:8000", modelName: "org/new:Q4", provider: .splash))
-        XCTAssertEqual(sut.configuration.llmModelName, globalModel, "the global slot is not the manager's")
+        let stub = InertLLMClient(served: ServedModel(names: ["org/injected:Q4"], contextLength: 32_768))
+        let injectedSplash = try await sut.resolveServedModel(for: splash, client: stub)
+        XCTAssertEqual(injectedSplash.modelName, "org/injected:Q4", "explicit client seam is honored")
     }
 
-    /// No override yet: the action creates one naming only the model, as a model picked in the
-    /// card's own field does.
-    func testUseServedModelForAutovisorManager_withNoOverride_namesOnlyTheModel() async throws {
+    /// `adoptServedModelForAutovisorManager` checks the LIVE manager override, updates stale or
+    /// endpoint-only Splash overrides, preserves valid aliases, ignores other servers/providers,
+    /// and leaves pure inheritance (`nil`) untouched.
+    func testAdoptServedModelForAutovisorManager_checksLiveOverride() async throws {
         await sut.openWorkFolder(tempDir)
         await sut.ensureAutovisorTeam()
-        XCTAssertNil(sut.autovisorRole?.llmOverride, "precondition")
-        let notice = try XCTUnwrap(ServedModelMismatch.notice(
-            provider: .splash, configuredModel: "",
-            served: ServedModel(names: ["org/new:Q4"], contextLength: nil)))
+        let served = try XCTUnwrap(ServedModel(names: ["org/new:Q4", "local"], contextLength: 65_536))
+        let splashURL = "http://127.0.0.1:8000"
 
-        await sut.useServedModelForAutovisorManager(notice)
+        // No-op for non-server-chosen provider or blank URL.
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .lmStudio)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: "   ", provider: .splash)
+        XCTAssertNil(sut.autovisorRole?.llmOverride)
 
+        // Pure inheritance stays nil while global slot updates.
+        sut.configuration.llmProvider = .splash
+        sut.configuration.llmBaseURLString = splashURL
+        sut.configuration.llmModelName = "org/old:Q4"
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .splash)
+        XCTAssertNil(sut.autovisorRole?.llmOverride)
+        XCTAssertEqual(sut.configuration.llmModelName, "org/new:Q4")
+
+        // Explicit stale model updates; provider & URL stay intact; stale probe for another URL is ignored.
+        let separateURL = "http://127.0.0.1:8001"
+        await sut.setAutovisorLLMOverride(baseURL: separateURL, model: "org/old:Q4", provider: .splash)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .splash)
+        XCTAssertEqual(sut.autovisorRole?.llmOverride?.modelName, "org/old:Q4", "stale URL probe ignored")
+
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: separateURL, provider: .splash)
+        XCTAssertEqual(
+            sut.autovisorRole?.llmOverride,
+            LLMOverride(baseURLString: separateURL, modelName: "org/new:Q4", provider: .splash))
+
+        // Valid alias preserved.
+        await sut.setAutovisorLLMOverride(baseURL: separateURL, model: "local", provider: .splash)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: separateURL, provider: .splash)
+        XCTAssertEqual(sut.autovisorRole?.llmOverride?.modelName, "local")
+
+        // Endpoint-only override with non-matching global fills model.
+        sut.configuration.llmProvider = .lmStudio
+        sut.configuration.llmModelName = "qwen"
+        await sut.setAutovisorLLMOverride(baseURL: separateURL, model: nil, provider: .splash)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: separateURL, provider: .splash)
+        XCTAssertEqual(
+            sut.autovisorRole?.llmOverride,
+            LLMOverride(baseURLString: separateURL, modelName: "org/new:Q4", provider: .splash))
+
+        // Provider/URL inherited (`nil`) from global Splash slot: stale model updates, same-server
+        // endpoint-only stays nil, separate-server endpoint-only with matching global fills model.
+        sut.configuration.llmProvider = .splash
+        sut.configuration.llmBaseURLString = splashURL
+        sut.configuration.llmModelName = "org/new:Q4"
+        await sut.setAutovisorLLMOverride(baseURL: nil, model: "org/old:Q4", provider: nil)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .splash)
         XCTAssertEqual(sut.autovisorRole?.llmOverride, LLMOverride(modelName: "org/new:Q4"))
+
+        await sut.setAutovisorLLMOverride(baseURL: splashURL, model: nil, provider: .splash)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .splash)
+        XCTAssertNil(sut.autovisorRole?.llmOverride?.modelName)
+
+        await sut.setAutovisorLLMOverride(baseURL: separateURL, model: nil, provider: .splash)
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: separateURL, provider: .splash)
+        XCTAssertEqual(sut.autovisorRole?.llmOverride?.modelName, "org/new:Q4")
+
+        // Kept newer-build override (`unreadable != nil`) is untouched.
+        let kept = try JSONDecoder().decode(
+            LLMOverride.self,
+            from: Data(#"{"provider":"mlx-server","baseURLString":"http://127.0.0.1:8000","modelName":"m"}"#.utf8))
+        await sut.mutateWorkFolder { proj in
+            guard let ti = proj.teams.firstIndex(where: { $0.templateID == AutovisorConstants.teamTemplateID }),
+                  var role = proj.teams[ti].roles.first(where: { !$0.isSupervisor }) else { return }
+            role.llmOverride = kept
+            proj.teams[ti].updateRole(role)
+        }
+        await sut.adoptServedModelForAutovisorManager(served, baseURL: splashURL, provider: .splash)
+        XCTAssertEqual(sut.autovisorRole?.llmOverride?.unreadable?.provider, "mlx-server")
+    }
+
+    func testEffectiveModel_andListTeams_useNotedServedModelForEmptySplash_andOmitEmptyRoleModel() async throws {
+        await sut.openWorkFolder(tempDir)
+        sut.configuration.llmProvider = .lmStudio
+        sut.configuration.llmBaseURLString = "http://127.0.0.1:1234"
+        sut.configuration.llmModelName = "openai/gpt-oss-20b"
+
+        let splashURL = "http://127.0.0.1:8000"
+        let role = TeamRoleDefinition(
+            id: "r-splash", name: "Splash Engineer", prompt: "Work", toolIDs: [],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(baseURLString: splashURL, provider: .splash))
+
+        // Before any Splash listing was noted, cross-provider Splash override resolves to "" (not LM Studio's model).
+        XCTAssertEqual(sut.effectiveModel(of: role), "")
+
+        // Put the role into a selectable team and call `list_teams`: empty roleModel must be omitted (`nil`).
+        let team = Team(
+            name: "Splash Team", description: "Test",
+            roles: [role], artifacts: [],
+            settings: TeamSettings(), graphLayout: TeamGraphLayout())
+        await sut.mutateWorkFolder { proj in
+            proj.teams.append(team)
+        }
+        let beforeText = sut.handleExternalListTeams(args: [:], within: sut.currentFolderLifecycle).outputJSON
+        XCTAssertTrue(beforeText.contains("Splash Engineer"), beforeText)
+        XCTAssertFalse(beforeText.contains(#""model":"""#), "empty roleModel must be omitted: \(beforeText)")
+
+        // Once Splash's served model is noted, `effectiveModel(of:)` returns `resolvedModelName`
+        // for blank and stale role overrides alike while preserving an exact matching alias.
+        let served = try XCTUnwrap(ServedModel(names: ["org/splash:Q4", "local"], contextLength: 131_072))
+        sut.llmExecutionService.noteServedModel(served, baseURLString: splashURL + "/")
+        XCTAssertEqual(sut.effectiveModel(of: role), "org/splash:Q4")
+
+        let staleRole = TeamRoleDefinition(
+            id: "r-stale", name: "Stale Splash", prompt: "Work", toolIDs: [],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(baseURLString: splashURL, modelName: "org/old:Q4", provider: .splash))
+        XCTAssertEqual(sut.effectiveModel(of: staleRole), "org/splash:Q4")
+
+        let aliasRole = TeamRoleDefinition(
+            id: "r-alias", name: "Alias Splash", prompt: "Work", toolIDs: [],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(baseURLString: splashURL, modelName: "local", provider: .splash))
+        XCTAssertEqual(sut.effectiveModel(of: aliasRole), "local")
+
+        let unnotedExplicitRole = TeamRoleDefinition(
+            id: "r-unnoted", name: "Unnoted Splash", prompt: "Work", toolIDs: [],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(baseURLString: "http://127.0.0.1:8099", modelName: "org/pinned:Q4", provider: .splash))
+        XCTAssertEqual(sut.effectiveModel(of: unnotedExplicitRole), "org/pinned:Q4")
+
+        // Same fallback for global blank or whitespace-only Splash slot (`effectiveModel(of: nil)`).
+        sut.configuration.llmProvider = .splash
+        sut.configuration.llmBaseURLString = splashURL
+        sut.configuration.llmModelName = ""
+        XCTAssertEqual(sut.effectiveModel(of: nil), "org/splash:Q4")
+        sut.configuration.llmModelName = "   "
+        XCTAssertEqual(sut.effectiveModel(of: nil), "org/splash:Q4")
+        let blankRole = TeamRoleDefinition(
+            id: "r-blank", name: "Blank Splash", prompt: "Work", toolIDs: [],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(baseURLString: "http://127.0.0.1:8099", modelName: "   ", provider: .splash))
+        XCTAssertEqual(sut.effectiveModel(of: blankRole), "")
     }
 }

@@ -263,7 +263,7 @@ final class NilFallbackToolErrorGuidanceTests: XCTestCase {
         let guidance = try XCTUnwrap(ToolErrorNotePolicy.direction(for: envelope, allowedToolNames: [ToolNames.askSupervisor]))
 
         XCTAssertTrue(
-            guidance.contains("Do NOT retry this command"),
+            guidance.contains("Do not retry this command"),
             "a denied command never executed — retrying re-hits the same policy, got: \(guidance)"
         )
         XCTAssertTrue(

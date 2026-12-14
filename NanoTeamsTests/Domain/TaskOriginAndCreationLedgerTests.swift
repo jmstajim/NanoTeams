@@ -112,10 +112,10 @@ final class TaskOriginAndCreationLedgerTests: XCTestCase {
     /// a settings.json that still carries it decodes, keeps `contextUpdatedAt`, and the next write
     /// leaves the dead key out.
     func testProjectSettings_aStoredContextUpdatedAtMonotonic_isIgnored_andNotWrittenBack() throws {
-        let json = #"{ "context": "keep-me", "contextUpdatedAt": "2026-11-01T01:00:00Z", "contextUpdatedAtMonotonic": "2026-11-01T01:00:00Z" }"#
+        let json = #"{ "context": "keep-me", "contextUpdatedAt": "2026-11-01T22:00:00Z", "contextUpdatedAtMonotonic": "2026-11-01T22:00:00Z" }"#
         let decoded = try decoder.decode(ProjectSettings.self, from: Data(json.utf8))
         XCTAssertEqual(decoded.context, "keep-me")
-        XCTAssertEqual(decoded.contextUpdatedAt, ISO8601DateFormatter().date(from: "2026-11-01T01:00:00Z"))
+        XCTAssertEqual(decoded.contextUpdatedAt, ISO8601DateFormatter().date(from: "2026-11-01T22:00:00Z"))
 
         let written = try XCTUnwrap(String(data: try encoder.encode(decoded), encoding: .utf8))
         XCTAssertTrue(written.contains("\"contextUpdatedAt\""))

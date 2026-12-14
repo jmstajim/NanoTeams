@@ -28,7 +28,7 @@ struct MCPAnnotationChipsView: View {
             // draws about 410 points of fixed-size chips, and the chat column can be 200 wide.
             // Until 2026-10-28 this was one `HStack`, and the card grew past its column.
             if let row = chips.claimedRow(note: claimNote) {
-                ClaimedChipsFlow(spacing: Self.chipSpacing, lineSpacing: Self.lineSpacing) {
+                TerminalFlowLayout(spacing: Self.chipSpacing, lineSpacing: Self.lineSpacing) {
                     ForEach(row.chips) { chip in
                         Self.badge(for: chip)
                             .layoutProbe("chip:\(chip.id)")
@@ -51,7 +51,7 @@ struct MCPAnnotationChipsView: View {
             if let assumed = chips.assumedLine {
                 Text(assumed)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
         }
     }
@@ -61,7 +61,7 @@ struct MCPAnnotationChipsView: View {
     static func noteText(_ note: String) -> some View {
         Text(note)
             .font(Typography.term2xs)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .lineLimit(1)
             .padding(.leading, Spacing.xxs)
     }
@@ -77,82 +77,5 @@ struct MCPAnnotationChipsView: View {
         case .caution:
             TerminalStatusBadge(glyph: TerminalGlyph.review, label: chip.label, color: Colors.warning)
         }
-    }
-}
-
-// MARK: - The claimed row's layout
-
-/// The claimed chips, and the note after the last of them, left to right on their first text
-/// baseline — the `HStack` this replaced — broken onto a new line wherever the next one would
-/// cross the width offered. Every item keeps its own size: a chip is fixed-size and never
-/// narrowed, so its label never breaks inside it; only the note, which truncates, is ever
-/// offered less than it asks for, and only when it does not fit on a line of its own. With no
-/// width offered (an ideal size, `.fixedSize()`) everything is one line. Reports the width its
-/// widest line USES, so a leading-aligned frame around it stays where it was.
-private struct ClaimedChipsFlow: Layout {
-    let spacing: CGFloat
-    let lineSpacing: CGFloat
-
-    /// Where each subview goes, and at what size, for a width of `maxWidth`.
-    private struct Arrangement {
-        var origins: [CGPoint] = []
-        var sizes: [CGSize] = []
-        var size: CGSize = .zero
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(subviews, within: proposal.width ?? .infinity).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let arrangement = arrange(subviews, within: bounds.width)
-        for (index, subview) in subviews.enumerated() {
-            let origin = arrangement.origins[index]
-            subview.place(
-                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: ProposedViewSize(arrangement.sizes[index]))
-        }
-    }
-
-    /// One pass: each item at its ideal size (never wider than a line), placed after the one
-    /// before it or at the start of a new line; each line is closed by aligning its items on the
-    /// first text baseline, the way an `HStack(alignment: .firstTextBaseline)` does.
-    private func arrange(_ subviews: Subviews, within maxWidth: CGFloat) -> Arrangement {
-        var arrangement = Arrangement()
-        var baselines: [CGFloat] = []
-        var lineStart = 0
-        var x: CGFloat = 0
-        var lineTop: CGFloat = 0
-        var widest: CGFloat = 0
-
-        func closeLine(upTo end: Int) {
-            guard lineStart < end else { return }
-            let ascent = baselines[lineStart..<end].max() ?? 0
-            var descent: CGFloat = 0
-            for index in lineStart..<end {
-                arrangement.origins[index].y = lineTop + ascent - baselines[index]
-                descent = max(descent, arrangement.sizes[index].height - baselines[index])
-            }
-            lineTop += ascent + descent + lineSpacing
-        }
-
-        for (index, subview) in subviews.enumerated() {
-            let ideal = subview.sizeThatFits(.unspecified)
-            let proposal = ProposedViewSize(width: min(ideal.width, maxWidth), height: nil)
-            let size = subview.sizeThatFits(proposal)
-            if x > 0, x + size.width > maxWidth {
-                closeLine(upTo: index)
-                lineStart = index
-                x = 0
-            }
-            arrangement.origins.append(CGPoint(x: x, y: 0))
-            arrangement.sizes.append(size)
-            baselines.append(subview.dimensions(in: proposal)[VerticalAlignment.firstTextBaseline])
-            widest = max(widest, x + size.width)
-            x += size.width + spacing
-        }
-        closeLine(upTo: subviews.count)
-        arrangement.size = CGSize(width: widest, height: subviews.isEmpty ? 0 : lineTop - lineSpacing)
-        return arrangement
     }
 }

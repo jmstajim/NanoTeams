@@ -446,7 +446,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
 
     /// Allowlist matching is case-insensitive on BOTH sides (stored entries and the model's
     /// spec are lowercased before comparison), and a non-matching target denies. Auto +
-    /// Safety Off is used so the allowlist is the ONLY thing that can deny — a pass-through
+    /// judge off is used so the allowlist is the ONLY thing that can deny — a pass-through
     /// at index 0 proves the match, a deny at index 1 proves the deny arm.
     func testAllowlist_matchesTargetSpecCaseInsensitively_andDeniesEverythingElse() async {
         let results = await gate(
@@ -455,14 +455,14 @@ final class ComputerUseGateResolutionTests: XCTestCase {
                 call(ToolNames.uiClick, #"{"x":10,"y":10,"target":"ZZZOtherApp"}"#, providerID: "out"),
             ],
             policy: ComputerUsePolicy(
-                mode: .auto, restrictionLevel: .off, targetAppAllowlist: ["ZZZPhantomApp"]))
+                mode: .auto, judgeEnabled: false, targetAppAllowlist: ["ZZZPhantomApp"]))
 
         XCTAssertNil(results[0], "a differently-cased spelling of an allowlisted app must be allowed")
         assertIsComputerUseDeny(results[1])
         XCTAssertTrue(
             denyMessage(results[1]).contains("allowlist"),
             "the deny must name the allowlist, got: \(denyMessage(results[1]))")
-        XCTAssertEqual(judgeClient.callCount, 0, "Safety = Off never reaches the judge")
+        XCTAssertEqual(judgeClient.callCount, 0, "Disabled judge never runs")
     }
 
     /// The documented `else` arm of the allowlist resolution: a whole-screen action has no
@@ -472,7 +472,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
         let results = await gate(
             [call(ToolNames.uiClick, #"{"x":10,"y":10}"#)],
             policy: ComputerUsePolicy(
-                mode: .auto, restrictionLevel: .off, targetAppAllowlist: ["ZZZPhantomApp"]))
+                mode: .auto, judgeEnabled: false, targetAppAllowlist: ["ZZZPhantomApp"]))
 
         assertIsComputerUseDeny(results[0])
         XCTAssertTrue(
@@ -486,17 +486,17 @@ final class ComputerUseGateResolutionTests: XCTestCase {
     func testAllowlist_empty_leavesUntargetedActionsAlone() async {
         let results = await gate(
             [call(ToolNames.uiClick, #"{"x":10,"y":10}"#)],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         XCTAssertTrue(results.isEmpty, "no allowlist configured → no allowlist restriction")
     }
 
     /// The self-guard's by-name arm: a target spelled "NanoTeams" in any casing is refused
-    /// before every other tier, including Auto + Safety Off which allows everything else.
-    func testSelfGuard_targetNamedNanoTeams_isDeniedEvenWithSafetyOff() async {
+    /// before every other tier, including Auto + judge off which allows everything else.
+    func testSelfGuard_targetNamedNanoTeams_isDeniedEvenWithJudgeOff() async {
         let results = await gate(
             [call(ToolNames.uiClick, #"{"x":10,"y":10,"target":"nAnOtEaMs"}"#)],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         assertIsComputerUseDeny(results[0])
         XCTAssertTrue(
@@ -513,7 +513,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
 
         let results = await gate(
             [call(ToolNames.uiClick, #"{"x":5000,"y":5000}"#)],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         assertIsComputerUseDeny(results[0])
         XCTAssertTrue(
@@ -531,7 +531,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
                 call(ToolNames.uiClick, #"{"x":999,"y":999}"#, providerID: "inside"),
                 call(ToolNames.uiClick, #"{"x":1000,"y":999}"#, providerID: "past-edge"),
             ],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         XCTAssertNil(results[0], "the last addressable pixel is in bounds")
         assertIsComputerUseDeny(results[1])
@@ -544,7 +544,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
     func testPointerBounds_withNoCaptureYet_areUnknownRatherThanOutOfBounds() async {
         let results = await gate(
             [call(ToolNames.uiClick, #"{"x":5000,"y":5000}"#)],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         XCTAssertTrue(
             results.isEmpty,
@@ -680,10 +680,60 @@ final class ComputerUseGateResolutionTests: XCTestCase {
     /// refuses it through the SAME resolver the gate reads (`ComputerUseArguments`), naming the
     /// argument — so nothing runs, and the model is told to complete the call rather than "do
     /// not retry", which a `COMPUTER_USE_DENIED` would have said (2026-11-09).
+    /// Four-way decoupling matrix through the real gate:
+    /// (judgeEnabled: true/false) × (restrictions: empty/configured).
+    func testGate_fourWayMatrix_judgeAndRestrictionsAreIndependent() async {
+        let clickSafari = call(ToolNames.uiClick, #"{"x":10,"y":10,"target":"ZZZPhantomApp"}"#, providerID: "allow")
+        let blockedType = call(ToolNames.uiType, #"{"text":"my secret","target":"ZZZPhantomApp"}"#, providerID: "type")
+        let blockedKey = call(ToolNames.uiKey, #"{"keys":"cmd+q","target":"ZZZPhantomApp"}"#, providerID: "key")
+
+        // 1. Both On (judgeEnabled=true + restrictions): blocked actions deny with 0 judge calls; allowed click asks judge.
+        judgeClient.verdictJSON = #"{"decision":"OK","reason":"ok"}"#
+        let bothOnResults = await gate(
+            [blockedType, blockedKey, clickSafari],
+            policy: ComputerUsePolicy(
+                mode: .auto, judgeEnabled: true,
+                targetAppAllowlist: ["ZZZPhantomApp"],
+                blockedTypingPatterns: ["secret"],
+                blockedKeyCombos: ["cmd\\+q"]))
+        assertIsComputerUseDeny(bothOnResults[0])
+        assertIsComputerUseDeny(bothOnResults[1])
+        XCTAssertNil(bothOnResults[2])
+        XCTAssertEqual(judgeClient.callCount, 1, "only the unblocked action should reach the judge")
+
+        // 2. Restrictions-only (judgeEnabled=false + restrictions): blocked still deny; allowed passes with 0 judge calls.
+        let restrictionsOnlyResults = await gate(
+            [blockedType, blockedKey, clickSafari],
+            policy: ComputerUsePolicy(
+                mode: .auto, judgeEnabled: false,
+                targetAppAllowlist: ["ZZZPhantomApp"],
+                blockedTypingPatterns: ["secret"],
+                blockedKeyCombos: ["cmd\\+q"]))
+        assertIsComputerUseDeny(restrictionsOnlyResults[0])
+        assertIsComputerUseDeny(restrictionsOnlyResults[1])
+        XCTAssertNil(restrictionsOnlyResults[2])
+        XCTAssertEqual(judgeClient.callCount, 1, "judgeEnabled=false must make 0 additional judge calls")
+
+        // 3. Judge-only (judgeEnabled=true + empty restrictions): judge is called and can deny.
+        judgeClient.verdictJSON = #"{"decision":"DENY","reason":"Too risky"}"#
+        let judgeOnlyResults = await gate(
+            [clickSafari],
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: true))
+        assertIsComputerUseDeny(judgeOnlyResults[0])
+        XCTAssertEqual(judgeClient.callCount, 2)
+
+        // 4. Both Off (judgeEnabled=false + empty restrictions): passes with 0 judge calls.
+        let bothOffResults = await gate(
+            [clickSafari],
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
+        XCTAssertTrue(bothOffResults.isEmpty)
+        XCTAssertEqual(judgeClient.callCount, 2)
+    }
+
     func testGate_actionMissingAnArgument_holdsNoCard_andTheHandlerNamesIt() async {
         let results = await gate(
             [call(ToolNames.uiClick, #"{"y":10}"#)],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
         XCTAssertNil(results[0], "no card and no denial for a call the handler refuses itself")
 
         let handled = await UIClickTool().handle(
@@ -697,17 +747,24 @@ final class ComputerUseGateResolutionTests: XCTestCase {
 
     // MARK: - parseComputerUseAction
 
-    /// Malformed arguments are read the way the runtime reads them (`ToolCallArguments`):
-    /// prose is wrapped under `__raw_input__`, which no computer-use action reads, and an empty
-    /// or `null` document is no arguments. A capture then degrades to the whole screen (its only
-    /// argument is optional), while every action that REQUIRES arguments returns nil — nothing
-    /// invents coordinates, or text.
+    /// Empty or `null` documents represent omitted arguments, so `screen_capture` (whose
+    /// arguments are all optional) defaults to the whole screen while pointer/keyboard actions
+    /// return nil. Malformed JSON (`{`) and unreadable bare prose (`"not json at all"`,
+    /// `"\"a string\""`) are refused by the runtime on 0-required-string tools (T17d/T26), so
+    /// every computer-use tool returns nil for them and holds no approval card.
     func testParse_malformedArguments_captureDegradesToScreen_pointerActionsReturnNil() async {
-        for bad in ["not json at all", "", "{", "null", "\"a string\""] {
+        for emptyDoc in ["", "null"] {
             XCTAssertEqual(
-                service.parseComputerUseAction(name: ToolNames.screenCapture, argsJSON: bad),
+                service.parseComputerUseAction(name: ToolNames.screenCapture, argsJSON: emptyDoc),
                 ComputerUseAction.capture(target: "screen", windowTitle: nil),
-                "a capture with unusable arguments must default to the whole screen: \(bad)")
+                "a capture with empty/null arguments must default to the whole screen: \(emptyDoc)")
+        }
+        for rejected in ["not json at all", "{", "\"a string\""] {
+            XCTAssertNil(
+                service.parseComputerUseAction(name: ToolNames.screenCapture, argsJSON: rejected),
+                "malformed JSON or bare prose on screen_capture must be refused: \(rejected)")
+        }
+        for bad in ["not json at all", "", "{", "null", "\"a string\""] {
             XCTAssertNil(
                 service.parseComputerUseAction(name: ToolNames.uiClick, argsJSON: bad),
                 "a click must not resolve without coordinates: \(bad)")
@@ -731,7 +788,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
         }
         let results = await gate(
             [call(ToolNames.uiClick, "[1,2,3]")],
-            policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+            policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
         XCTAssertNil(results[0], "no card and no denial for a call the runtime refuses itself")
     }
 
@@ -772,9 +829,9 @@ final class ComputerUseGateResolutionTests: XCTestCase {
             ComputerUseAction.scroll(x: 1, y: 2, dx: -120, dy: 40, target: nil))
     }
 
-    /// The parse routes `button` through `ComputerUseAction.normalizedButton` — the shared
-    /// resolver — so only an explicit right stays right. Anything the model spelled some
-    /// other way must not silently become the more disruptive action.
+    /// `ui_click.button` accepts `"left"` / `"right"` (case-insensitive, trimmed), defaults to
+    /// `"left"` when absent, and refuses unrecognised values like `"middle"` instead of silently
+    /// left-clicking (T3).
     func testParse_click_buttonIsNormalizedThroughTheSharedResolver() async {
         func button(_ json: String) -> String? {
             if case .click(_, _, let b, _, _)? =
@@ -783,8 +840,9 @@ final class ComputerUseGateResolutionTests: XCTestCase {
         }
         XCTAssertEqual(button(#"{"x":1,"y":2,"button":"RIGHT"}"#), "right", "casing must not matter")
         XCTAssertEqual(button(#"{"x":1,"y":2,"button":"  right  "}"#), "right", "padding must not matter")
-        XCTAssertEqual(button(#"{"x":1,"y":2,"button":"middle"}"#), "left",
-                       "an unrecognised button must not escalate to right-click")
+        XCTAssertEqual(button(#"{"x":1,"y":2,"button":"LEFT"}"#), "left", "explicit left accepted")
+        XCTAssertNil(button(#"{"x":1,"y":2,"button":"middle"}"#),
+                     "an unrecognised button must be refused, not silently left-clicked")
         XCTAssertEqual(button(#"{"x":1,"y":2}"#), "left", "absent button means left")
     }
 

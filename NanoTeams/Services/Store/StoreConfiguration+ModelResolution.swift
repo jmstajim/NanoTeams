@@ -53,20 +53,113 @@ extension StoreConfiguration {
     func resolvedVisionModel(for raw: String) -> String {
         let override = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard override.isEmpty else { return override }
+        if resolvedVisionProvider.modelChosenByServer,
+           resolvedVisionProvider != llmProvider
+           || resolvedVisionBaseURL.normalizedBaseURL != llmBaseURLString.normalizedBaseURL
+        {
+            return ""
+        }
         return llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The Vision field's target for its mismatch row (`ModelFieldTarget`): what `analyze_image`
-    /// sends (`visionLLMConfig`, trimmed on both branches), while Vision is on and names something
-    /// of its own — a model, an address or a provider. A Vision slot that only inherits runs on
-    /// Settings → LLM, whose own row covers it, and a "Use" here would give Vision a model of its
-    /// own the person never chose.
-    var visionModelFieldTarget: ModelFieldTarget? {
-        let namesItsOwn = !visionModelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !visionBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || visionProvider != nil
-        guard namesItsOwn, let config = visionLLMConfig else { return nil }
-        return ModelFieldTarget(config)
+    // MARK: - Auto-selecting a server-chosen model
+
+    /// Updates every persisted settings slot pointing at `(provider, baseURL)` whose configured
+    /// model is not answered by `served` to `served.suggestedName`, when `provider` chooses its
+    /// own model (`LLMProvider.modelChosenByServer`).
+    ///
+    /// Preserves:
+    /// - valid aliases (`served.answers(to: current) == true`),
+    /// - kept settings from a newer build (`unreadableGlobalSlot`, `unreadableVisionSlot`,
+    ///   `LLMOverride.unreadable`, `unreadableStoredBenchmarkTarget`),
+    /// - inheritance (a Vision slot or override that overrides nothing stays blank/`nil` and
+    ///   follows the global or calling role's slot automatically; an endpoint-only override on
+    ///   a different server than global fills its own model so it never displays the other
+    ///   server's name after a restart).
+    func adoptServedModel(_ served: ServedModel, baseURL: String, provider: LLMProvider) {
+        let normalized = baseURL.normalizedBaseURL
+        guard provider.modelChosenByServer, !normalized.isEmpty else { return }
+        noteServedModelVision(served, baseURL: baseURL, provider: provider)
+        onServedModelAdopted?(served, baseURL, provider)
+
+        let globalMatches = unreadableGlobalSlot == nil
+            && llmProvider == provider
+            && llmBaseURLString.normalizedBaseURL == normalized
+        if globalMatches, !served.answers(to: llmModelName) {
+            llmModelName = served.suggestedName
+        }
+
+        if visionEnabled,
+           served.vision == true,
+           unreadableVisionSlot == nil,
+           resolvedVisionProvider == provider,
+           resolvedVisionBaseURL.normalizedBaseURL == normalized
+        {
+            let namesModel = !visionModelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let namesEndpoint = visionProvider != nil
+                || !visionBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if namesModel {
+                if !served.answers(to: visionModelName) {
+                    visionModelName = served.suggestedName
+                }
+            } else if namesEndpoint, !globalMatches {
+                visionModelName = served.suggestedName
+            }
+        }
+
+        let overrideKeyPaths: [ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>] = [
+            \.teamGenLLMOverride,
+            \.bashJudgeLLMOverride,
+            \.computerUseJudgeLLMOverride,
+            \.mcpJudgeLLMOverride,
+            \.macOSJudgeLLMOverride,
+        ]
+        for keyPath in overrideKeyPaths {
+            adoptServedModel(
+                served,
+                normalizedBaseURL: normalized,
+                provider: provider,
+                globalMatches: globalMatches,
+                inOverride: keyPath)
+        }
+
+        adoptBenchmarkServedModel(served, baseURL: baseURL, provider: provider)
+    }
+
+    /// Updates only `benchmarkTarget` when it points at `(provider, baseURL)` and is not answered
+    /// by `served`, leaving unreadable newer-build targets and active app LLM settings untouched.
+    func adoptBenchmarkServedModel(_ served: ServedModel, baseURL: String, provider: LLMProvider) {
+        let normalized = baseURL.normalizedBaseURL
+        guard provider.modelChosenByServer,
+              !normalized.isEmpty,
+              unreadableStoredBenchmarkTarget == nil,
+              var target = benchmarkTarget,
+              target.provider == provider,
+              target.baseURLString.normalizedBaseURL == normalized,
+              !served.answers(to: target.modelName)
+        else { return }
+        target.modelName = served.suggestedName
+        benchmarkTarget = target
+    }
+
+    private func adoptServedModel(
+        _ served: ServedModel,
+        normalizedBaseURL normalized: String,
+        provider: LLMProvider,
+        globalMatches: Bool,
+        inOverride keyPath: ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>
+    ) {
+        guard let override = self[keyPath: keyPath], !override.overridesNothing else { return }
+        let effectiveProvider = override.provider ?? llmProvider
+        let effectiveURL = (Self.nonBlank(override.baseURLString) ?? llmBaseURLString).normalizedBaseURL
+        guard effectiveProvider == provider, effectiveURL == normalized else { return }
+
+        if let model = override.modelName {
+            guard !served.answers(to: model) else { return }
+            writeOverride(keyPath, \.modelName, Optional(served.suggestedName))
+        } else if !globalMatches {
+            writeOverride(keyPath, \.modelName, Optional(served.suggestedName))
+        }
     }
 
     // MARK: - Servers the app may dial
@@ -94,7 +187,7 @@ extension StoreConfiguration {
         var urls = [llmBaseURLString] + rememberedLLMEndpointURLs
         urls += [benchmarkTarget?.baseURLString, visionBaseURLString, namedEmbeddingConfig?.baseURLString]
             .compactMap { $0 }
-        urls += [bashJudgeLLMOverride, computerUseJudgeLLMOverride, mcpJudgeLLMOverride, teamGenLLMOverride]
+        urls += [bashJudgeLLMOverride, computerUseJudgeLLMOverride, mcpJudgeLLMOverride, macOSJudgeLLMOverride, teamGenLLMOverride]
             .compactMap { $0?.namedBaseURLString }
         urls += [
             unreadableGlobalSlot?.baseURLString, unreadableVisionSlot?.baseURLString,
@@ -161,7 +254,7 @@ extension StoreConfiguration {
             )
         ]
 
-        if let vision = visionLLMConfig {
+        if let vision = visionLLMConfig, !vision.modelName.isEmpty {
             slots.insert(ModelSlotReference(
                 modelName: vision.modelName,
                 normalizedBase: vision.baseURLString.normalizedBaseURL,
@@ -177,6 +270,7 @@ extension StoreConfiguration {
         if bashJudgeIsActive { insertOverrideSlot(bashJudgeLLMOverride, into: &slots) }
         if computerUseJudgeIsActive { insertOverrideSlot(computerUseJudgeLLMOverride, into: &slots) }
         if mcpJudgeIsActive { insertOverrideSlot(mcpJudgeLLMOverride, into: &slots) }
+        if macOSJudgeIsActive { insertOverrideSlot(macOSJudgeLLMOverride, into: &slots) }
         // Team generation has no on/off toggle — a configured override is
         // always a live slot.
         insertOverrideSlot(teamGenLLMOverride, into: &slots)
@@ -200,15 +294,20 @@ extension StoreConfiguration {
     /// "Ask AI" advisory on the MANUAL approval card
     /// (`BashAdviceService.advise`), so gating on `.auto` alone would unload a
     /// model Manual and Semi-automatic actively use. Only two things really
-    /// retire it: bash off entirely, or Safety=Off, which short-circuits to
-    /// allow before the judge is ever consulted.
+    /// retire it: bash off entirely, or the LLM judge switched off
+    /// (`!bashJudgeEnabled`).
     private var bashJudgeIsActive: Bool {
-        bashMode != .off && bashRestrictionLevel != .off
+        bashMode != .off && bashJudgeEnabled
     }
 
     /// Same shape for the computer-use judge.
     private var computerUseJudgeIsActive: Bool {
-        computerUseMode == .auto && computerUseRestrictionLevel != .off
+        computerUseMode == .auto && computerUseJudgeEnabled
+    }
+
+    /// The macOS integration judge serves both Auto Judge axes and "Ask AI" on held cards.
+    private var macOSJudgeIsActive: Bool {
+        macOSIntegrationsPolicy.isJudgeActive
     }
 
     private func insertOverrideSlot(
@@ -238,12 +337,22 @@ extension StoreConfiguration {
     /// a guard whose failure mode is killing a live request.
     private func resolvedOverrideSlot(_ override: LLMOverride?) -> ModelSlotReference? {
         guard let override, !override.overridesNothing else { return nil }
-        let model = Self.inherited(override.modelName, fallback: llmModelName)
+        let provider = override.provider ?? llmProvider
         let base = Self.inherited(override.baseURLString, fallback: llmBaseURLString)
+        let trimmedModel = override.modelName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let model: String
+        if trimmedModel.isEmpty,
+           provider.modelChosenByServer,
+           provider != llmProvider || base.normalizedBaseURL != llmBaseURLString.normalizedBaseURL
+        {
+            model = ""
+        } else {
+            model = trimmedModel.isEmpty ? llmModelName.trimmingCharacters(in: .whitespacesAndNewlines) : trimmedModel
+        }
         guard !model.isEmpty else { return nil }
         return ModelSlotReference(
             modelName: model, normalizedBase: base.normalizedBaseURL,
-            provider: override.provider ?? llmProvider)
+            provider: provider)
     }
 
     private static func inherited(_ value: String?, fallback: String) -> String {

@@ -14,15 +14,19 @@ struct RoleScratchpadPanel: View {
             isExpanded: $isExpanded
         ) {
             Text(content)
-                .font(Typography.caption)
-                .padding(Spacing.s)
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textPrimary)
+                .textSelection(.enabled)
+                .padding(Spacing.xsPlus)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.yellowTint)
-                )
-                .padding(.horizontal, Spacing.standard)
-                .padding(.bottom, Spacing.s)
+                .background(Colors.yellowTint)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Colors.yellow)
+                        .frame(width: 2)
+                }
+                .padding(.horizontal, Spacing.s)
+                .padding(.bottom, Spacing.xs)
         }
     }
 }

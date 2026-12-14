@@ -46,30 +46,39 @@ struct NotificationItemView: View {
     /// status colour, the body on a tinted block. Built per case in `body`, so no case reaches
     /// it without a body of its own — an event never does.
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-            ActivityFeedIconAvatar(icon: type.icon(isChatMode: isChatMode), color: resolvedColor)
-
-            VStack(alignment: .leading, spacing: ActivityCardTokens.contentSpacing) {
-                HStack(spacing: Spacing.s) {
-                    Text(type.title(for: role, isChatMode: isChatMode))
-                        .font(Typography.termXs.weight(.semibold))
-                        .foregroundStyle(resolvedColor)
-                    Spacer()
-                }
-
-                content()
-                    .padding(ActivityCardTokens.cardPadding)
-                    .background(
-                        RoundedRectangle.squircle(ActivityCardTokens.cornerRadius)
-                            .fill(type.tintColor(isChatMode: isChatMode))
-                    )
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
+                ActivityFeedIconAvatar(
+                    icon: type.icon(isChatMode: isChatMode),
+                    color: resolvedColor,
+                    size: 14
+                )
+                Text(type.title(for: role, isChatMode: isChatMode))
+                    .font(Typography.termXs.weight(.semibold))
+                    .foregroundStyle(resolvedColor)
+                Spacer()
             }
+
+            content()
+                .padding(.vertical, Spacing.xsPlus)
+                .padding(.leading, Spacing.s)
+                .padding(.trailing, Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Rectangle()
+                        .fill(type.tintColor(isChatMode: isChatMode))
+                )
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(resolvedColor)
+                        .frame(width: 2)
+                }
         }
     }
 }
 
 #Preview("Answered") {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     NotificationItemView(
         stepID: "preview",
         role: .productManager,
@@ -87,11 +96,12 @@ struct NotificationItemView: View {
     .padding()
     .frame(width: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(config)
 }
 
 #Preview("Auto-Answered") {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     NotificationItemView(
         stepID: "preview",
         role: .softwareEngineer,
@@ -109,11 +119,12 @@ struct NotificationItemView: View {
     .padding()
     .frame(width: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(config)
 }
 
 #Preview("Answered by an external agent") {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     NotificationItemView(
         stepID: "preview",
         role: .softwareEngineer,
@@ -132,11 +143,12 @@ struct NotificationItemView: View {
     .padding()
     .frame(width: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(config)
 }
 
 #Preview("External agent closed the task") {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     NotificationItemView(
         stepID: "preview",
         role: .supervisor,
@@ -146,11 +158,12 @@ struct NotificationItemView: View {
     .padding()
     .frame(width: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(config)
 }
 
 #Preview("Failed") {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     NotificationItemView(
         stepID: "preview",
         role: .softwareEngineer,
@@ -160,5 +173,6 @@ struct NotificationItemView: View {
     .padding()
     .frame(width: 500)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
     .environment(config)
 }

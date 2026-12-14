@@ -49,7 +49,7 @@ final class StepExecutionContextFillTests: XCTestCase {
     func testLegacyJSON_withoutTheKey_decodes() throws {
         let json = """
         {"id":"engineer","role":"softwareEngineer","title":"work",
-         "expectedArtifacts":[],"status":"pending","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
+         "expectedArtifacts":[],"status":"pending","createdAt":"2026-01-01T22:00:00Z","updatedAt":"2026-01-01T22:00:00Z",
          "messages":[],"artifacts":[],"toolCalls":[],"consultations":[],
          "meetingIDs":[],"amendments":[],"needsSupervisorInput":false,
          "llmConversation":[]}

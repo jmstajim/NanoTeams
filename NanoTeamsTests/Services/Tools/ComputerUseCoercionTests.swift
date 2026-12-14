@@ -97,7 +97,7 @@ final class ComputerUseCoercionTests: XCTestCase {
             stepID: "step1",
             taskID: 1,
             // Autonomous → no human is available, so a `.ask` can only ever resolve to a
-            // deny. Combined with Safety=Off below, no test here can reach the judge.
+            // deny. Combined with judgeEnabled: false below, no test here can reach the judge.
             supervisorMode: .autonomous,
             task: task(),
             client: judgeClient,
@@ -282,8 +282,8 @@ final class ComputerUseCoercionTests: XCTestCase {
             return XCTFail("expected a parsed .click")
         }
         let d = ComputerUsePermissionService.evaluate(
-            evalInput(coerced, bounds: false), policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
-        XCTAssertTrue(isDeny(d), "an out-of-bounds click must deny even with Safety = Off")
+            evalInput(coerced, bounds: false), policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
+        XCTAssertTrue(isDeny(d), "an out-of-bounds click must deny even with LLM judge off")
     }
 
     // MARK: - Fail closed
@@ -292,14 +292,14 @@ final class ComputerUseCoercionTests: XCTestCase {
     /// runtime's type gate refuses it with `INVALID_ARGS` naming `x`. The approval gate reads
     /// the same reading (`ToolCallArguments`), so it holds no card and asks no judge for a call
     /// that cannot run — the model gets the precise refusal instead of a generic "could not
-    /// parse". Both calls share one policy (Auto + Safety Off) under which a well-formed click
+    /// parse". Both calls share one policy (Auto + judge off) under which a well-formed click
     /// is allowed with no judge and no human.
     func testUncoercibleCoordinate_isRefusedByTheRuntime_andHoldsNoCard() async {
         let calls = [
             StepToolCall(providerID: "ok", name: ToolNames.uiClick, argumentsJSON: #"{"x":"501","y":"7"}"#),
             StepToolCall(providerID: "bad", name: ToolNames.uiClick, argumentsJSON: #"{"x":"501abc","y":7}"#),
         ]
-        let results = await gate(calls, policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+        let results = await gate(calls, policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         XCTAssertNil(results[0], "a valid quoted coordinate must not be denied by the gate")
         XCTAssertNil(results[1], "the runtime refuses it; the gate holds no card for it")
@@ -313,7 +313,7 @@ final class ComputerUseCoercionTests: XCTestCase {
     /// JSON `null` for a required coordinate must also fail closed at the gate.
     func testNullCoordinate_holdsNoCard_andTheHandlerReportsItMissing() async {
         let calls = [StepToolCall(name: ToolNames.uiClick, argumentsJSON: #"{"x":null,"y":7}"#)]
-        let results = await gate(calls, policy: ComputerUsePolicy(mode: .auto, restrictionLevel: .off))
+        let results = await gate(calls, policy: ComputerUsePolicy(mode: .auto, judgeEnabled: false))
 
         XCTAssertNil(results[0], "the handler refuses it through the same resolver — no card")
         XCTAssertEqual(judgeClient.callCount, 0, "a null coordinate must never reach the judge")
@@ -375,7 +375,7 @@ final class ComputerUseCoercionTests: XCTestCase {
 // MARK: - Stub
 
 /// Satisfies the gate's `client:` parameter and records whether the judge was consulted.
-/// Every test here uses a policy under which the judge is unreachable (Auto + Safety Off
+/// Every test here uses a policy under which the judge is unreachable (Auto + judgeEnabled: false
 /// allows, or the action is denied before evaluation), so the gate tests assert
 /// `callCount == 0`: a deny must be the gate's own verdict, not a judge round-trip.
 /// Returns DENY if ever called, so a routing regression cannot accidentally pass.

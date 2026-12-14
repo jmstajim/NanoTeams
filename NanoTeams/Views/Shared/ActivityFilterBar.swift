@@ -21,9 +21,12 @@ struct ActivityFilterBar: View {
     let onSelect: @MainActor (Int?) -> Void
     let isHideDisabled: Bool
     let onHide: @MainActor () -> Void
+    var compact: Bool = false
+    @State private var isMenuHovered = false
 
     var body: some View {
-        HStack {
+        let activeLabel = Self.label(for: selection, in: options)
+        HStack(spacing: Spacing.xs) {
             Menu {
                 Button(Self.allLabel) {
                     onSelect(nil)
@@ -38,29 +41,48 @@ struct ActivityFilterBar: View {
                     }
                 }
             } label: {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: compact ? Spacing.xxs : Spacing.xs) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
-                        .foregroundStyle(Colors.textSecondary)
+                        .font(Typography.termXs)
+                        .foregroundStyle(
+                            compact && selection != nil ? Colors.accent : Colors.textSecondary
+                        )
 
-                    Text(Self.label(for: selection, in: options))
-                        .font(Typography.termBase)
-                        .foregroundStyle(Colors.textPrimary)
+                    if !compact {
+                        Text(activeLabel)
+                            .font(Typography.termXs)
+                            .foregroundStyle(Colors.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
 
                     Image(systemName: "chevron.down")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .font(Typography.term2xs)
+                        .foregroundStyle(Colors.textSecondary)
                 }
-                .padding(.horizontal, Spacing.m)
-                .padding(.vertical, Spacing.s)
+                .padding(.horizontal, Spacing.xs)
+                .padding(.vertical, Spacing.xxs)
                 .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.surfaceCard)
+                    isMenuHovered ? Colors.surfaceHover : Colors.surfaceCard,
+                    ignoresSafeAreaEdges: []
                 )
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isMenuHovered ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55),
+                            lineWidth: Spacing.hairline
+                        )
+                )
+                .contentShape(Rectangle())
+                .fixedSize(horizontal: compact, vertical: false)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .onHover { isMenuHovered = $0 }
+            .help("Filter activity: \(activeLabel)")
+            .accessibilityLabel("Filter activity: \(activeLabel)")
 
-            Spacer()
+            Spacer(minLength: Spacing.xs)
 
             HideActivityButton(isDisabled: isHideDisabled, action: onHide)
         }
@@ -85,10 +107,18 @@ private struct HideActivityButton: View {
     @State private var isHovered = false
 
     var body: some View {
+        let activeHover = !isDisabled && isHovered
         Button(action: action) {
             Image(systemName: "eye.slash")
-                .font(Typography.caption)
-                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
+                .font(Typography.termXs)
+                .foregroundStyle(
+                    isDisabled
+                        ? Colors.textQuaternary
+                        : (activeHover ? Colors.textPrimary : Colors.textSecondary)
+                )
+                .frame(minWidth: 22, minHeight: 20)
+                .background(activeHover ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("Hide timeline events")

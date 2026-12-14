@@ -400,6 +400,10 @@ nonisolated enum AutovisorReply {
             return "- New task: \(task) was created."
         case .stuck:
             return "- \(task) looks stuck or looping (task_status / manage_role)."
+        case .timedOut:
+            return "- \(task) paused after hitting its run timeout "
+                + "(task_status; raise limit above elapsed_seconds or clear with 0 via "
+                + "control_task set_timeout before control_task resume, or control_task close / stop)."
         }
     }
 }

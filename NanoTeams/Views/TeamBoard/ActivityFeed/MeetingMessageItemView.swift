@@ -24,33 +24,34 @@ struct MeetingMessageItemView: View {
     // MARK: - Body
 
     var body: some View {
-        HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-            ActivityFeedRoleAvatar(role: message.role, roleDefinition: roleDefinition, onTap: showHeader ? onAvatarTap : nil)
-                .opacity(showHeader ? 1 : 0)
-
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                if showHeader {
-                    HStack(spacing: Spacing.s) {
-                        roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
-                        messageTypeTag(message.messageType)
-                        Spacer()
-                        Text(message.createdAt.formatted(date: .omitted, time: .shortened))
-                            .font(Typography.term2xs)
-                            .lineLimit(1)
-                            .foregroundStyle(Colors.textTertiary)
-                    }
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            if showHeader {
+                HStack(spacing: Spacing.xs) {
+                    ActivityFeedRoleAvatar(
+                        role: message.role,
+                        roleDefinition: roleDefinition,
+                        size: 14,
+                        onTap: onAvatarTap
+                    )
+                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
+                    messageTypeTag(message.messageType)
+                    Spacer()
+                    Text(message.createdAt.formatted(date: .omitted, time: .shortened))
+                        .font(Typography.term2xs.monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(Colors.textSecondary)
                 }
-
-                if let thinking = message.thinking, !thinking.isEmpty {
-                    thinkingRow(thinking: thinking)
-                }
-
-                if let toolSummaries = message.toolSummaries, !toolSummaries.isEmpty {
-                    toolSummariesRow(summaries: toolSummaries)
-                }
-
-                contentBubble
             }
+
+            if let thinking = message.thinking, !thinking.isEmpty {
+                thinkingRow(thinking: thinking)
+            }
+
+            if let toolSummaries = message.toolSummaries, !toolSummaries.isEmpty {
+                toolSummariesRow(summaries: toolSummaries)
+            }
+
+            contentBubble
         }
     }
 
@@ -62,11 +63,18 @@ struct MeetingMessageItemView: View {
         SelectableMessageText(content: message.content)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(ActivityCardTokens.cardPadding)
+            .padding(.vertical, Spacing.xsPlus)
+            .padding(.leading, Spacing.s)
+            .padding(.trailing, Spacing.xs)
             .background(
-                RoundedRectangle.squircle(ActivityCardTokens.cornerRadius)
+                Rectangle()
                     .fill(Colors.purpleTint)
             )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Colors.purple)
+                    .frame(width: 2)
+            }
     }
 
     // MARK: - Thinking Row
@@ -84,7 +92,7 @@ struct MeetingMessageItemView: View {
                     // Same token as every other status caption in the feed —
                     // see the twin row in `SupervisorInputCard`.
                     .font(Typography.termXs.weight(.medium))
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 Spacer()
             }
             .contentShape(Rectangle())
@@ -138,7 +146,7 @@ struct MeetingMessageItemView: View {
                     .font(Typography.caption)
                     .foregroundStyle(Colors.purple)
                 Text("\(summaries.count) tool calls")
-                    .font(Typography.termXs.weight(.medium))
+                    .font(Typography.termXs.weight(.medium).monospacedDigit())
                     .foregroundStyle(Colors.purple)
                 Spacer()
             }

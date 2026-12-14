@@ -417,11 +417,11 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             args: [
                 "folder_id": folderID!,
                 "task_id": taskID,
-                "run_once_at": "2030-01-01T01:00:00Z"
+                "run_once_at": "2030-01-01T22:00:00Z"
             ],
             agent: agentA
         )
-        XCTAssertTrue(sut.externalActivityLog.tail(limit: 1).first?.argumentsSummary.contains("run_once_at=2030-01-01T01:00:00Z") == true)
+        XCTAssertTrue(sut.externalActivityLog.tail(limit: 1).first?.argumentsSummary.contains("run_once_at=2030-01-01T22:00:00Z") == true)
     }
 
     func testHeadlinesAndLimitsTruncation_coversAllToolHeadlineVariants() async throws {

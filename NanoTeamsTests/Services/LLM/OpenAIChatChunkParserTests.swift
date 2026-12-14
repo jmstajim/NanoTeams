@@ -158,9 +158,40 @@ final class OpenAIChatChunkParserTests: XCTestCase {
             [.toolCallDeltas([.init(index: 0, id: "a", name: "f", argumentsDelta: "{}"),
                               .init(index: 1, id: "b", name: "g", argumentsDelta: "{}")])])
     }
+
+    func testToolCallDelta_withoutIndexAcrossMultipleChunks_tracksStreamWideSlotsAndContinuations() {
+        var events: [OpenAIChatChunkParser.ParsedEvent] = []
+        events += line(#"{"choices":[{"delta":{"tool_calls":[{"id":"c0","function":{"name":"read_file","arguments":""}}]}}]}"#)
+        events += line(#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"path\":\"A.swift\"}"}}]}}]}"#)
+        events += line(#"{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"read_file","arguments":""}}]}}]}"#)
+        events += line(#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"path\":\"B.swift\"}"}}]}}]}"#)
+
+        XCTAssertEqual(events, [
+            .toolCallDeltas([.init(index: 0, id: "c0", name: "read_file", argumentsDelta: "")]),
+            .toolCallDeltas([.init(index: 0, id: nil, name: nil, argumentsDelta: #"{"path":"A.swift"}"#)]),
+            .toolCallDeltas([.init(index: 1, id: "c1", name: "read_file", argumentsDelta: "")]),
+            .toolCallDeltas([.init(index: 1, id: nil, name: nil, argumentsDelta: #"{"path":"B.swift"}"#)]),
+        ])
+
+        var accumulator = ToolCallAccumulator()
+        for case .toolCallDeltas(let deltas) in events { accumulator.absorb(deltas) }
+        let calls = accumulator.finalize()
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls.map(\.providerID), ["c0", "c1"])
+        XCTAssertEqual(calls.map(\.argumentsJSON), [#"{"path":"A.swift"}"#, #"{"path":"B.swift"}"#])
+    }
+
+    func testToolCallDelta_explicitIndexAdvancesFallbackCounter() {
+        XCTAssertEqual(
+            line(#"{"choices":[{"delta":{"tool_calls":[{"index":2,"id":"c2","function":{"name":"f","arguments":"{}"}}]}}]}"#),
+            [.toolCallDeltas([.init(index: 2, id: "c2", name: "f", argumentsDelta: "{}")])])
+        XCTAssertEqual(
+            line(#"{"choices":[{"delta":{"tool_calls":[{"id":"c3","function":{"name":"g","arguments":"{}"}}]}}]}"#),
+            [.toolCallDeltas([.init(index: 3, id: "c3", name: "g", argumentsDelta: "{}")])])
+    }
     // MARK: - Splash 1.7.4 (recorded 2026-11-29, `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M`)
 
-    private static let splashHead = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795910512,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#  // "created" normalised: 2026-11-29T00:00:00Z + 112 s, keeping the captured 111.67 s after the server's `started_at`
+    private static let splashHead = #"{"id":"chatcmpl-022816d0","object":"chat.completion.chunk","created":1795990312,"model":"unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M","#
 
     func testSplash_openingChunk_andEmptyDeltaKeepAlive_areNoEvents() {
         XCTAssertEqual(line(Self.splashHead + #""choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#), [])

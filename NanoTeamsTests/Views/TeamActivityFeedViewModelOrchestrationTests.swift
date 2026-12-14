@@ -1099,4 +1099,190 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
                 + "that calls an escaping isStreaming closure twice per comparison")
     }
 
+    // MARK: - Inline Tool Calls & Semantic Feed Separators
+
+    func testRecomputeAndRebuild_emitsConsecutiveCompletedOrdinaryToolCallsInlineInOrder() {
+        let role = makeRole(id: "eng_step")
+        let readCall = StepToolCall(
+            name: "read_file",
+            argumentsJSON: "{}",
+            resultJSON: #"{"ok":true}"#,
+            isError: false
+        )
+        let grepCall = StepToolCall(
+            name: "grep_search",
+            argumentsJSON: "{}",
+            resultJSON: #"{"ok":true}"#,
+            isError: false
+        )
+        let listCall = StepToolCall(
+            name: "list_dir",
+            argumentsJSON: "{}",
+            resultJSON: #"{"ok":true}"#,
+            isError: false
+        )
+        let now = MonotonicClock.shared.now()
+        let step = StepExecution(
+            id: role.id,
+            role: .softwareEngineer,
+            title: "Software Engineer",
+            status: .done,
+            updatedAt: now,
+            completedAt: now,
+            toolCalls: [readCall, grepCall, listCall]
+        )
+        let run = Run(id: 0, steps: [step])
+
+        viewModel.recomputeAndRebuild(context: makeContext(run: run, roles: [role]))
+
+        let emittedNames = viewModel.cachedTimelineItems.compactMap { tagged -> String? in
+            guard case .toolCall(let call, _, _, _) = tagged.item else { return nil }
+            return call.name
+        }
+        XCTAssertEqual(emittedNames, ["read_file", "grep_search", "list_dir"])
+    }
+
+    func testShouldShowSeparator_onlyOnSpeakerHandoffs() {
+        let now = MonotonicClock.shared.now()
+        let messageItem = TeamActivityTimelineItem.llmMessage(
+            message: LLMMessage(createdAt: now, role: .assistant, content: "Done."),
+            role: .softwareEngineer,
+            stepID: "eng_step",
+            originTaskID: 1
+        )
+        let toolItem = TeamActivityTimelineItem.toolCall(
+            call: StepToolCall(name: "read_file", argumentsJSON: "{}", resultJSON: #"{"ok":true}"#, isError: false),
+            role: .softwareEngineer,
+            stepID: "eng_step",
+            originTaskID: 1
+        )
+        let supervisorEventItem = TeamActivityTimelineItem.notification(
+            stepID: "eng_step",
+            role: .softwareEngineer,
+            type: .supervisorEvent(
+                event: SupervisorTimelineEvent(createdAt: now, kind: .roleAccepted, authorLabel: "Autovisor"),
+                roleName: "Software Engineer"
+            ),
+            createdAt: now,
+            originTaskID: 1
+        )
+        let supervisorInputItem = TeamActivityTimelineItem.notification(
+            stepID: "eng_step",
+            role: .softwareEngineer,
+            type: .supervisorInput(
+                question: "Ship now?",
+                answer: nil,
+                answerAttachmentPaths: [],
+                answerClippedTexts: [],
+                toolCallID: UUID(),
+                thinking: nil,
+                wasAutoAnswered: false
+            ),
+            createdAt: now,
+            originTaskID: 1
+        )
+        let failedItem = TeamActivityTimelineItem.notification(
+            stepID: "eng_step",
+            role: .softwareEngineer,
+            type: .failed(errorMessage: "Timeout"),
+            createdAt: now,
+            originTaskID: 1
+        )
+        let changeRequestItem = TeamActivityTimelineItem.changeRequest(
+            request: ChangeRequest(
+                createdAt: now,
+                requestingRoleID: "rev_step",
+                targetRoleID: "eng_step",
+                changes: "Handle empty input",
+                reasoning: "Prevents crash"
+            ),
+            targetRoleName: "Software Engineer",
+            originTaskID: 1
+        )
+        let boundary = ActivityFeedBuilder.TeamBoundary(
+            direction: .intoChild,
+            teamName: "Subteam",
+            delegatedFromRoleName: "PM",
+            delegationDepth: 1
+        )
+
+        // First row never carries a separator.
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: true,
+            tagged: .init(item: messageItem, showSectionHeader: true, boundary: nil)
+        ))
+
+        // Consecutive turns / continuations from the same role carry no separator.
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: messageItem, showSectionHeader: false, boundary: nil, continuesTurn: false)
+        ))
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: toolItem, showSectionHeader: false, boundary: nil, continuesTurn: true)
+        ))
+
+        // Real speaker / role handoffs draw one soft separator.
+        XCTAssertTrue(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: messageItem, showSectionHeader: true, boundary: nil)
+        ))
+        XCTAssertTrue(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: toolItem, showSectionHeader: true, boundary: nil)
+        ))
+
+        // Delegation boundaries render TeamBoundaryBandView instead of a duplicate rule.
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: messageItem, showSectionHeader: true, boundary: boundary)
+        ))
+
+        // Notifications and change requests (roleID == nil) never draw a horizontal rule.
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: supervisorEventItem, showSectionHeader: true, boundary: nil)
+        ))
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: supervisorInputItem, showSectionHeader: true, boundary: nil)
+        ))
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: failedItem, showSectionHeader: true, boundary: nil)
+        ))
+        XCTAssertFalse(TeamActivityFeedView.shouldShowSeparator(
+            isFirst: false,
+            tagged: .init(item: changeRequestItem, showSectionHeader: true, boundary: nil)
+        ))
+
+        // Speaker resuming after a notification (annotated with showSectionHeader == true) draws a separator.
+        let resumedRole = makeRole(id: "eng_step")
+        let msgAfter = LLMMessage(createdAt: MonotonicClock.shared.now(), role: .assistant, content: "Resuming.")
+        let resumedStep = StepExecution(
+            id: resumedRole.id,
+            role: .softwareEngineer,
+            title: "Software Engineer",
+            status: .done,
+            updatedAt: now,
+            completedAt: now,
+            llmConversation: [msgAfter]
+        )
+        let event = SupervisorTimelineEvent(createdAt: now, kind: .roleAccepted, authorLabel: "Autovisor", roleID: resumedRole.id)
+        let resumedRun = Run(id: 0, steps: [resumedStep], supervisorEvents: [event])
+        viewModel.recomputeAndRebuild(context: makeContext(run: resumedRun, roles: [resumedRole]))
+
+        if let resumedTagged = viewModel.cachedTimelineItems.last(where: {
+            if case .llmMessage = $0.item { return true }
+            return false
+        }) {
+            let isFirst = resumedTagged.id == viewModel.cachedTimelineItems.first?.id
+            XCTAssertFalse(isFirst, "Expected supervisor event ahead of the resumed message")
+            XCTAssertTrue(resumedTagged.showSectionHeader)
+            XCTAssertTrue(TeamActivityFeedView.shouldShowSeparator(isFirst: isFirst, tagged: resumedTagged))
+        } else {
+            XCTFail("Expected resumed assistant message in cachedTimelineItems")
+        }
+    }
+
 }

@@ -332,7 +332,7 @@ final class ExternalTaskStatusParityTests: NTMSOrchestratorTestBase, @unchecked 
     /// report the stale `nextFireAt` of a disabled rule while the row reported none.
     func testADisabledSchedule_hasNoNextRunOnEitherRead() async throws {
         try await openExternalFolder()
-        let lastFired = Date(timeIntervalSince1970: 1_799_971_200)
+        let lastFired = Date(timeIntervalSince1970: 1_800_050_400)
         let taskID = try await task { task in
             task.recurrence = TaskRecurrence(
                 rule: .interval(seconds: 3_600), isEnabled: false,

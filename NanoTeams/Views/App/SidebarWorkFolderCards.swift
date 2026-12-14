@@ -5,241 +5,297 @@ import AppKit
 
 extension SidebarView {
 
-    /// No-folder state — labelled `▌ WORK FOLDER` section explaining default
-    /// storage, with an `[ open folder ]` CTA and a muted "show storage"
-    /// secondary affordance. Sibling of `projectInfoCard` — shares its
-    /// terminal-DS chrome (MonoLabel marker, mono type, TerminalDivider,
-    /// bracketed buttons) so the two states read as the same block.
+    /// No-folder state — compact single-line strip with `open` and `storage` actions.
     var defaultStorageCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            // Section label — pairs with `▌ TASKS` below and matches the
-            // active state's header for visual rhythm.
-            MonoLabel(text: "Work folder", marker: true)
-
-            // Status row: glyph + name + supporting subtitle.
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Spacing.xs) {
-                    Text(TerminalGlyph.idle)
-                        .font(Typography.termSm)
-                        .foregroundStyle(Colors.textTertiary)
-                        .accessibilityHidden(true)
-                    Text("No folder selected")
-                        .font(Typography.termMd)
-                        .foregroundStyle(Colors.textPrimary)
-                        .lineLimit(1)
-                }
-                Text("Files stored in default storage.")
-                    // A sentence, so the caption rung — not the 10px tag scale it is allowed
-                    // to wrap at (`MicroTypeNeverWrapsPinTests`).
-                    .font(Typography.termXs)
-                    .foregroundStyle(Colors.textTertiary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Primary CTA — bracketed DS button.
-            HStack(spacing: Spacing.s) {
-                Button { isPresentingFolderPicker = true } label: {
-                    Text("open folder")
-                }
-                .buttonStyle(.terminalSecondary)
-                .accessibilityHint("Choose a folder to open as the work folder")
-
-                Spacer(minLength: 0)
-            }
-
-            // Secondary affordance — muted text link to default-storage dir.
+        HStack(spacing: Spacing.xsPlus) {
+            Image(systemName: "folder")
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 16, alignment: .center)
+                .accessibilityHidden(true)
+            Text("No folder")
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: Spacing.xs)
             Button {
                 if !NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: NTMSOrchestrator.defaultStorageURL.path) {
                     store.lastErrorMessage = "Could not open storage folder"
                 }
             } label: {
-                HStack(spacing: Spacing.xs) {
-                    Text(TerminalGlyph.prompt)
-                        .font(Typography.term2xs)
-                        .lineLimit(1)
-                        .foregroundStyle(Colors.accent)
+                Text("storage")
+                    .font(Typography.termXs)
+                    .lineLimit(1)
+                    .foregroundStyle(Colors.textSecondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show default storage in Finder")
+            Button { isPresentingFolderPicker = true } label: {
+                Text("open")
+            }
+            .buttonStyle(.terminalGhostCompact)
+            .accessibilityHint("Choose a folder to open as the work folder")
+        }
+        .padding(.horizontal, SidebarNavRowMetrics.chromeHInset)
+        .padding(.vertical, Spacing.xsPlus)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { TerminalDivider() }
+    }
+
+    /// Active work-folder strip — single-line row with folder name (full path
+    /// on hover), quiet inline generation spinner, ⋯ actions menu, and in-place
+    /// folder-context popover.
+    func projectInfoCard(folder: URL) -> some View {
+        SidebarWorkFolderCardRow(
+            folder: folder,
+            recentProjects: Array(recentProjects.prefix(5)),
+            onOpenOther: { isPresentingFolderPicker = true },
+            onCloseProject: { handleCloseProject() }
+        )
+    }
+}
+
+// MARK: - Active Work Folder Row & Context Popover
+
+/// Extracted so local popover presentation state (`isShowingContext`) never
+/// triggers a `SidebarView.body` re-evaluation when opened or dismissed.
+private struct SidebarWorkFolderCardRow: View {
+    let folder: URL
+    let recentProjects: [URL]
+    let onOpenOther: @MainActor () -> Void
+    let onCloseProject: @MainActor () -> Void
+
+    @Environment(NTMSOrchestrator.self) private var store
+    @Environment(\.openWindow) private var openWindow
+    @State private var isShowingContext = false
+
+    var body: some View {
+        let context = store.workFolder?.settings.context ?? ""
+        let hasContext = !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isGenerating = store.isGeneratingWorkFolderContext
+
+        HStack(alignment: .center, spacing: Spacing.xs) {
+            Button {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+            } label: {
+                HStack(spacing: Spacing.xsPlus) {
+                    Image(systemName: "folder")
+                        .font(Typography.termSm)
+                        .foregroundStyle(Colors.textSecondary)
+                        .frame(width: 16, alignment: .center)
                         .accessibilityHidden(true)
-                    Text("show storage in finder")
-                        .font(Typography.term2xs)
+                    Text(folder.lastPathComponent)
+                        .font(Typography.termBase.weight(.semibold))
+                        .foregroundStyle(Colors.textPrimary)
                         .lineLimit(1)
-                        .foregroundStyle(Colors.textTertiary)
+                        .truncationMode(.tail)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-        }
-        .padding(.leading, Spacing.m)
-        .padding(.trailing, Spacing.xs)
-        .padding(.vertical, Spacing.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Flat DS block — no card; full-width bottom hairline (TerminalDivider).
-        .overlay(alignment: .bottom) { TerminalDivider() }
-    }
+            .help(folder.path)
 
-    /// Active work-folder block — a labelled `▌ WORK FOLDER` section with the
-    /// folder name + home-relative path, an inline ⋯ actions menu, and a
-    /// context slot underneath (generate CTA / live loader / context body).
-    /// Aligns with the design's terminal language (MonoLabel marker, mono
-    /// type, TerminalDivider hairline, `.terminalGhost` bracketed CTA).
-    func projectInfoCard(folder: URL) -> some View {
-        let hasContext = !(store.workFolder?.settings.context.isEmpty ?? true)
-        let isGenerating = store.isGeneratingWorkFolderContext
-        return VStack(alignment: .leading, spacing: Spacing.s) {
-            // Section label — pairs with `▌ TASKS` below for rhythm.
-            MonoLabel(text: "Work folder", marker: true)
+            Spacer(minLength: Spacing.xs)
 
-            // Folder identity: name + home-relative path on the left,
-            // ⋯ actions menu on the right.
-            HStack(alignment: .top, spacing: Spacing.xs) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Button {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
-                    } label: {
-                        HStack(spacing: Spacing.xs) {
-                            Image(systemName: "folder")
-                                .font(Typography.termSm)
-                                .foregroundStyle(Colors.textTertiary)
-                                .accessibilityHidden(true)
-                            Text(folder.lastPathComponent)
-                                .font(Typography.termMd)
-                                .foregroundStyle(Colors.textPrimary)
-                                .lineLimit(1)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Reveal in Finder")
-
-                    // Home-relativized path — truncates at the leading edge so
-                    // the deepest folder stays visible (real-terminal trait).
-                    Text(homeRelativePath(folder))
-                        .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .help(folder.path)
-                }
-
-                Spacer(minLength: Spacing.xs)
-
-                Menu {
-                    Button {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
-                    } label: {
-                        Label("Reveal in Finder", systemImage: "arrow.right.circle")
-                    }
-                    if let coordinator = store.searchIndexCoordinator {
-                        Button {
-                            Task { await coordinator.rebuild() }
-                        } label: {
-                            Label(
-                                coordinator.isBuilding ? "Rebuilding Index…" : "Rebuild Search Index",
-                                systemImage: "arrow.clockwise"
-                            )
-                        }
-                        .disabled(coordinator.isBuilding)
-                    }
-                    Divider()
-                    let recents = recentProjects.prefix(5)
-                    if !recents.isEmpty {
-                        ForEach(Array(recents), id: \.self) { url in
-                            Button {
-                                Task { await store.openWorkFolder(url) }
-                            } label: {
-                                Label(url.lastPathComponent, systemImage: "folder")
-                            }
-                            .disabled(url == store.workFolderURL)
-                        }
-                        Divider()
-                    }
-                    Button { isPresentingFolderPicker = true } label: {
-                        Label("Open Other...", systemImage: "folder.badge.plus")
-                    }
-                    Divider()
-                    Button(role: .destructive) { handleCloseProject() } label: {
-                        Label("Close Work Folder", systemImage: "xmark.circle")
-                    }
-                    Divider()
-                    Button {
-                        SettingsNavigation.open(tab: .workFolder, using: openWindow)
-                    } label: {
-                        Label("Work Folder Settings", systemImage: "gearshape")
-                    }
-                } label: {
-                    SidebarIconButton(icon: "ellipsis")
-                }
-                .menuStyle(.borderlessButton)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
+            if isGenerating {
+                NTMSLoader(font: Typography.termXs, color: Colors.accent, allowGlitch: false)
+                    .help("Generating folder context… — open menu to cancel")
             }
 
-            // Context slot — `Generating` takes priority over `hasContext`
-            // so a regeneration kicked off from Settings (which keeps the
-            // previous context in place until the new one streams in) is
-            // visible here too. Tap-to-cancel works from either surface.
-            contextSlot(hasContext: hasContext, isGenerating: isGenerating)
+            Menu {
+                Button {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+                } label: {
+                    Label("Reveal in Finder", systemImage: "arrow.right.circle")
+                }
+                if let coordinator = store.searchIndexCoordinator {
+                    Button {
+                        Task { await coordinator.rebuild() }
+                    } label: {
+                        Label(
+                            coordinator.isBuilding ? "Rebuilding Index…" : "Rebuild Search Index",
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .disabled(coordinator.isBuilding)
+                }
+                Divider()
+                if isGenerating {
+                    if hasContext {
+                        Button { isShowingContext = true } label: {
+                            Label("View Folder Context…", systemImage: "doc.text")
+                        }
+                    }
+                    Button {
+                        store.cancelWorkFolderContextGeneration()
+                    } label: {
+                        Label("Cancel Context Generation", systemImage: "stop")
+                    }
+                } else if hasContext {
+                    Button { isShowingContext = true } label: {
+                        Label("View Folder Context…", systemImage: "doc.text")
+                    }
+                    Button {
+                        store.startGeneratingWorkFolderContext()
+                    } label: {
+                        Label("Regenerate Folder Context", systemImage: "cpu")
+                    }
+                } else {
+                    Button {
+                        store.startGeneratingWorkFolderContext()
+                    } label: {
+                        Label("Generate Folder Context", systemImage: "cpu")
+                    }
+                }
+                Divider()
+                if !recentProjects.isEmpty {
+                    ForEach(recentProjects, id: \.self) { url in
+                        Button {
+                            Task { await store.openWorkFolder(url) }
+                        } label: {
+                            Label(url.lastPathComponent, systemImage: "folder")
+                        }
+                        .disabled(url == store.workFolderURL)
+                    }
+                    Divider()
+                }
+                Button(action: onOpenOther) {
+                    Label("Open Other...", systemImage: "folder.badge.plus")
+                }
+                Divider()
+                Button(role: .destructive, action: onCloseProject) {
+                    Label("Close Work Folder", systemImage: "xmark.circle")
+                }
+                Divider()
+                Button {
+                    SettingsNavigation.open(tab: .workFolder, using: openWindow)
+                } label: {
+                    Label("Work Folder Settings", systemImage: "gearshape")
+                }
+            } label: {
+                SidebarIconButton(icon: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
         }
-        .padding(.leading, Spacing.m)
+        .padding(.leading, SidebarNavRowMetrics.chromeHInset)
         // Shared single source of truth for the trailing ⋯ alignment: the card
         // pads to `menuTrailingInset` directly; the Autovisor nav row reaches the
         // same x as chrome inset + a derived nudge. See `SidebarNavRowMetrics`.
         .padding(.trailing, SidebarNavRowMetrics.menuTrailingInset)
-        .padding(.vertical, Spacing.m)
+        .padding(.vertical, Spacing.xsPlus)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Flat DS block — no card; full-width bottom hairline (TerminalDivider).
         .overlay(alignment: .bottom) { TerminalDivider() }
-    }
-
-    /// Context slot variants — generating loader, body text, or generate CTA.
-    @ViewBuilder
-    private func contextSlot(hasContext: Bool, isGenerating: Bool) -> some View {
-        if isGenerating {
-            Button {
-                store.cancelWorkFolderContextGeneration()
-            } label: {
-                HStack(spacing: Spacing.xs) {
-                    NTMSLoader(font: Typography.termXs, color: Colors.accent)
-                    Text("generating context…")
-                        .font(Typography.termXs)
-                        .foregroundStyle(Colors.textSecondary)
+        .onChange(of: folder) { _, _ in
+            isShowingContext = false
+        }
+        .terminalPopover(isPresented: $isShowingContext, arrowEdge: .trailing) {
+            FolderContextPopover(
+                context: context,
+                hasContext: hasContext,
+                isGenerating: isGenerating,
+                onGenerate: { store.startGeneratingWorkFolderContext() },
+                onCancel: { store.cancelWorkFolderContextGeneration() },
+                onEditInSettings: {
+                    isShowingContext = false
+                    SettingsNavigation.open(tab: .workFolder, using: openWindow)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Tap to cancel")
-        } else if hasContext {
-            Text(store.workFolder?.settings.context ?? "")
-                .font(Typography.termXs)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(2)
-                .truncationMode(.tail)
-        } else {
-            Button {
-                store.startGeneratingWorkFolderContext()
-            } label: {
-                Text("generate context")
-            }
-            .buttonStyle(.terminalGhost)
-            .accessibilityHint("Describe this project so the AI understands it")
+            )
         }
     }
+}
 
-    /// Replace `$HOME` prefix with `~` for terminal-style path display.
-    /// Falls back to the absolute path when the folder is outside the home dir.
-    private func homeRelativePath(_ url: URL) -> String {
-        let path = url.path
-        let home = NSHomeDirectory()
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
+/// Compact read-only viewer for the active work folder's generated context.
+/// Uses plain selectable `Text` inside a `ScrollView` (no `TextEditor`/`NSScrollView`
+/// and no `.focusable()`/`.keyboardShortcut()`, keeping `CLAUDE.md #50` intact).
+private struct FolderContextPopover: View {
+    let context: String
+    let hasContext: Bool
+    let isGenerating: Bool
+    let onGenerate: @MainActor () -> Void
+    let onCancel: @MainActor () -> Void
+    let onEditInSettings: @MainActor () -> Void
+
+    private static let maxBodyHeight: CGFloat = 240
+    @State private var measuredBodyHeight: CGFloat = 240
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Folder Context")
+                Spacer(minLength: 0)
+                if isGenerating && hasContext {
+                    NTMSLoader(font: Typography.termXs, color: Colors.accent, allowGlitch: false)
+                        .help("Regenerating folder context…")
+                }
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.s)
+
+            TerminalDivider()
+
+            if hasContext {
+                ScrollView {
+                    Text(context)
+                        .font(Typography.termSm)
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Spacing.m)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height > 0 { measuredBodyHeight = height }
+                        }
+                }
+                .frame(height: min(max(measuredBodyHeight, 56), Self.maxBodyHeight))
+            } else if isGenerating {
+                HStack(spacing: Spacing.xs) {
+                    NTMSLoader(font: Typography.termXs, color: Colors.accent, allowGlitch: false)
+                    Text("Generating folder context…")
+                        .font(Typography.termSm)
+                        .foregroundStyle(Colors.textSecondary)
+                }
+                .padding(Spacing.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("No folder context yet.")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textSecondary)
+                    .padding(Spacing.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            TerminalDivider()
+
+            HStack(spacing: Spacing.s) {
+                if isGenerating {
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(.terminalGhostCompact)
+                } else {
+                    Button(hasContext ? "Regenerate" : "Generate", action: onGenerate)
+                        .buttonStyle(.terminalGhostCompact)
+                }
+                Spacer(minLength: Spacing.s)
+                Button("Edit in Settings…", action: onEditInSettings)
+                    .buttonStyle(.terminalGhostCompact)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.s)
+        }
+        .frame(width: 380)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Colors.surfaceElevated)
+        .fontDesign(.monospaced)
     }
 }
 
 // MARK: - Sidebar Icon Button
 
-/// Compact circular icon button with hover highlight. Shared by the work-folder
-/// card and the Autovisor nav entry (both expose an ⋯ actions menu).
+/// Compact flat square icon button with hover highlight. Shared by the work-folder
+/// row and the Autovisor nav entry (both expose an ⋯ actions menu).
 struct SidebarIconButton: View {
     let icon: String
     @State private var isHovered = false
@@ -247,11 +303,12 @@ struct SidebarIconButton: View {
     var body: some View {
         Image(systemName: icon)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-            .frame(width: 26, height: 26)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isHovered ? Colors.surfaceElevated : .clear)
+            .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
+            .frame(width: 20, height: 20)
+            .background(isHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+            .overlay(
+                Rectangle()
+                    .strokeBorder(isHovered ? Colors.borderStrong : .clear, lineWidth: Spacing.hairline)
             )
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
@@ -279,7 +336,8 @@ private func makeCardPreviewStore(folder: URL?) -> NTMSOrchestrator {
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 500)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 500)
+        .fontDesign(.monospaced)
 }
 
 #Preview("Sidebar — Work Folder Card Short Name") {
@@ -292,7 +350,8 @@ private func makeCardPreviewStore(folder: URL?) -> NTMSOrchestrator {
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 500)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 500)
+        .fontDesign(.monospaced)
 }
 
 #Preview("Sidebar — Work Folder Card Long Name") {
@@ -305,5 +364,39 @@ private func makeCardPreviewStore(folder: URL?) -> NTMSOrchestrator {
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(LLMStatusMonitor())
-        .frame(width: 280, height: 500)
+        .frame(width: WindowLayout.sidebarIdealWidth, height: 500)
+        .fontDesign(.monospaced)
+}
+
+#Preview("Folder Context Popover — Populated") {
+    FolderContextPopover(
+        context: """
+        NanoTeams macOS SwiftUI workspace implementing multi-agent task orchestration with local OpenAI-compatible models.
+        
+        Key conventions:
+        - Terminal design tokens live under NanoTeams/Views/DesignSystem/Tokens/.
+        - State mutations go through NTMSOrchestrator; persistence lives under .nanoteams/.
+        - Run focused XCTest suites before pushing changes.
+        """,
+        hasContext: true,
+        isGenerating: false,
+        onGenerate: {},
+        onCancel: {},
+        onEditInSettings: {}
+    )
+    .padding(Spacing.m)
+    .background(Colors.surfacePrimary)
+}
+
+#Preview("Folder Context Popover — Generating") {
+    FolderContextPopover(
+        context: "",
+        hasContext: false,
+        isGenerating: true,
+        onGenerate: {},
+        onCancel: {},
+        onEditInSettings: {}
+    )
+    .padding(Spacing.m)
+    .background(Colors.surfacePrimary)
 }

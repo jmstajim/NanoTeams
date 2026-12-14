@@ -12,12 +12,22 @@ final class BashPermissionServiceTests: XCTestCase {
     /// stricter `.manual` (always confirm) mode is covered in its own section.
     private func policy(
         mode: BashExecutionMode = .semiAutomatic,
+        judgeEnabled: Bool = BashConstants.defaultJudgeEnabled,
         restriction: BashRestrictionLevel = BashConstants.defaultRestrictionLevel,
+        sandboxEnabled: Bool = BashConstants.defaultSandboxEnabled,
         allow: [String] = [],
         ask: [String] = [],
         deny: [String] = []
     ) -> BashPolicy {
-        BashPolicy(mode: mode, restrictionLevel: restriction, allowRules: allow, askRules: ask, denyRules: deny)
+        var p = BashPolicy(
+            mode: mode,
+            restrictionLevel: restriction,
+            allowRules: allow,
+            askRules: ask,
+            denyRules: deny,
+            sandboxEnabled: sandboxEnabled)
+        p.judgeEnabled = judgeEnabled
+        return p
     }
 
     private func isAllow(_ d: BashPermissionDecision) -> Bool { d == .allow }
@@ -46,6 +56,24 @@ final class BashPermissionServiceTests: XCTestCase {
                 command: "git push", policy: policy(mode: .semiAutomatic, ask: ["git"]))),
             ("in-place writer", BashPermissionService.evaluate(
                 command: "sed -i s/a/b/ f.txt", policy: policy(mode: .semiAutomatic))),
+            ("command substitution", BashPermissionService.evaluate(
+                command: "echo $(whoami)", policy: policy(mode: .semiAutomatic))),
+            ("output redirect", BashPermissionService.evaluate(
+                command: "echo hi > out.txt", policy: policy(mode: .semiAutomatic))),
+            ("env assignment", BashPermissionService.evaluate(
+                command: "FOO=bar ls", policy: policy(mode: .semiAutomatic))),
+            ("subshell", BashPermissionService.evaluate(
+                command: "(ls -la)", policy: policy(mode: .semiAutomatic))),
+            ("for loop", BashPermissionService.evaluate(
+                command: "for f in *.js; do node --check \"$f\"; done", policy: policy(mode: .semiAutomatic))),
+            ("node script", BashPermissionService.evaluate(
+                command: "node app.js", policy: policy(mode: .semiAutomatic))),
+            ("python script", BashPermissionService.evaluate(
+                command: "python3 -c 'print(1)'", policy: policy(mode: .semiAutomatic))),
+            ("rg unknown flag", BashPermissionService.evaluate(
+                command: "rg --pre=sh foo", policy: policy(mode: .semiAutomatic))),
+            ("multi uncovered", BashPermissionService.evaluate(
+                command: "npm test && rm -rf build", policy: policy(mode: .semiAutomatic))),
             ("default review", BashPermissionService.evaluate(
                 command: "make install", policy: policy(mode: .semiAutomatic))),
         ]
@@ -132,58 +160,89 @@ final class BashPermissionServiceTests: XCTestCase {
             command: "npm test", policy: policy(mode: .manual, ask: ["npm"]))))
     }
 
-    // MARK: - Judge strictness Off (mirrors ComputerUsePermissionServiceTests' Safety-Off quartet)
+    // MARK: - LLM Judge disabled (`judgeEnabled == false`)
 
     func testJudgeOff_autoMode_unknownCommand_allows() {
-        // Off disables the judge: in Auto mode an unknown command that survives the
+        // Judge disabled: in Auto mode an unknown command that survives the
         // deny rules runs without review instead of routing to the (disabled) judge.
+        // Holds regardless of restrictionLevel or sandboxEnabled.
         XCTAssertTrue(isAllow(BashPermissionService.evaluate(
-            command: "make install", policy: policy(mode: .auto, restriction: .off))))
+            command: "make install",
+            policy: policy(mode: .auto, judgeEnabled: false, restriction: .strict, sandboxEnabled: true))))
+        XCTAssertTrue(isAllow(BashPermissionService.evaluate(
+            command: "make install",
+            policy: policy(mode: .auto, judgeEnabled: false, restriction: .strict, sandboxEnabled: false))))
     }
 
     func testJudgeOff_autoMode_denyRuleStillDenies() {
-        // Deny rules are ABOVE the off short-circuit — Off never bypasses them.
+        // Deny rules are ABOVE the judge-disabled short-circuit — disabling the judge never bypasses them.
         XCTAssertTrue(isDeny(BashPermissionService.evaluate(
-            command: "rm -rf /", policy: policy(mode: .auto, restriction: .off, deny: ["rm"]))))
+            command: "rm -rf /", policy: policy(mode: .auto, judgeEnabled: false, deny: ["rm"]))))
         // …including a denied program smuggled into a later segment.
         XCTAssertTrue(isDeny(BashPermissionService.evaluate(
-            command: "cat x && rm -rf /", policy: policy(mode: .auto, restriction: .off, deny: ["rm"]))))
+            command: "cat x && rm -rf /", policy: policy(mode: .auto, judgeEnabled: false, deny: ["rm"]))))
     }
 
     func testJudgeOff_autoMode_askRuleBypassed() {
-        // Decision pin: Off means NO review at all in Auto — a custom ask rule is
-        // moot (it exists to route a command to review; with the judge off there is
-        // no reviewer). Only deny rules act. Mirrors CU's "hard denies only".
+        // Decision pin: judgeEnabled == false means NO review at all in Auto — a custom
+        // ask rule is moot (it exists to route a command to review; with the judge off
+        // there is no reviewer). Only deny rules act.
         XCTAssertTrue(isAllow(BashPermissionService.evaluate(
-            command: "npm publish", policy: policy(mode: .auto, restriction: .off, ask: ["npm"]))))
+            command: "npm publish", policy: policy(mode: .auto, judgeEnabled: false, ask: ["npm"]))))
     }
 
     func testJudgeOff_manualMode_stillAsks() {
-        // The strictness picker is meaningful only for Auto verdicts — a stored
-        // `.off` must never bypass the human approval Manual mode promises.
+        // The judge switch is meaningful only for Auto verdicts — `judgeEnabled == false`
+        // must never bypass the human approval Manual mode promises.
         XCTAssertTrue(isAsk(BashPermissionService.evaluate(
-            command: "make install", policy: policy(mode: .manual, restriction: .off))))
+            command: "make install", policy: policy(mode: .manual, judgeEnabled: false))))
         XCTAssertTrue(isAsk(BashPermissionService.evaluate(
-            command: "ls -la", policy: policy(mode: .manual, restriction: .off))))
+            command: "ls -la", policy: policy(mode: .manual, judgeEnabled: false))))
     }
 
     func testJudgeOff_semiAutomaticMode_unknownCommand_stillAsks() {
-        // Semi-automatic routes "ask" outcomes to the human, not the judge — Off
-        // (a judge setting) must not swallow that ask.
+        // Semi-automatic routes "ask" outcomes to the human, not the judge — disabling
+        // the judge must not swallow that ask.
         XCTAssertTrue(isAsk(BashPermissionService.evaluate(
-            command: "make install", policy: policy(mode: .semiAutomatic, restriction: .off))))
+            command: "make install", policy: policy(mode: .semiAutomatic, judgeEnabled: false))))
     }
 
     func testJudgeOff_modeOff_stillDeniesEverything() {
-        // The mode master switch outranks the strictness level.
+        // The mode master switch outranks `judgeEnabled`.
         XCTAssertTrue(isDeny(BashPermissionService.evaluate(
-            command: "ls", policy: policy(mode: .off, restriction: .off))))
+            command: "ls", policy: policy(mode: .off, judgeEnabled: false))))
     }
 
     func testJudgeOff_autoMode_emptyCommand_stillDenied() {
-        // The empty-command guard precedes the off short-circuit.
+        // The empty-command guard precedes the judge-disabled short-circuit.
         XCTAssertTrue(isDeny(BashPermissionService.evaluate(
-            command: "   ", policy: policy(mode: .auto, restriction: .off))))
+            command: "   ", policy: policy(mode: .auto, judgeEnabled: false))))
+    }
+
+    func testSandboxToggle_doesNotAffectPermissionEvaluation() {
+        // Toggling sandboxEnabled must never change BashPermissionService.evaluate decisions
+        // across any mode or judgeEnabled state.
+        let commands = ["ls -la", "make install", "rm -rf /", "npm publish", "echo ok"]
+        for mode in BashExecutionMode.allCases {
+            for judgeEnabled in [true, false] {
+                let sandboxOn = policy(
+                    mode: mode, judgeEnabled: judgeEnabled, sandboxEnabled: true,
+                    allow: ["echo"], ask: ["npm"], deny: ["rm"])
+                let sandboxOff = policy(
+                    mode: mode, judgeEnabled: judgeEnabled, sandboxEnabled: false,
+                    allow: ["echo"], ask: ["npm"], deny: ["rm"])
+                for command in commands {
+                    XCTAssertEqual(
+                        BashPermissionService.evaluate(command: command, policy: sandboxOn),
+                        BashPermissionService.evaluate(command: command, policy: sandboxOff),
+                        "sandboxEnabled must not alter evaluate(\(command)) in \(mode) judge=\(judgeEnabled)")
+                }
+            }
+        }
+        // Specific non-vacuity pin: Auto + judgeEnabled == true + sandboxEnabled == false STILL asks.
+        XCTAssertTrue(isAsk(BashPermissionService.evaluate(
+            command: "make install",
+            policy: policy(mode: .auto, judgeEnabled: true, sandboxEnabled: false))))
     }
 
     // MARK: - Precedence: deny > ask > allow
@@ -697,5 +756,325 @@ final class BashPermissionServiceTests: XCTestCase {
         XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "GIT PUSH origin", policy: policy(deny: ["git push"]))))
         // The word-boundary guard still holds across cases: deny `ls` ≠ `LSOF`.
         XCTAssertFalse(isDeny(BashPermissionService.evaluate(command: "LSOF -i", policy: policy(deny: ["ls"]))))
+    }
+
+    // MARK: - T22b fail-closed read-only gates (env assignments, sort, uniq, node)
+
+    func testReadOnlyBypass_leadingEnvAssignmentFailsClosed() {
+        for cmd in [
+            "FOO=bar ls",
+            "NODE_OPTIONS=--require=./evil.js ls",
+            "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib cat file.txt",
+            "PATH=/tmp/evil ls -la",
+            "< in.txt NODE_OPTIONS=evil cat",
+            "LC_ALL=C sort file.txt",
+            "NODE_OPTIONS='--require ./evil.js' node --check app.js",
+            "DYLD_INSERT_LIBRARIES=evil.dylib node --version",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: cmd, policy: policy())),
+                "leading env assignment must disqualify read-only bypass: \(cmd)")
+        }
+        // Env-like argument AFTER the program is still a normal argument, not an env assignment.
+        XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "echo FOO=bar", policy: policy())))
+        XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "grep FOO=bar file.txt", policy: policy())))
+    }
+
+    func testSortGate_pureReadAllowed_mutatingOrUnknownFailsClosed() {
+        XCTAssertFalse(BashConstants.readOnlyPrograms.contains("sort"))
+        XCTAssertTrue(BashConstants.writesWithoutRedirection.contains("sort"))
+
+        for safe in [
+            "sort file.txt",
+            "sort -rn -u file.txt",
+            "sort -k2,2 -t, -nr file.txt",
+            "sort -k 2,2 -t : file.txt",
+            "sort -t - -k1,1 file.txt",
+            "sort --numeric-sort --reverse --unique file.txt",
+            "sort --key=2,2 --field-separator=, file.txt",
+            "sort --check=quiet file.txt",
+            "cat a.txt | sort -u",
+            "sort -- -o file.txt",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "pure-read sort must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "sort -o out.txt in.txt",
+            "sort -oout.txt in.txt",
+            "sort -ro out.txt in.txt",
+            "sort in.txt -o out.txt",
+            "sort --output=out.txt in.txt",
+            "sort --output out.txt in.txt",
+            "sort -T /tmp in.txt",
+            "sort --temporary-directory=/tmp in.txt",
+            "sort --compress-program=sh in.txt",
+            "sort --files0-from=list.txt",
+            "sort --future-unknown-flag in.txt",
+            "sort -k -o out.txt",
+            "sort -t -o out.txt",
+            "sort $FLAGS in.txt",
+        ] {
+            let decision = BashPermissionService.evaluate(command: unsafe, policy: policy())
+            XCTAssertTrue(isAsk(decision), "unsafe sort must fail closed to .ask: \(unsafe) -> \(decision)")
+            if case .ask(let reason) = decision {
+                XCTAssertTrue(reason.contains("sort"), "reason should name sort: \(reason)")
+            }
+        }
+    }
+
+    func testUniqGate_flagAndPositionalArityGated_twoPositionalArgsFailClosed() {
+        XCTAssertFalse(BashConstants.readOnlyPrograms.contains("uniq"))
+        XCTAssertTrue(BashConstants.writesWithoutRedirection.contains("uniq"))
+
+        for safe in [
+            "sort file.txt | uniq",
+            "sort file.txt | uniq -c",
+            "uniq -c -i -u file.txt",
+            "uniq -ci file.txt",
+            "uniq -f 1 -s 2 file.txt",
+            "uniq -cf2 -s 1 file.txt",
+            "uniq --count --repeated --ignore-case --unique file.txt",
+            "uniq --skip-fields=1 --skip-chars 2 file.txt",
+            "uniq -",
+            "uniq -- -weird.txt",
+            "uniq < in.txt",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "safe uniq (<=1 positional arg) must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "uniq in.txt out.txt",
+            "uniq -c in.txt out.txt",
+            "uniq - out.txt",
+            "uniq '' out.txt",
+            "uniq \"\" out.txt",
+            "uniq -- in.txt out.txt",
+            "uniq -- -c out.txt",
+            "uniq -f 1 in.txt out.txt",
+            "uniq -f in.txt out.txt",
+            "uniq -D file.txt",
+            "uniq --all-repeated file.txt",
+            "uniq --unknown file.txt",
+            "uniq *.txt",
+            "uniq {a,b}.txt",
+            "uniq $FILES",
+        ] {
+            let decision = BashPermissionService.evaluate(command: unsafe, policy: policy())
+            XCTAssertTrue(isAsk(decision), "unsafe uniq must fail closed to .ask: \(unsafe) -> \(decision)")
+            if case .ask(let reason) = decision {
+                XCTAssertTrue(reason.contains("uniq"), "reason should name uniq: \(reason)")
+            }
+        }
+    }
+
+    func testNodeGate_onlyCheckAndVersionAllowed_executionAndInjectionFailClosed() {
+        XCTAssertFalse(BashConstants.readOnlyPrograms.contains("node"))
+
+        for safe in [
+            "node --version",
+            "node -v",
+            "node --check app.js",
+            "node -c src/index.mjs",
+            "node --check a.js b.js",
+            "node --check src/*.js",
+            "node --check app.js && node --check b.js",
+            "rg foo src | sort -rn | uniq -c",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "safe node check/version must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "node",
+            "node app.js",
+            "node --check",
+            "node -c",
+            "node app.js --check",
+            "node -ce 'console.log(1)'",
+            "node --check -e 'console.log(1)'",
+            "node --check -r ./evil.js app.js",
+            "node -r ./evil.js --check app.js",
+            "node --check --import ./evil.js app.js",
+            "node --check --loader ./evil.js app.js",
+            "node --check -- -e evil",
+            "node --version extra",
+            "node -v -e '1'",
+            "node --check app.js > out.txt",
+            "node --check app.js < /dev/null",
+            "node --check $(whoami).js",
+            "node --check *",
+            "node --check $ARGS",
+            "NODE_OPTIONS=--require=./evil.js node --check app.js",
+            "python3 -m py_compile app.py",
+            "awk '{print}' file.txt",
+            "sed -n '1p' file.txt",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: unsafe, policy: policy())),
+                "unsafe node/interpreter invocation must fail closed to .ask: \(unsafe)")
+        }
+    }
+
+    // MARK: - A-P1.2: python version probe & actionable review reasons
+
+    func testPythonGate_onlyVersionAllowed_executionAndInjectionFailClosed() {
+        XCTAssertFalse(BashConstants.readOnlyPrograms.contains("python3"))
+        XCTAssertFalse(BashConstants.readOnlyPrograms.contains("python"))
+
+        for safe in [
+            "python3 --version",
+            "python3 -V",
+            "python --version",
+            "python -V",
+            "PYTHON3 --version",
+            "python3 --version && node --version",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "single-arg python version probe must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "python3",
+            "python",
+            "python3 -v",
+            "python -v",
+            "python3 -c 'print(1)'",
+            "python3 -m py_compile app.py",
+            "python3 app.py",
+            "python3 --version extra",
+            "python3 -V -c 'print(1)'",
+            "python3 --version > out.txt",
+            "python3 --version < /dev/null",
+            "python3 --version $(whoami)",
+            "PYTHONPATH=/tmp/evil python3 --version",
+            "PYTHONSTARTUP=/tmp/evil.py python3 --version",
+            "DYLD_INSERT_LIBRARIES=evil.dylib python3 --version",
+            "for f in *.js; do node --check \"$f\"; done",
+            "rm -rf build",
+            "awk '{print}' file.txt",
+            "sed -n '1p' file.txt",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: unsafe, policy: policy())),
+                "unsafe python/shell construct must fail closed to .ask: \(unsafe)")
+        }
+    }
+
+    func testAskReason_surfacesUncoveredProgramsAndShellConstructs() {
+        func askReason(_ command: String) -> String {
+            let decision = BashPermissionService.evaluate(command: command, policy: policy())
+            guard case .ask(let reason) = decision else {
+                XCTFail("expected .ask for \(command), got \(decision)")
+                return ""
+            }
+            return reason
+        }
+
+        XCTAssertTrue(askReason("make install").contains("`make`"))
+        let compound = askReason("ls && npm test && rm -rf build")
+        XCTAssertTrue(compound.contains("`npm`") && compound.contains("`rm`"), compound)
+        XCTAssertFalse(compound.contains("`ls`"), compound)
+        XCTAssertTrue(askReason("for f in *.js; do node --check \"$f\"; done").contains("`for`"))
+        XCTAssertTrue(askReason("echo hi > out.txt").contains("output redirection"))
+        XCTAssertTrue(askReason("cat $(whoami).txt").contains("substitution"))
+        XCTAssertTrue(askReason("FOO=bar ls").contains("environment variable assignment"))
+        XCTAssertTrue(askReason("(ls -la)").contains("subshell"))
+        XCTAssertTrue(askReason("node app.js").contains("`node`") && askReason("node app.js").contains("--check"))
+        XCTAssertTrue(askReason("python3 -c '1'").contains("`python3`") && askReason("python3 -c '1'").contains("--version"))
+        XCTAssertTrue(askReason("rg --pre=sh foo").contains("`rg`") && askReason("rg --pre=sh foo").contains("unrecognised flag"))
+    }
+
+    func testStrictTokenizer_escapesAnsiCQuotesAndDoubleQuotedDollarExpansion() {
+        for safe in [
+            #"sort my\ file.txt"#,
+            #"sort "my\"file.txt""#,
+            "sort -t $'\\t' data.txt",
+            "sort -t $'a\\tb' data.txt",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "safe escaped/ANSI-C sort command must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            #"sort "$HOME/data.txt""#,
+            "sort \"trailing\\",
+            "sort trailing\\",
+            "sort $'unclosed",
+            "uniq 'unclosed",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: unsafe, policy: policy())),
+                "expanded or malformed gated command must fail closed to .ask: \(unsafe)")
+        }
+    }
+
+    func testGatedArguments_leadingInputRedirectsAndNumericFD() {
+        for safe in [
+            "< data.txt sort -u",
+            "0< data.txt sort -u",
+            "0<data.txt sort -u",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "leading simple input redirect on read-only sort must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "< data.txt node --version",
+            "<<EOF sort",
+            "<<<hello sort",
+            "<&3 sort",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: unsafe, policy: policy())),
+                "disallowed leading redirect on gated command must fail closed to .ask: \(unsafe)")
+        }
+
+        XCTAssertFalse(BashPermissionService.isReadOnlySortSegment("<"))
+        XCTAssertFalse(BashPermissionService.isReadOnlySortSegment("< data.txt"))
+        XCTAssertFalse(BashPermissionService.isReadOnlySortSegment("FOO=1 sort data.txt"))
+        XCTAssertFalse(BashPermissionService.isReadOnlySortSegment("sort 'unclosed"))
+        XCTAssertFalse(BashPermissionService.isReadOnlyUniqSegment("uniq 'unclosed"))
+    }
+
+    func testSortGate_longOperandFlagsWithoutEquals() {
+        for safe in [
+            "sort --key 2,2 data.txt",
+            "sort --field-separator - data.txt",
+            "sort --field-separator : data.txt",
+        ] {
+            XCTAssertTrue(
+                isAllow(BashPermissionService.evaluate(command: safe, policy: policy())),
+                "pure-read sort long operand flag must auto-allow: \(safe)")
+        }
+
+        for unsafe in [
+            "sort --key",
+            "sort --key '' data.txt",
+            #"sort --key "$K" data.txt"#,
+            "sort --key -o data.txt",
+            "sort --field-separator --output data.txt",
+        ] {
+            XCTAssertTrue(
+                isAsk(BashPermissionService.evaluate(command: unsafe, policy: policy())),
+                "invalid or suspicious sort long operand must fail closed to .ask: \(unsafe)")
+        }
+    }
+
+    func testAskReason_emptyLeadingProgramAndAllSlashProgram() {
+        let decision = BashPermissionService.evaluate(command: "< input.txt", policy: policy())
+        guard case .ask(let reason) = decision else {
+            return XCTFail("expected .ask for redirect-only command, got \(decision)")
+        }
+        XCTAssertEqual(reason, "Command is not pre-approved and is not read-only — requires review.")
+        XCTAssertEqual(BashPermissionService.leadingProgram(of: "///"), "")
     }
 }

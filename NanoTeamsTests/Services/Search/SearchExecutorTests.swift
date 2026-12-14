@@ -26,6 +26,17 @@ final class SearchModeTests: XCTestCase {
         XCTAssertEqual(SearchMode(raw: "REGEX"), .regex)
         XCTAssertEqual(SearchMode(raw: " Regex\n"), .regex)
     }
+
+    func testStrict_validAndUnknownValues() {
+        XCTAssertEqual(SearchMode(strict: nil), .substring)
+        XCTAssertEqual(SearchMode(strict: "substring"), .substring)
+        XCTAssertEqual(SearchMode(strict: " SUBSTRING\n"), .substring)
+        XCTAssertEqual(SearchMode(strict: "regex"), .regex)
+        XCTAssertEqual(SearchMode(strict: " Regex "), .regex)
+        XCTAssertNil(SearchMode(strict: "glob"))
+        XCTAssertNil(SearchMode(strict: "literal"))
+        XCTAssertNil(SearchMode(strict: ""))
+    }
 }
 
 final class SearchExecutorTests: XCTestCase {
@@ -518,21 +529,21 @@ final class SearchExecutorTests: XCTestCase {
         XCTAssertEqual(out.filenameMatches[0].path, ".gitignore")
     }
 
-    func testFilenameMatches_regexContentMode_doesNotAffectFilenameMatch() async throws {
-        // `mode: .regex` controls CONTENT search; filename matching is
-        // independent (always substring/glob). Verify a regex-mode query
-        // that is also a valid substring still surfaces the file by name.
+    func testFilenameMatches_regexContentMode_matchesRegexPatternAgainstFilename() async throws {
+        // Under T11, `mode: .regex` also runs against filenames (case-insensitively), so both
+        // literal-looking regexes and alternation patterns surface matching files by name.
         try write("FooBar.swift", content: "no content match here\n")
+        try write("Other.swift", content: "no content match here\n")
         let out = try await SearchExecutor.run(SearchExecutorInput(
             workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
-            queries: ["FooBar"],
+            queries: ["FooBar|BazQux"],
             mode: .regex,
             internalDir: internalDir
         ))
         XCTAssertEqual(out.matches.count, 0,
-                       "No content matches the regex `FooBar` in this file.")
-        XCTAssertEqual(out.filenameMatches.count, 1,
-                       "Filename match runs in substring mode regardless of content `mode`.")
+                       "No content matches the regex in this file.")
+        XCTAssertEqual(out.filenameMatches.map(\.path), ["FooBar.swift"],
+                       "Regex alternation should match basename in filename_matches.")
     }
 
     func testFilenameMatches_combinedWithContentMatches_bothPresent() async throws {
@@ -600,7 +611,13 @@ final class SearchExecutorTests: XCTestCase {
         ))
         XCTAssertEqual(out.matches.count, 1, "Streaming reader must surface a query at the end of a >1MB single line")
         XCTAssertEqual(out.matches.first?.path, "huge.txt")
-        XCTAssertTrue(out.matches.first?.text.contains(query) == true)
+        let text = try XCTUnwrap(out.matches.first?.text)
+        XCTAssertTrue(text.contains(query))
+        XCTAssertLessThanOrEqual(text.count, ToolConstants.searchMaxLineChars,
+                                 "Long matching line must be excerpted to searchMaxLineChars")
+        XCTAssertTrue(text.hasPrefix("…"), "Excerpt centered on end-of-line match should start with ellipsis")
+        XCTAssertTrue(out.warnings.contains(SearchExecutor.longLineExcerptWarning),
+                      "Excerpting must emit deduplicated long-line warning")
     }
 
     /// Forces a multi-byte UTF-8 character (4 bytes: 𝄞 U+1D11E) to straddle
@@ -903,5 +920,263 @@ final class SearchExecutorTests: XCTestCase {
             internalDir: internalDir
         ))
         XCTAssertEqual(out.filenameMatches.map(\.path), ["a.gd"])
+    }
+
+    // MARK: - T1: Case sensitivity (substring & regex)
+
+    func testRegexMode_caseInsensitiveByDefault_andHonorsCaseSensitiveFlag() async throws {
+        try write("cases.swift", content: "let FooBar = 1\nlet foobar = 2\nlet FOOBAR = 3\n")
+
+        let defaultOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["foo[a-z]+"],
+            mode: .regex,
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(defaultOut.matches.count, 3, "regex mode must be case-insensitive by default")
+
+        let sensitiveOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["Foo[A-Za-z]+"],
+            mode: .regex,
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertEqual(sensitiveOut.matches.map(\.line), [1])
+    }
+
+    func testSubstringMode_caseSensitive_honorsExactCaseForASCIIAndNonASCII() async throws {
+        try write("mix.txt", content: "Token\ntoken\nПривет\nпривет\n")
+
+        let ascii = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["Token"],
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertEqual(ascii.matches.map(\.line), [1])
+
+        let cyrillic = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["Привет"],
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertEqual(cyrillic.matches.map(\.line), [3])
+    }
+
+    // MARK: - T8: count_only mode
+
+    func testCountOnly_returnsExactTotalHitFilesAndPagedFileCountsWithoutLineText() async throws {
+        try write("a.swift", content: "needle 1\nneedle 2\nother\n")
+        try write("b.swift", content: "needle 3\n")
+        try write("c.swift", content: "needle 4\nneedle 5\nneedle 6\n")
+
+        let page1 = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["needle"],
+            maxResults: 2,
+            offset: 0,
+            internalDir: internalDir,
+            countOnly: true
+        ))
+        XCTAssertTrue(page1.matches.isEmpty)
+        XCTAssertEqual(page1.totalMatches, 6)
+        XCTAssertEqual(page1.hitFiles, 3)
+        XCTAssertEqual(page1.fileCounts, [
+            SearchFileCount(path: "a.swift", count: 2),
+            SearchFileCount(path: "b.swift", count: 1),
+        ])
+        XCTAssertEqual(page1.pageCount, 2)
+        XCTAssertTrue(page1.truncated)
+
+        let page2 = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["needle"],
+            maxResults: 2,
+            offset: 2,
+            internalDir: internalDir,
+            countOnly: true
+        ))
+        XCTAssertEqual(page2.totalMatches, 6)
+        XCTAssertEqual(page2.hitFiles, 3)
+        XCTAssertEqual(page2.fileCounts, [SearchFileCount(path: "c.swift", count: 3)])
+        XCTAssertEqual(page2.pageCount, 1)
+        XCTAssertFalse(page2.truncated)
+    }
+
+    // MARK: - T10: Unscoped walk skips top-level .nanoteams in real work folder
+
+    func testUnscopedWalk_skipsTopLevelNanoteamsArtifacts_butExplicitPathsStillSearches() async throws {
+        try write("src/app.swift", content: "SENTINEL_T10\n")
+        try write(".nanoteams/tasks/1/run_0/notes.md", content: "SENTINEL_T10\n")
+        try write(".nanoteams/internal/secret.txt", content: "SENTINEL_T10\n")
+
+        let unscoped = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["SENTINEL_T10"],
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(unscoped.matches.map(\.path), ["src/app.swift"],
+                       "Unscoped real work-folder walk must skip top-level .nanoteams/")
+
+        let explicit = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["SENTINEL_T10"],
+            paths: [".nanoteams"],
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(explicit.matches.map(\.path), [".nanoteams/tasks/1/run_0/notes.md"],
+                       "Explicit paths: [\".nanoteams\"] searches task artifacts while still hiding .nanoteams/internal")
+    }
+
+    // MARK: - A-P2.2: Case-insensitive regex warning for uppercase character classes
+
+    func testRegexMode_caseInsensitiveUppercaseCharacterClass_emitsWarning() async throws {
+        for trigger in [
+            "[A-Z]", "^[A-Z][a-z]+", "#[0-9A-F]{6}", "[^A-Z]",
+            "[^.#a-zA-F]", "[^.a-gA-Z]", "[RGB]", "[a-z][A-Z]", "[[:upper:]]",
+        ] {
+            XCTAssertTrue(
+                SearchExecutor.hasCaseSensitiveCharacterClass(trigger),
+                "expected case-sensitivity warning for '\(trigger)'"
+            )
+        }
+        for quiet in [
+            "[a-z]+", "[A-Za-z0-9_]+", "[^a-zA-Z]", "[Tt]rue",
+            "[\\S\\D\\W]", "FooBar", "\\[A-Z\\]", "(?-i)[A-Z]",
+        ] {
+            XCTAssertFalse(
+                SearchExecutor.hasCaseSensitiveCharacterClass(quiet),
+                "unexpected case-sensitivity warning for '\(quiet)'"
+            )
+        }
+
+        try write("palette.txt", content: "..abcG..\n")
+        let expectedWarning = "mode: regex ran case-insensitively — pass case_sensitive: true for exact letter case"
+
+        let insensitive = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["[^.#a-zA-F]"],
+            mode: .regex,
+            internalDir: internalDir,
+            caseSensitive: false
+        ))
+        XCTAssertTrue(insensitive.warnings.contains(expectedWarning), "\(insensitive.warnings)")
+
+        let sensitive = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["[^.#a-zA-F]"],
+            mode: .regex,
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertFalse(sensitive.warnings.contains(expectedWarning), "\(sensitive.warnings)")
+
+        let substring = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["[A-Z]"],
+            mode: .substring,
+            internalDir: internalDir,
+            caseSensitive: false
+        ))
+        XCTAssertFalse(substring.warnings.contains(expectedWarning), "\(substring.warnings)")
+    }
+
+    // MARK: - SearchFileScanner long-line excerpting & edge paths
+
+    func testLongContextLines_excerptBeforeAndAfterAndEmitWarning() async throws {
+        let longPad = String(repeating: "x", count: ToolConstants.searchMaxLineChars + 80)
+
+        try write("before.txt", content: "\(longPad)\nHIT_BEFORE\nshort\n")
+        let beforeOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["HIT_BEFORE"],
+            contextBefore: 1,
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(beforeOut.matches.count, 1)
+        let beforeLine = try XCTUnwrap(beforeOut.matches[0].context_before?.first?.text)
+        XCTAssertEqual(beforeLine.count, ToolConstants.searchMaxLineChars)
+        XCTAssertTrue(beforeLine.hasSuffix("…"), beforeLine)
+        XCTAssertTrue(
+            beforeOut.warnings.contains(SearchExecutor.longLineExcerptWarning),
+            "\(beforeOut.warnings)"
+        )
+
+        try write("after.txt", content: "HIT_AFTER\n\(longPad)\n")
+        let afterOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["HIT_AFTER"],
+            contextAfter: 1,
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(afterOut.matches.count, 1)
+        let afterLine = try XCTUnwrap(afterOut.matches[0].context_after?.first?.text)
+        XCTAssertEqual(afterLine.count, ToolConstants.searchMaxLineChars)
+        XCTAssertTrue(afterLine.hasSuffix("…"), afterLine)
+        XCTAssertTrue(
+            afterOut.warnings.contains(SearchExecutor.longLineExcerptWarning),
+            "\(afterOut.warnings)"
+        )
+    }
+
+    func testLongMatchingLine_regexAndCaseSensitiveNonASCII_centerExcerptAndEmitWarning() async throws {
+        let pad = String(repeating: "a", count: ToolConstants.searchMaxLineChars)
+
+        try write("long_rx.txt", content: "\(pad)NEEDLE_RX_99\(pad)\n")
+        let rxOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["NEEDLE_RX_\\d+"],
+            mode: .regex,
+            internalDir: internalDir
+        ))
+        XCTAssertEqual(rxOut.matches.count, 1)
+        let rxText = rxOut.matches[0].text
+        XCTAssertTrue(rxText.contains("NEEDLE_RX_99"), rxText)
+        XCTAssertTrue(rxText.hasPrefix("…") && rxText.hasSuffix("…"), rxText)
+        XCTAssertLessThanOrEqual(rxText.count, ToolConstants.searchMaxLineChars)
+        XCTAssertTrue(
+            rxOut.warnings.contains(SearchExecutor.longLineExcerptWarning),
+            "\(rxOut.warnings)"
+        )
+
+        try write("long_cyrillic.txt", content: "\(pad)КлючПоиск\(pad)\n")
+        let wrongCase = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["ключпоиск"],
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertTrue(wrongCase.matches.isEmpty)
+
+        let csOut = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["КлючПоиск"],
+            internalDir: internalDir,
+            caseSensitive: true
+        ))
+        XCTAssertEqual(csOut.matches.count, 1)
+        let csText = csOut.matches[0].text
+        XCTAssertTrue(csText.contains("КлючПоиск"), csText)
+        XCTAssertTrue(csText.hasPrefix("…") && csText.hasSuffix("…"), csText)
+        XCTAssertLessThanOrEqual(csText.count, ToolConstants.searchMaxLineChars)
+        XCTAssertTrue(
+            csOut.warnings.contains(SearchExecutor.longLineExcerptWarning),
+            "\(csOut.warnings)"
+        )
+    }
+
+    func testExcerptLine_multibyteShortCharCountAndNilMatchRange() {
+        let tenCyrillic = String(repeating: "ж", count: 10)
+        XCTAssertGreaterThan(tenCyrillic.utf8.count, 10)
+        let kept = SearchExecutor.excerptLine(tenCyrillic, matchRange: nil, maxChars: 10)
+        XCTAssertFalse(kept.wasExcerpted)
+        XCTAssertEqual(kept.text, tenCyrillic)
+
+        let truncated = SearchExecutor.excerptLine("abcdefghijklmnop", matchRange: nil, maxChars: 10)
+        XCTAssertTrue(truncated.wasExcerpted)
+        XCTAssertEqual(truncated.text, "abcdefghi…")
+        XCTAssertEqual(truncated.text.count, 10)
     }
 }

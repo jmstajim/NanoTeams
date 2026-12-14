@@ -717,7 +717,48 @@ final class RuntimePromptFingerprintPinTests: XCTestCase {
     //   Проверка: `git show 52e4397a:NanoTeamsTests/Services/LLM/RuntimePromptFingerprintPinTests.swift
     //   | grep 'expectedFingerprint ='` → `a62009905ccdd016`; `grep -c '^    // 2026-11-30'` on this
     //   file → 5; the value below matches on the release tree.
-    private static let expectedFingerprint = "d5a481788f546471"
+    // 2026-12-06 — `d5a481788f546471` → `1d933984fa09d004`. Registered native macOS integration
+    // judge & gate rows (`MacOSJudgeService.systemPrompt` across restriction levels, `userPrompt`,
+    // `deniedEnvelopeMessage`, `parse/denyWithoutReason`, `JudgeFailClosedReason.macOS*`,
+    // `JudgeFailClosedReason.callFailed/macOS`, `LLMExecutionService.gateMacOSCalls/declined` and
+    // `approvalUnavailable`) and `ToolErrorNotePolicy` directions for `macos_denied` /
+    // `macos_judge_unavailable`. External-agent fingerprint untouched (`735e299125a7ebb3`).
+    // NOT measured live (offline implementation run).
+    // 2026-12-07 — `1d933984fa09d004` → `cc52c19c6f120147`. Added `AutovisorAttentionTrigger.timedOut`
+    // bullet to `AutovisorReply.eventNotice` (sampled automatically via `.allCases`) and registered
+    // `.localModel` rows for shared `set_timeout` strings
+    // (`NTMSOrchestrator.timeoutNotPastElapsedMessage/localModel`,
+    // `ExternalAutovisorOperations.continuationPausesAtOnceWarning/localModel`). External-agent
+    // fingerprint untouched (`735e299125a7ebb3`). NOT measured live (offline implementation run).
+    // 2026-12-07 — `cc52c19c6f120147` → `7f4e1ff00424cccb`. Added `macOSResultBoundary` (emitted
+    // in both `.promptTaught` and `.native` `NativeLMStudioClient.buildToolSchemaBody` when macOS
+    // integration tools are present) and registered sample rows
+    // (`NativeLMStudioClient.buildToolSchemaBody/macOSTool` and `.../macOSToolNative`).
+    // External-agent fingerprint untouched (`735e299125a7ebb3`). NOT measured live (offline audit).
+    // 2026-12-13 — `7f4e1ff00424cccb` → `1ec2482837071e19`. Added `.native` nudge arms in
+    // `NoToolTurnNudges` (`missingToolName`, `toolNameInsideArguments`, `malformedJSON`,
+    // `noCallEnvelope`, `unrecognisedSentinel`), `.promptTaught` `callShapeClause` on
+    // `noToolCallNudge` / `repetitiveNonToolNudge` / `missingArtifactsNudge`, reordered
+    // `CompactionPolicy.seedTurn` (Notes before Summary with conflict framing) +
+    // `CompactionPolicy.overflowFallbackSummary`, and registered
+    // `ToolRuntimeError.malformedArgumentsJSON`. External-agent fingerprint untouched
+    // (`735e299125a7ebb3`). NOT measured live (offline Playbook-vetted hardening wave).
+    // 2026-12-13 (Wave A) — `1ec2482837071e19` → `a5a3ad5ceb16c713`. Re-anchored & mode-scoped
+    // `NoToolTurnNudges.tokensOnly` (+ `/native`) and `revisionArtifacts` (+ `/native`), updated
+    // `LLMExecutionService.loopWarningMessage` (`INVALID_ARGS` `.promptTaught` + `.native`),
+    // `driftEscalationQuestion` / `nativeCallRejectedEscalationQuestion`, `ToolErrorNotePolicy`
+    // (`bash_denied`/`approval_unavailable`/`mcp_denied`/legacy `anchor_not_found`/`default:` `next`
+    // suppression), `CompactionPolicy.overflowFallbackSummary` floor, `TeamGenerationService`
+    // `## Input` boundary deduplication, and `.promptTaught` numeric bounds rendering.
+    // External-agent fingerprint untouched (`735e299125a7ebb3`). NOT measured live (offline Wave A).
+    // 2026-12-14 (2.2.0 release audit) — `a5a3ad5ceb16c713` → `21ee633ce99ad483`. Registered
+    // previously omitted 2.2.0 runtime prompt builders: `BashJudgeService.judgeSystemPrompt/sandboxDisabled`,
+    // `LLMExecutionService.gateMacOSCalls/nonAutovisor`, `MacOSIntegrationArgumentParser.notAutovisorError`,
+    // all 9 reason arms of `MacOSPermissionService.evaluate/*`, all 4 `MacOSPermissionService.allowlistSummary/*`
+    // arms, and `AutovisorClockContext.format` / `.prepending`; wired `gateMacOSCalls/approvalUnavailable`
+    // to live `MacOSPermissionService.evaluate` instead of a hardcoded literal. External-agent
+    // fingerprint untouched (`735e299125a7ebb3`). NOT measured live (offline 2.2.0 release audit).
+    private static let expectedFingerprint = "21ee633ce99ad483"
 
     // 2026-11-04 (External Autovisor Ш2) — `Entry.audience` introduced; no `.externalAgent`
     // entries registered yet, so the external fingerprint starts at the FNV-1a offset basis.

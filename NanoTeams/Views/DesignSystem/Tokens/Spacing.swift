@@ -22,4 +22,15 @@ nonisolated enum Spacing {
     static let l: CGFloat = 20
     /// Extra large spacing - 24pt
     static let xl: CGFloat = 24
+
+    // MARK: - Phosphor Tiling Chrome
+
+    /// Top window session bar height - 26pt
+    static let barHeight: CGFloat = 26
+    /// Bottom tmux status bar height - 24pt
+    static let statusBarHeight: CGFloat = 24
+    /// Standard tiling pane header bar height - 28pt
+    static let paneHeaderHeight: CGFloat = 28
+    /// 1pt tiling hairline divider thickness
+    static let hairline: CGFloat = 1
 }

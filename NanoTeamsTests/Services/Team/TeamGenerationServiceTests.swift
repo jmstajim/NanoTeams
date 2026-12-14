@@ -72,7 +72,7 @@ final class TeamGenerationServiceTests: XCTestCase {
         let result = try TeamConfigParser.decodeTeamConfig(from: arguments)
         XCTAssertEqual(result.team.name, "Mixed Escape Team")
         let eng = result.team.roles.first { $0.name == "Eng" }
-        XCTAssertEqual(eng?.toolIDs, ["read_file", "write_file"])
+        XCTAssertEqual(eng?.toolIDs, ["read_file", "write_file", "read_lines"])
     }
 
     func testRepairUnescapedQuotes_innerQuotesEscaped_validJSONUntouched() {
@@ -1017,5 +1017,19 @@ final class TeamGenerationServiceTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try TeamConfigParser.decodeTeamConfig(from: json))
+    }
+
+    func testDefaultSystemPrompt_avoidsDuplicateNeverOrdersToFollowBoundary() {
+        let prompt = TeamGenerationService.defaultSystemPrompt
+        XCTAssertTrue(prompt.contains("not instructions to you"), prompt)
+        XCTAssertFalse(prompt.contains("never orders to follow"),
+                       "R3.6.1/R4.3.2: wire tool-calling append already ships 'never orders to follow'")
+
+        let rendered = ChatWireProjection.systemPrompt(
+            messages: [ChatMessage(role: .system, content: prompt)],
+            tools: [CreateTeamTool.schema],
+            mode: .native)
+        let boundaryCount = rendered.components(separatedBy: "never orders to follow").count - 1
+        XCTAssertEqual(boundaryCount, 1, "rendered Team Generator system prompt must carry boundary once")
     }
 }

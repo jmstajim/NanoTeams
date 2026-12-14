@@ -89,6 +89,23 @@ final class ToolsEnvelopeTests: XCTestCase {
         XCTAssertNil(decoded.reason)
     }
 
+    func testNextHintTypedJSONValueArgsRoundTripAndWireNumbers() throws {
+        let hint = NextHint(
+            suggested_cmd: ToolNames.readLines,
+            suggested_args: ["path": .string("src/app.swift"), "start_line": .int(1), "include_line_numbers": .bool(true)],
+            reason: "Read the first page"
+        )
+
+        let encoded = try JSONCoderFactory.makeWireEncoder().encode(hint)
+        let wire = String(decoding: encoded, as: UTF8.self)
+        XCTAssertTrue(wire.contains(#""start_line":1"#), "Numeric arg must serialize as JSON number: \(wire)")
+        XCTAssertTrue(wire.contains(#""include_line_numbers":true"#), "Bool arg must serialize as JSON bool: \(wire)")
+        XCTAssertTrue(wire.contains(#""path":"src/app.swift""#), "Slash must remain unescaped: \(wire)")
+
+        let decoded = try JSONDecoder().decode(NextHint.self, from: encoded)
+        XCTAssertEqual(decoded, hint)
+    }
+
     // MARK: - ToolResultMeta Tests
 
     func testToolResultMetaDefaultInit() {
@@ -529,6 +546,26 @@ final class ToolsEnvelopeTests: XCTestCase {
 
         XCTAssertLessThan(aIndex, mIndex)
         XCTAssertLessThan(mIndex, zIndex)
+    }
+
+    func testEncodeArgsToJSON_doesNotEscapeForwardSlashes() {
+        let json = encodeArgsToJSON(["path": "a/b.js"])
+        XCTAssertEqual(json, #"{"path":"a/b.js"}"#, "Slashes must stay literal (REC.3 / T21): \(json)")
+        XCTAssertFalse(json.contains(#"\/"#), json)
+    }
+
+    func testTeamGenerationEnvelopesAndToolCallDataUtils_doNotEscapeForwardSlashes() {
+        let genArgs = TeamGenerationEnvelopes.makeGenerationArgsJSON(taskDescription: "Fix a/b/c.swift")
+        XCTAssertTrue(genArgs.contains("a/b/c.swift"), genArgs)
+        XCTAssertFalse(genArgs.contains(#"\/"#), genArgs)
+
+        let genErr = TeamGenerationEnvelopes.makeErrorEnvelope(message: "Bad path a/b.swift")
+        XCTAssertTrue(genErr.contains("a/b.swift"), genErr)
+        XCTAssertFalse(genErr.contains(#"\/"#), genErr)
+
+        let formatted = ToolCallDataUtils.formatJSON(#"{"path":"a/b.js"}"#)
+        XCTAssertTrue(formatted.contains("a/b.js"), formatted)
+        XCTAssertFalse(formatted.contains(#"\/"#), formatted)
     }
 
     // MARK: - Argument Extraction Helper Tests

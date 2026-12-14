@@ -17,14 +17,18 @@ struct ActivityFeedActionBar: View {
     @State private var hoveredCardID: String? = nil
 
     var body: some View {
-        VStack(spacing: Spacing.m) {
+        VStack(spacing: 0) {
             if isFinalReviewStage { taskCompletedCard }
 
             ForEach(rolesNeedingAcceptance, id: \.roleID) { entry in
                 acceptanceCard(roleID: entry.roleID, roleName: entry.roleName)
             }
         }
-        .padding(Spacing.m)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Colors.borderSubtle)
+                .frame(height: Spacing.hairline)
+        }
     }
 
     // MARK: - Helpers
@@ -49,27 +53,38 @@ struct ActivityFeedActionBar: View {
 
     // MARK: - Shared Card Chrome
 
-    /// Applies hover-reactive chrome to a card view.
+    /// Applies flat tiling row chrome with a 2pt left accent bar and 1pt bottom hairline.
     private func cardChrome<Content: View>(
         id: String,
+        accentColor: Color,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let isHovered = hoveredCardID == id
         return content()
-            .padding(Spacing.m)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.large)
-                    .fill(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
-            )
-            .animation(Animations.quick, value: isHovered)
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xsPlus)
+            .padding(.leading, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(accentColor)
+                    .frame(width: 2)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(height: Spacing.hairline)
+            }
+            .animationWithReduceMotion(Animations.quick, value: isHovered)
             .onHover { hovering in hoveredCardID = hovering ? id : nil }
     }
 
     // MARK: - Task Completed Card
 
     private var taskCompletedCard: some View {
-        cardChrome(id: "task-review") {
-            HStack(spacing: Spacing.m) {
+        cardChrome(id: "task-review", accentColor: allArtifactsReady ? Colors.success : Colors.purple) {
+            HStack(spacing: Spacing.s) {
                 StatusGlyph(
                     glyph: allArtifactsReady ? TerminalGlyph.done : TerminalGlyph.review,
                     color: allArtifactsReady ? Colors.success : Colors.purple,
@@ -83,16 +98,10 @@ struct ActivityFeedActionBar: View {
                         MonoLabel(text: "Ready for Review")
                         if !normalizedArtifacts.isEmpty {
                             Text("\(readyCount)/\(normalizedArtifacts.count)")
-                                .font(Typography.term2xs.weight(.bold))
+                                .font(Typography.term2xs.weight(.semibold))
                                 .lineLimit(1)
                                 .monospacedDigit()
-                                .foregroundStyle(Colors.textSecondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    RoundedRectangle.squircle(CornerRadius.micro)
-                                        .fill(Colors.surfaceElevated)
-                                )
+                                .foregroundStyle(allArtifactsReady ? Colors.success : Colors.textSecondary)
                         }
                     }
                     Text(reviewSubtitle)
@@ -106,11 +115,12 @@ struct ActivityFeedActionBar: View {
                 Button {
                     onReviewTask?()
                 } label: {
-                    Label("Review Task", systemImage: "eye.circle")
-                        .font(Typography.captionSemibold)
+                    Text("Review Task")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.terminalPrimary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
@@ -118,18 +128,18 @@ struct ActivityFeedActionBar: View {
     // MARK: - Acceptance Card
 
     private func acceptanceCard(roleID: String, roleName: String) -> some View {
-        cardChrome(id: "accept-\(roleID)") {
-            HStack(spacing: Spacing.m) {
+        cardChrome(id: "accept-\(roleID)", accentColor: Colors.purple) {
+            HStack(spacing: Spacing.s) {
                 StatusGlyph(glyph: TerminalGlyph.review, color: Colors.purple, font: Typography.termMd)
                     .accessibilityHidden(true)
 
                 // Title + subtitle
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text(roleName)
-                        .font(Typography.subheadlineSemibold)
+                        .font(Typography.termSm.weight(.semibold))
                         .foregroundStyle(Colors.textPrimary)
                     Text("Awaiting review")
-                        .font(Typography.caption)
+                        .font(Typography.termXs)
                         .foregroundStyle(Colors.textSecondary)
                 }
 
@@ -139,30 +149,37 @@ struct ActivityFeedActionBar: View {
                 HStack(spacing: Spacing.s) {
                     if filterRoleID != roleID {
                         Button { onSelectRole?(roleID) } label: {
-                            Image(systemName: "arrow.right.circle")
+                            Image(systemName: "arrow.right")
                                 .font(Typography.termBase)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Colors.textSecondary)
                         .help("View role output")
+                        .accessibilityLabel("View role output")
                     }
 
                     Button { onRequestChanges?(roleID) } label: {
                         Image(systemName: "arrow.counterclockwise")
                             .font(Typography.termBase)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Colors.warning)
                     .help("Request changes")
+                    .accessibilityLabel("Request changes")
 
                     Button {
                         Task { await onAcceptRole?(roleID) }
                     } label: {
-                        Label("Accept", systemImage: "checkmark")
-                            .font(Typography.captionSemibold)
+                        Text("Accept")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(.terminalPrimary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
         }
@@ -271,6 +288,7 @@ struct ActivityFeedActionBar: View {
     }
     .frame(width: 520, height: 900)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
 
 // periphery:ignore - used in #Preview macros above
@@ -279,7 +297,7 @@ private func previewSection<Content: View>(_ title: String, @ViewBuilder content
         Text(title)
             .font(Typography.term2xs.weight(.semibold))
             .lineLimit(1)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .padding(.leading, Spacing.s)
         content()
     }

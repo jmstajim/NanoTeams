@@ -1,13 +1,12 @@
 import SwiftUI
 
 /// Reusable animation presets (respect Reduce Motion when applied via modifier).
+/// Capped at 120ms with zero spring/bounce gimmicks per `DesignSystem/SKILL.md`.
 nonisolated enum Animations {
-    /// Standard spring animation - primary interaction feedback
-    static let spring = Animation.spring(response: 0.35, dampingFraction: 0.8)
-    /// Quick animation for micro-interactions
-    static let quick = Animation.easeOut(duration: 0.15)
+    /// Quick animation for micro-interactions (<= 120ms mechanical responsiveness)
+    static let quick = Animation.easeOut(duration: 0.12)
     /// Reduced motion alternative - simple fade
-    static let reducedMotion = Animation.easeInOut(duration: 0.2)
+    static let reducedMotion = Animation.easeInOut(duration: 0.12)
 }
 
 // MARK: - Reduce Motion Animation Modifier
@@ -31,7 +30,7 @@ struct ReduceMotionAnimationModifier<V: Equatable>: ViewModifier {
 extension View {
     /// Apply animation that respects Reduce Motion accessibility setting
     func animationWithReduceMotion<V: Equatable>(
-        _ animation: Animation = Animations.spring,
+        _ animation: Animation = Animations.quick,
         value: V
     ) -> some View {
         modifier(ReduceMotionAnimationModifier(animation: animation, value: value))

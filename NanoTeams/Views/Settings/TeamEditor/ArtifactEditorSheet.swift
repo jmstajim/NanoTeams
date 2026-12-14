@@ -77,17 +77,19 @@ struct ArtifactEditorSheet: View {
             }
 
             ScrollView {
-                VStack(spacing: Spacing.xl) {
+                VStack(spacing: Spacing.m) {
                     basicInfoSection
                     technicalSection
                     usagePreviewSection
                 }
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 600, minHeight: 500)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         // Escape is taken by Cancel's `.cancelAction`; this keeps the sheet's own dismissal
         // out of it while there is something to lose or a write to wait for.
         .interactiveDismissDisabled(isSaving || ArtifactEditorMutations.hasUnsavedChanges(draft, mode: mode))
@@ -98,7 +100,7 @@ struct ArtifactEditorSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.s) {
-            MonoLabel(text: mode.isCreate ? "New Artifact" : "Edit Artifact", marker: true)
+            MonoLabel(text: mode.isCreate ? "New Artifact" : "Edit Artifact", rule: true)
 
             Spacer()
 
@@ -149,9 +151,17 @@ struct ArtifactEditorSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Description — included in the system prompt")
-                        .font(Typography.subheadline)
-                        .foregroundStyle(Colors.textSecondary)
+                    HStack(spacing: Spacing.xs) {
+                        Text("Description")
+                            .font(Typography.subheadline)
+                            .foregroundStyle(Colors.textSecondary)
+                        InfoTip(
+                            "Included in the system prompt so roles know what this artifact should contain.",
+                            accessibilityLabel: "About artifact description"
+                        )
+                        Spacer(minLength: 0)
+                    }
+                    .infoTipHoverScope()
 
                     TextEditor(text: $draft.description)
                         .font(Typography.termBase)
@@ -201,7 +211,7 @@ struct ArtifactEditorSheet: View {
             if !producers.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.circle")
+                        Image(systemName: "arrow.up")
                             .foregroundStyle(Colors.artifact)
                         Text("Produced by:")
                             .font(Typography.captionSemibold)
@@ -220,7 +230,7 @@ struct ArtifactEditorSheet: View {
             if !consumers.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.down.circle")
+                        Image(systemName: "arrow.down")
                             .foregroundStyle(Colors.info)
                         Text("Required by:")
                             .font(Typography.captionSemibold)
@@ -236,17 +246,15 @@ struct ArtifactEditorSheet: View {
 
             // Orphaned warning
             if producers.isEmpty && consumers.isEmpty {
-                HStack(spacing: 6) {
+                HStack(spacing: Spacing.xsPlus) {
                     StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
                     Text("This artifact is not used by any roles")
                         .font(Typography.caption)
                         .foregroundStyle(Colors.warning)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Spacing.s)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.warningTint)
-                )
+                .background(Colors.warningTint)
             }
         }
     }

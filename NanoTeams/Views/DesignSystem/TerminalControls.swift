@@ -109,33 +109,43 @@ struct TerminalChipToggleStyle: ToggleStyle {
                     RoundedRectangle.squircle(CornerRadius.small)
                         .strokeBorder(border, lineWidth: 1)
                 )
-                .opacity(isEnabled ? 1 : 0.45)
                 .contentShape(RoundedRectangle.squircle(CornerRadius.small))
                 .onTapGesture {
+                    guard isEnabled else { return }
                     withAnimation(reduceMotion ? nil : Animations.quick) {
                         configuration.isOn.toggle()
                     }
                 }
                 .trackHover($isHovered)
-                .animationWithReduceMotion(Animations.quick, value: isHovered)
+                .animationWithReduceMotion(Animations.quick, value: effectiveHovered)
                 .accessibilityRepresentation {
                     Toggle(isOn: configuration.$isOn) { configuration.label }
                 }
                 .accessibilityAddTraits(configuration.isOn ? [.isSelected] : [])
         }
 
+        private var effectiveHovered: Bool { isEnabled && isHovered }
+
         private var foreground: Color {
+            guard isEnabled else { return Colors.textSecondary }
             if configuration.isOn { return Colors.textOnAccent }
-            return Colors.textSecondary
+            return Colors.textPrimary
         }
 
         private var background: Color {
+            guard isEnabled else {
+                return configuration.isOn ? Colors.accentTint : Colors.surfaceElevatedSubtle
+            }
             if configuration.isOn { return Colors.accent }
-            return isHovered ? Colors.surfaceHover : Colors.surfaceElevated
+            return effectiveHovered ? Colors.surfaceHover : Colors.surfaceElevated
         }
 
         private var border: Color {
-            configuration.isOn ? .clear : Colors.borderSubtle
+            guard isEnabled else {
+                return configuration.isOn ? Colors.accentBorder : Colors.borderSubtle.opacity(0.55)
+            }
+            if configuration.isOn { return Colors.accent }
+            return effectiveHovered ? Colors.borderStrong : Colors.borderSubtle
         }
     }
 }
@@ -148,11 +158,141 @@ extension ToggleStyle where Self == TerminalChipToggleStyle {
 
 // MARK: - Button
 
-/// DS button style. Variants mirror the design's Button spec: `primary` (the one
-/// accent-filled action), `secondary` (neutral elevated), `ghost` (text until
-/// hover), `danger` (terracotta outline). Replaces `.borderedProminent`/`.bordered`.
+/// DS button style. Every variant frames its label with `[ … ]` brackets — the
+/// brackets themselves are the button boundaries, with no outer rectangle stroke.
+/// Variants: `primary` (accent-filled CTA), `secondary` (neutral bracketed action,
+/// `surfaceHover` fill on hover), `ghost` (accent bracketed action, `accentTint`
+/// fill on hover), `danger` (error-tinted bracketed action, `errorTint` fill on
+/// hover). Replaces `.borderedProminent`/`.bordered`.
 struct TerminalButtonStyle: ButtonStyle {
-    enum Variant { case primary, secondary, ghost, danger }
+    nonisolated enum Variant: CaseIterable, Hashable, Sendable {
+        case primary, secondary, ghost, danger
+    }
+
+    /// Semantic chrome resolved from `(variant, isEnabled, isHovered, isPressed)`.
+    ///
+    /// Kept `nonisolated` and token-keyed (never storing resolved `Color` values) so
+    /// unit tests can verify the borderless background contract and WCAG bracket/label
+    /// contrast across every palette (`TerminalButtonStyleSizeTests`, `DesignTokenPinTests`).
+    nonisolated struct Chrome: Equatable, Sendable {
+        enum ForegroundRole: Equatable, Sendable {
+            case textOnAccent, textPrimary, textSecondary, accent, error
+
+            var paletteKeyPath: KeyPath<ThemePalette, UInt64> {
+                switch self {
+                case .textOnAccent: return \.textOnAccent
+                case .textPrimary: return \.textPrimary
+                case .textSecondary: return \.textSecondary
+                case .accent: return \.accent
+                case .error: return \.error
+                }
+            }
+        }
+
+        enum BackgroundRole: Equatable, Sendable {
+            case clear, accent, accentTint, surfaceHover, errorTint
+
+            /// `nil` means `.clear` (transparent over the hosting surface).
+            var paletteKeyPath: KeyPath<ThemePalette, UInt64>? {
+                switch self {
+                case .clear: return nil
+                case .accent: return \.accent
+                case .accentTint: return \.accentTint
+                case .surfaceHover: return \.surfaceHover
+                case .errorTint: return \.errorTint
+                }
+            }
+        }
+
+        /// `[ ]` brackets serve as the button's visual boundaries, so enabled rest
+        /// (`0.75`) and hover (`0.90`) clear WCAG 1.4.11 (`>= 3.0:1`) across all 24
+        /// palettes while `.regular` weight stays lighter than the `.semibold` label.
+        /// Disabled brackets step down to `0.55` to distinguish disabled borderless
+        /// buttons without dimming label ink below WCAG AA.
+        static let enabledBracketOpacity: Double = 0.75
+        static let hoveredBracketOpacity: Double = 0.90
+        static let disabledBracketOpacity: Double = 0.55
+
+        let foreground: ForegroundRole
+        let background: BackgroundRole
+        let bracketOpacity: Double
+        let interactionOpacity: Double
+
+        static func resolve(
+            variant: Variant,
+            isEnabled: Bool,
+            isHovered: Bool,
+            isPressed: Bool
+        ) -> Chrome {
+            let effectiveHovered = isEnabled && isHovered
+            return Chrome(
+                foreground: resolveForeground(variant: variant, isEnabled: isEnabled),
+                background: resolveBackground(
+                    variant: variant,
+                    isEnabled: isEnabled,
+                    isHovered: effectiveHovered
+                ),
+                bracketOpacity: resolveBracketOpacity(
+                    isEnabled: isEnabled,
+                    isHovered: effectiveHovered
+                ),
+                interactionOpacity: resolveInteractionOpacity(
+                    variant: variant,
+                    isEnabled: isEnabled,
+                    isHovered: effectiveHovered,
+                    isPressed: isPressed
+                )
+            )
+        }
+
+        private static func resolveForeground(variant: Variant, isEnabled: Bool) -> ForegroundRole {
+            guard isEnabled else { return .textSecondary }
+            switch variant {
+            case .primary: return .textOnAccent
+            case .secondary: return .textPrimary
+            case .ghost: return .accent
+            case .danger: return .error
+            }
+        }
+
+        private static func resolveBackground(
+            variant: Variant,
+            isEnabled: Bool,
+            isHovered: Bool
+        ) -> BackgroundRole {
+            guard isEnabled else {
+                switch variant {
+                case .primary: return .accentTint
+                case .secondary, .ghost, .danger: return .clear
+                }
+            }
+            switch variant {
+            case .primary: return .accent
+            case .secondary: return isHovered ? .surfaceHover : .clear
+            case .ghost: return isHovered ? .accentTint : .clear
+            case .danger: return isHovered ? .errorTint : .clear
+            }
+        }
+
+        private static func resolveBracketOpacity(isEnabled: Bool, isHovered: Bool) -> Double {
+            guard isEnabled else { return disabledBracketOpacity }
+            return isHovered ? hoveredBracketOpacity : enabledBracketOpacity
+        }
+
+        /// Disabled buttons use explicit opaque/surface-blended tokens above instead of
+        /// uncomposited `.opacity(0.45)` so label contrast stays WCAG AA across all themes.
+        private static func resolveInteractionOpacity(
+            variant: Variant,
+            isEnabled: Bool,
+            isHovered: Bool,
+            isPressed: Bool
+        ) -> Double {
+            guard isEnabled else { return 1 }
+            if isPressed { return 0.85 }
+            if variant == .primary && isHovered { return 0.90 }
+            return 1
+        }
+    }
 
     /// How much room the cell takes. The FORMAT is the variant's — brackets, colour, hover —
     /// and does not change with it; only type size and the box around it do.
@@ -227,72 +367,65 @@ struct TerminalButtonStyle: ButtonStyle {
         @State private var isHovered = false
 
         var body: some View {
-            // `Button.jsx` default: `brackets = true` for every variant. The
-            // bracket spans render at `font-weight: var(--nt-fw-regular)` +
-            // `opacity: 0.55` so the cell reads as `[ resume ]` — TUI feel
-            // that distinguishes a terminal button from a filled mac pill.
-            // Brackets use `\u{00A0}` non-breaking spaces matching DS's
-            // `[&nbsp;` / `&nbsp;]` whitespace.
+            // Every variant wraps its label in `[ … ]` brackets that serve as the
+            // button's own boundaries — no outer rectangle stroke border. Brackets use
+            // `\u{00A0}` non-breaking spaces so `[ pause ]` never splits across lines,
+            // regular weight so they stay lighter than the semibold label, and
+            // hover-responsive opacity (`0.75` rest / `0.90` hover / `0.55` disabled).
+            let chrome = Chrome.resolve(
+                variant: variant,
+                isEnabled: isEnabled,
+                isHovered: isHovered,
+                isPressed: configuration.isPressed
+            )
             HStack(spacing: 0) {
-                bracket("[\u{00A0}")
+                bracket("[\u{00A0}", opacity: chrome.bracketOpacity)
                 configuration.label
                     .font(size.labelFont)
-                bracket("\u{00A0}]")
+                    .lineLimit(1)
+                bracket("\u{00A0}]", opacity: chrome.bracketOpacity)
             }
-            .foregroundStyle(foreground)
+            .foregroundStyle(color(for: chrome.foreground))
             .padding(.horizontal, size.horizontalPadding)
             .padding(.vertical, size.verticalPadding)
             .frame(minHeight: size.minHeight)
             .background(
-                RoundedRectangle.squircle(CornerRadius.small).fill(background)
+                RoundedRectangle.squircle(CornerRadius.small).fill(color(for: chrome.background))
             )
-            .overlay(
-                RoundedRectangle.squircle(CornerRadius.small).strokeBorder(border, lineWidth: 1)
-            )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
+            .opacity(chrome.interactionOpacity)
             .contentShape(RoundedRectangle.squircle(CornerRadius.small))
             .trackHover($isHovered)
-            .animationWithReduceMotion(Animations.quick, value: isHovered)
+            .animationWithReduceMotion(Animations.quick, value: effectiveHovered)
         }
 
-        /// Bracket glyph at DS-spec `opacity: 0.55` + regular weight.
-        @ViewBuilder private func bracket(_ glyph: String) -> some View {
+        private var effectiveHovered: Bool { isEnabled && isHovered }
+
+        /// Bracket glyph at regular weight with state-resolved opacity (`Chrome`).
+        @ViewBuilder private func bracket(_ glyph: String, opacity: Double) -> some View {
             Text(glyph)
                 .font(size.bracketFont)
-                .opacity(0.55)
+                .lineLimit(1)
+                .fixedSize()
+                .opacity(opacity)
         }
 
-        private var foreground: Color {
-            switch variant {
-            case .primary: return Colors.textOnAccent
-            // DS spec — secondary inverts to reverse-video on hover:
-            // `.nt-btn--secondary:hover { background: var(--nt-text); color: var(--nt-bg); }`
-            case .secondary: return isHovered ? Colors.surfaceBackground : Colors.textPrimary
-            case .ghost: return Colors.accent
-            case .danger: return Colors.error
+        private func color(for role: Chrome.ForegroundRole) -> Color {
+            switch role {
+            case .textOnAccent: return Colors.textOnAccent
+            case .textPrimary: return Colors.textPrimary
+            case .textSecondary: return Colors.textSecondary
+            case .accent: return Colors.accent
+            case .error: return Colors.error
             }
         }
 
-        private var background: Color {
-            switch variant {
-            case .primary: return Colors.accent
-            // Transparent at rest per `Button.jsx` (`background: transparent`);
-            // reverse-video on hover so the secondary button reads as a TUI
-            // bracket cell, not a filled macOS pill.
-            case .secondary: return isHovered ? Colors.textPrimary : .clear
-            case .ghost: return isHovered ? Colors.accentTint : .clear
-            case .danger: return isHovered ? Colors.errorTint : .clear
-            }
-        }
-
-        private var border: Color {
-            switch variant {
-            case .primary: return .clear
-            // `--nt-border-strong` at rest, becomes textPrimary on hover to
-            // match the reverse-video fill — single 1px outline at all times.
-            case .secondary: return isHovered ? Colors.textPrimary : Colors.borderStrong
-            case .ghost: return .clear
-            case .danger: return Colors.errorBorder
+        private func color(for role: Chrome.BackgroundRole) -> Color {
+            switch role {
+            case .clear: return .clear
+            case .accent: return Colors.accent
+            case .accentTint: return Colors.accentTint
+            case .surfaceHover: return Colors.surfaceHover
+            case .errorTint: return Colors.errorTint
             }
         }
     }
@@ -321,22 +454,26 @@ struct TerminalStepperButtons: View {
     /// Optional a11y value override (e.g. the "Unlimited" sentinel string).
     var valueText: String? = nil
     var onChange: (() -> Void)? = nil
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
-            glyphButton("+", enabled: value < range.upperBound) {
+            glyphButton("+", enabled: isEnabled && value < range.upperBound) {
                 value = min(range.upperBound, value + step); onChange?()
             }
-            Rectangle().fill(Colors.borderSubtle).frame(height: 1)
-            glyphButton("−", enabled: value > range.lowerBound) {
+            Rectangle().fill(Colors.borderSubtle.opacity(0.55)).frame(height: Spacing.hairline)
+            glyphButton("−", enabled: isEnabled && value > range.lowerBound) {
                 value = max(range.lowerBound, value - step); onChange?()
             }
         }
         .frame(width: 22)
-        .background(Colors.surfaceElevated, in: RoundedRectangle.squircle(CornerRadius.small))
+        .background(
+            isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle,
+            in: RoundedRectangle.squircle(CornerRadius.small)
+        )
         .overlay(
             RoundedRectangle.squircle(CornerRadius.small)
-                .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
         )
         // Present as ONE adjustable element (like the native Stepper) rather than
         // two unlabelled glyph buttons.
@@ -355,7 +492,7 @@ struct TerminalStepperButtons: View {
     private func glyphButton(_ glyph: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(glyph)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .font(Typography.termXs.weight(.bold))
                 .foregroundStyle(enabled ? Colors.textSecondary : Colors.textQuaternary)
                 .frame(width: 22, height: 12)
                 .contentShape(Rectangle())
@@ -374,6 +511,7 @@ struct TerminalSlider: View {
     @Binding var value: Double
     var range: ClosedRange<Double> = 0...1
     var step: Double? = nil
+    @Environment(\.isEnabled) private var isEnabled
 
     private let trackHeight: CGFloat = 4
     private let knob: CGFloat = 14
@@ -383,15 +521,22 @@ struct TerminalSlider: View {
             let width = geo.size.width
             let fraction = fractionFor(value)
             let knobX = knob / 2 + fraction * max(0, width - knob)
+            let activeColor = isEnabled ? Colors.accent : Colors.textTertiary
 
             ZStack(alignment: .leading) {
                 Rectangle()
-                    .fill(Colors.surfaceElevated)
-                    .overlay(Rectangle().strokeBorder(Colors.borderSubtle, lineWidth: 1))
+                    .fill(isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(
+                                isEnabled ? Colors.borderSubtle : Colors.borderSubtle.opacity(0.55),
+                                lineWidth: Spacing.hairline
+                            )
+                    )
                     .frame(height: trackHeight)
 
                 Rectangle()
-                    .fill(Colors.accent)
+                    .fill(activeColor)
                     .frame(width: max(trackHeight, knobX), height: trackHeight)
 
                 if let ticks = tickFractions {
@@ -404,20 +549,20 @@ struct TerminalSlider: View {
                 }
 
                 RoundedRectangle.squircle(CornerRadius.accent)
-                    .fill(Colors.accent)
+                    .fill(activeColor)
                     .overlay(
                         RoundedRectangle.squircle(CornerRadius.accent)
                             .strokeBorder(Colors.surfacePrimary, lineWidth: 2)
                     )
                     .frame(width: knob, height: knob)
                     .offset(x: knobX - knob / 2)
-                    .shadow(.card)
             }
             .frame(height: knob)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
+                        guard isEnabled else { return }
                         let f = max(0, min(1, (g.location.x - knob / 2) / max(1, width - knob)))
                         value = valueFor(fraction: f)
                     }
@@ -471,6 +616,7 @@ struct TerminalPicker<Value: Hashable>: View {
     /// default (hug + `.fixedSize`) is preserved for short-option pickers;
     /// used for long model slugs that would otherwise blow out the row.
     var fillsWidth: Bool = false
+    @Environment(\.isEnabled) private var isEnabled
 
     private var currentLabel: String {
         options.first { $0.value == selection }?.label ?? placeholder
@@ -493,21 +639,27 @@ struct TerminalPicker<Value: Hashable>: View {
             HStack(spacing: Spacing.xs) {
                 Text(currentLabel)
                     .font(Typography.termSm)
-                    .foregroundStyle(Colors.textPrimary)
+                    .foregroundStyle(isEnabled ? Colors.textPrimary : Colors.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.head)
                 Spacer(minLength: Spacing.xs)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Colors.accent)
+                    .font(Typography.termXs.weight(.semibold))
+                    .foregroundStyle(isEnabled ? Colors.accent : Colors.textTertiary)
             }
             .padding(.horizontal, Spacing.s)
             .padding(.vertical, Spacing.xs + 1)
             .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: Spacing.l + Spacing.s, alignment: .leading)
-            .background(Colors.surfaceElevated, in: RoundedRectangle.squircle(CornerRadius.small))
+            .background(
+                isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle,
+                in: RoundedRectangle.squircle(CornerRadius.small)
+            )
             .overlay(
                 RoundedRectangle.squircle(CornerRadius.small)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                    .strokeBorder(
+                        isEnabled ? Colors.borderSubtle : Colors.borderSubtle.opacity(0.55),
+                        lineWidth: 1
+                    )
             )
             .contentShape(RoundedRectangle.squircle(CornerRadius.small))
         }
@@ -526,42 +678,70 @@ struct TerminalPicker<Value: Hashable>: View {
 struct TerminalSegmentedPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, label: String)]
+    /// When `true` (default), segments split the container width evenly. Pass `false`
+    /// when the picker sits beside a `Spacer()` in an `HStack` so segments hug their
+    /// labels instead of competing 50/50 with the spacer.
+    var fillsWidth: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hoveredValue: Value? = nil
+
+    private var horizontalSegmentPadding: CGFloat {
+        fillsWidth && options.count >= 4 ? Spacing.xsPlus : Spacing.s
+    }
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             ForEach(options, id: \.value) { option in
                 let isSelected = option.value == selection
+                let isSegmentHovered = isEnabled && !isSelected && hoveredValue == option.value
                 Button {
                     withAnimation(reduceMotion ? nil : Animations.quick) { selection = option.value }
                 } label: {
                     Text(option.label)
-                        .font(Typography.termXs.weight(.medium))
-                        // Segments are equal-width (`maxWidth: .infinity`), so a
-                        // label that outgrows its share WRAPS — silently doubling
-                        // the strip's height and shoving the content down. Shrink
-                        // to fit instead; truncation would hide which tab it is.
+                        .font(Typography.termXs.weight(isSelected ? .semibold : .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .foregroundStyle(isSelected ? Colors.textOnAccent : Colors.textSecondary)
-                        .padding(.horizontal, Spacing.s)
-                        .padding(.vertical, Spacing.xxs)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RoundedRectangle.squircle(CornerRadius.micro)
-                                .fill(isSelected ? Colors.accent : Color.clear)
+                        .foregroundStyle(
+                            isEnabled && (isSelected || isSegmentHovered)
+                                ? Colors.textPrimary
+                                : Colors.textSecondary
                         )
+                        .padding(.horizontal, horizontalSegmentPadding)
+                        .padding(.vertical, Spacing.xs)
+                        .frame(maxWidth: fillsWidth ? .infinity : nil)
+                        .fixedSize(horizontal: !fillsWidth, vertical: false)
+                        .background(
+                            isSelected
+                                ? Colors.accentTint
+                                : (isSegmentHovered ? Colors.surfaceHover : Color.clear),
+                            ignoresSafeAreaEdges: []
+                        )
+                        .overlay(alignment: .bottom) {
+                            if isSelected {
+                                Rectangle()
+                                    .fill(isEnabled ? Colors.accent : Colors.textTertiary)
+                                    .frame(height: 2)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredValue = hovering
+                        ? option.value
+                        : (hoveredValue == option.value ? nil : hoveredValue)
+                }
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
         }
-        .padding(Spacing.xxs)
-        .background(Colors.surfaceElevated, in: RoundedRectangle.squircle(CornerRadius.small))
+        .fixedSize(horizontal: !fillsWidth, vertical: false)
+        .background(
+            isEnabled ? Colors.surfacePrimary : Colors.surfaceElevatedSubtle,
+            ignoresSafeAreaEdges: []
+        )
         .overlay(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
         )
     }
 }
@@ -599,20 +779,27 @@ struct TerminalDatePicker: View {
     @Binding var selection: Date
     var components: DatePickerComponents = [.date, .hourAndMinute]
     var label: String = ""
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         DatePicker(label, selection: $selection, displayedComponents: components)
             .labelsHidden()
             .datePickerStyle(.field)
             .font(Typography.termSm)
-            .foregroundStyle(Colors.textPrimary)
+            .foregroundStyle(isEnabled ? Colors.textPrimary : Colors.textSecondary)
             .padding(.horizontal, Spacing.s)
             .padding(.vertical, Spacing.xs)
             .frame(minHeight: Spacing.l + Spacing.s)
-            .background(Colors.surfaceElevated, in: RoundedRectangle.squircle(CornerRadius.small))
+            .background(
+                isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle,
+                in: RoundedRectangle.squircle(CornerRadius.small)
+            )
             .overlay(
                 RoundedRectangle.squircle(CornerRadius.small)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                    .strokeBorder(
+                        isEnabled ? Colors.borderSubtle : Colors.borderSubtle.opacity(0.55),
+                        lineWidth: 1
+                    )
             )
             .fixedSize(horizontal: true, vertical: false)
     }
@@ -643,7 +830,7 @@ struct TerminalDatePicker: View {
 
         TerminalPane(title: "Text Field") {
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                Text("Team name").font(Typography.termXs).foregroundStyle(Colors.textTertiary)
+                Text("Team name").font(Typography.termXs).foregroundStyle(Colors.textSecondary)
                 TextField("Enter team name", text: $teamName)
                     .textFieldStyle(.plain)
                     .terminalField()
@@ -687,4 +874,102 @@ struct TerminalDatePicker: View {
     .padding(Spacing.xl)
     .frame(width: 560)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }
+
+#if DEBUG
+// periphery:ignore - used in #Preview macros below
+private struct TerminalButtonGalleryPreview: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.l) {
+            TerminalPane(title: "Top Bar Baseline") {
+                HStack(alignment: .center, spacing: Spacing.s) {
+                    StatusGlyph(glyph: "●", color: Colors.success, font: Typography.termSm)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Implement borderless brackets")
+                            .font(Typography.termMd.weight(.semibold))
+                            .foregroundStyle(Colors.textPrimary)
+                            .lineLimit(1)
+                        Text("Design System")
+                            .font(Typography.termXs)
+                            .foregroundStyle(Colors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                    Button("pause") {}
+                        .buttonStyle(.terminalSecondary)
+                        .fixedSize()
+                    NavbarActionsCluster {
+                        Button {} label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
+                        Button {} label: { Label("More", systemImage: "ellipsis") }
+                        Button {} label: { Label("Side Panel", systemImage: "sidebar.right") }
+                    }
+                }
+                .frame(height: 38)
+            }
+
+            TerminalPane(title: "Regular — Enabled & Disabled") {
+                VStack(alignment: .leading, spacing: Spacing.s) {
+                    HStack(spacing: Spacing.s) {
+                        Button("Allow") {}.buttonStyle(.terminalPrimary)
+                        Button("pause") {}.buttonStyle(.terminalSecondary)
+                        Button("Edit") {}.buttonStyle(.terminalGhost)
+                        Button("Deny") {}.buttonStyle(.terminalDanger)
+                    }
+                    HStack(spacing: Spacing.s) {
+                        Button("Allow") {}.buttonStyle(.terminalPrimary).disabled(true)
+                        Button("pause") {}.buttonStyle(.terminalSecondary).disabled(true)
+                        Button("Edit") {}.buttonStyle(.terminalGhost).disabled(true)
+                        Button("Deny") {}.buttonStyle(.terminalDanger).disabled(true)
+                    }
+                }
+            }
+
+            TerminalPane(title: "Compact — Enabled & Disabled") {
+                VStack(alignment: .leading, spacing: Spacing.s) {
+                    HStack(spacing: Spacing.s) {
+                        Button("Allow") {}.buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+                        Button("pause") {}.buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                        Button("Ask as form") {}.buttonStyle(.terminalGhostCompact)
+                        Button("Deny") {}.buttonStyle(TerminalButtonStyle(variant: .danger, size: .compact))
+                    }
+                    HStack(spacing: Spacing.s) {
+                        Button("Allow") {}.buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact)).disabled(true)
+                        Button("pause") {}.buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact)).disabled(true)
+                        Button("Ask as form") {}.buttonStyle(.terminalGhostCompact).disabled(true)
+                        Button("Deny") {}.buttonStyle(TerminalButtonStyle(variant: .danger, size: .compact)).disabled(true)
+                    }
+                }
+            }
+
+            TerminalPane(title: "Approval Card Surface") {
+                HStack(spacing: Spacing.xs) {
+                    Button("Allow") {}.buttonStyle(.terminalPrimary)
+                    Button("Deny") {}.buttonStyle(.terminalDanger)
+                    Button("Always allow") {}.buttonStyle(.terminalSecondary)
+                }
+                .padding(Spacing.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Colors.surfaceCard, in: RoundedRectangle.squircle(CornerRadius.small))
+            }
+        }
+        .padding(Spacing.l)
+        .frame(width: 580)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
+    }
+}
+
+#Preview("Terminal Buttons — Dark") {
+    let _ = PreviewFixtures.applyTheme(.terminal)
+    TerminalButtonGalleryPreview()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Terminal Buttons — Blush") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    TerminalButtonGalleryPreview()
+        .preferredColorScheme(.light)
+}
+#endif

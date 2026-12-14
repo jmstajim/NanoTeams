@@ -29,17 +29,28 @@ struct AutovisorGoalLintTip: View {
     /// Sized to the label it sits beside — `termXs` matches `MonoLabel(.sm)`;
     /// hosts on a 10pt label (Watchtower card, the `┤ GOAL ├` chip) pass `term2xs`.
     var font: Font = Typography.termXs
+    /// Optional supplemental guidance appended inside the popover (separated by `\n\n`),
+    /// keeping `AutovisorGoalLintCopy.popover(for:)` pure for unit tests.
+    var extraNote: String? = nil
 
     @State private var findings: [AutovisorGoalLint.Finding] = []
     @State private var lintTask: Task<Void, Never>?
 
+    private var popoverText: String {
+        let base = AutovisorGoalLintCopy.popover(for: findings)
+        guard let note = extraNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !note.isEmpty else { return base }
+        return base + "\n\n" + note
+    }
+
     var body: some View {
         InfoTip(
-            AutovisorGoalLintCopy.popover(for: findings),
+            popoverText,
             systemImage: AutovisorGoalLintCopy.symbolName(for: findings),
-            tint: findings.isEmpty ? Colors.textTertiary : Colors.warning,
+            tint: findings.isEmpty ? Colors.accent : Colors.warning,
             font: font,
-            accessibilityLabel: AutovisorGoalLintCopy.accessibilityLabel(for: findings)
+            accessibilityLabel: AutovisorGoalLintCopy.accessibilityLabel(for: findings),
+            alwaysVisible: !findings.isEmpty
         )
         .onAppear { scheduleLint(debounced: false) }
         .onChange(of: goal) { _, _ in scheduleLint(debounced: true) }
@@ -127,9 +138,13 @@ nonisolated enum AutovisorGoalLintCopy {
 #Preview("AutovisorGoalLintTip") {
     VStack(alignment: .leading, spacing: Spacing.l) {
         HStack(spacing: Spacing.xs) {
-            MonoLabel(text: "Goal", marker: true)
-            AutovisorGoalLintTip(goal: "Keep the test suite green and report findings.")
+            MonoLabel(text: "Goal")
+            AutovisorGoalLintTip(
+                goal: "Keep the test suite green and report findings.",
+                extraNote: "Describe what the manager should prioritize between tasks."
+            )
         }
+        .environment(\.infoTipContainerHovered, true)
         HStack(spacing: Spacing.xs) {
             MonoLabel(text: "Goal", size: .xs)
             AutovisorGoalLintTip(
@@ -141,4 +156,5 @@ nonisolated enum AutovisorGoalLintCopy {
     .padding(Spacing.xl)
     .frame(width: 360, alignment: .leading)
     .background(Colors.surfaceCard)
+    .fontDesign(.monospaced)
 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 fileprivate enum DisplayMode: String, CaseIterable, Identifiable {
@@ -15,28 +16,11 @@ fileprivate struct DisplayModePills: View {
     @Binding var mode: DisplayMode
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(DisplayMode.allCases) { option in
-                Button {
-                    mode = option
-                } label: {
-                    Text(option.label)
-                        .font(Typography.caption.weight(.medium))
-                        .padding(.horizontal, Spacing.m)
-                        .padding(.vertical, 6)
-                        .foregroundStyle(mode == option ? Colors.textPrimary : Colors.textSecondary)
-                        .background {
-                            if mode == option {
-                                RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated)
-                            }
-                        }
-                        .contentShape(RoundedRectangle.squircle(CornerRadius.small))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(Spacing.xxs)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceCard))
+        TerminalSegmentedPicker(
+            selection: $mode,
+            options: DisplayMode.allCases.map { ($0, $0.label) },
+            fillsWidth: false
+        )
     }
 }
 
@@ -104,6 +88,7 @@ struct ActivityDetailWindowView: View {
         }
         .frame(minWidth: 480, minHeight: 320)
         .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         // Hidden Cancel-action button so Escape closes the window. Without
         // this macOS' WindowGroup has no default Esc behaviour.
         .background {
@@ -137,9 +122,7 @@ struct ActivityDetailWindowView: View {
 // MARK: - Detail window shell
 
 /// Unified shell shared by every detail window kind: compact `DetailHeader`
-/// stacked over a `ScrollView` of caller-supplied content. No divider between
-/// the two — the typographic whitespace of `DetailHeader` already separates
-/// header from body.
+/// separated by a hairline `TerminalDivider` over a `ScrollView` of content.
 private struct DetailWindow<Content: View>: View {
     let eyebrow: String
     let title: String
@@ -157,6 +140,7 @@ private struct DetailWindow<Content: View>: View {
                 leadingIcon: leadingIcon,
                 trailing: trailing
             )
+            TerminalDivider()
             ScrollView {
                 content()
             }
@@ -190,12 +174,13 @@ private struct DetailHeader: View {
             }
             Text(eyebrow)
                 .font(Typography.caption2.weight(.semibold))
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .textCase(.uppercase)
-                .tracking(0.6)
+                .tracking(Typography.labelTracking)
                 .lineLimit(1)
             Text(title)
                 .font(Typography.termLg)
+                .foregroundStyle(Colors.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .textSelection(.enabled)
@@ -248,7 +233,7 @@ struct ToolCallDetailBody: View {
             title: toolName,
             metadata: createdAt.formatted(date: .abbreviated, time: .standard),
             leadingIcon: .init(
-                systemName: isError ? "xmark.circle" : "checkmark.circle",
+                systemName: isError ? "xmark" : "checkmark",
                 color: isError ? Colors.error : Colors.success
             ),
             trailing: hasPrettyRendering ? AnyView(DisplayModePills(mode: $displayMode)) : nil
@@ -276,8 +261,15 @@ struct ToolCallDetailBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Spacing.s)
                 .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
+                    Rectangle()
                         .fill(isError ? Colors.errorTint : Colors.surfaceOverlay)
+                )
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isError ? Colors.error.opacity(DynamicTintOpacity.stroke) : Colors.borderSubtle.opacity(0.55),
+                            lineWidth: Spacing.hairline
+                        )
                 )
         }
     }
@@ -297,7 +289,7 @@ struct ToolCallDetailBody: View {
 /// Loads artifact content from `<workFolderURL>/.nanoteams/<relativePath>` off
 /// the main actor in `.task(id: relativePath)`. `loadContent` clears state
 /// up-front on every (re-)fire so a fresh failure surfaces via
-/// `ContentUnavailableView` instead of being masked by a prior successful
+/// `NTMSEmptyState` instead of being masked by a prior successful
 /// payload. In practice `relativePath` doesn't mutate within a window's
 /// lifetime (dedup key includes it) but `.task(id:)` is defensive.
 ///
@@ -319,6 +311,7 @@ private struct ArtifactDetailBody: View {
     let workFolderURL: URL?
 
     @State private var content: String?
+    @State private var renderedHTML: AttributedString?
     @State private var binaryInfo: (byteCount: Int, fileURL: URL)?
     @State private var loadError: String?
     @State private var displayMode: DisplayMode = .pretty
@@ -369,7 +362,7 @@ private struct ArtifactDetailBody: View {
                     message: loadError,
                     systemImage: "exclamationmark.triangle"
                 )
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             } else {
                 HStack(spacing: Spacing.s) {
                     NTMSLoader(.small)
@@ -377,7 +370,7 @@ private struct ArtifactDetailBody: View {
                         .font(Typography.termBase)
                         .foregroundStyle(Colors.textSecondary)
                 }
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             }
         }
         .task(id: relativePath) {
@@ -397,7 +390,7 @@ private struct ArtifactDetailBody: View {
             action: { NSWorkspace.shared.activateFileViewerSelecting([fileURL]) },
             actionLabel: "Reveal in Finder"
         )
-        .padding(Spacing.xl)
+        .padding(Spacing.m)
     }
 
     // MARK: - Content rendering
@@ -407,19 +400,32 @@ private struct ArtifactDetailBody: View {
         if displayMode == .raw || !hasPrettyRendering {
             Text(content)
                 .font(Typography.termBase)
+                .foregroundStyle(Colors.textPrimary)
         } else if isMarkdown {
             Text(.init(content))
-        } else if isHTML, let attributed = Self.renderHTML(content) {
+                .font(Typography.termBase)
+                .foregroundStyle(Colors.textPrimary)
+        } else if isHTML, let attributed = renderedHTML {
             Text(attributed)
+                .font(Typography.termBase)
+                .foregroundStyle(Colors.textPrimary)
         } else if let prettyJSON = prettyPrintJSON(content) {
             Text(prettyJSON)
                 .font(Typography.termBase)
+                .foregroundStyle(Colors.textPrimary)
         } else {
             // Fallback (shouldn't hit because hasPrettyRendering would be false).
             Text(content)
+                .font(Typography.termBase)
+                .foregroundStyle(Colors.textPrimary)
         }
     }
 
+    /// Parses HTML once off the render pass (called from `loadContent()` on `@MainActor`,
+    /// where WebKit's HTML importer must execute), normalizes fonts onto the monospaced
+    /// terminal scale (`Typography.termBase` = 13pt, scaling larger headings smoothly),
+    /// and strips default/hardcoded dark ink (when no explicit background color is set)
+    /// so runs inherit adaptive `Colors.textPrimary` across Dark, Blush, and Light themes.
     private static func renderHTML(_ source: String) -> AttributedString? {
         guard let data = source.data(using: .utf8) else { return nil }
         let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
@@ -429,7 +435,38 @@ private struct ArtifactDetailBody: View {
         guard let ns = try? NSAttributedString(data: data, options: options, documentAttributes: nil) else {
             return nil
         }
-        return AttributedString(ns)
+        let mutable = NSMutableAttributedString(attributedString: ns)
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        mutable.enumerateAttributes(in: fullRange, options: []) { attrs, range, _ in
+            let existingFont = attrs[.font] as? NSFont
+            let isBold = existingFont?.fontDescriptor.symbolicTraits.contains(.bold) ?? false
+            let sourceSize = existingFont?.pointSize ?? 13
+            let targetSize: CGFloat = sourceSize > 13 ? min(sourceSize, 26) : 13
+            mutable.addAttribute(
+                .font,
+                value: NSFont.monospacedSystemFont(ofSize: targetSize, weight: isBold ? .semibold : .regular),
+                range: range
+            )
+
+            let bgColor = (attrs[.backgroundColor] as? NSColor)?.usingColorSpace(.sRGB)
+            let hasExplicitBackground = (bgColor?.alphaComponent ?? 0) >= 0.05
+            guard !hasExplicitBackground else { return }
+
+            if attrs[.link] != nil {
+                mutable.removeAttribute(.foregroundColor, range: range)
+                return
+            }
+
+            if let fgColor = (attrs[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB) {
+                let luminance = 0.2126 * fgColor.redComponent
+                    + 0.7152 * fgColor.greenComponent
+                    + 0.0722 * fgColor.blueComponent
+                if luminance < 0.22 {
+                    mutable.removeAttribute(.foregroundColor, range: range)
+                }
+            }
+        }
+        return AttributedString(mutable)
     }
 
     private func loadContent() async {
@@ -438,6 +475,7 @@ private struct ArtifactDetailBody: View {
         // (different `relativePath` triggering `.task(id:)`) hits a failure —
         // the new error sets `loadError` but the prior `content` masks it.
         content = nil
+        renderedHTML = nil
         binaryInfo = nil
         loadError = nil
 
@@ -467,6 +505,7 @@ private struct ArtifactDetailBody: View {
         switch result {
         case .success(.text(let text)):
             content = text
+            renderedHTML = isHTML ? Self.renderHTML(text) : nil
         case .success(.binary(let byteCount, _)):
             binaryInfo = (byteCount: byteCount, fileURL: fileURL)
         case .failure(let error):
@@ -524,9 +563,9 @@ private struct MeetingToolDetailBody: View {
                     .font(Typography.subheadlineSemibold)
                 Spacer()
                 Text(summary.createdAt.formatted(date: .omitted, time: .standard))
-                    .font(Typography.term2xs)
+                    .font(Typography.term2xs.monospacedDigit())
                     .lineLimit(1)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             if !summary.arguments.isEmpty {
                 labelledBlock(title: "Arguments", text: summary.arguments, isError: false)
@@ -550,8 +589,15 @@ private struct MeetingToolDetailBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Spacing.s)
                 .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
+                    Rectangle()
                         .fill(isError ? Colors.errorTint : Colors.surfaceOverlay)
+                )
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isError ? Colors.error.opacity(DynamicTintOpacity.stroke) : Colors.borderSubtle.opacity(0.55),
+                            lineWidth: Spacing.hairline
+                        )
                 )
         }
     }
@@ -563,4 +609,46 @@ private struct MeetingToolDetailBody: View {
         }
         return text
     }
+}
+
+// MARK: - Previews
+
+#Preview("Detail Window — Tool Call") {
+    @Previewable @State var store = PreviewStore.make()
+    let previewDate = Calendar.current.date(
+        from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
+    ) ?? Date()
+    ActivityDetailWindowView(
+        detail: .toolCall(
+            id: UUID(),
+            toolName: "read_file",
+            argumentsJSON: "{\"path\":\"NanoTeams/Views/TeamBoard/MCPApprovalCard.swift\",\"start_line\":1,\"end_line\":40}",
+            resultJSON: "{\"status\":\"ok\",\"line_count\":40,\"truncated\":false}",
+            isError: false,
+            createdAt: previewDate
+        )
+    )
+    .environment(store)
+    .frame(width: 560, height: 420)
+    .fontDesign(.monospaced)
+}
+
+#Preview("Detail Window — Thinking") {
+    @Previewable @State var store = PreviewStore.make()
+    ActivityDetailWindowView(
+        detail: .thinking(
+            id: UUID(),
+            roleName: "Software Engineer",
+            text: """
+            Checking the four approval cards to confirm they share consistent warning icon tinting, primary headline contrast, and bounded scroll behavior for long commands.
+            
+            1. MCPApprovalCard measures its arguments block up to 220pt.
+            2. BashApprovalCard should measure up to 140pt instead of middle-truncating at four lines.
+            3. Keep all layout probes and Ask AI button single-line guards intact.
+            """
+        )
+    )
+    .environment(store)
+    .frame(width: 560, height: 340)
+    .fontDesign(.monospaced)
 }

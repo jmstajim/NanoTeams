@@ -4,16 +4,10 @@ import SwiftUI
 nonisolated enum ActivityCardTokens {
     /// Avatar size for all card types
     static let avatarSize: CGFloat = 22
-    /// Avatar icon glyph size — pinned to `Typography.termSm` (12pt) so every
-    /// role avatar renders its SF Symbol at the same point size regardless of
-    /// the glyph's intrinsic metrics.
-    static let avatarIconSize: CGFloat = 12
     /// Card outer padding
     static let cardPadding: CGFloat = Spacing.m  // 12pt
     /// Spacing between content elements
     static let contentSpacing: CGFloat = Spacing.s  // 8pt
-    /// Card corner radius
-    static let cornerRadius: CGFloat = CornerRadius.medium  // 10pt
 
     /// Leading inset of the feed's CONTENT column — where a row's text starts once the
     /// avatar gutter and the gap after it are cleared.
@@ -62,6 +56,8 @@ nonisolated enum ActivityCardTokens {
     ///
     /// The 10 that read as a regression was not too large on its own — the row
     /// also carried 4pt BELOW it then, so it floated between two gaps instead
-    /// of hugging one. With that at 0, the break above can do its job.
-    static let turnGapSpacing: CGFloat = 6
+    /// of hugging one. With that at 0 and intra-role horizontal wire dividers
+    /// removed, `Spacing.s` (8pt) gives consecutive same-role turns clean air
+    /// while staying well above `2 * turnHugSpacing`.
+    static let turnGapSpacing: CGFloat = Spacing.s
 }

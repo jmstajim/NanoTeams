@@ -16,7 +16,7 @@ nonisolated enum ToolCallDataUtils {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data),
               let pretty = try? JSONSerialization.data(
-                  withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+                  withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let formatted = String(data: pretty, encoding: .utf8)
         else {
             return json

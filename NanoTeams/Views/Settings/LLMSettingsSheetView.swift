@@ -38,16 +38,19 @@ struct LLMSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 HStack(spacing: Spacing.s) {
                     Image(systemName: "info.circle")
+                        .font(Typography.caption)
                         .foregroundStyle(Colors.info)
                     Text(providerRequirementNote)
                         .font(Typography.caption)
                         .foregroundStyle(Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .cardStyle()
+                .padding(.horizontal, Spacing.xs)
+                .padding(.vertical, Spacing.xxs)
 
                 LLMServerConfigCard(
                     config: config,
@@ -58,7 +61,7 @@ struct LLMSettingsView: View {
                     isFetchingModels: isFetchingModels,
                     modelFetchError: modelFetchError,
                     onTestConnection: { Task { await testConnection() } },
-                    onRefreshModels: { Task { await modelCatalog.refresh(url: config.llmBaseURLString, provider: config.llmProvider) } },
+                    onRefreshModels: { Task { await refreshModels() } },
                     onTokenSaveError: { error in
                         store.lastErrorMessage = "Could not save API token: \(error.localizedDescription)"
                     },
@@ -89,19 +92,19 @@ struct LLMSettingsView: View {
 
                 LLMErrorHandlingCard(config: config)
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
         // NOTE: the model-switch (unload old / load new) hook is NOT here — it
         // lives in MainLayoutView so the status-bar quick picker is covered too.
-        .task {
-            // First-appear load only. URL edits do NOT re-trigger fetches
-            // here — that would ping the server on every keystroke. The
+        .task(id: config.llmProvider) {
+            // Load on first appear and when switching provider. URL edits do NOT
+            // re-trigger here — that would ping the server on every keystroke. The
             // URL field's onCommit (focus loss / Enter) runs Test Connection
-            // which refreshes on success; the Refresh button forces a
-            // re-fetch independently.
-            await modelCatalog.loadIfNeeded(url: config.llmBaseURLString, provider: config.llmProvider)
+            // which refreshes and auto-selects on success; the Refresh button
+            // forces a re-fetch independently.
+            await loadModelsForCurrentProvider()
         }
     }
 
@@ -116,13 +119,42 @@ struct LLMSettingsView: View {
 
     // MARK: - Actions
 
+    private func loadModelsForCurrentProvider() async {
+        let url = config.llmBaseURLString
+        let provider = config.llmProvider
+        await modelCatalog.loadIfNeeded(url: url, provider: provider)
+        guard provider.modelChosenByServer else { return }
+        if let statusMonitor {
+            _ = await statusMonitor.checkNow()
+            if let served = statusMonitor.servedModel(baseURL: url, provider: provider) {
+                config.adoptServedModel(served, baseURL: url, provider: provider)
+            }
+        } else if let served = await modelCatalog.loadServedModel(url: url, provider: provider) {
+            config.adoptServedModel(served, baseURL: url, provider: provider)
+        }
+    }
+
+    private func refreshModels() async {
+        let url = config.llmBaseURLString
+        let provider = config.llmProvider
+        let served = await modelCatalog.refreshModelField(url: url, provider: provider)
+        if provider.modelChosenByServer {
+            statusMonitor?.noteServed(served, baseURL: url, provider: provider)
+        }
+        if let served {
+            config.adoptServedModel(served, baseURL: url, provider: provider)
+        }
+    }
+
     private func testConnection() async {
         connectionStatus = .checking
         statusMessage = ""
+        let url = config.llmBaseURLString
+        let provider = config.llmProvider
 
         let result = await LLMConnectionChecker.checkWithMessage(
-            baseURL: config.llmBaseURLString,
-            provider: config.llmProvider,
+            baseURL: url,
+            provider: provider,
             bearerToken: apiToken)
         connectionStatus = result.isReachable ? .success : .failure
         statusMessage = result.message
@@ -134,10 +166,13 @@ struct LLMSettingsView: View {
         // evidence, not a verdict.
         await statusMonitor?.noteProbeOutcome(reachable: result.isReachable)
         if result.isReachable {
-            // The model the server just said it serves, so the "Splash serves 'Y' now" row
-            // follows a restart the person tested instead of waiting out the poll interval.
-            statusMonitor?.noteServed(result.served, baseURL: config.llmBaseURLString, provider: config.llmProvider)
-            await modelCatalog.refresh(url: config.llmBaseURLString, provider: config.llmProvider)
+            // Publish and immediately adopt the model a server-chosen provider (Splash) serves,
+            // even when the monitor already saw that same model earlier (e.g. after clearing the field).
+            statusMonitor?.noteServed(result.served, baseURL: url, provider: provider)
+            if let served = result.served {
+                config.adoptServedModel(served, baseURL: url, provider: provider)
+            }
+            await modelCatalog.refresh(url: url, provider: provider)
         }
     }
 }
@@ -151,22 +186,21 @@ struct LLMSettingsView: View {
         .environment(catalog)
 }
 
-/// Settings → LLM on Splash after a restart with another model: the requirement note, the
-/// three-segment provider picker, the served-model row under the field, Model Details and
-/// Downloaded Models in their Splash states. 669 pt: the Settings detail at the window's minimum.
-/// No server is reached — the settings are in memory, the catalog answers a fixed served model.
-#Preview("LLM — Splash serves another model") {
+/// Settings → LLM on Splash: the requirement note, the three-segment provider picker, the
+/// auto-selected served model, Model Details and Downloaded Models in their Splash states.
+/// 669 pt: the Settings detail at the window's minimum. No server is reached — the settings
+/// are in memory, the catalog answers a fixed served model.
+#Preview("LLM — Splash") {
     @Previewable @State var store = PreviewStore.make(downloadedModelStore: SplashDownloadedModelStore())
     @Previewable @State var config = PreviewStore.configuration([
         StoreConfiguration.Keys.llmProvider: LLMProvider.splash.rawValue,
         StoreConfiguration.Keys.llmBaseURL: "http://127.0.0.1:8000",
-        StoreConfiguration.Keys.llmModel: "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0",
+        StoreConfiguration.Keys.llmModel: PreviewStore.servedSplashModel.suggestedName,
     ])
     @Previewable @State var catalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
     LLMSettingsView()
         .environment(store)
         .environment(config)
         .environment(catalog)
-        .task { await catalog.loadServedModel(url: config.llmBaseURLString, provider: .splash) }
         .frame(width: 669, height: 1100)
 }

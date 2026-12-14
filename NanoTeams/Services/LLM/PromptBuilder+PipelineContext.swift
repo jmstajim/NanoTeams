@@ -92,7 +92,7 @@ nonisolated extension PromptBuilder {
             // Filter out artifacts that are already shown as required artifacts
             let artifactsToShow = step.artifacts.filter { !excludeArtifactNames.contains($0.name) }
             if !artifactsToShow.isEmpty {
-                lines.append("Artifacts:")
+                lines.append("### Artifacts")
                 for artifact in artifactsToShow {
                     let shouldAutoInject = (step.role == .supervisor)
 
@@ -232,7 +232,10 @@ nonisolated extension PromptBuilder {
             let listed = snapshot.listedPaths
             if !listed.isEmpty {
                 let bullets = listed.map { "- \($0)" }.joined(separator: "\n")
-                sections.append("### Other agent instruction files\n\nRead with read_file when relevant:\n\(bullets)")
+                let lead = toolNames.contains(ToolNames.readFile)
+                    ? "Read with read_file when relevant:\n"
+                    : ""
+                sections.append("### Other agent instruction files\n\n\(lead)\(bullets)")
             }
             if injectedAnyInstructions {
                 sections.append(runnableCommandsSection(toolNames: toolNames))

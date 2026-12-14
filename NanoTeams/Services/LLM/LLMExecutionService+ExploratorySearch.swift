@@ -20,6 +20,7 @@ import Foundation
 /// work folder.
 extension LLMExecutionService {
 
+    @discardableResult
     func appendExploratorySearchResult(
         result: ToolExecutionResult,
         toolCallID: UUID,
@@ -27,9 +28,10 @@ extension LLMExecutionService {
         taskID: Int,
         conversationMessages: inout [ChatMessage],
         tracker: ToolCallTracker? = nil
-    ) async {
-        guard case .exploratorySearch(let payload) = result.signal else { return }
-        guard let delegate else { return }
+    ) async -> Bool {
+        guard case .exploratorySearch(let payload) = result.signal else { return false }
+        guard let delegate else { return false }
+        let started = ContinuousClock.now
         guard let workFolderRoot = delegate.workFolderURL else {
             await finalizeEnvelope(
                 envelope: ExploratorySearchEnvelope.make(
@@ -42,20 +44,22 @@ extension LLMExecutionService {
                     searchError: nil,
                     exploratoryDisabled: false
                 ),
+                isError: false,
                 result: result,
                 toolCallID: toolCallID,
                 stepID: stepID,
                 taskID: taskID,
                 conversationMessages: &conversationMessages,
-                tracker: tracker
+                tracker: tracker,
+                durationMS: (ContinuousClock.now - started).milliseconds
             )
-            return
+            return false
         }
 
         let internalDir = NTMSPaths(workFolderRoot: workFolderRoot).internalDir
         let resolver = SandboxPathResolver(workFolderRoot: workFolderRoot, internalDir: internalDir)
 
-        // Feature disabled → plain search with a marker envelope.
+        // Feature disabled → plain search with a marker envelope + warning.
         if !delegate.exploratorySearchEnabled {
             let plain = await runPlainExecutor(
                 workFolderRoot: workFolderRoot,
@@ -63,25 +67,21 @@ extension LLMExecutionService {
                 internalDir: internalDir,
                 payload: payload
             )
-            await finalizeEnvelope(
-                envelope: ExploratorySearchEnvelope.make(
-                    payload: payload,
-                    expanded: [],
-                    output: plain.output,
-                    hitFilesCount: uniqueFiles(plain.output.matches),
-                    filenameMatches: plain.output.filenameMatches,
-                    expansionError: nil,
-                    searchError: plain.searchError,
-                    exploratoryDisabled: true
-                ),
+            return await finalizePlainOutcome(
+                plain: plain,
+                payload: payload,
+                expanded: [],
+                filenameMatches: plain.output.filenameMatches,
+                expansionError: nil,
+                exploratoryDisabled: true,
                 result: result,
                 toolCallID: toolCallID,
                 stepID: stepID,
                 taskID: taskID,
+                started: started,
                 conversationMessages: &conversationMessages,
                 tracker: tracker
             )
-            return
         }
 
         // Await the index (coordinator may be building). `nil` → fall back.
@@ -98,25 +98,21 @@ extension LLMExecutionService {
             let expansionReason = delegate.hasRealWorkFolder
                 ? "index_unavailable"
                 : "exploratory_unsupported_default_storage"
-            await finalizeEnvelope(
-                envelope: ExploratorySearchEnvelope.make(
-                    payload: payload,
-                    expanded: [],
-                    output: plain.output,
-                    hitFilesCount: uniqueFiles(plain.output.matches),
-                    filenameMatches: plain.output.filenameMatches,
-                    expansionError: expansionReason,
-                    searchError: plain.searchError,
-                    exploratoryDisabled: false
-                ),
+            return await finalizePlainOutcome(
+                plain: plain,
+                payload: payload,
+                expanded: [],
+                filenameMatches: plain.output.filenameMatches,
+                expansionError: expansionReason,
+                exploratoryDisabled: false,
                 result: result,
                 toolCallID: toolCallID,
                 stepID: stepID,
                 taskID: taskID,
+                started: started,
                 conversationMessages: &conversationMessages,
                 tracker: tracker
             )
-            return
         }
 
         // Semantic expansion via the precomputed vector index. Per-token hits
@@ -138,49 +134,99 @@ extension LLMExecutionService {
         // `expansion_error` field in priority order.
         let expansionError: String? = expansion.errorReason ?? expansion.unavailableReason
 
-        // Single source of truth for "everything the search asked about" — literal query plus
-        // its tokens plus expansion terms. Filename matching consumes this list and the grep
-        // consumes `[query] + expanded`, so the two can never disagree on what was searched.
         // Original query first so `FilenameMatcher`'s ordered iteration attributes hits to the
         // literal term when it matches.
         let unionTerms = Self.unionSearchTerms(
             query: payload.query, tokens: queryTokens, expanded: expanded
         )
 
-        // Off the main actor — see `matchNames`.
+        // Off the main actor — respects `payload.paths`, `payload.fileGlob`, and `payload.mode`.
         let indexFilenameMatches = await Self.matchNames(
-            index: index, unionTerms: unionTerms, limit: payload.maxResults)
+            index: index,
+            unionTerms: unionTerms,
+            limit: payload.maxResults,
+            paths: payload.paths,
+            fileGlob: payload.fileGlob,
+            mode: payload.mode
+        )
 
+        // Non-trivial multi-word `queryTokens` follow `[payload.query]` so literal phrase hits
+        // always rank first (T5 prevents `q0` starvation; D-44 / T7).
+        let extraQueries = Self.exploratoryExtraQueries(
+            query: payload.query, tokens: queryTokens, expanded: expanded
+        )
         let plain = await runPlainExecutor(
             workFolderRoot: workFolderRoot,
             resolver: resolver,
             internalDir: internalDir,
             payload: payload,
-            extraQueries: expanded
+            extraQueries: extraQueries
         )
 
-        // `hit_files` means ONE thing in every branch now: unique paths among the returned
-        // matches. It used to mean the posting-intersection count here and unique match paths
-        // everywhere else, so the number changed meaning depending on a flag elsewhere in the
-        // same envelope — and the model was told to read it as "how wide is this".
-        await finalizeEnvelope(
-            envelope: ExploratorySearchEnvelope.make(
+        return await finalizePlainOutcome(
+            plain: plain,
+            payload: payload,
+            expanded: expanded,
+            filenameMatches: indexFilenameMatches,
+            expansionError: expansionError,
+            exploratoryDisabled: false,
+            result: result,
+            toolCallID: toolCallID,
+            stepID: stepID,
+            taskID: taskID,
+            started: started,
+            conversationMessages: &conversationMessages,
+            tracker: tracker
+        )
+    }
+
+    /// Emits an `ok: false` error envelope when the underlying executor threw with zero matches
+    /// (P0.4 / T7 / R1.8.2), or the unified `ExploratorySearchEnvelope` otherwise, returning
+    /// `isError` so `processToolResults` mirrors the real outcome into `effectiveResults`.
+    private func finalizePlainOutcome(
+        plain: PlainExecutorResult,
+        payload: ExploratorySearchPayload,
+        expanded: [String],
+        filenameMatches: [FilenameMatch],
+        expansionError: String?,
+        exploratoryDisabled: Bool,
+        result: ToolExecutionResult,
+        toolCallID: UUID,
+        stepID: String,
+        taskID: Int,
+        started: ContinuousClock.Instant,
+        conversationMessages: inout [ChatMessage],
+        tracker: ToolCallTracker?
+    ) async -> Bool {
+        let isError = plain.searchError != nil && plain.output.matches.isEmpty
+        let envelope: String
+        if isError, let searchError = plain.searchError {
+            envelope = makeErrorEnvelope(
+                code: plain.errorCode ?? .commandFailed, message: searchError)
+        } else {
+            envelope = ExploratorySearchEnvelope.make(
                 payload: payload,
                 expanded: expanded,
                 output: plain.output,
                 hitFilesCount: uniqueFiles(plain.output.matches),
-                filenameMatches: indexFilenameMatches,
+                filenameMatches: filenameMatches,
                 expansionError: expansionError,
                 searchError: plain.searchError,
-                exploratoryDisabled: false
-            ),
+                exploratoryDisabled: exploratoryDisabled
+            )
+        }
+        await finalizeEnvelope(
+            envelope: envelope,
+            isError: isError,
             result: result,
             toolCallID: toolCallID,
             stepID: stepID,
             taskID: taskID,
             conversationMessages: &conversationMessages,
-            tracker: tracker
+            tracker: tracker,
+            durationMS: (ContinuousClock.now - started).milliseconds
         )
+        return isError
     }
 
     // MARK: - Private Helpers
@@ -197,41 +243,96 @@ extension LLMExecutionService {
     ) -> [String] {
         // Original query first so `FilenameMatcher`'s ordered iteration
         // attributes basename hits to the literal term when possible.
-        // Tokens follow as fallback for multi-word queries, which are not a
-        // single vocabulary entry. Expansion last (lowest priority).
-        [query] + Array(tokens) + expanded
+        // Tokens follow as fallback for multi-word queries (sorted for determinism).
+        // Expansion last (lowest priority).
+        [query] + tokens.sorted() + expanded
+    }
+
+    /// Extra content queries appended AFTER `[payload.query]` so literal phrase hits always
+    /// rank first: non-trivial multi-word `queryTokens` (len >= 3, distinct from the literal
+    /// query) followed by semantic `expanded` terms, deduplicated case-insensitively.
+    nonisolated static func exploratoryExtraQueries(
+        query: String, tokens: Set<String>, expanded: [String]
+    ) -> [String] {
+        let baseLower = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var seen: Set<String> = [baseLower]
+        var extra: [String] = []
+        for token in tokens.sorted() where token.utf8.count >= 3 {
+            let lowered = token.lowercased()
+            if seen.insert(lowered).inserted {
+                extra.append(token)
+            }
+        }
+        for term in expanded {
+            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed.lowercased()).inserted {
+                extra.append(trimmed)
+            }
+        }
+        return extra
     }
 
     /// The one index-wide computation the exploratory path performs: matching the search terms
-    /// against the file NAMES in the index roster.
-    ///
-    /// This is why the path still awaits the index at all — the grep produces its own
-    /// filename matches only for files it walks into, while this answers "is there a file
-    /// CALLED something like this" over the whole roster, which is what a model exploring an
-    /// unfamiliar tree actually asks. The walk already applied `WalkSkipRules` and the
-    /// internal-dir exclusion, so these paths are sandbox-clean.
-    ///
-    /// `@concurrent` rather than plain `nonisolated`: under `SWIFT_APPROACHABLE_CONCURRENCY` a
-    /// `nonisolated async` function runs on the CALLER's executor (SE-0461), and every caller
-    /// here is `@MainActor`. The pass is O(roster) with no upper bound — several thousand paths
-    /// on this work folder — so leaving it with the caller freezes the UI for the length of a
-    /// search nobody asked the main thread to do.
+    /// against the file NAMES in the index roster, filtered by `paths` and `fileGlob` and
+    /// respecting `mode` for query 0 while keeping expanded/token terms as literal substrings.
     @concurrent
     nonisolated static func matchNames(
-        index: SearchIndex, unionTerms: [String], limit: Int
+        index: SearchIndex,
+        unionTerms: [String],
+        limit: Int,
+        paths: [String]? = nil,
+        fileGlob: String? = nil,
+        mode: SearchMode = .substring
     ) async -> [FilenameMatch] {
-        FilenameMatcher.match(
-            candidates: index.files.map(\.path), queries: unionTerms, limit: limit)
+        var candidates = index.files.map(\.path)
+        if let paths, !paths.isEmpty {
+            let normalized = paths.map { Self.normalizeRelativeScope($0) }
+            if !normalized.contains(where: { $0.isEmpty || $0 == "." }) {
+                candidates = candidates.filter { path in
+                    normalized.contains { prefix in path == prefix || path.hasPrefix(prefix + "/") }
+                }
+            }
+        }
+        if let fileGlob, !fileGlob.isEmpty {
+            guard let compiled = try? CompiledGlob(glob: fileGlob, caseInsensitive: true) else {
+                return []
+            }
+            candidates = candidates.filter { path in
+                compiled.matches((path as NSString).lastPathComponent)
+            }
+        }
+        let regexes: [NSRegularExpression?]? = mode == .regex
+            ? unionTerms.enumerated().map { idx, term in
+                let pattern = idx == 0 ? term : NSRegularExpression.escapedPattern(for: term)
+                return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            }
+            : nil
+        return FilenameMatcher.match(
+            candidates: candidates,
+            queries: unionTerms,
+            limit: limit,
+            mode: mode,
+            regexes: regexes
+        )
+    }
+
+    private nonisolated static func normalizeRelativeScope(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("./") { s.removeFirst(2) }
+        while s.hasSuffix("/"), s.utf8.count > 1 { s.removeLast() }
+        return s
     }
 
     /// Outcome of a plain-executor pass. When `SearchExecutor.run` throws
     /// (e.g. sandbox-reject of an absolute `paths` entry, regex compile
     /// failure raised from an upstream caller), the envelope must NOT
-    /// silently collapse to empty — `searchError` carries the reason so the
-    /// LLM can distinguish a clean "no matches" from a swallowed exception.
+    /// silently collapse to empty — `searchError` & `errorCode` carry the
+    /// classified fault so the LLM receives an `ok: false` error envelope.
     struct PlainExecutorResult {
         let output: SearchExecutorOutput
         let searchError: String?
+        let errorCode: ToolErrorCode?
     }
 
     func runPlainExecutor(
@@ -241,7 +342,12 @@ extension LLMExecutionService {
         payload: ExploratorySearchPayload,
         extraQueries: [String] = []
     ) async -> PlainExecutorResult {
-        let queries = [payload.query] + extraQueries
+        // When `payload.mode == .regex`, query 0 stays a regex pattern while expanded/token terms
+        // are escaped so literal vocab terms never break regex compilation or mis-match (T7).
+        let preparedExtra: [String] = payload.mode == .regex
+            ? extraQueries.map { NSRegularExpression.escapedPattern(for: $0) }
+            : extraQueries
+        let queries = [payload.query] + preparedExtra
         do {
             let output = try await SearchExecutor.run(SearchExecutorInput(
                 workFolderRoot: workFolderRoot,
@@ -255,22 +361,35 @@ extension LLMExecutionService {
                 contextAfter: payload.contextAfter,
                 maxResults: payload.maxResults,
                 offset: payload.offset,
-                internalDir: internalDir
+                internalDir: internalDir,
+                caseSensitive: payload.caseSensitive,
+                countOnly: payload.countOnly
             ))
-            return PlainExecutorResult(output: output, searchError: nil)
+            return PlainExecutorResult(output: output, searchError: nil, errorCode: nil)
         } catch {
             // Surface the failure to BOTH channels: the LLM gets a structured
-            // `search_error` in its envelope, AND the human Supervisor sees an
-            // info banner — without it, a recurring sandbox-reject / regex
-            // problem would only show up as confusing empty results.
+            // error envelope (`ok: false`), AND the human Supervisor sees an
+            // info banner.
             delegate?.setLastInfoMessageForUI(
                 "Search failed: \(error.localizedDescription) — falling back to limited results."
             )
             // The banner above is the human's and may stay localized; `searchError` lands in
-            // the `search` envelope the model reads — classified (R1.8.2).
+            // the `search` envelope the model reads — classified (R1.8.2) with the same codes
+            // plain `SearchTool` emits (`INVALID_ARGS` for sandbox escapes, `FILE_NOT_FOUND` for
+            // missing `paths`).
+            let classified = ToolErrorHandler.classify(error)
+            let code: ToolErrorCode
+            if error is SandboxPathError {
+                code = .invalidArgs
+            } else if let searchErr = error as? SearchExecutorError, case .pathsNotFound = searchErr {
+                code = .fileNotFound
+            } else {
+                code = classified.code
+            }
             return PlainExecutorResult(
                 output: .empty,
-                searchError: "search_failed: \(ToolErrorHandler.classify(error).message)"
+                searchError: classified.message,
+                errorCode: code
             )
         }
     }
@@ -281,18 +400,22 @@ extension LLMExecutionService {
 
     private func finalizeEnvelope(
         envelope: String,
+        isError: Bool,
         result: ToolExecutionResult,
         toolCallID: UUID,
         stepID: String,
         taskID: Int,
         conversationMessages: inout [ChatMessage],
-        tracker: ToolCallTracker? = nil
+        tracker: ToolCallTracker? = nil,
+        durationMS: Double = 0
     ) async {
         // The handler's placeholder is replaced here; its warnings are not (`carryingWarnings`).
         let envelope = Self.appendingRepairNote(
             result.argumentRepairNote, to: carryingWarnings(from: result.outputJSON, into: envelope))
+        let wireEnvelope = WireToolOutputGuard.clampIfNeeded(
+            toolName: result.toolName, outputJSON: envelope)
         conversationMessages.append(ChatMessage(
-            role: .tool, content: envelope, toolCallID: result.providerID
+            role: .tool, content: wireEnvelope, toolCallID: result.providerID
         ))
         await appendLLMMessage(stepID: stepID, taskID: taskID, role: .tool, content: """
         [CALL] \(result.toolName)
@@ -307,7 +430,7 @@ extension LLMExecutionService {
             toolName: result.toolName,
             argumentsJSON: result.argumentsJSON,
             outputJSON: envelope,
-            isError: false
+            isError: isError
         )
         await updateToolCallResult(stepID: stepID, taskID: taskID, toolCallID: toolCallID, result: finalResult)
 
@@ -321,7 +444,16 @@ extension LLMExecutionService {
             toolName: result.toolName,
             argumentsJSON: result.argumentsJSON,
             resultJSON: envelope,
-            isError: false
+            isError: isError
+        )
+        logResolvedDeferredToolCall(
+            stepID: stepID,
+            taskID: taskID,
+            toolName: result.toolName,
+            argumentsJSON: result.argumentsJSON,
+            resultJSON: envelope,
+            isError: isError,
+            durationMS: durationMS
         )
     }
 }
@@ -333,8 +465,9 @@ extension LLMExecutionService {
 
 enum ExploratorySearchEnvelope {
 
-    /// Wire shape for the exploratory-search tool result envelope. Snake-case
-    /// field names match what the LLM sees (hot path for model parsing).
+    /// Wire shape for the exploratory-search tool result envelope, unified with `SearchTool`'s
+    /// `SearchData` (grouped matches, pagination fields, `total_matches`, `file_counts`,
+    /// `meta.warnings`). Snake-case field names match what the LLM sees.
     ///
     /// `expansion_error` and `search_error` are orthogonal: the first signals
     /// that the semantic-expansion layer couldn't contribute (index missing,
@@ -344,9 +477,14 @@ enum ExploratorySearchEnvelope {
     struct Body: Codable {
         var query: String
         var expanded_terms: [String]
-        var matches: [SearchMatch]
+        var matches: [SearchFileGroup]
         var count: Int
+        var offset: Int?
+        var has_more: Bool?
+        var next_offset: Int?
+        var total_matches: Int?
         var hit_files: Int
+        var file_counts: [SearchFileCount]?
         var filename_matches: [FilenameMatch]?
         var skipped_files: [SkippedFileGroup]?
         var skipped_binary_count: Int?
@@ -354,6 +492,8 @@ enum ExploratorySearchEnvelope {
         var search_error: String?
         var exploratory_disabled: Bool?
     }
+
+    static let disabledWarning = "exploratory search is disabled; ran plain search instead."
 
     static func make(
         payload: ExploratorySearchPayload,
@@ -365,12 +505,21 @@ enum ExploratorySearchEnvelope {
         searchError: String?,
         exploratoryDisabled: Bool
     ) -> String {
+        var warnings = output.warnings
+        if exploratoryDisabled, !warnings.contains(disabledWarning) {
+            warnings.append(disabledWarning)
+        }
         let body = Body(
             query: payload.query,
             expanded_terms: expanded,
-            matches: output.matches,
-            count: output.matches.count,
-            hit_files: hitFilesCount,
+            matches: SearchFileGroup.group(output.matches),
+            count: output.pageCount,
+            offset: payload.offset > 0 ? payload.offset : nil,
+            has_more: output.truncated ? true : nil,
+            next_offset: output.truncated ? payload.offset + output.pageCount : nil,
+            total_matches: output.totalMatches,
+            hit_files: output.hitFiles ?? hitFilesCount,
+            file_counts: output.fileCounts.isEmpty ? nil : output.fileCounts,
             filename_matches: filenameMatches.isEmpty ? nil : filenameMatches,
             skipped_files: output.skipped.isEmpty ? nil : SkippedFileGroup.group(output.skipped),
             skipped_binary_count: output.skippedBinaryCount > 0 ? output.skippedBinaryCount : nil,
@@ -378,6 +527,9 @@ enum ExploratorySearchEnvelope {
             search_error: searchError,
             exploratory_disabled: exploratoryDisabled ? true : nil
         )
-        return makeSuccessEnvelope(data: body, meta: ToolResultMeta(truncated: output.truncated))
+        return makeSuccessEnvelope(
+            data: body,
+            meta: ToolResultMeta(truncated: output.truncated, warnings: warnings)
+        )
     }
 }

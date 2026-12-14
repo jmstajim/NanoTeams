@@ -191,21 +191,29 @@ final class LLMStatusMonitorServedModelTests: XCTestCase {
         XCTAssertTrue(changes.isEmpty)
     }
 
-    // MARK: - Which server the monitor polls
+    /// `onServedModelRead` fires on EVERY non-nil reading — including returning to Splash after
+    /// switching away and back when the server still serves the same model (where
+    /// `onServedModelChange` stays quiet). Never fires when a probe reads nothing.
+    func testOnServedModelRead_firesOnEveryNonNilReading_includingSameModelRoundTrip() async {
+        var reads: [LLMStatusMonitor.ServedModelReport] = []
+        monitor.onServedModelRead = { reads.append($0) }
 
-    /// The row's rule rests on this: the monitor knows which ONE server it polls, by provider
-    /// and normalized address.
-    func testPolls_namesOnlyThePolledServer() {
-        XCTAssertTrue(monitor.polls(baseURL: "http://127.0.0.1:8000", provider: .splash))
-        XCTAssertTrue(monitor.polls(baseURL: "http://127.0.0.1:8000/", provider: .splash))
-        XCTAssertFalse(monitor.polls(baseURL: "http://127.0.0.1:8001", provider: .splash))
-        XCTAssertFalse(monitor.polls(baseURL: "http://127.0.0.1:8000", provider: .lmStudio))
-    }
+        session.answer(status: 200, body: Self.listing(["org/a:Q4"]))
+        await monitor.checkNow()
+        XCTAssertEqual(reads.count, 1)
+        XCTAssertEqual(changes.count, 1)
 
-    /// A stopped monitor polls nothing, so every row falls back to its own reading.
-    func testPolls_isFalseOnceStopped() {
-        monitor.stopMonitoring()
-        XCTAssertFalse(monitor.polls(baseURL: "http://127.0.0.1:8000", provider: .splash))
+        // Switch away to LM Studio, probe (nil served model → no read callback), then back to Splash.
+        endpoint = ("http://127.0.0.1:1234", .lmStudio)
+        session.answer(status: 200, body: "{}")
+        await monitor.checkNow()
+        XCTAssertEqual(reads.count, 1)
+
+        endpoint = ("http://127.0.0.1:8000", .splash)
+        session.answer(status: 200, body: Self.listing(["org/a:Q4"]))
+        await monitor.checkNow()
+        XCTAssertEqual(reads.count, 2, "must fire again even when the same server serves the same model")
+        XCTAssertEqual(changes.count, 1, "onServedModelChange stays suppressed for an unchanged model")
     }
 }
 

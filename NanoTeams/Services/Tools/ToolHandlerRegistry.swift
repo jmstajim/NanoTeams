@@ -101,6 +101,11 @@ nonisolated enum ToolHandlerRegistry {
         UITypeTool.self,
         UIKeyTool.self,
         UIScrollTool.self,
+
+        // Native macOS Integrations (excluded in meetings, auto-injected exclusively for Autovisor)
+        MacOSCalendarTool.self,
+        MacOSRemindersTool.self,
+        MacOSContactsTool.self,
     ]
 
     // MARK: - Schema & Metadata Queries (cached)
@@ -239,6 +244,10 @@ nonisolated enum ToolHandlerRegistry {
     /// (`ApprovalGatedAvailability.forComputerUse`).
     static let computerUseTools: Set<String> = names(in: .computerUse)
 
+    /// Native macOS integration tools (`macos_calendar`, `macos_reminders`, `macos_contacts`).
+    /// Auto-injected exclusively for Autovisor from `MacOSIntegrationPolicy` — never stored in `toolIDs`.
+    static let macOSIntegrationTools: Set<String> = names(in: .macOS)
+
     /// The computer-use tools whose every action is a MUTATION and so always reaches
     /// `ComputerUsePermissionService.evaluate`'s review tier (step 10): `ui_click`,
     /// `ui_type`, `ui_key`. The other two — `screen_capture`, `ui_scroll` — are the
@@ -266,7 +275,8 @@ nonisolated enum ToolHandlerRegistry {
         searchContextBefore: Int = AppDefaults.searchContextBefore,
         searchContextAfter: Int = AppDefaults.searchContextAfter,
         fileManager: FileManager = .default,
-        home: URL? = nil
+        home: URL? = nil,
+        macOSAdapters: MacOSSystemAdapters = .inert
     ) -> [any ToolHandler] {
         let internalDir = NTMSPaths(workFolderRoot: workFolderRoot).internalDir
         // `home` is whose credential stores and agent token files the resolver hides —
@@ -281,7 +291,8 @@ nonisolated enum ToolHandlerRegistry {
             readFileMaxLines: readFileMaxLines,
             searchMaxResults: searchMaxResults,
             searchContextBefore: searchContextBefore,
-            searchContextAfter: searchContextAfter
+            searchContextAfter: searchContextAfter,
+            macOSAdapters: macOSAdapters
         )
 
         return allTypes.compactMap { type -> (any ToolHandler)? in

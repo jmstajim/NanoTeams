@@ -13,8 +13,8 @@ struct CreateTeamTrainerConfig: Codable {
     /// e.g. `"http://127.0.0.1:1234"`.
     var baseURL: String?
 
-    /// Omitted ⇒ the provider's default model — and Splash has none: its server serves the one
-    /// model it was started with, so a Splash config names that model verbatim.
+    /// Omitted ⇒ the provider's default model; on Splash, the trainer queries `/v1/models` and
+    /// automatically selects the currently served model (keeping an explicit matching alias).
     var model: String?
 
     var temperature: Double?

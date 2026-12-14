@@ -64,7 +64,7 @@ nonisolated enum ConversationTranscriptRenderer {
         }
 
         if !pending.isEmpty {
-            lines.append("## ⏳ Pending supervisor input (shown in the composer)")
+            lines.append("## [pending] Pending supervisor input (shown in the composer)")
             lines.append("")
             for q in pending {
                 let anchor = makeAnchor(time: q.askedAt, roleName: roleName(for: q.stepID, fallback: q.role, teamRoles: teamRoles), stepID: q.stepID)
@@ -110,8 +110,14 @@ nonisolated enum ConversationTranscriptRenderer {
             lines.append("")
 
         case let .llmMessage(message, role, stepID, _):
-            // `role` is already the DISPLAY role (sourceRole ?? step role) set by the builder.
-            let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles, preferRole: message.sourceRole != nil)
+            // `role` is already the DISPLAY role (sourceRole ?? .supervisor for Supervisor
+            // utterances ?? step role) set by the builder.
+            let name = roleName(
+                for: stepID,
+                fallback: role,
+                teamRoles: teamRoles,
+                preferRole: message.sourceRole != nil || message.sourceContext?.rendersAsSupervisorUtterance == true
+            )
             let label = message.sourceContextDisplayLabel.map { " (\($0))" } ?? ""
             let anchor = makeAnchor(time: message.createdAt, roleName: name + label, stepID: stepID)
             lines.append(anchor)
@@ -144,18 +150,18 @@ nonisolated enum ConversationTranscriptRenderer {
                 resolveRoleName: { teamRoles.roleName(for: $0) }
             )
             let summaryStr = summary.isEmpty ? "" : "  \(summary)"
-            lines.append("\(anchor) 🔧 \(canonical) \(toolStatus(call))\(summaryStr)")
+            lines.append("\(anchor) [tool] \(canonical) \(toolStatus(call))\(summaryStr)")
             lines.append("")
 
         case let .artifact(artifact, role, stepID, _):
             let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
             let anchor = makeAnchor(time: artifact.createdAt, roleName: name, stepID: stepID)
-            lines.append("\(anchor) 📄 artifact: \(artifact.name) (\(artifact.mimeType))")
+            lines.append("\(anchor) [artifact] \(artifact.name) (\(artifact.mimeType))")
             lines.append("")
 
         case let .meetingMessage(message, meetingTopic, _):
             let anchor = makeAnchor(time: message.createdAt, roleName: message.role.displayName, stepID: nil)
-            lines.append("\(anchor) 💬 meeting · \(meetingTopic) · \(message.messageType.rawValue)")
+            lines.append("\(anchor) [meeting] \(meetingTopic) · \(message.messageType.rawValue)")
             lines.append(quote(message.content))
             lines.append("")
 
@@ -192,7 +198,7 @@ nonisolated enum ConversationTranscriptRenderer {
             case let .supervisorEvent(event, roleName):
                 lines.append("\(anchor) ✓ \(event.summaryText(roleName: roleName))")
             case let .failed(errorMessage):
-                lines.append("\(anchor) ⚠️ error")
+                lines.append("\(anchor) [error]")
                 if let errorMessage, !errorMessage.isEmpty {
                     lines.append(quote(errorMessage))
                 }

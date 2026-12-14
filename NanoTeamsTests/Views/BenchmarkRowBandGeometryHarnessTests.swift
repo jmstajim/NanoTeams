@@ -64,7 +64,7 @@ final class BenchmarkRowBandGeometryHarnessTests: XCTestCase, @unchecked Sendabl
                 ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                     GridRow {
                         Image(systemName: "chevron.right").font(Typography.caption2)
-                        Text("Aug 21 at 20:4\(index)").font(Typography.subheadlineMedium)
+                        Text("Aug 21 at 22:4\(index)").font(Typography.subheadlineMedium)
                         HStack(spacing: Spacing.xs) {
                             Text(models[index]).font(Typography.subheadlineMedium)
                         }

@@ -534,7 +534,7 @@ final class GeneratedTeamBuilderTests: XCTestCase {
         ])
         let result = GeneratedTeamBuilder.build(from: config)
 
-        XCTAssertEqual(result.team.roles[1].toolIDs, ["read_file"])
+        XCTAssertEqual(result.team.roles[1].toolIDs, ["read_file", "read_lines"])
         XCTAssertFalse(result.warnings.isEmpty)
         let joined = result.warnings.joined()
         XCTAssertTrue(joined.contains("Eng"), "Warning should name the role: \(joined)")
@@ -627,5 +627,36 @@ final class GeneratedTeamBuilderTests: XCTestCase {
         let team = GeneratedTeamBuilder.buildTeam(from: config)
         let result = GeneratedTeamBuilder.build(from: config)
         XCTAssertEqual(team.roles.count, result.team.roles.count)
+    }
+
+    // MARK: - Generated-team hygiene (R3.1.2 & read_file -> read_lines auto-pairing)
+
+    func testBuildTeam_alwaysIncludesConstraintsSectionAndFinalReminderLast() {
+        let team = GeneratedTeamBuilder.buildTeam(from: makeConfig(roles: [makeRoleConfig()]))
+        XCTAssertTrue(team.systemPromptTemplate.contains("## Constraints"), team.systemPromptTemplate)
+        let h2Headings = team.systemPromptTemplate
+            .split(separator: "\n")
+            .filter { $0.hasPrefix("## ") }
+            .map(String.init)
+        XCTAssertEqual(h2Headings.first, "## Role")
+        XCTAssertEqual(h2Headings.last, "## Final reminder")
+    }
+
+    func testBuildTeam_autoPairsReadLinesWhenReadFileIsGranted() {
+        let config = makeConfig(roles: [
+            makeRoleConfig(name: "Coder", tools: ["read_file", "write_file"]),
+            makeRoleConfig(name: "AlreadyPaired", tools: ["read_file", "read_lines"]),
+            makeRoleConfig(name: "NoRead", tools: ["search", "list_files"]),
+        ])
+        let team = GeneratedTeamBuilder.buildTeam(from: config)
+
+        let coder = team.roles.first { $0.name == "Coder" }
+        XCTAssertEqual(coder?.toolIDs, ["read_file", "write_file", "read_lines"])
+
+        let paired = team.roles.first { $0.name == "AlreadyPaired" }
+        XCTAssertEqual(paired?.toolIDs, ["read_file", "read_lines"], "must not duplicate read_lines")
+
+        let noRead = team.roles.first { $0.name == "NoRead" }
+        XCTAssertEqual(noRead?.toolIDs, ["search", "list_files"], "must not add read_lines without read_file")
     }
 }

@@ -81,12 +81,15 @@ struct BenchmarkResultsCard: View {
         let ranked = mode == .leaderboard ? rankedRows(table) : []
         let entries = mode == .history ? historyEntries : []
 
+        let resultsFooter = Self.footer(
+            mode: mode, hiddenRunCount: hiddenRunCount,
+            hasRows: mode == .leaderboard ? !ranked.isEmpty : !entries.isEmpty,
+            unranked: table.unranked)
+        let showsFooterInline = hiddenRunCount > 0 || !table.unranked.isEmpty
         return SettingsCard(
             header: mode == .leaderboard ? "Leaderboard" : "Runs",
-            footer: Self.footer(
-                mode: mode, hiddenRunCount: hiddenRunCount,
-                hasRows: mode == .leaderboard ? !ranked.isEmpty : !entries.isEmpty,
-                unranked: table.unranked)
+            footer: showsFooterInline ? resultsFooter : nil,
+            info: showsFooterInline ? nil : resultsFooter
         ) {
             TerminalSegmentedPicker(
                 selection: $mode,
@@ -101,11 +104,11 @@ struct BenchmarkResultsCard: View {
             // one button here that destroys more than the row it sits on should not be reachable
             // on the way to anything else. Absent while there is nothing to clear.
             if !runs.isEmpty {
-                TerminalDivider()
                 HStack {
                     Spacer()
                     clearButton
                 }
+                .padding(.top, Spacing.xs)
             }
         }
         .confirmationDialog(
@@ -246,7 +249,7 @@ struct BenchmarkResultsCard: View {
         let ids = rows.map(\.row.id)
         return Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
             GridRow {
-                Text("#").font(Typography.caption).foregroundStyle(Colors.textTertiary)
+                Text("#").font(Typography.caption).foregroundStyle(Colors.textSecondary)
                 header(Self.modelColumn)
                 header(Self.formatColumn)
                 header(Self.quantizationColumn)
@@ -267,7 +270,7 @@ struct BenchmarkResultsCard: View {
                 GridRow {
                     Text("\(entry.rank)")
                         .font(Typography.caption).monospacedDigit()
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                     HStack(spacing: Spacing.xs) {
                         // The endpoint is the other half of this row's identity, and it rides the
                         // NAME rather than a line of its own: on a machine running one server per
@@ -362,7 +365,7 @@ struct BenchmarkResultsCard: View {
         Toggle(isOn: $includeThrottled) {
             Text("Include runs measured while the machine was throttled")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
         .toggleStyle(.terminal)
     }
@@ -437,7 +440,7 @@ struct BenchmarkResultsCard: View {
                         if entry.run.promptVersion != BenchmarkPrompt.version {
                             Text("older prompt")
                                 .font(Typography.caption)
-                                .foregroundStyle(Colors.textTertiary)
+                                .foregroundStyle(Colors.textSecondary)
                         }
                     }
                     // The one measured cell per row. `maxHeight: .infinity` is what makes it
@@ -534,7 +537,7 @@ struct BenchmarkResultsCard: View {
         } label: {
             Image(systemName: "chevron.right")
                 .font(Typography.caption2.weight(.semibold))
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
         .buttonStyle(.plain)
         .help(Self.detailHelp)
@@ -577,7 +580,7 @@ struct BenchmarkResultsCard: View {
                         Button {
                             query = ""
                         } label: {
-                            Image(systemName: "xmark.circle")
+                            Image(systemName: "xmark")
                                 .foregroundStyle(Colors.textSecondary)
                         }
                         .buttonStyle(.plain)
@@ -590,7 +593,7 @@ struct BenchmarkResultsCard: View {
                 Text(label)
                     .font(Typography.caption)
                     .monospacedDigit()
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -621,7 +624,7 @@ struct BenchmarkResultsCard: View {
         } label: {
             Image(systemName: "trash")
                 .font(Typography.caption)
-                .foregroundStyle(isMeasuring ? Colors.textQuaternary : Colors.textTertiary)
+                .foregroundStyle(isMeasuring ? Colors.textTertiary : Colors.textSecondary)
         }
         .buttonStyle(.plain)
         .disabled(isMeasuring)
@@ -632,7 +635,7 @@ struct BenchmarkResultsCard: View {
     private func emptyText(_ text: String) -> some View {
         Text(text)
             .font(Typography.subheadline)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -655,12 +658,12 @@ struct BenchmarkResultsCard: View {
                     spec.title, column: spec.column,
                     sortColumn: sortColumn, descending: sortDescending))
                     .font(Typography.caption)
-                    .foregroundStyle(sortColumn == spec.column ? Colors.accent : Colors.textTertiary)
+                    .foregroundStyle(sortColumn == spec.column ? Colors.accent : Colors.textSecondary)
                 if let unit = spec.unit {
                     Text(unit)
                         .font(Typography.caption2)
                         .lineLimit(1)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                 }
             }
         }
@@ -685,9 +688,9 @@ struct BenchmarkResultsCard: View {
     /// on this tab, the whole explanation of what it means lives in these strings.
     private func historyHeader(_ spec: Column) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(spec.title).font(Typography.caption).foregroundStyle(Colors.textTertiary)
+            Text(spec.title).font(Typography.caption).foregroundStyle(Colors.textSecondary)
             if let unit = spec.unit {
-                Text(unit).font(Typography.caption2).lineLimit(1).foregroundStyle(Colors.textTertiary)
+                Text(unit).font(Typography.caption2).lineLimit(1).foregroundStyle(Colors.textSecondary)
             }
         }
         .help(spec.help)
@@ -719,6 +722,7 @@ struct BenchmarkResultsCard: View {
                 InfoTip(tip, font: Typography.caption)
             }
         }
+        .infoTipHoverScope()
     }
 
     // MARK: - Pure presentation (unit-tested)

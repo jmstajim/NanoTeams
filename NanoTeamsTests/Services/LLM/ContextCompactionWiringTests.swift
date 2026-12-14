@@ -412,10 +412,11 @@ final class ContextCompactionWiringTests: XCTestCase {
             CompactionPolicy.recordedSupervisorMessages(in: seed), ["Never touch Storage/."])
     }
 
-    /// Nothing to say: no summary, no notes, no Supervisor turn. Replacing the conversation
-    /// with an empty seed is strictly worse than the overflow it was answering, so the epoch
-    /// refuses and latches.
-    func testNoSeedMaterial_refusesAndLatches() async {
+    /// Nothing to say: no summary, no notes, no Supervisor turn — while a foldable body exists.
+    /// Replacing the conversation with an empty seed is refused, and `autoCompactExhausted` must
+    /// NOT latch on transient `summary == nil` starvation (A-P0.1: latch is reserved strictly for
+    /// verified `pinnedHead > budget`).
+    func testNoSeedMaterial_refusesWithoutLatchingAutoCompactExhausted() async {
         let client = ScriptedSummaryClient(summary: "   ")
         var conversation = [
             ChatMessage(role: .system, content: "sys"),
@@ -428,7 +429,8 @@ final class ContextCompactionWiringTests: XCTestCase {
 
         XCTAssertFalse(did)
         XCTAssertEqual(conversation.count, 2)
-        XCTAssertEqual(sut._testAutoCompactExhausted(stepID: stepID, taskID: taskID), true)
+        XCTAssertEqual(sut._testAutoCompactExhausted(stepID: stepID, taskID: taskID), false,
+                       "transient summary starvation must not permanently latch autoCompactExhausted")
     }
 
     /// A conversation that is only its pinned prefix has nothing to fold, and asking a model to
@@ -510,6 +512,38 @@ final class ContextCompactionWiringTests: XCTestCase {
             conversationMessages: &conversation)
         XCTAssertFalse(did)
         XCTAssertEqual(conversation, wire())
+    }
+
+    /// P0.9: when `step.scratchpad == nil` AND `record.isEmpty`, server-refusal compaction
+    /// synthesizes a deterministic fallback summary from `step.toolCalls` + the oversized tool
+    /// name (never quoting the payload per R3.8.3), so the fold succeeds instead of refusing.
+    func testServerRefusalCompaction_withoutScratchpadOrRecord_synthesizesFallbackSummary() async {
+        var richStep = step(scratchpad: nil)
+        richStep.toolCalls = [
+            StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"Model.swift"}"#,
+                         resultJSON: #"{"ok":true}"#, isError: false),
+            StepToolCall(name: ToolNames.bash, argumentsJSON: #"{"command":"dump"}"#,
+                         resultJSON: String(repeating: "OVERFLOW_PAYLOAD", count: 200), isError: false),
+        ]
+        var conversation: [ChatMessage] = [
+            ChatMessage(role: .system, content: "You are an engineer."),
+            ChatMessage(role: .user, content: "## Supervisor Task\nBuild it."),
+            ChatMessage(role: .assistant, content: nil, toolCalls: [
+                ChatToolCall(id: "call_huge", name: ToolNames.bash, argumentsJSON: #"{"command":"dump"}"#),
+            ]),
+            ChatMessage(role: .tool, content: String(repeating: "OVERFLOW_PAYLOAD", count: 200), toolCallID: "call_huge"),
+        ]
+
+        let did = await sut._testCompactAfterServerRefusal(
+            stepID: stepID, taskID: taskID, step: richStep,
+            conversationMessages: &conversation)
+
+        XCTAssertTrue(did, "Fallback summary from step.toolCalls must allow refusal compaction to succeed")
+        XCTAssertEqual(conversation.count, 3)
+        let seed = conversation.last?.content ?? ""
+        XCTAssertTrue(seed.contains("`bash`"), "Seed must name the oversized tool: \(seed)")
+        XCTAssertTrue(seed.contains("Model.swift"), "Seed must carry the deterministic activity digest: \(seed)")
+        XCTAssertFalse(seed.contains("OVERFLOW_PAYLOAD"), "R3.8.3: seed must never quote payload bytes")
     }
 
     // MARK: - Manual request
@@ -608,6 +642,234 @@ final class ContextCompactionWiringTests: XCTestCase {
             Array(conversation.prefix(before.count)), before,
             "nothing before the model's own new turn may have been folded")
     }
+
+    // MARK: - A-P0.1 reasoning-stripped one-shot summary retry
+
+    /// When a one-shot summary hits `finish_reason: "length"` inside `[reasoning]` (starved of
+    /// output headroom), `ContextCompactionSummaryService` retries that throwaway call ONCE with
+    /// `reasoning` stripped from its input copy, while leaving the caller's live wire untouched.
+    func testSummaryService_retriesOnceWithReasoningStripped_whenCutAtLength() async {
+        let liveWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "You are an engineer."),
+            ChatMessage(role: .user, content: "Build it."),
+            ChatMessage(role: .assistant, content: "Reading files.", reasoning: "Long chain of thought."),
+        ]
+        let client = SequencedSummaryClient(responses: [
+            (thinking: "Still thinking...", content: "\n\n", doneReason: StreamEvent.lengthDoneReason),
+            (thinking: "Quick plan.", content: "Finished parsing.", doneReason: "stop"),
+        ])
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: liveWire, client: client, config: config, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer",
+            remainingHeadroomTokens: 40_000, onDelta: { _ in })
+
+        XCTAssertFalse(outcome.wasCancelled)
+        XCTAssertEqual(outcome.summary, "Finished parsing.")
+        XCTAssertEqual(client.sentMessages.count, 2, "must retry once with reasoning stripped")
+        XCTAssertEqual(client.sentMessages[0][2].reasoning, "Long chain of thought.",
+                       "first attempt keeps reasoning for prefix-cache hit when headroom is ample")
+        XCTAssertNil(client.sentMessages[1][2].reasoning,
+                     "retry copy strips reasoning to reclaim output headroom")
+        XCTAssertEqual(liveWire[2].reasoning, "Long chain of thought.",
+                       "R2.3.1 / R5.4.2: live wire is never mutated")
+    }
+
+    /// When server-measured remaining headroom is already below `minimumHeadroomTokens` (32,768),
+    /// the throwaway summary call strips `reasoning` up front on its single attempt instead of
+    /// burning the remaining window on a doomed first try.
+    func testSummaryService_preStripsReasoningUpFront_whenHeadroomBelowReserve() async {
+        let liveWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: "step 1", reasoning: "431KB thinking"),
+        ]
+        let client = SequencedSummaryClient(responses: [
+            (thinking: "", content: "Compact summary.", doneReason: "stop"),
+        ])
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: liveWire, client: client, config: config, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer",
+            remainingHeadroomTokens: 18_216, onDelta: { _ in })
+
+        XCTAssertEqual(outcome.summary, "Compact summary.")
+        XCTAssertEqual(client.sentMessages.count, 1)
+        XCTAssertNil(client.sentMessages[0][2].reasoning)
+        XCTAssertEqual(liveWire[2].reasoning, "431KB thinking")
+    }
+
+    /// No reasoning on the wire means stripping changes nothing — never issue a byte-identical retry.
+    func testSummaryService_doesNotRetry_whenWireCarriesNoReasoning() async {
+        let plainWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .assistant, content: "hi"),
+        ]
+        let client = SequencedSummaryClient(responses: [
+            (thinking: "cut", content: "", doneReason: StreamEvent.lengthDoneReason),
+            (thinking: "", content: "unused", doneReason: "stop"),
+        ])
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: plainWire, client: client, config: config, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer", onDelta: { _ in })
+
+        XCTAssertNil(outcome.summary)
+        XCTAssertEqual(client.sentMessages.count, 1)
+    }
+
+    /// Bounded to at most one retry even if the reasoning-stripped call also hits `length`.
+    func testSummaryService_capsRetryAtOne_whenBothAttemptsCut() async {
+        let liveWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .assistant, content: "hi", reasoning: "thoughts"),
+        ]
+        let client = SequencedSummaryClient(responses: [
+            (thinking: "cut 1", content: "", doneReason: StreamEvent.lengthDoneReason),
+            (thinking: "cut 2", content: "", doneReason: StreamEvent.lengthDoneReason),
+            (thinking: "", content: "never reached", doneReason: "stop"),
+        ])
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: liveWire, client: client, config: config, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer", onDelta: { _ in })
+
+        XCTAssertNil(outcome.summary)
+        XCTAssertEqual(client.sentMessages.count, 2)
+    }
+
+    func testSummaryService_returnsFailureWhenServedModelRejectsForeignServer() async {
+        let client = ForeignServerSummaryClient()
+        let splashConfig = LLMConfig(
+            provider: .splash,
+            baseURLString: "http://127.0.0.1:8080",
+            modelName: "local-model")
+        let wire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .assistant, content: "work"),
+        ]
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: wire, client: client, config: splashConfig, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer", onDelta: { _ in })
+
+        XCTAssertNil(outcome.summary)
+        XCTAssertFalse(outcome.wasCancelled)
+        XCTAssertEqual(client.streamCallCount, 0,
+                       "foreign-server refusal during model resolution must abort before streaming")
+    }
+
+    func testSummaryService_propagatesCancellationDuringReasoningStrippedRetry() async {
+        let liveWire: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .assistant, content: "step 1", reasoning: "long reasoning"),
+        ]
+        let client = RetryCancellingSummaryClient()
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: liveWire, client: client, config: config, tools: [],
+            logger: nil, stepID: stepID, roleName: "Engineer", onDelta: { _ in })
+
+        XCTAssertNil(outcome.summary)
+        XCTAssertTrue(outcome.wasCancelled,
+                      "cancellation on the reasoning-stripped retry must surface as wasCancelled == true")
+        XCTAssertEqual(client.streamCallCount, 2)
+    }
+
+    func testOneShotContentLoopGuard_trimsSlidingWindowAndCompactsChunkBuffer() {
+        var loopGuard = OneShotContentLoopGuard()
+        XCTAssertTrue(loopGuard.note(""), "empty delta is a no-op")
+
+        // Each chunk holds ~1/8 of the sliding window of unique tokens so >64 head chunks are
+        // evicted without triggering a false repetition loop, exercising both window trimming
+        // (`chunkStart += 1`) and array compaction (`chunks.removeFirst(chunkStart)`).
+        let targetChunkBytes = max(128, LoopScanner.streamingWindowChars / 8)
+        for chunkIndex in 0..<80 {
+            var pieces: [String] = []
+            var bytes = 0
+            var tokenIndex = 0
+            while bytes < targetChunkBytes {
+                let piece = "u\(chunkIndex)_\(tokenIndex) "
+                pieces.append(piece)
+                bytes += piece.utf8.count
+                tokenIndex += 1
+            }
+            let accepted = loopGuard.note(pieces.joined())
+            XCTAssertTrue(accepted, "distinct prose at chunk \(chunkIndex) must not trip loop guard")
+        }
+        XCTAssertFalse(loopGuard.hasLoop)
+    }
+}
+
+/// Rejects model resolution as a foreign server so `resolvingServedModel` throws before streaming.
+private final class ForeignServerSummaryClient: LLMClient, @unchecked Sendable {
+    private(set) var streamCallCount = 0
+
+    func servedModel(config _: LLMConfig) async -> ServedModelReading { .foreignServer }
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        streamCallCount += 1
+        return AsyncThrowingStream { $0.finish() }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+    func modelContextLength(config _: LLMConfig) async -> Int? { nil }
+}
+
+/// First attempt cuts at `length`; the reasoning-stripped retry cancels with `CancellationError`.
+private final class RetryCancellingSummaryClient: LLMClient, @unchecked Sendable {
+    private(set) var streamCallCount = 0
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        streamCallCount += 1
+        let attempt = streamCallCount
+        return AsyncThrowingStream { continuation in
+            if attempt == 1 {
+                continuation.yield(StreamEvent(thinkingDelta: "still thinking"))
+                continuation.yield(StreamEvent(serverDoneReason: StreamEvent.lengthDoneReason))
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: CancellationError())
+            }
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+    func modelContextLength(config _: LLMConfig) async -> Int? { nil }
+}
+
+/// Returns scripted `(thinking, content, doneReason)` responses in sequence for retry tests.
+private final class SequencedSummaryClient: LLMClient, @unchecked Sendable {
+    typealias ScriptedResponse = (thinking: String, content: String, doneReason: String?)
+    private let responses: [ScriptedResponse]
+    private var cursor = 0
+    private(set) var sentMessages: [[ChatMessage]] = []
+
+    init(responses: [ScriptedResponse]) { self.responses = responses }
+
+    func streamChat(
+        config _: LLMConfig, messages: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        sentMessages.append(messages)
+        let item = cursor < responses.count ? responses[cursor] : (thinking: "", content: "", doneReason: nil)
+        cursor += 1
+        return AsyncThrowingStream { continuation in
+            if !item.thinking.isEmpty { continuation.yield(StreamEvent(thinkingDelta: item.thinking)) }
+            if !item.content.isEmpty { continuation.yield(StreamEvent(contentDelta: item.content)) }
+            if let reason = item.doneReason { continuation.yield(StreamEvent(serverDoneReason: reason)) }
+            continuation.finish()
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+    func modelContextLength(config _: LLMConfig) async -> Int? { nil }
 }
 
 // MARK: - Scripted client

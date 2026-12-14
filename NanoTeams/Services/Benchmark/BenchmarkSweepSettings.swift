@@ -35,6 +35,10 @@ protocol BenchmarkSweepSettings: AnyObject {
     /// Providers switched off for the sweep. Read at seed time and written when the user toggles
     /// one, so the choice survives a relaunch.
     var benchmarkExcludedProviders: Set<LLMProvider> { get set }
+
+    /// Adopts a served model resolved for a single benchmark run into the persisted benchmark
+    /// target only (never touching the active app LLM settings or an unreadable newer-build blob).
+    func adoptBenchmarkServedModel(_ served: ServedModel, baseURL: String, provider: LLMProvider)
 }
 
 /// The production conformance. Every member but one already existed; `benchmarkConfig(for:)` is

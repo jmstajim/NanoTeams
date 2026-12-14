@@ -905,6 +905,64 @@ final class SandboxPathResolverTests: XCTestCase {
         XCTAssertEqual(resolver.relativizePathspec(tempProjectRoot.path), tempProjectRoot.path)
     }
 
+    // MARK: - Unicode NFC / NFD normalization (A-P0.2)
+
+    func testResolveFileURL_preexistingNFDFile_readsCleanlyViaNFCAndListsInNFC() async throws {
+        let dir = tempProjectRoot.appendingPathComponent("папка_спраи\u{0306}тов", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let nfdFile = dir.appendingPathComponent("спраи\u{0306}тная.md")
+        try Data("hello sprite\n".utf8).write(to: nfdFile)
+
+        let nfcRelative = "папка_спрайтов/спрайтная.md".precomposedStringWithCanonicalMapping
+        let nfdRelative = "папка_спраи\u{0306}тов/спраи\u{0306}тная.md"
+
+        let resolvedFromNFC = try resolver.resolveFileURL(relativePath: nfcRelative)
+        let resolvedFromNFD = try resolver.resolveFileURL(relativePath: nfdRelative)
+        XCTAssertEqual(
+            String(decoding: try VerifiedFile.readData(resolvedFromNFC, resolver: resolver), as: UTF8.self),
+            "hello sprite\n"
+        )
+        XCTAssertEqual(
+            String(decoding: try VerifiedFile.readData(resolvedFromNFD, resolver: resolver), as: UTF8.self),
+            "hello sprite\n"
+        )
+
+        XCTAssertNotNil(SandboxPathResolver.resolveExistingUnicodeForm(
+            under: tempProjectRoot,
+            components: ["папка_спрайтов".precomposedStringWithCanonicalMapping, "спрайтная.md".precomposedStringWithCanonicalMapping]
+        ))
+        XCTAssertNil(SandboxPathResolver.resolveExistingUnicodeForm(
+            under: tempProjectRoot,
+            components: ["папка_спрайтов", "missing.md"]
+        ))
+
+        let listTool = ListFilesTool(resolver: resolver, fileManager: .default, internalDir: nil)
+        let ctx = ToolExecutionContext(workFolderRoot: tempProjectRoot, taskID: 1, runID: 0, roleID: "r")
+        let listed = await listTool.handle(context: ctx, args: ["depth": 1, "name_glob": "*спрайт*"])
+        XCTAssertFalse(listed.isError, listed.outputJSON)
+        let obj = try XCTUnwrap(JSONUtilities.parseJSONDictionary(listed.outputJSON))
+        let data = try XCTUnwrap(obj["data"] as? [String: Any])
+        let files = try XCTUnwrap(data["files"] as? [String])
+        XCTAssertEqual(files.count, 1)
+        XCTAssertEqual(Data(files[0].utf8), Data(nfcRelative.utf8),
+                       "list_files must emit NFC bytes even for pre-existing NFD files on disk")
+    }
+
+    func testResolveExistingUnicodeForm_missingNFCAndNFDComponents_probeAlternateFormAndReturnNil() throws {
+        let missingNFD = "спраи\u{0306}тная_missing.md"
+        let missingNFC = "спрайтная_missing.md".precomposedStringWithCanonicalMapping
+
+        XCTAssertNil(SandboxPathResolver.resolveExistingUnicodeForm(
+            under: tempProjectRoot, components: [missingNFD]))
+        XCTAssertNil(SandboxPathResolver.resolveExistingUnicodeForm(
+            under: tempProjectRoot, components: [missingNFC]))
+
+        let resolvedNFD = try resolver.resolveFileURL(relativePath: missingNFD)
+        let resolvedNFC = try resolver.resolveFileURL(relativePath: missingNFC)
+        XCTAssertTrue(SandboxPathResolver.isWithin(candidate: resolvedNFD, container: tempProjectRoot))
+        XCTAssertTrue(SandboxPathResolver.isWithin(candidate: resolvedNFC, container: tempProjectRoot))
+    }
+
     // MARK: - Helpers
 
     private func r(_ root: URL) -> SandboxPathResolver { SandboxPathResolver(workFolderRoot: root) }

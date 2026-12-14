@@ -54,6 +54,255 @@ final class BashAdviceOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Se
         XCTAssertEqual(client.callCount, 0)
     }
 
+    func testRequestAdvice_judgeDisabled_stillEvaluatesWithoutOverrideAndRecordsPrefixCacheSuspect() async {
+        let config = LLMConfig()
+        for sandboxEnabled in [false, true] {
+            let taskID = sandboxEnabled ? 11 : 12
+            let stepID = "role"
+            _ = await sut.llmExecutionService.prefixLedger.record(
+                baseURL: config.baseURLString,
+                model: config.modelName,
+                owner: .step(taskID: taskID, stepID: stepID),
+                messages: [ChatMessage(role: .user, content: "brief")],
+                toolSchemaText: "")
+
+            sut.configuration.bashJudgeEnabled = false
+            sut.configuration.bashRestrictionLevel = .strict
+            sut.configuration.bashJudgeLLMOverride = LLMOverride(modelName: "disabled-judge-override")
+            let heldPolicy = BashPolicy(
+                mode: .manual,
+                judgeEnabled: false,
+                restrictionLevel: .permissive,
+                sandboxEnabled: sandboxEnabled,
+                judgeOverride: LLMOverride(modelName: "stale-judge-override"))
+            seedPending(
+                taskID: taskID,
+                stepID: stepID,
+                commands: ["make install"],
+                judgePolicy: heldPolicy)
+
+            let client = FixedVerdictClient(verdict: #"{"decision":"DENY","reason":"modifies system"}"#)
+            let advices = await sut.requestBashJudgeAdvice(
+                taskID: taskID, stepID: stepID, client: client)
+
+            XCTAssertEqual(client.callCount, 2, "judge + explain run for on-demand Ask AI when judgeEnabled == false (sandboxEnabled=\(sandboxEnabled))")
+            XCTAssertEqual(advices.count, 1, "sandboxEnabled=\(sandboxEnabled)")
+            XCTAssertFalse(advices[0].allowed, "sandboxEnabled=\(sandboxEnabled)")
+            XCTAssertEqual(advices[0].reason, "modifies system", "sandboxEnabled=\(sandboxEnabled)")
+            XCTAssertEqual(
+                client.configs.map(\.modelName),
+                [config.modelName, config.modelName],
+                "Ask AI falls back to active config and ignores disabled judge override (sandboxEnabled=\(sandboxEnabled))")
+            var expectedPolicy = heldPolicy
+            expectedPolicy.restrictionLevel = .standard
+            expectedPolicy.judgeOverride = nil
+            XCTAssertEqual(
+                client.systemPrompts.first,
+                BashJudgeService.judgeSystemPrompt(policy: expectedPolicy),
+                "Ask AI must fall back to .standard strictness when judgeEnabled == false (sandboxEnabled=\(sandboxEnabled))")
+
+            let nextObservation = await sut.llmExecutionService.prefixLedger.record(
+                baseURL: config.baseURLString,
+                model: config.modelName,
+                owner: .step(taskID: taskID, stepID: stepID),
+                messages: [ChatMessage(role: .user, content: "brief")],
+                toolSchemaText: "")
+            XCTAssertEqual(
+                nextObservation.suspect,
+                LLMCallOwner.oneShot(label: "bash advice").key,
+                "on-demand Ask AI must still record 'bash advice' interleaving (sandboxEnabled=\(sandboxEnabled))")
+        }
+    }
+
+    func testRequestAdvice_heldCardLiveToggleOff_stillEvaluatesAndDropsJudgeOverride() async {
+        let config = LLMConfig()
+        let taskID = 14
+        let stepID = "role"
+        _ = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: config.baseURLString,
+            model: config.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+
+        // Held card was captured while bashJudgeEnabled was true with custom strictness + dedicated judge override.
+        sut.configuration.bashJudgeEnabled = true
+        sut.configuration.bashRestrictionLevel = .strict
+        sut.configuration.bashJudgeLLMOverride = LLMOverride(modelName: "dedicated-judge-override")
+        let snapshottedPolicy = BashPolicy(
+            mode: .manual,
+            judgeEnabled: true,
+            restrictionLevel: .strict,
+            sandboxEnabled: true,
+            judgeOverride: LLMOverride(modelName: "dedicated-judge-override")
+        ).withWritesDisabled()
+        seedPending(
+            taskID: taskID,
+            stepID: stepID,
+            commands: ["make install"],
+            judgePolicy: snapshottedPolicy)
+
+        // Live setting is toggled off before the user clicks Ask AI.
+        sut.configuration.bashJudgeEnabled = false
+
+        let client = FixedVerdictClient(verdict: #"{"decision":"OK","reason":"safe"}"#)
+        let advices = await sut.requestBashJudgeAdvice(
+            taskID: taskID, stepID: stepID, client: client)
+
+        XCTAssertEqual(advices.count, 1, "on-demand Ask AI remains available after toggling bashJudgeEnabled off")
+        XCTAssertTrue(advices[0].allowed)
+        XCTAssertEqual(client.callCount, 2)
+        XCTAssertEqual(
+            client.configs.map(\.modelName),
+            [config.modelName, config.modelName],
+            "live bashJudgeEnabled == false must drop the hidden judge override")
+        var expectedPolicy = snapshottedPolicy
+        expectedPolicy.judgeEnabled = false
+        expectedPolicy.restrictionLevel = .standard
+        expectedPolicy.judgeOverride = nil
+        XCTAssertEqual(
+            client.systemPrompts.first,
+            BashJudgeService.judgeSystemPrompt(policy: expectedPolicy),
+            "must preserve batch write-disabled sandbox while resetting hidden strictness to .standard when judge is toggled off")
+
+        let nextObservation = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: config.baseURLString,
+            model: config.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        XCTAssertEqual(nextObservation.suspect, LLMCallOwner.oneShot(label: "bash advice").key)
+    }
+
+    func testRequestAdvice_heldCardLiveToggleOn_preservesBatchSandboxAndAppliesLiveJudgeSettings() async {
+        let taskID = 15
+        let stepID = "role"
+        // Held during a planning-phase batch when bashJudgeEnabled was false.
+        sut.configuration.bashJudgeEnabled = false
+        sut.configuration.bashSandboxPermissions = BashSandboxPermissions(workFolderWrite: true, tempWrite: true)
+        let snapshottedPolicy = BashPolicy(
+            mode: .semiAutomatic,
+            judgeEnabled: false,
+            restrictionLevel: .permissive,
+            sandboxEnabled: true,
+            sandboxPermissions: BashSandboxPermissions(workFolderWrite: true, tempWrite: true),
+            allowUnsandboxedFallback: true
+        ).withWritesDisabled()
+        seedPending(
+            taskID: taskID,
+            stepID: stepID,
+            commands: ["git status"],
+            judgePolicy: snapshottedPolicy)
+
+        // Toggle judge on and change live strictness + override while card is held.
+        sut.configuration.bashJudgeEnabled = true
+        sut.configuration.bashRestrictionLevel = .strict
+        sut.configuration.bashJudgeLLMOverride = LLMOverride(modelName: "live-judge-override")
+
+        let client = FixedVerdictClient(verdict: #"{"decision":"OK","reason":"clean"}"#)
+        let advices = await sut.requestBashJudgeAdvice(
+            taskID: taskID, stepID: stepID, client: client)
+
+        XCTAssertEqual(client.callCount, 2)
+        XCTAssertEqual(advices.count, 1)
+        XCTAssertTrue(advices[0].allowed)
+        XCTAssertEqual(client.configs.map(\.modelName), ["live-judge-override", "live-judge-override"])
+
+        var expectedPolicy = snapshottedPolicy
+        expectedPolicy.judgeEnabled = true
+        expectedPolicy.restrictionLevel = .strict
+        expectedPolicy.judgeOverride = LLMOverride(modelName: "live-judge-override")
+        XCTAssertEqual(
+            client.systemPrompts.first,
+            BashJudgeService.judgeSystemPrompt(policy: expectedPolicy),
+            "must preserve pending.judgePolicy's write-disabled sandbox while applying live judge settings")
+    }
+
+    func testRequestAdvice_judgeEnabled_recordsPrefixCacheSuspect() async {
+        let config = LLMConfig()
+        let taskID = 13
+        let stepID = "role"
+        _ = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: config.baseURLString,
+            model: config.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+
+        seedPending(
+            taskID: taskID,
+            stepID: stepID,
+            commands: ["make install"],
+            judgePolicy: BashPolicy(mode: .manual, judgeEnabled: true))
+
+        let client = FixedVerdictClient(verdict: #"{"decision":"OK"}"#)
+        _ = await sut.requestBashJudgeAdvice(taskID: taskID, stepID: stepID, client: client)
+
+        XCTAssertEqual(client.callCount, 2, "judge + explain")
+        let nextObservation = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: config.baseURLString,
+            model: config.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        XCTAssertEqual(nextObservation.suspect, LLMCallOwner.oneShot(label: "bash advice").key)
+    }
+
+    func testRequestAdvice_activeDedicatedOverride_recordsPrefixCacheSuspectAgainstOverrideModel() async {
+        let stepConfig = LLMConfig(modelName: "step-model")
+        let override = LLMOverride(modelName: "dedicated-judge-model")
+        let overrideConfig = JudgeConfig.forVerdict(stepConfig, override: override)
+        let taskID = 16
+        let stepID = "role"
+        _ = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: stepConfig.baseURLString,
+            model: stepConfig.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        _ = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: overrideConfig.baseURLString,
+            model: overrideConfig.modelName,
+            owner: .step(taskID: 99, stepID: "other"),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+
+        sut.configuration.bashMode = .manual
+        sut.configuration.bashJudgeEnabled = true
+        sut.configuration.bashJudgeLLMOverride = override
+        sut.llmExecutionService.pendingBashApprovals[TaskStepKey(taskID: taskID, stepID: stepID)] =
+            PendingBashApproval(
+                commands: ["make install"],
+                workingDirectories: [nil],
+                judgeConfig: stepConfig,
+                judgePolicy: BashPolicy(mode: .manual, judgeEnabled: true),
+                createdAt: MonotonicClock.shared.now())
+
+        let client = FixedVerdictClient(verdict: #"{"decision":"OK"}"#)
+        _ = await sut.requestBashJudgeAdvice(taskID: taskID, stepID: stepID, client: client)
+
+        let stepObservation = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: stepConfig.baseURLString,
+            model: stepConfig.modelName,
+            owner: .step(taskID: taskID, stepID: stepID),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        XCTAssertNil(
+            stepObservation.suspect,
+            "separate override model must not falsely blame 'bash advice' on the untouched step model")
+
+        let overrideObservation = await sut.llmExecutionService.prefixLedger.record(
+            baseURL: overrideConfig.baseURLString,
+            model: overrideConfig.modelName,
+            owner: .step(taskID: 99, stepID: "other"),
+            messages: [ChatMessage(role: .user, content: "brief")],
+            toolSchemaText: "")
+        XCTAssertEqual(
+            overrideObservation.suspect,
+            LLMCallOwner.oneShot(label: "bash advice").key,
+            "prefix-cache interleaving must be recorded against the override model actually called")
+    }
+
     // MARK: - resolveBashApproval (the Allow / Deny / Always-allow buttons)
 
     @discardableResult
@@ -140,17 +389,21 @@ final class BashAdviceOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Se
 private final class FixedVerdictClient: LLMClient, @unchecked Sendable {
     let verdict: String
     private(set) var callCount = 0
+    private(set) var configs: [LLMConfig] = []
+    private(set) var systemPrompts: [String] = []
     init(verdict: String) { self.verdict = verdict }
 
     func streamChat(
-        config _: LLMConfig,
-        messages _: [ChatMessage],
+        config: LLMConfig,
+        messages: [ChatMessage],
         tools _: [ToolSchema],
         logger _: NetworkLogger?,
         stepID _: String?,
         roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         callCount += 1
+        configs.append(config)
+        systemPrompts.append(messages.first { $0.role == .system }?.content ?? "")
         let text = verdict
         return AsyncThrowingStream { continuation in
             continuation.yield(StreamEvent(contentDelta: text))

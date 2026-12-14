@@ -55,6 +55,9 @@ nonisolated struct OpenAIChatChunkParser {
 
     private let decoder = JSONCoderFactory.makeWireDecoder()
     private var splitter = ThinkTagSplitter()
+    /// Stream-wide fallback slot counter for tool-call deltas that omit `index`.
+    /// Advanced past every explicit `index` too so numbered and unnumbered chunks never collide.
+    private var nextToolCallIndex = 0
 
     /// Parse one line of the stream. Blank lines and non-`data:` lines are SSE framing and
     /// yield nothing; a `data:` payload that does not decode is transport noise and yields
@@ -85,13 +88,26 @@ nonisolated struct OpenAIChatChunkParser {
                     events.append(contentsOf: route(splitter.feed(content)))
                 }
                 if let calls = delta.toolCalls, !calls.isEmpty {
-                    events.append(.toolCallDeltas(calls.enumerated().map { offset, call in
-                        StreamEvent.ToolCallDelta(
-                            index: call.index ?? offset,
+                    var deltas: [StreamEvent.ToolCallDelta] = []
+                    deltas.reserveCapacity(calls.count)
+                    for call in calls {
+                        let resolvedIndex: Int
+                        if let idx = call.index {
+                            resolvedIndex = idx
+                            nextToolCallIndex = max(nextToolCallIndex, idx + 1)
+                        } else if !(call.id ?? "").isEmpty || !(call.function?.name ?? "").isEmpty {
+                            resolvedIndex = nextToolCallIndex
+                            nextToolCallIndex += 1
+                        } else {
+                            resolvedIndex = max(0, nextToolCallIndex - 1)
+                        }
+                        deltas.append(StreamEvent.ToolCallDelta(
+                            index: resolvedIndex,
                             id: call.id,
                             name: call.function?.name,
-                            argumentsDelta: call.function?.arguments)
-                    }))
+                            argumentsDelta: call.function?.arguments))
+                    }
+                    events.append(.toolCallDeltas(deltas))
                 }
             }
             if let reason = choice.finishReason, !reason.isEmpty {

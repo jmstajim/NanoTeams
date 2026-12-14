@@ -11,6 +11,7 @@ import Foundation
 ///   own commits, outside NanoTeams, run their hooks as before;
 /// - `core.fsmonitor=false` — `core.fsmonitor` is a shell command git runs on `status`;
 /// - `submodule.recurse=false` — a submodule's own config and hooks are not reached;
+/// - `core.quotepath=false` — non-ASCII/Cyrillic paths are printed verbatim instead of octal-escaped;
 /// - for the subcommands that print a diff (`diff`, `log`, `show`), `--no-ext-diff --no-textconv`
 ///   right after the subcommand: an external diff driver or a `textconv` filter named by
 ///   `.gitattributes` is a command too.
@@ -23,6 +24,7 @@ nonisolated enum RoleGitInvocation {
         "-c", "core.hooksPath=/dev/null",
         "-c", "core.fsmonitor=false",
         "-c", "submodule.recurse=false",
+        "-c", "core.quotepath=false",
     ]
 
     /// Subcommands that print a diff, and so would run a diff driver or a textconv filter.

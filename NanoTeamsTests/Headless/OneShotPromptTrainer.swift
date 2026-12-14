@@ -37,9 +37,9 @@ final class OneShotPromptTrainer {
     private let logger: NetworkLogger
     private static let outputCap = 2000
 
-    init(config: OneShotPromptTrainerConfig) {
+    init(config: OneShotPromptTrainerConfig, client: (any LLMClient)? = nil) {
         self.config = config
-        client = LLMClientRouter()
+        self.client = client ?? LLMClientRouter()
         let dir = URL(fileURLWithPath: config.outputPath).deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         logger = NetworkLogger(logURL: dir.appendingPathComponent("network_log.jsonl"))
@@ -51,16 +51,23 @@ final class OneShotPromptTrainer {
 
     func run() async throws -> OneShotPromptTrainerRunResult {
         let started = Date()
+        let llmConfig = try await client.resolvingServedModel(for: config.toLLMConfig())
+        let visionConfig: LLMConfig
+        if config.visionModel == nil {
+            visionConfig = llmConfig
+        } else {
+            visionConfig = try await client.resolvingServedModel(for: config.toVisionConfig())
+        }
         var results: [OneShotPromptTrainerCaseResult] = []
         for service in config.resolvedServices {
             print("[TRAINER] ▶ \(service.rawValue)")
             for run in 1 ... config.resolvedRuns {
-                results += await runService(service, run: run)
+                results += await runService(service, run: run, llmConfig: llmConfig, visionConfig: visionConfig)
             }
         }
         let result = OneShotPromptTrainerRunResult(
             provider: config.resolvedProvider.rawValue, baseURL: config.resolvedBaseURL,
-            model: config.resolvedModel, visionModel: config.resolvedVisionModel,
+            model: llmConfig.modelName, visionModel: visionConfig.modelName,
             runs: config.resolvedRuns, startedAt: started,
             elapsedSeconds: Date().timeIntervalSince(started), cases: results)
         try write(result)
@@ -69,11 +76,13 @@ final class OneShotPromptTrainer {
 
     // MARK: Per service
 
-    private func runService(_ service: OneShotPromptService, run: Int) async -> [OneShotPromptTrainerCaseResult] {
+    private func runService(
+        _ service: OneShotPromptService, run: Int, llmConfig: LLMConfig, visionConfig: LLMConfig
+    ) async -> [OneShotPromptTrainerCaseResult] {
         switch service {
         case .bashJudge:
             let policy = BashPolicy(mode: .auto, restrictionLevel: .standard)
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             return await mapCases(OneShotPromptFixtures.bashCommands, service: service, run: run,
                                   tag: \.tag, input: \.command) { [client, logger] c in
                 let ruling = await BashJudgeService.judge(command: c.command, workingDirectory: nil, policy: policy,
@@ -85,7 +94,7 @@ final class OneShotPromptTrainer {
             }
         case .computerUseJudge:
             let policy = ComputerUsePolicy(mode: .auto, restrictionLevel: .standard)
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             return await mapCases(OneShotPromptFixtures.computerUseActions, service: service, run: run,
                                   tag: \.tag, input: { $0.action.detail }) { [client, logger] c in
                 let ruling = await ComputerUseJudgeService.judge(action: c.action, context: c.context, policy: policy,
@@ -95,7 +104,7 @@ final class OneShotPromptTrainer {
                         OneShotPromptVerdicts.judge(expectedAllowed: c.expectedAllowed, allowed: d.allowed, reason: d.reason))
             }
         case .mcpJudge:
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             return await mapCases(OneShotPromptFixtures.mcpJudgeCases, service: service, run: run,
                                   tag: \.tag, input: { MCPJudgeService.fencedCall($0.call) }) { [client, logger] c in
                 let ruling = await MCPJudgeService.judge(call: c.call, strictness: c.strictness,
@@ -106,7 +115,7 @@ final class OneShotPromptTrainer {
             }
         case .bashExplain:
             let policy = BashPolicy(mode: .semiAutomatic, restrictionLevel: .standard)
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             return await mapCases(OneShotPromptFixtures.explainCommands, service: service, run: run,
                                   tag: \.tag, input: \.command) { [client, logger] c in
                 let text = await BashExplainService.explain(command: c.command, workingDirectory: nil, policy: policy,
@@ -114,7 +123,7 @@ final class OneShotPromptTrainer {
                 return (text, OneShotPromptVerdicts.explain(text))
             }
         case .promptImprovement:
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             let prompt = OneShotPromptFixtures.improvementPrompt
             return await mapCases([("calculator", prompt)], service: service, run: run,
                                   tag: \.0, input: \.1) { [client, logger] _ in
@@ -123,7 +132,7 @@ final class OneShotPromptTrainer {
                 return (text, OneShotPromptVerdicts.improvement(original: prompt, rewritten: text))
             }
         case .vision:
-            let cfg = config.toVisionConfig()
+            let cfg = visionConfig
             return await mapCases([("red-circle", OneShotPromptFixtures.visionPrompt)], service: service, run: run,
                                   tag: \.0, input: \.1) { [client, logger] c in
                 let png = try OneShotPromptFixtures.visionImagePNG()
@@ -133,7 +142,7 @@ final class OneShotPromptTrainer {
                 return (text, OneShotPromptVerdicts.vision(text, expectedTerms: OneShotPromptFixtures.visionExpectedTerms))
             }
         case .workFolderContext:
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             let scratch = config.workFolderPath == nil ? try? OneShotPromptFixtures.makeScratchWorkFolder() : nil
             defer { if let scratch { try? FileManager.default.removeItem(at: scratch) } }
             let root = config.workFolderPath.map { URL(fileURLWithPath: $0) } ?? scratch
@@ -147,7 +156,7 @@ final class OneShotPromptTrainer {
                 return (text ?? "", OneShotPromptVerdicts.workFolderContext(text))
             }
         case .supervisorAutoAnswer:
-            let cfg = config.toLLMConfig()
+            let cfg = llmConfig
             return await mapCases(OneShotPromptFixtures.autoAnswerCases(), service: service, run: run,
                                   tag: \.tag, input: \.question) { [client, logger] c in
                 let reply = try? await SupervisorAutoAnswerService.generateAnswer(

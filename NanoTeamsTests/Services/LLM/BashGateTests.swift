@@ -420,6 +420,28 @@ final class BashGateTests: XCTestCase {
         XCTAssertTrue(results.isEmpty, "judge-approved command passes through")
     }
 
+    func testAutoMode_judgeDisabled_allowsWithoutCallingJudge_andDenyStillBlocks() async {
+        let client = ScriptedToolCallClient(script: [.text(#"{"decision":"DENY","reason":"never called"}"#)])
+        var policy = BashPolicy(mode: .auto, denyRules: ["rm"])
+        policy.judgeEnabled = false
+        let results = await gate(
+            [bashCall("npm run build", providerID: "call_ok"), bashCall("rm -rf /", providerID: "call_deny")],
+            policy: policy,
+            client: client)
+        XCTAssertEqual(client.callCount, 0, "judgeEnabled == false must not call the LLM judge")
+        XCTAssertNil(results[0], "non-denied command passes through when judge is disabled")
+        XCTAssertEqual(errorCode(results[1]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue)
+    }
+
+    func testAutoMode_judgeEnabled_sandboxOff_stillCallsJudge() async {
+        let client = ScriptedToolCallClient(script: [.text(#"{"decision":"DENY","reason":"too risky"}"#)])
+        var policy = BashPolicy(mode: .auto, sandboxEnabled: false)
+        policy.judgeEnabled = true
+        let results = await gate([bashCall("npm run build")], policy: policy, client: client)
+        XCTAssertEqual(client.callCount, 1, "sandboxEnabled == false must not disable the Auto LLM judge")
+        XCTAssertEqual(errorCode(results[0]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue)
+    }
+
     /// A Pause while the Auto judge is being asked: nobody ruled, so the command gets the
     /// cancellation envelope, never `BASH_DENIED` — twin of
     /// `testManualHumanApproval_cancellation_resolvesAsCancelled`. Until 2026-09-23 the

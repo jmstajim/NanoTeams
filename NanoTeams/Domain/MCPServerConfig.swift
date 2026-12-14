@@ -88,7 +88,7 @@ nonisolated enum MCPApprovalMode: String, Codable, CaseIterable, Hashable, Senda
         case .semiAutomatic:
             "Calls you marked “always allow” run without asking, and so do read-only tools if you marked the server trusted. Everything else waits for you."
         case .auto:
-            "Calls you marked “always allow” run without asking, and so do read-only tools if you marked the server trusted. Everything else is decided by the LLM judge at the strictness set below."
+            "Calls you marked “always allow” run without asking, and so do read-only tools if you marked the server trusted. When the LLM judge is enabled, it decides everything else; when off, other pinned tools run without review."
         }
     }
 
@@ -458,8 +458,19 @@ nonisolated struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
     /// lower it, because the annotation is the server's own claim about itself.
     var isTrusted: Bool
     var approvalMode: MCPApprovalMode
+    /// Whether the LLM judge is enabled for this server — controls `.auto` verdicts and
+    /// whether per-server strictness and `mcpJudgeLLMOverride` apply to on-demand "Ask AI"
+    /// advice on held cards (which remains available using `.standard` strictness and the
+    /// global model when off). Independent of `approvalMode` and `judgeStrictness` (and a
+    /// policy field, not a connection term).
+    var judgeEnabled: Bool
     var judgeStrictness: MCPJudgeStrictness
     var timeouts: MCPTimeouts
+
+    private enum CodingKeys: String, CodingKey {
+        case id, slug, displayName, transport, isEnabled, isTrusted,
+             approvalMode, judgeEnabled, judgeStrictness, timeouts
+    }
 
     init(
         id: UUID = UUID(),
@@ -469,6 +480,7 @@ nonisolated struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         isEnabled: Bool = false,
         isTrusted: Bool = false,
         approvalMode: MCPApprovalMode = .manual,
+        judgeEnabled: Bool = true,
         judgeStrictness: MCPJudgeStrictness = .standard,
         timeouts: MCPTimeouts = .standard
     ) {
@@ -479,6 +491,7 @@ nonisolated struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
         self.isEnabled = isEnabled
         self.isTrusted = isTrusted
         self.approvalMode = approvalMode
+        self.judgeEnabled = judgeEnabled
         self.judgeStrictness = judgeStrictness
         self.timeouts = timeouts
     }
@@ -498,8 +511,23 @@ nonisolated struct MCPServerConfig: Codable, Hashable, Identifiable, Sendable {
             isTrusted: try c.decodeIfPresent(Bool.self, forKey: .isTrusted) ?? false,
             approvalMode: try c.decodeIfPresent(String.self, forKey: .approvalMode)
                 .flatMap(MCPApprovalMode.init(rawValue:)) ?? .manual,
+            judgeEnabled: try c.decodeIfPresent(Bool.self, forKey: .judgeEnabled) ?? true,
             judgeStrictness: decodedStrictness,
             timeouts: try c.decodeIfPresent(MCPTimeouts.self, forKey: .timeouts) ?? .standard)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(slug, forKey: .slug)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encode(transport, forKey: .transport)
+        try c.encode(isEnabled, forKey: .isEnabled)
+        try c.encode(isTrusted, forKey: .isTrusted)
+        try c.encode(approvalMode, forKey: .approvalMode)
+        try c.encode(judgeEnabled, forKey: .judgeEnabled)
+        try c.encode(judgeStrictness, forKey: .judgeStrictness)
+        try c.encode(timeouts, forKey: .timeouts)
     }
 
     /// What a live connection is BUILT from: the address, headers and credential shape the

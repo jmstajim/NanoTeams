@@ -81,15 +81,15 @@ final class PasteboardImageExtractorTests: XCTestCase {
         let image = makeTestImage(size: NSSize(width: 4, height: 4))
         pasteboard.writeObjects([image])
 
-        // 2026-04-25 23:43:22.123 UTC. Hour, minute and second are mutually
+        // 2026-04-25 22:43:19.123 UTC. Hour, minute and second are mutually
         // distinct on purpose — that is what proves the field ORDER in the name.
-        let now = makeFixedDate(year: 2026, month: 4, day: 25, hour: 23, minute: 43, second: 22, ms: 123)
+        let now = makeFixedDate(year: 2026, month: 4, day: 25, hour: 22, minute: 43, second: 19, ms: 123)
 
         let result = PasteboardImageExtractor.extractImages(pasteboard, now: now)
         writtenURLs = result.urls
 
         let url = try XCTUnwrap(result.urls.first)
-        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-04-25-234322123.png")
+        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-04-25-224319123.png")
     }
 
     func testExtractImages_indexSuffixForBatch() throws {
@@ -97,25 +97,25 @@ final class PasteboardImageExtractorTests: XCTestCase {
         let b = makeTestImage(size: NSSize(width: 4, height: 4), color: .blue)
         pasteboard.writeObjects([a, b])
 
-        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0)
+        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 22, minute: 0, second: 0, ms: 0)
         let result = PasteboardImageExtractor.extractImages(pasteboard, now: now)
         writtenURLs = result.urls
 
         XCTAssertEqual(result.urls.count, 2)
-        XCTAssertEqual(result.urls[0].lastPathComponent, "Screenshot-2026-01-01-000000000-1.png")
-        XCTAssertEqual(result.urls[1].lastPathComponent, "Screenshot-2026-01-01-000000000-2.png")
+        XCTAssertEqual(result.urls[0].lastPathComponent, "Screenshot-2026-01-01-220000000-1.png")
+        XCTAssertEqual(result.urls[1].lastPathComponent, "Screenshot-2026-01-01-220000000-2.png")
     }
 
     func testExtractImages_singleImageHasNoIndexSuffix() throws {
         let image = makeTestImage(size: NSSize(width: 4, height: 4))
         pasteboard.writeObjects([image])
 
-        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0)
+        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 22, minute: 0, second: 0, ms: 0)
         let result = PasteboardImageExtractor.extractImages(pasteboard, now: now)
         writtenURLs = result.urls
 
         let url = try XCTUnwrap(result.urls.first)
-        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-01-01-000000000.png")
+        XCTAssertEqual(url.lastPathComponent, "Screenshot-2026-01-01-220000000.png")
     }
 
     // MARK: - Failure surfacing
@@ -241,13 +241,13 @@ final class PasteboardImageExtractorTests: XCTestCase {
         good.setData(try makePNGData(), forType: .png)
         XCTAssertTrue(pasteboard.writeObjects([bad, good]))
 
-        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0)
+        let now = makeFixedDate(year: 2026, month: 1, day: 1, hour: 22, minute: 0, second: 0, ms: 0)
         let result = PasteboardImageExtractor.extractImages(pasteboard, now: now)
         writtenURLs = result.urls
 
         XCTAssertEqual(result.urls.count, 1,
                        "an un-encodable image must not abandon the images after it")
-        XCTAssertEqual(result.urls.first?.lastPathComponent, "Screenshot-2026-01-01-000000000-2.png",
+        XCTAssertEqual(result.urls.first?.lastPathComponent, "Screenshot-2026-01-01-220000000-2.png",
                        "the survivor keeps its original index — filenames stay aligned with labels")
         XCTAssertEqual(result.failures, ["image 1: could not encode as PNG"],
                        "the failure names the image by its original 1-based position")

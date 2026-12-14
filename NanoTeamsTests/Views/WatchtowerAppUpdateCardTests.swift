@@ -30,4 +30,29 @@ final class WatchtowerAppUpdateCardTests: XCTestCase {
         let out = WatchtowerAppUpdateCard.trimmedBodyLines("a\n\n\nb\n\n")
         XCTAssertEqual(out, ["a", "b"])
     }
+
+    func testDisplayBodyLines_stripsMarkdownHeadingsAndNormalizesBullets() {
+        let body = """
+        # Major Release
+        ## Highlights
+        ### Fixes
+        - Added release titles
+        *   Fixed narrow layout
+        Plain line with #hashtag
+        """
+        let out = WatchtowerAppUpdateCard.displayBodyLines(body)
+        XCTAssertEqual(out, [
+            "Major Release",
+            "Highlights",
+            "Fixes",
+            "• Added release titles",
+            "• Fixed narrow layout",
+            "Plain line with #hashtag",
+        ])
+    }
+
+    func testDisplayBodyLines_emptyOrWhitespaceReturnsEmpty() {
+        XCTAssertEqual(WatchtowerAppUpdateCard.displayBodyLines(""), [])
+        XCTAssertEqual(WatchtowerAppUpdateCard.displayBodyLines("  \r\n\t\n "), [])
+    }
 }

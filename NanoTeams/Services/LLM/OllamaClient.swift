@@ -256,7 +256,7 @@ nonisolated struct OllamaClient: LLMClient {
         messages: [ChatMessage],
         tools: [ToolSchema]
     ) -> ChatRequest {
-        let native = config.toolCallingMode == .native && !tools.isEmpty
+        let native = ChatWireProjection.usesNativeWire(config: config, tools: tools, messages: messages)
         let systemPrompt = ChatWireProjection.systemPrompt(
             messages: messages, tools: tools, mode: config.toolCallingMode)
 
@@ -290,7 +290,7 @@ nonisolated struct OllamaClient: LLMClient {
                 : ChatRequest.Options(
                     temperature: config.temperature, numPredict: config.maxOutputTokens),
             keepAlive: config.keepAliveSeconds,
-            tools: native ? tools.map(NativeToolDeclaration.init) : nil
+            tools: (native && !tools.isEmpty) ? tools.map(NativeToolDeclaration.init) : nil
         )
     }
 

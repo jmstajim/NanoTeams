@@ -1486,10 +1486,14 @@ final class MCPServersSettingsViewTests: XCTestCase {
     // MARK: - Auto mode UI: status badge, judge prompt preview, Auto judge model card (D-M14)
 
     func testStatusCardShowsJudgeStrictnessInAutoModeTagLabel() throws {
-        let manual = try config(mode: .manual)
+        var manual = try config(mode: .manual)
+        XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: manual), "Manual")
+        manual.judgeEnabled = false
         XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: manual), "Manual")
 
-        let semi = try config(mode: .semiAutomatic)
+        var semi = try config(mode: .semiAutomatic)
+        XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: semi), "Semi-automatic")
+        semi.judgeEnabled = false
         XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: semi), "Semi-automatic")
 
         for (strictness, expected) in [
@@ -1501,6 +1505,10 @@ final class MCPServersSettingsViewTests: XCTestCase {
             autoConfig.judgeStrictness = strictness
             XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: autoConfig), expected)
         }
+
+        var autoNoJudge = try config(mode: .auto)
+        autoNoJudge.judgeEnabled = false
+        XCTAssertEqual(MCPServerStatusCard.approvalModeTagLabel(for: autoNoJudge), "Auto · No judge")
     }
 
     func testMCPJudgePreviewSheetRendersSystemPromptAndTemplateForStrictness() {
@@ -1530,6 +1538,45 @@ final class MCPServersSettingsViewTests: XCTestCase {
         XCTAssertTrue(MCPAutoJudgeModelCard.footerText.contains("Ask AI"))
         XCTAssertTrue(MCPAutoJudgeModelCard.footerText.contains("calling role's configuration"))
         XCTAssertTrue(MCPAutoJudgeModelCard.footerText.contains("global LLM configuration"))
+        XCTAssertFalse(MCPAutoJudgeModelCard.footerText.contains("Shared by every server in Auto mode"))
+    }
+
+    /// `MCPServerDetailView` shows `MCPAutoJudgeModelCard` whenever `judgeEnabled == true`
+    /// (covering Auto mode and on-demand "Ask AI" in Manual/Semi-automatic), and hides it when
+    /// `judgeEnabled == false` (even in Auto mode).
+    func testDetailViewShowsAutoJudgeModelCardIffJudgeEnabled() async throws {
+        let defaultsSuite = "mcp-detail-judge-card-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let storeConfig = StoreConfiguration(storage: defaults)
+        let catalog = ModelCatalog(clientFactory: { InertLLMClient() })
+
+        func rendered(mode: MCPApprovalMode, judgeEnabled: Bool) throws -> PixelDiff.Render {
+            var cfg = try config(mode: mode)
+            cfg.judgeEnabled = judgeEnabled
+            let serverRow = MCPServerRow(
+                config: cfg, status: .connected(era: .modern),
+                isAllowedInThisFolder: true, hasRequiredSecrets: true)
+            let detail = MCPServerDetailView(
+                row: serverRow, connection: nil, folderRuleAvailable: false,
+                judgeConfig: storeConfig,
+                onEdit: {}, onDelete: {}, onSetEnabled: { _ in }, onSetEnabledHere: { _ in })
+                .environment(catalog)
+            return try XCTUnwrap(PixelDiff.render(detail, width: Self.defaultPaneWidth, height: 1200))
+        }
+
+        for mode in MCPApprovalMode.allCases {
+            let withJudge = try rendered(mode: mode, judgeEnabled: true)
+            let withoutJudge = try rendered(mode: mode, judgeEnabled: false)
+            let changed = try XCTUnwrap(
+                PixelDiff.changedPoints(withJudge, withoutJudge),
+                "\(mode): MCPAutoJudgeModelCard visibility must track row.config.judgeEnabled")
+            // In .manual and .semiAutomatic the Status card is identical, so any diff comes solely
+            // from MCPAutoJudgeModelCard (~306.5...438.5 after compacting its footer into `info:`
+            // and collapsing the inherited LLMTokenField row); in .auto the diff starts in Status
+            // (~130.5) and still extends past the Tools card (~306.5) through MCPAutoJudgeModelCard.
+            XCTAssertGreaterThan(changed.upperBound, 400, "\(mode): \(changed)")
+        }
     }
 }
 

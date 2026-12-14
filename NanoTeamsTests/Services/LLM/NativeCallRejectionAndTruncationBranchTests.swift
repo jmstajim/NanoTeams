@@ -95,7 +95,11 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
             question,
             LLMExecutionService.nativeCallRejectedEscalationQuestion(
                 roleName: Role.softwareEngineer.displayName))
-        XCTAssertTrue(question.contains("prompt-taught"), "offers the fallback protocol: \(question)")
+        XCTAssertFalse(question.contains("prompt-taught"),
+                       "R3.8.5: escalation question must drop internal settings jargon: \(question)")
+        XCTAssertFalse(question.contains("setting"),
+                       "R3.8.5: escalation question must not reference Settings panes: \(question)")
+        XCTAssertTrue(question.contains("different model"), question)
         XCTAssertTrue(appended.isEmpty, "no nudge on the escalating turn")
         XCTAssertEqual(parseFailures, 0, "reset so a post-Supervisor restart starts clean")
         XCTAssertEqual(delegate.taskToMutate?.runs[0].steps[0].supervisorQuestion, question)
@@ -272,6 +276,75 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
         XCTAssertNil(delegate.taskToMutate?.runs[0].steps[0].supervisorQuestion)
     }
 
+    // MARK: - A-P0.1 context-ceiling truncation arms compaction instead of nudging into HTTP 400
+
+    func testTruncation_nearContextCeiling_armsCompactionInsteadOfNudgingIntoHTTP400() async {
+        delegate.autoCompactEnabled = true
+        service._testSetCompactionState(
+            stepID: stepID, taskID: task.id,
+            lastContextFill: ContextFill(
+                promptTokens: 259_634, window: 262_144, budget: 222_822, isEstimate: false),
+            lastServerPromptTokens: 259_634)
+        var messages: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: "working"),
+        ]
+        let beforeCount = messages.count
+        let result = LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "cut at window",
+            resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
+            tokenUsage: TokenUsage(inputTokens: 259_634, outputTokens: 2_510),
+            serverDoneReason: StreamEvent.lengthDoneReason,
+            toolCallingMode: .native)
+
+        let stop = await service.handleNoToolCalls(
+            stepID: stepID, result: result, roleForMessage: .softwareEngineer,
+            task: delegate.taskToMutate ?? task, runIndex: 0, stepIndex: 0,
+            tracker: ToolCallTracker(), roleDefinition: nil, allowedToolNames: allowed,
+            wireIsMidPlanning: false, runtime: nil, conversationMessages: &messages)
+
+        guard case .continueLoop = stop else { return XCTFail("expected .continueLoop, got \(stop)") }
+        XCTAssertEqual(messages.count, beforeCount,
+                       "must NOT append outputTruncated nudge when already at the context ceiling")
+        XCTAssertEqual(service._testCompactRequested(stepID: stepID, taskID: task.id), .budgetExceeded,
+                       "must arm compaction so the next iteration folds the wire instead of hitting HTTP 400")
+    }
+
+    func testTruncation_farFromContextCeiling_stillAppendsOutputTruncatedNudge() async {
+        delegate.autoCompactEnabled = true
+        service._testSetCompactionState(
+            stepID: stepID, taskID: task.id,
+            lastContextFill: ContextFill(
+                promptTokens: 20_000, window: 262_144, budget: 222_822, isEstimate: false),
+            lastServerPromptTokens: 20_000)
+        var messages: [ChatMessage] = [
+            ChatMessage(role: .system, content: "sys"),
+            ChatMessage(role: .user, content: "task"),
+            ChatMessage(role: .assistant, content: "working"),
+        ]
+        let beforeCount = messages.count
+        let result = LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "reasoning loop",
+            resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
+            tokenUsage: TokenUsage(inputTokens: 20_000, outputTokens: 600),
+            serverDoneReason: StreamEvent.lengthDoneReason,
+            toolCallingMode: .native)
+
+        let stop = await service.handleNoToolCalls(
+            stepID: stepID, result: result, roleForMessage: .softwareEngineer,
+            task: delegate.taskToMutate ?? task, runIndex: 0, stepIndex: 0,
+            tracker: ToolCallTracker(), roleDefinition: nil, allowedToolNames: allowed,
+            wireIsMidPlanning: false, runtime: nil, conversationMessages: &messages)
+
+        guard case .continueLoop = stop else { return XCTFail("expected .continueLoop, got \(stop)") }
+        XCTAssertEqual(messages.count, beforeCount + 1, "ample headroom keeps the normal truncation nudge")
+        XCTAssertEqual(
+            messages.last?.content,
+            NoToolTurnNudges.outputTruncated(allowedToolNames: allowed, mode: .native))
+        XCTAssertNil(service._testCompactRequested(stepID: stepID, taskID: task.id))
+    }
+
     // MARK: - A rejection is a turn on the wire, and the card files the attempt
 
     /// Nothing of the refused call reaches the client on Ollama (the grammar refuses before
@@ -313,5 +386,127 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
                 StepToolCall(providerID: "c2", name: "git_status", argumentsJSON: ""),
             ]),
             "read_file {\"path\":\"a\"}\ngit_status")
+    }
+
+    // MARK: - Unregistered / detached fallbacks & context-ceiling fallback chain
+
+    func testHandleNoToolCalls_unregisteredAndDetachedFallbacksStillNudge() async {
+        // Detached service with no registered executionState and a task with empty `runs`
+        // exercises the safe `?? 0`, `?? false`, and `?? task` fallbacks across all no-tool arms.
+        let detached = LLMExecutionService(repository: NTMSRepository())
+        let emptyRunsTask = NTMSTask(id: 91, title: "Detached", supervisorTask: "goal", runs: [])
+
+        func invoke(_ result: LLMExecutionService.StreamingResult, roleDef: TeamRoleDefinition? = nil) async -> (LLMStepStop, [ChatMessage]) {
+            var msgs: [ChatMessage] = [ChatMessage(role: .user, content: "go")]
+            let stop = await detached.handleNoToolCalls(
+                stepID: stepID,
+                result: result,
+                roleForMessage: .softwareEngineer,
+                task: emptyRunsTask,
+                runIndex: 0,
+                stepIndex: 0,
+                tracker: ToolCallTracker(),
+                roleDefinition: roleDef,
+                allowedToolNames: allowed,
+                wireIsMidPlanning: false,
+                runtime: nil,
+                conversationMessages: &msgs)
+            return (stop, msgs)
+        }
+
+        // 1. Native call rejection (empty runs + nil executionState).
+        let (rejStop, rejMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
+            sawHarmonyMarker: false, harmonyBuffer: "",
+            nativeCallRejection: "peg-native", toolCallingMode: .native))
+        XCTAssertEqual(rejMsgs.count, 2)
+        if case .continueLoop = rejStop {} else { XCTFail("expected .continueLoop, got \(rejStop)") }
+
+        // 2. Output truncated (`done_reason: length`) with nil delegate + nil executionState.
+        let (lenStop, lenMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
+            sawHarmonyMarker: false, harmonyBuffer: "",
+            serverDoneReason: StreamEvent.lengthDoneReason, toolCallingMode: .native))
+        XCTAssertEqual(lenMsgs.count, 2)
+        if case .continueLoop = lenStop {} else { XCTFail("expected .continueLoop, got \(lenStop)") }
+
+        // 3. Reasoning-channel tool call with nil executionState.
+        let (rcStop, rcMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: "",
+            thinkingContent: #"<|call|>{"name":"read_file","arguments":{"path":"a.swift"}}<|end|>"#,
+            resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
+            toolCallingMode: .promptTaught))
+        XCTAssertEqual(rcMsgs.count, 2)
+        if case .continueLoop = rcStop {} else { XCTFail("expected .continueLoop, got \(rcStop)") }
+
+        // 4. Thinking drift with nil executionState.
+        let longThought = String(repeating: "considering options ", count: ConversationRepairService.thinkingDriftLengthThreshold / 15 + 10)
+        let (driftStop, driftMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: longThought,
+            resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
+            toolCallingMode: .promptTaught))
+        XCTAssertEqual(driftMsgs.count, 2)
+        if case .continueLoop = driftStop {} else { XCTFail("expected .continueLoop, got \(driftStop)") }
+
+        // 5. Malformed Harmony JSON (empty runs + nil executionState).
+        let (malStop, malMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
+            sawHarmonyMarker: true, harmonyBuffer: Self.malformedHarmonyPayload,
+            toolCallingMode: .promptTaught))
+        XCTAssertEqual(malMsgs.count, 2)
+        if case .continueLoop = malStop {} else { XCTFail("expected .continueLoop, got \(malStop)") }
+
+        // 6. Unrecognised near-miss sentinel (empty runs + nil executionState).
+        let (sentStop, sentMsgs) = await invoke(LLMExecutionService.StreamingResult(
+            assistantContent: #"Here is my call: <tool_call>{"name":"read_file","arguments":{"path":"a.swift"}}"#,
+            thinkingContent: "", resolvedToolCalls: [],
+            sawHarmonyMarker: false, harmonyBuffer: "",
+            toolCallingMode: .promptTaught))
+        XCTAssertEqual(sentMsgs.count, 2)
+        if case .continueLoop = sentStop {} else { XCTFail("expected .continueLoop, got \(sentStop)") }
+
+        // 7. Producing role missing artifacts with detached delegate (`delegate?.loadedTask ?? task`).
+        let producingRole = TeamRoleDefinition(
+            id: stepID, name: "Engineer", prompt: "", toolIDs: [ToolNames.createArtifact],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Spec"]))
+        let (artStop, artMsgs) = await invoke(
+            LLMExecutionService.StreamingResult(
+                assistantContent: "Still drafting the spec.", thinkingContent: "",
+                resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
+                toolCallingMode: .promptTaught),
+            roleDef: producingRole)
+        XCTAssertEqual(artMsgs.count, 2)
+        XCTAssertTrue(artMsgs.last?.content?.contains("Spec") == true)
+        if case .continueLoop = artStop {} else { XCTFail("expected .continueLoop, got \(artStop)") }
+    }
+
+    func testIsNearContextCeiling_fallbackChainReadsServerPromptTokensThenNonEstimateFill() {
+        let key = TaskStepKey(taskID: task.id, stepID: stepID)
+        let emptyResult = LLMExecutionService.StreamingResult(
+            assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
+            sawHarmonyMarker: false, harmonyBuffer: "",
+            tokenUsage: nil, serverPrefill: nil)
+
+        // 1. Falls back to `lastServerPromptTokens` when `serverPrefill` and `tokenUsage` are nil.
+        service._testSetCompactionState(
+            stepID: stepID, taskID: task.id,
+            lastContextFill: ContextFill(promptTokens: 5_000, window: 32_768, isEstimate: true),
+            lastServerPromptTokens: 30_000)
+        XCTAssertTrue(service.isNearContextCeiling(stepKey: key, result: emptyResult))
+
+        // 2. Falls back to non-estimate `fill.promptTokens` when `lastServerPromptTokens` is nil.
+        service._testSetCompactionState(
+            stepID: stepID, taskID: task.id,
+            lastContextFill: ContextFill(promptTokens: 30_000, window: 32_768, isEstimate: false),
+            lastServerPromptTokens: nil)
+        XCTAssertTrue(service.isNearContextCeiling(stepKey: key, result: emptyResult))
+
+        // 3. Refuses an estimate-only `ContextFill` when no server count exists.
+        service._testSetCompactionState(
+            stepID: stepID, taskID: task.id,
+            lastContextFill: ContextFill(promptTokens: 30_000, window: 32_768, isEstimate: true),
+            lastServerPromptTokens: nil)
+        XCTAssertFalse(service.isNearContextCeiling(stepKey: key, result: emptyResult))
     }
 }

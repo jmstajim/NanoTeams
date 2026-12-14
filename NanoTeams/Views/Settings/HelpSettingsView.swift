@@ -5,13 +5,13 @@ import SwiftUI
 struct HelpSettingsView: View {
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 SettingsCard(header: "Keyboard Shortcuts") {
                     KeyboardShortcutsSheetView(embedInSettings: true)
                 }
 
                 SettingsCard(header: "Resources") {
-                    VStack(spacing: 0) {
+                    VStack(spacing: Spacing.xs) {
                         ResourceLinkRow(
                             title: "GitHub Repository",
                             icon: "arrow.up.right.square",
@@ -31,13 +31,13 @@ struct HelpSettingsView: View {
                 }
 
                 SettingsCard(header: "About") {
-                    VStack(spacing: Spacing.s) {
+                    VStack(spacing: Spacing.xsPlus) {
                         aboutRow("Version", value: AppVersion.current)
                         aboutRow("Build", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
                     }
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -72,17 +72,19 @@ struct ResourceLinkRow: View {
         HStack(spacing: Spacing.s) {
             Image(systemName: icon)
                 .foregroundStyle(Colors.textSecondary)
-                .frame(width: 20)
+                .frame(width: 16)
             Text(title)
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textPrimary)
             Spacer()
             Image(systemName: "arrow.up.right")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .accessibilityHidden(true)
         }
+        .frame(minHeight: Spacing.barHeight)
         .padding(.vertical, Spacing.xs)
+        .contentShape(Rectangle())
     }
 }
 

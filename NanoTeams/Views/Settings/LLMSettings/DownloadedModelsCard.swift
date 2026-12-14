@@ -72,7 +72,7 @@ struct DownloadedModelsCard: View {
     var body: some View {
         SettingsCard(
             header: "Downloaded Models",
-            footer: footerText
+            info: footerText
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 if let lastErrorMessage {
@@ -103,7 +103,8 @@ struct DownloadedModelsCard: View {
                     if let total = totalSizeText {
                         Text(total)
                             .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
+                            .monospacedDigit()
                     }
                 }
             }
@@ -154,16 +155,18 @@ struct DownloadedModelsCard: View {
             if let emptyStateText {
                 Text(emptyStateText)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
         } else {
-            ForEach(models) { model in
-                DownloadedModelRow(
-                    model: model,
-                    canRemove: deletion.isAvailable,
-                    isRemoving: removing.contains(model.id),
-                    onRemove: { pendingRemoval = model }
-                )
+            VStack(spacing: Spacing.xsPlus) {
+                ForEach(models) { model in
+                    DownloadedModelRow(
+                        model: model,
+                        canRemove: deletion.isAvailable,
+                        isRemoving: removing.contains(model.id),
+                        onRemove: { pendingRemoval = model }
+                    )
+                }
             }
         }
     }
@@ -374,19 +377,18 @@ private struct DownloadedModelRow: View {
                 Text(subtitle)
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
             }
 
             Spacer()
 
             if model.isLoaded {
-                Text("Loaded")
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(Colors.success)
-                    .padding(.horizontal, Spacing.s)
-                    .padding(.vertical, Spacing.xxs)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small).fill(Colors.successTint)
-                    )
+                TerminalStatusBadge(
+                    glyph: TerminalGlyph.done,
+                    label: "Loaded",
+                    color: Colors.success,
+                    bordered: false
+                )
             }
 
             if canRemove {
@@ -400,12 +402,10 @@ private struct DownloadedModelRow: View {
                 .disabled(isRemoving)
             }
         }
+        .frame(minHeight: Spacing.barHeight)
         .padding(.horizontal, Spacing.s)
         .padding(.vertical, Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(isHovered ? Colors.surfaceHover : Color.clear)
-        )
+        .background(isHovered ? Colors.surfaceHover : Color.clear)
         .contentShape(Rectangle())
         .trackHover($isHovered)
         .animationWithReduceMotion(Animations.quick, value: isHovered)

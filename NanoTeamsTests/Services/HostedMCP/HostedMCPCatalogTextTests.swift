@@ -501,7 +501,7 @@ final class HostedMCPCatalogTextTests: XCTestCase {
             // The task rides along where the named tool takes one; `list_tasks` takes none.
             XCTAssertEqual(
                 hint.suggested_args?["task_id"],
-                hint.suggested_cmd == ExternalAutovisorToolNames.listTasks ? nil : "42",
+                hint.suggested_cmd == ExternalAutovisorToolNames.listTasks ? nil : .int(42),
                 "\(String(describing: failure))")
             XCTAssertFalse(hint.reason?.isEmpty ?? true, "reason must not be empty")
         }

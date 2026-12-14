@@ -189,15 +189,30 @@ final class ToolArgumentHelpersTests: XCTestCase {
         XCTAssertNil(optionalInt(["count": "1_000"], "count"))
     }
 
-    func testOptionalInt_jsonBoolean_coercesToOneAndZero() {
-        // `JSONSerialization` yields `__NSCFBoolean`, which bridges to Int.
-        // Long-standing behavior, previously unpinned — a model sending
-        // `{"start_line": true}` reads as 1 rather than as absent.
+    func testOptionalInt_jsonBoolean_returnsNil() {
+        // `JSONSerialization` yields `__NSCFBoolean`, which Swift bridges to Int (1/0).
+        // `coerceInt` must guard `CFBooleanGetTypeID()` so booleans never silently coerce
+        // to integers.
         let parsed = try! JSONSerialization.jsonObject(
             with: #"{"t": true, "f": false}"#.data(using: .utf8)!
         ) as! [String: Any]
-        XCTAssertEqual(optionalInt(parsed, "t"), 1)
-        XCTAssertEqual(optionalInt(parsed, "f"), 0)
+        XCTAssertNil(optionalInt(parsed, "t"))
+        XCTAssertNil(optionalInt(parsed, "f"))
+    }
+
+    func testRequiredInt_jsonBoolean_throwsTypeErrorNamingBoolean() throws {
+        let parsed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(#"{"line": true}"#.utf8)) as? [String: Any])
+        XCTAssertThrowsError(try requiredInt(parsed, "line")) { error in
+            let message = (error as? ToolArgumentError)?.localizedDescription ?? ""
+            XCTAssertTrue(message.contains("must be an integer; received a boolean"), message)
+        }
+    }
+
+    func testCoerceBool_jsonNumberTwo_returnsNil() throws {
+        let parsed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(#"{"flag": 2}"#.utf8)) as? [String: Any])
+        XCTAssertNil(coerceBool(parsed["flag"]))
     }
 
     // MARK: - JSON null
@@ -486,5 +501,43 @@ final class ToolArgumentHelpersTests: XCTestCase {
         ]
         let unwrapped = unwrapReentrantEnvelope(args, expectedToolName: "repo_browser.create_artifact")
         XCTAssertEqual(unwrapped["name"] as? String, "Doc")
+    }
+
+    // MARK: - Enum validation & normalization (string & string-array enums)
+
+    func testArgumentTypeViolations_nonStringForStringEnum_reportsAllowedValuesAndType() {
+        let schema = JSONSchema.object(
+            properties: [
+                "mode": JSONSchema.string("Search mode.", enumValues: ["substring", "regex"]),
+            ]
+        )
+
+        let violations = argumentTypeViolations(args: ["mode": 42], schema: schema)
+        XCTAssertEqual(violations, ["`mode` must be one of: substring, regex; received a number."])
+    }
+
+    func testNormalizingEnumArguments_stringArrayEnum_normalizesListAndBareString() {
+        let schema = JSONSchema.object(
+            properties: [
+                "tags": JSONSchema.array(
+                    items: JSONSchema.string("Tag value.", enumValues: ["Alpha", "Beta"]),
+                    description: "Allowed tags."
+                ),
+                "plain": JSONSchema.array(items: JSONSchema.string("Any text."), description: "Unconstrained list."),
+            ]
+        )
+
+        let fromArray = normalizingEnumArguments(
+            ["tags": [" alpha ", "BETA", "Unknown"], "plain": [" keep "]],
+            schema: schema
+        )
+        XCTAssertEqual(fromArray["tags"] as? [String], ["Alpha", "Beta", "Unknown"])
+        XCTAssertEqual(fromArray["plain"] as? [String], [" keep "])
+
+        let fromBareString = normalizingEnumArguments(["tags": " beta "], schema: schema)
+        XCTAssertEqual(fromBareString["tags"] as? String, "Beta")
+
+        let fromUnknownBareString = normalizingEnumArguments(["tags": "gamma"], schema: schema)
+        XCTAssertEqual(fromUnknownBareString["tags"] as? String, "gamma")
     }
 }

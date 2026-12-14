@@ -91,7 +91,8 @@ struct TeamGraphEditorView: View {
                         nodeHeight: Self.editorNodeHeight,
                         nodeSizes: nodeSizes,
                         precomputedLayout: sharedLayout,
-                        connectionFilter: selectedRoleID != nil ? .excludeHighlighted : .all
+                        connectionFilter: selectedRoleID != nil ? .excludeHighlighted : .all,
+                        showsUnselectedArtifactLabels: false
                     )
 
                     // Role nodes
@@ -147,7 +148,8 @@ struct TeamGraphEditorView: View {
                             nodeHeight: Self.editorNodeHeight,
                             nodeSizes: nodeSizes,
                             precomputedLayout: sharedLayout,
-                            connectionFilter: .onlyHighlighted
+                            connectionFilter: .onlyHighlighted,
+                            showsUnselectedArtifactLabels: false
                         )
                         .allowsHitTesting(false)
                     }
@@ -161,7 +163,7 @@ struct TeamGraphEditorView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "person.badge.plus")
                             .font(Typography.term3xl)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
 
                         Text("No Roles in Team")
                             .font(Typography.termLg)
@@ -172,10 +174,10 @@ struct TeamGraphEditorView: View {
                             .foregroundStyle(Colors.textSecondary)
                     }
                     .padding()
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.medium)
-                            .fill(Colors.surfaceCard)
-                            .shadow(.card)
+                    .background(Colors.surfaceCard)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                     )
                 }
             }

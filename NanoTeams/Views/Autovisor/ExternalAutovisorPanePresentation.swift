@@ -108,12 +108,13 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
     /// Whether the title already says what the arguments say — `read log of #1` carries
     /// `task=#1`; `wait_for_events` and `folder_status` carry nothing but their name.
     let titleNarratesArguments: Bool
-    /// What came back, after the row's `→`: the outcome the service recorded, `ok` when it
-    /// recorded nothing, and for a failure its message with the code stripped, since the title
-    /// names the code. An answer's outcome is `ok (N B)` — the summary line keeps no answer
-    /// text, by design (`ExternalAutovisorActivityRecord`); the answer in full is one tap away
-    /// (`hasFullCall`).
-    let resultText: String
+    /// Substantive outcome shown after `→` when present (e.g. `"3 events"`, `"96 B"`,
+    /// `"the task is closed"`). `nil` when the service recorded nothing beyond success/failure —
+    /// color on the title already conveys success (green) or failure (red), so redundant `→ ok` /
+    /// `→ error` tails are omitted. For `"ok (N B)"`, the `"ok"` wrapper is stripped so only
+    /// `"N B"` remains (matching `readArtifact`). An answer's summary keeps no answer text, by
+    /// design (`ExternalAutovisorActivityRecord`); the answer in full is one tap away (`hasFullCall`).
+    let resultText: String?
     let argumentsSummary: String
     let taskID: Int?
     let taskBadgeText: String?
@@ -125,8 +126,8 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
 
     /// Something the agent DID to a task or to the folder — create, answer, review, control,
     /// message, schedule, replace the Work Folder Context, or fail trying — as opposed to a poll
-    /// or a read. The row draws an action in the primary ink; a plain call reads
-    /// `$ tool args → result`, like `ToolCallItemView`.
+    /// or a read. The row draws an action in medium weight and a plain read/poll in regular weight;
+    /// title color carries outcome status (green/red), like `ToolCallItemView`.
     var isAgentAction: Bool {
         switch kind {
         case .createdTask, .answeredQuestion, .roleReview, .taskControl, .messaged, .scheduled, .folderContext,
@@ -184,25 +185,36 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
         )
     }
 
-    private static func resultText(for record: ExternalAutovisorActivityRecord, kind: Kind) -> String {
+    private static func resultText(for record: ExternalAutovisorActivityRecord, kind: Kind) -> String? {
         let outcome = record.outcomeSummary.trimmingCharacters(in: .whitespaces)
         guard record.ok else {
             // `summarizeExternalOutcome` writes "CODE: message" or the bare code.
+            // Failure is already conveyed by red ink + `failed (CODE)` in the title.
             if let code = record.errorCode, !code.isEmpty {
-                if outcome == code { return "error" }
+                if outcome == code { return nil }
                 let prefix = code + ":"
                 if outcome.hasPrefix(prefix) {
                     let message = outcome.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-                    return message.isEmpty ? "error" : message
+                    return message.isEmpty ? nil : message
                 }
             }
-            return outcome.isEmpty ? "error" : outcome
+            if outcome.isEmpty || outcome.caseInsensitiveCompare("error") == .orderedSame {
+                return nil
+            }
+            return outcome
         }
         if kind == .waitForEvents, outcome.isEmpty, let count = record.eventCount {
             // A wait's result is its count even where nothing else was recorded.
             return count == 0 ? "no events" : (count == 1 ? "1 event" : "\(count) events")
         }
-        return outcome.isEmpty ? "ok" : outcome
+        if outcome.isEmpty || outcome.caseInsensitiveCompare("ok") == .orderedSame {
+            return nil
+        }
+        if outcome.hasPrefix("ok ("), outcome.hasSuffix(")") {
+            let inner = outcome.dropFirst(4).dropLast().trimmingCharacters(in: .whitespaces)
+            return inner.isEmpty ? nil : inner
+        }
+        return outcome
     }
 
     /// The row's title and kind, and whether that title already narrates the call's
@@ -466,5 +478,93 @@ struct ExternalAutovisorPanePresentation: Equatable {
         if hours < 24 { return "\(hours)h ago" }
         let days = hours / 24
         return "\(days)d ago"
+    }
+
+    // MARK: - View-Presentation MCP Poll Collapsing (O(N))
+
+    /// Tools classified as repetitive poll / passive status checks for visual transcript grouping.
+    private static let pollCheckTools: Set<String> = [
+        ExternalAutovisorToolNames.waitForEvents,
+        ExternalAutovisorToolNames.folderStatus,
+        ExternalAutovisorToolNames.listTasks,
+        ExternalAutovisorToolNames.taskStatus,
+        ExternalAutovisorToolNames.listTeams,
+    ]
+
+    /// Whether a feed row is a non-error poll or status check eligible for consecutive collapsing.
+    static func isCollapsiblePollCheck(_ item: ExternalAutovisorFeedItem) -> Bool {
+        !item.isError && !item.isAgentAction && pollCheckTools.contains(item.tool)
+    }
+
+    /// Collapses consecutive runs of 2+ repetitive poll/status rows in a single linear `O(N)` pass
+    /// for visual presentation while keeping `ExternalAutovisorActivitySelection.items` unchanged.
+    static func groupConsecutivePolls(
+        _ items: [ExternalAutovisorFeedItem]
+    ) -> [ExternalAutovisorTranscriptEntry] {
+        var result: [ExternalAutovisorTranscriptEntry] = []
+        result.reserveCapacity(items.count)
+
+        var buffer: [ExternalAutovisorFeedItem] = []
+        var orderedTools: [String] = []
+        var seenTools: Set<String> = []
+
+        func flushBuffer() {
+            guard !buffer.isEmpty else { return }
+            if buffer.count == 1 {
+                result.append(.item(buffer[0]))
+            } else if let newest = buffer.first, let oldest = buffer.last {
+                result.append(.pollGroup(ExternalAutovisorPollGroup(
+                    id: oldest.id,
+                    items: buffer,
+                    toolSummary: orderedTools.joined(separator: " · "),
+                    newestTimestampText: newest.timestampText,
+                    oldestTimestampText: oldest.timestampText
+                )))
+            }
+            buffer.removeAll(keepingCapacity: true)
+            orderedTools.removeAll(keepingCapacity: true)
+            seenTools.removeAll(keepingCapacity: true)
+        }
+
+        for item in items {
+            if isCollapsiblePollCheck(item) {
+                buffer.append(item)
+                if seenTools.insert(item.tool).inserted {
+                    orderedTools.append(item.tool)
+                }
+            } else {
+                flushBuffer()
+                result.append(.item(item))
+            }
+        }
+        flushBuffer()
+        return result
+    }
+}
+
+/// Visual presentation model for a collapsed run of consecutive MCP poll / status check rows.
+struct ExternalAutovisorPollGroup: Equatable, Identifiable {
+    /// Stable identity anchored on the oldest item in the run so newly appended polls at the top
+    /// of the newest-first transcript preserve expand/collapse state.
+    let id: UUID
+    let items: [ExternalAutovisorFeedItem]
+    let toolSummary: String
+    let newestTimestampText: String
+    let oldestTimestampText: String
+
+    var count: Int { items.count }
+}
+
+/// One visual entry in the External Autovisor live transcript: either a single call row or a
+/// collapsible group of consecutive poll/status checks.
+enum ExternalAutovisorTranscriptEntry: Equatable, Identifiable {
+    case item(ExternalAutovisorFeedItem)
+    case pollGroup(ExternalAutovisorPollGroup)
+
+    var id: UUID {
+        switch self {
+        case .item(let item): item.id
+        case .pollGroup(let group): group.id
+        }
     }
 }

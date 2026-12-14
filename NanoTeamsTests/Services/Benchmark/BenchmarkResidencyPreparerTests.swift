@@ -420,13 +420,23 @@ final class BenchmarkResidencyPreparerTests: XCTestCase {
         XCTAssertTrue(client.loaded.isEmpty)
     }
 
-    /// A blank slot name resolves to nothing either, though the server would answer it.
+    /// A blank slot name is rejected even when the listing could not be read (`.unknown`), so
+    /// other servers are never cleared and `GenerationBenchmarkRunner` cannot fall through to
+    /// `SplashClient.prepareServer` (which auto-resolves blank names) and record a row under `""`.
     func testServerChosenModel_blankSlotName_isNotResident() async {
-        let client = RecordingLifecycleClient(resident: ["org/model:Q4"])
+        let lmStudio = BenchmarkServer(provider: .lmStudio, baseURLString: LLMProvider.lmStudio.defaultBaseURL)
+        let client = RecordingLifecycleClient(
+            resident: ["org/model:Q4"],
+            residentByURL: [LLMProvider.lmStudio.defaultBaseURL: ["qwen3.6"]])
         let report = await BenchmarkResidencyPreparer.prepare(
-            target: target(provider: .splash, model: "  "), otherServers: [], client: client)
+            target: target(provider: .splash, model: "  "), otherServers: [lmStudio], client: client)
         XCTAssertFalse(report.targetWasResident)
         XCTAssertNil(report.targetInstanceID)
+        XCTAssertEqual(report.targetRefusal, .notServed(ModelNotServed(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL,
+            requested: "  ", served: nil)))
+        XCTAssertTrue(report.otherServers.isEmpty, "must not unload other servers for a blank target")
+        XCTAssertFalse(LoadedModelInstance(modelName: "org/model:Q4", instanceID: "org/model:Q4").answers(to: "  "))
     }
 
     /// Released weights: nothing resident, nothing to unload, nothing loadable — the first

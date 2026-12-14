@@ -146,6 +146,20 @@ extension NTMSOrchestrator {
             .contains { !$0.isFromAutomatedSupervisor }
     }
 
+    /// True when the manager's latest-run step holds an open interactive `ask_supervisor_form`
+    /// inquiry awaiting the Supervisor's selection (`SupervisorInquiryCard`). Superseding this
+    /// park on an event wake or recurrence tick would discard the open card mid-fill.
+    nonisolated static func taskHasPendingHumanInquiry(_ task: NTMSTask?) -> Bool {
+        guard let task, task.closedAt == nil else { return false }
+        return SupervisorQuestionInbox.pending(in: task).contains {
+            $0.inquiry != nil && $0.headline != AutovisorConstants.idleParkQuestion
+        }
+    }
+
+    func taskHasPendingHumanInquiry(_ managerID: Int) -> Bool {
+        Self.taskHasPendingHumanInquiry(loadedTask(managerID))
+    }
+
     /// UI affordance gate: skip attention treatments (sidebar icon pulse) while the
     /// manager is idle-parked. Falls back to `false` (= keep the attention treatment)
     /// when the task isn't loaded. No flicker race with the engine state — the
@@ -179,16 +193,35 @@ extension NTMSOrchestrator {
         }
     }
 
-    /// The served-model row's action on the manager's model field (`ServedModelMismatchRow` in
-    /// the Autovisor's Model card): the override's model becomes the one the server serves,
-    /// through the field's own setter — its address and provider stay as they are, and no other
-    /// slot moves.
-    func useServedModelForAutovisorManager(_ notice: ServedModelMismatch.Notice) async {
-        let current = autovisorRole?.llmOverride
-        var model = current?.modelName ?? ""
-        notice.apply(to: &model)
-        await setAutovisorLLMOverride(
-            baseURL: current?.baseURLString, model: model, provider: current?.provider)
+    /// Auto-selects `served.suggestedName` on the Autovisor manager role's override when its LIVE
+    /// override targets `(provider, baseURL)` on a server-chosen provider (`modelChosenByServer`)
+    /// and is not already answered by `served`. Reading `autovisorRole?.llmOverride` here (rather
+    /// than a `View` struct snapshot captured before an `await`) guarantees a slow probe from an
+    /// earlier URL or provider cannot overwrite a newer edit.
+    func adoptServedModelForAutovisorManager(
+        _ served: ServedModel,
+        baseURL: String,
+        provider: LLMProvider
+    ) async {
+        let normalized = baseURL.normalizedBaseURL
+        guard provider.modelChosenByServer, !normalized.isEmpty else { return }
+        configuration.adoptServedModel(served, baseURL: baseURL, provider: provider)
+        guard let current = autovisorRole?.llmOverride, !current.overridesNothing else { return }
+        let effectiveProvider = current.provider ?? configuration.llmProvider
+        let effectiveURL = (StoreConfiguration.nonBlank(current.baseURLString) ?? configuration.llmBaseURLString)
+            .normalizedBaseURL
+        guard effectiveProvider == provider, effectiveURL == normalized else { return }
+        let globalMatches = configuration.unreadableGlobalSlot == nil
+            && configuration.llmProvider == provider
+            && configuration.llmBaseURLString.normalizedBaseURL == normalized
+        if let model = current.modelName {
+            guard !served.answers(to: model) else { return }
+            await setAutovisorLLMOverride(
+                baseURL: current.baseURLString, model: served.suggestedName, provider: current.provider)
+        } else if !globalMatches || !served.answers(to: configuration.llmModelName) {
+            await setAutovisorLLMOverride(
+                baseURL: current.baseURLString, model: served.suggestedName, provider: current.provider)
+        }
     }
 
     /// Wakes the manager when a folder task needs it, per the activation triggers.
@@ -237,9 +270,10 @@ extension NTMSOrchestrator {
         let watchable = autovisorWatchableTasks(excluding: managerID)
         let stuckEvaluated = includeStuck && act.onTaskStuck
         let stuck = stuckEvaluated ? computeStuckTaskIDs(watchable: watchable, now: now) : []
+        let timedOut = act.onTaskFailed ? computeTimedOutTaskIDs(watchable: watchable) : []
         let items = Self.autovisorAttentionItems(
             watchable: watchable, engineStates: taskEngineStates, activation: act,
-            seen: autovisorSeenTaskIDs, stuck: stuck
+            seen: autovisorSeenTaskIDs, stuck: stuck, timedOut: timedOut
         )
         // Prune the mid-review dedup set to still-matching conditions so one that
         // went quiet re-notifies if it later re-fires. `.stuck` is the one trigger
@@ -332,7 +366,7 @@ extension NTMSOrchestrator {
         // manager hits `.running` (the observer re-fires on that transition). No
         // freshness-snapshot / seen update here so the event remains deliverable.
         if taskEngineStates[managerID] == .needsSupervisorInput,
-           autovisorHasPendingHumanContinuation(managerID) {
+           autovisorHasPendingHumanContinuation(managerID) || taskHasPendingHumanInquiry(managerID) {
             return
         }
 
@@ -390,11 +424,12 @@ extension NTMSOrchestrator {
               let managerID = autovisorTaskID else { return }
         let watchable = autovisorWatchableTasks(excluding: managerID)
         let act = settings.autovisorActivation
+        let timedOut = act.onTaskFailed ? computeTimedOutTaskIDs(watchable: watchable) : []
         // Injection dedup set: `stuck: []` (its existing contract — list_tasks doesn't
         // surface stuck, so a stuck condition injects once mid-pass).
         autovisorNotifiedAttentionKeys = Set(Self.autovisorAttentionItems(
             watchable: watchable, engineStates: taskEngineStates,
-            activation: act, seen: autovisorSeenTaskIDs, stuck: []
+            activation: act, seen: autovisorSeenTaskIDs, stuck: [], timedOut: timedOut
         ).map(\.key))
         // Deliver-once freshness baseline for the NEXT event wake — ASSIGNED here (the other
         // two maintainers are `wakeAutovisorForEvents`' prune+record and
@@ -407,7 +442,7 @@ extension NTMSOrchestrator {
         let stuck = act.onTaskStuck ? computeStuckTaskIDs(watchable: watchable, now: MonotonicClock.shared.now()) : []
         autovisorLastPassAttentionKeys = Set(Self.autovisorAttentionItems(
             watchable: watchable, engineStates: taskEngineStates,
-            activation: act, seen: autovisorSeenTaskIDs, stuck: stuck
+            activation: act, seen: autovisorSeenTaskIDs, stuck: stuck, timedOut: timedOut
         ).map(\.key))
     }
 
@@ -577,18 +612,20 @@ extension NTMSOrchestrator {
     /// so a closed task stops matching.
     ///
     /// `stuck` carries the ids the poll backstop found looping/hung (empty on the
-    /// observer path); `onTaskStuck` matches against it. Defaulted to `[]` so the
-    /// predicate's existing call sites and tests are unaffected.
+    /// observer path); `onTaskStuck` matches against it. `timedOut` carries the ids
+    /// whose latest pause is a run-timeout watchdog pause; `onTaskFailed` matches
+    /// against it. Both default to `[]` so existing call sites and tests are unaffected.
     nonisolated static func autovisorNeedsAttention(
         watchable: [TaskSummary],
         engineStates: [Int: TeamEngineState],
         activation act: AutovisorActivation,
         seen: Set<Int>,
-        stuck: Set<Int> = []
+        stuck: Set<Int> = [],
+        timedOut: Set<Int> = []
     ) -> Bool {
         !autovisorAttentionItems(
             watchable: watchable, engineStates: engineStates, activation: act,
-            seen: seen, stuck: stuck
+            seen: seen, stuck: stuck, timedOut: timedOut
         ).isEmpty
     }
 
@@ -598,7 +635,7 @@ extension NTMSOrchestrator {
     /// persisted or wire-facing, and a `String` raw value would falsely signal a
     /// stability contract (the `FeatureTipID` / `LoopSignal.scope` convention).
     nonisolated enum AutovisorAttentionTrigger: CaseIterable {
-        case needsSupervisor, failed, completed, acceptanceGate, created, stuck
+        case needsSupervisor, failed, completed, acceptanceGate, created, stuck, timedOut
 
         /// WHERE a spent key for this trigger is retired from the deliver-once baseline.
         ///
@@ -640,6 +677,12 @@ extension NTMSOrchestrator {
             // Time-based and unevaluated on the observer path, so "absent from `items`"
             // means "not looked at", not "cleared" (#92). Owned by the pass-start recompute.
             case .stuck: .passStartRecompute
+            // Pause reason (`pauseCause == .runTimedOut` / legacy `timedOutAt`) lives on the
+            // hydrated `Run`, not on `TaskSummary`, so no index-row edge distinguishes a
+            // timeout pause from a person's pause (#91). Sampled on every wake so resuming,
+            // closing, stopping, or replacing the pause retires the key and a later timeout
+            // at a raised limit wakes again (#74).
+            case .timedOut: .levelSample
             }
         }
 
@@ -676,7 +719,7 @@ extension NTMSOrchestrator {
             // A row-derived level too, but `keyRetirement` is `.never` — see there.
             case .failed:
                 summary.status == .failed
-            case .needsSupervisor, .created, .stuck:
+            case .needsSupervisor, .created, .stuck, .timedOut:
                 false
             }
         }
@@ -770,7 +813,8 @@ extension NTMSOrchestrator {
         engineStates: [Int: TeamEngineState],
         activation act: AutovisorActivation,
         seen: Set<Int>,
-        stuck: Set<Int> = []
+        stuck: Set<Int> = [],
+        timedOut: Set<Int> = []
     ) -> [AutovisorAttentionItem] {
         watchable.flatMap { summary -> [AutovisorAttentionItem] in
             // The row-derived triggers ask the trigger itself whether its level holds, so the
@@ -797,6 +841,11 @@ extension NTMSOrchestrator {
             }
             if act.onTaskCreated, !seen.contains(summary.id) { triggers.append(.created) }
             if act.onTaskStuck, stuck.contains(summary.id) { triggers.append(.stuck) }
+            // Same flag as `.failed`, and the rationale is restated per member on the flag
+            // itself (CLAUDE.md #119): a hard watchdog pause stops execution even when the
+            // user disabled heuristic stuck detection (`onTaskStuck`), so it gates on
+            // `onTaskFailed` rather than `onTaskStuck`.
+            if act.onTaskFailed, timedOut.contains(summary.id) { triggers.append(.timedOut) }
             return triggers.map { AutovisorAttentionItem(taskID: summary.id, title: summary.title, trigger: $0) }
         }
     }
@@ -848,6 +897,20 @@ extension NTMSOrchestrator {
             if verdict.isStuck { stuck.insert(summary.id) }
         }
         return stuck
+    }
+
+    /// Top-level, currently-`.paused` tasks whose latest pause is a run-timeout watchdog pause.
+    /// Reads `loadedTask` only (never hydrates from disk on the wake path) and reuses
+    /// `autovisorPauseReason(of:)` so built-in wakes match `task_status` and `AutovisorEventFeed`.
+    func computeTimedOutTaskIDs(watchable: [TaskSummary]) -> Set<Int> {
+        var timedOut: Set<Int> = []
+        for summary in watchable where summary.status == .paused {
+            guard let task = loadedTask(summary.id) else { continue }
+            if autovisorPauseReason(of: task) == .timedOut {
+                timedOut.insert(summary.id)
+            }
+        }
+        return timedOut
     }
 }
 

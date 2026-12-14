@@ -33,7 +33,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         decoder.dateDecodingStrategy = .iso8601
         let record = try decoder.decode(HostedMCPAgentRecord.self, from: Data("""
         {"id":"A4C36525-0000-4000-8000-000000000001","short_id":"a4c36525","label":"x",
-         "created_at":"2026-11-08T00:00:00Z","client_kind":"claude_code"}
+         "created_at":"2026-11-08T22:00:00Z","client_kind":"claude_code"}
         """.utf8))
         XCTAssertEqual(record.label, "x")
 
@@ -48,7 +48,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
 
     func testCreateListRotateRevokeDirectoryMode0700FileMode0600AndNoCleartextTokensOnDisk() throws {
         let secretStorage = InMemorySecureTokenStorage()
-        let fixedNow = Date(timeIntervalSince1970: 1_759_971_200)
+        let fixedNow = Date(timeIntervalSince1970: 1_760_048_000)
         let store = HostedMCPAgentStore(
             directoryURL: tempDir,
             secretStorage: secretStorage,
@@ -128,7 +128,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         XCTAssertFalse(HostedMCPAgentStore.constantTimeEquals(a, d))
 
         let secretStorage = InMemorySecureTokenStorage()
-        let fixedNow = Date(timeIntervalSince1970: 1_759_971_200)
+        let fixedNow = Date(timeIntervalSince1970: 1_760_048_000)
         let store = HostedMCPAgentStore(
             directoryURL: tempDir,
             secretStorage: secretStorage,
@@ -205,7 +205,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
                 set { lock.lock(); value = newValue; lock.unlock() }
             }
         }
-        let clock = ClockBox(Date(timeIntervalSince1970: 1_759_971_200))
+        let clock = ClockBox(Date(timeIntervalSince1970: 1_760_048_000))
         let store = HostedMCPAgentStore(
             directoryURL: tempDir,
             secretStorage: secretStorage,
@@ -219,7 +219,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         XCTAssertTrue(store.isAgentPresent(agentID: issued.record.id, hasActiveWait: true))
 
         // 1st verification at t = +10s: updates memory AND writes to disk (since previous persisted was nil)
-        let firstTime = Date(timeIntervalSince1970: 1_759_971_210)
+        let firstTime = Date(timeIntervalSince1970: 1_760_048_010)
         clock.now = firstTime
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
         XCTAssertEqual(store.agent(id: issued.record.id)?.lastSeenAt, firstTime)
@@ -229,7 +229,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         XCTAssertEqual(diskStoreAfterFirst.agent(id: issued.record.id)?.lastSeenAt, firstTime)
 
         // 2nd verification at t = +30s (only 20s later < 60s): updates memory, skips disk write
-        let secondTime = Date(timeIntervalSince1970: 1_759_971_230)
+        let secondTime = Date(timeIntervalSince1970: 1_760_048_030)
         clock.now = secondTime
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
         XCTAssertEqual(store.agent(id: issued.record.id)?.lastSeenAt, secondTime)
@@ -237,19 +237,19 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         let diskStoreBefore60s = HostedMCPAgentStore(directoryURL: tempDir, secretStorage: secretStorage)
         XCTAssertEqual(
             diskStoreBefore60s.agent(id: issued.record.id)?.lastSeenAt,
-            Date(timeIntervalSince1970: 1_759_971_210),
+            Date(timeIntervalSince1970: 1_760_048_010),
             "Disk must not be rewritten within 60s window"
         )
 
         // 3rd verification at t = +75s (65s after first disk write >= 60s): persists to disk
-        let thirdTime = Date(timeIntervalSince1970: 1_759_971_275)
+        let thirdTime = Date(timeIntervalSince1970: 1_760_048_075)
         clock.now = thirdTime
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
         let diskStoreAfter60s = HostedMCPAgentStore(directoryURL: tempDir, secretStorage: secretStorage)
         XCTAssertEqual(diskStoreAfter60s.agent(id: issued.record.id)?.lastSeenAt, thirdTime)
 
         // 4th verification at t = +90s, then explicit flushPendingLastSeenWrites() on shutdown
-        let fourthTime = Date(timeIntervalSince1970: 1_759_971_290)
+        let fourthTime = Date(timeIntervalSince1970: 1_760_048_090)
         clock.now = fourthTime
         _ = store.verifyBearerToken(issued.token)
         try store.flushPendingLastSeenWrites()
@@ -396,7 +396,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
 
         for idx in 0..<250 {
             frameLog.record(
-                timestamp: Date(timeIntervalSince1970: TimeInterval(1_759_971_200 + idx)),
+                timestamp: Date(timeIntervalSince1970: TimeInterval(1_760_048_000 + idx)),
                 agent: agent,
                 method: "tools/call",
                 tool: "folder_status",
@@ -631,7 +631,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
     /// "dirty lastSeenAt" mark, so the shutdown flush silently skipped it.
     func testFailedPersistLeavesRecordsVerifiersAndLastSeenStateAsTheyWere() throws {
         let secretStorage = InMemorySecureTokenStorage()
-        let clock = StoreTestClock(Date(timeIntervalSince1970: 1_759_971_200))
+        let clock = StoreTestClock(Date(timeIntervalSince1970: 1_760_048_000))
         let store = HostedMCPAgentStore(
             directoryURL: tempDir,
             secretStorage: secretStorage,
@@ -646,7 +646,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         store.addChangeHandler { changes.append(1) }
         store.addInvalidationHandler { invalidated.append($0) }
 
-        clock.now = Date(timeIntervalSince1970: 1_759_971_210)
+        clock.now = Date(timeIntervalSince1970: 1_760_048_010)
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
 
         // Block agents.json: a non-empty directory where the file goes.
@@ -669,7 +669,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity), "the old token still verifies")
 
         // A verification inside the hour only marks lastSeenAt dirty; the failed revoke must keep that mark.
-        let lastVerification = Date(timeIntervalSince1970: 1_759_971_230)
+        let lastVerification = Date(timeIntervalSince1970: 1_760_048_030)
         clock.now = lastVerification
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
 
@@ -743,7 +743,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
     /// the stamp stays dirty in memory, and the shutdown flush persists it once the disk is back.
     func testAVerificationWhoseLastSeenWriteFailsStillAuthenticatesAndIsFlushedLater() throws {
         let secretStorage = InMemorySecureTokenStorage()
-        let clock = StoreTestClock(Date(timeIntervalSince1970: 1_759_971_200))
+        let clock = StoreTestClock(Date(timeIntervalSince1970: 1_760_048_000))
         let store = HostedMCPAgentStore(
             directoryURL: tempDir,
             secretStorage: secretStorage,
@@ -756,7 +756,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         try fm.createDirectory(at: store.agentsFileURL, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: store.agentsFileURL.appendingPathComponent("keep"))
 
-        let seenAt = Date(timeIntervalSince1970: 1_759_971_250)
+        let seenAt = Date(timeIntervalSince1970: 1_760_048_050)
         clock.now = seenAt
         XCTAssertEqual(store.verifyBearerToken(issued.token), .authenticated(issued.record.identity))
         XCTAssertEqual(store.agent(id: issued.record.id)?.lastSeenAt, seenAt)
@@ -901,9 +901,9 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         try Data("""
         [
           {"id":"A4C36525-0000-4000-8000-000000000001","short_id":"a4c36525","label":"Claude Code",
-           "created_at":"2026-11-08T00:00:00Z","last_seen_at":"2026-11-12T00:00:00Z"},
+           "created_at":"2026-11-08T22:00:00Z","last_seen_at":"2026-11-12T22:00:00Z"},
           {"id":"B7D10F33-0000-4000-8000-000000000002","short_id":"b7d10f33","label":"Codex",
-           "created_at":"2026-11-09T00:00:00Z","rotated_at":"2026-11-10T00:00:00Z","client_kind":"codex"}
+           "created_at":"2026-11-09T22:00:00Z","rotated_at":"2026-11-10T22:00:00Z","client_kind":"codex"}
         ]
         """.utf8).write(to: tempDir.appendingPathComponent(HostedMCPConstants.agentsFileName))
 
@@ -911,7 +911,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         let agents = store.listAgents()
         XCTAssertEqual(agents.map(\.label), ["Claude Code", "Codex"], "no agent is lost to the new key")
         XCTAssertEqual(agents.map(\.mayReplaceWorkFolderContext), [false, false])
-        XCTAssertEqual(agents.last?.rotatedAt, ISO8601DateFormatter().date(from: "2026-11-10T00:00:00Z"),
+        XCTAssertEqual(agents.last?.rotatedAt, ISO8601DateFormatter().date(from: "2026-11-10T22:00:00Z"),
                        "the keys beside it still decode")
     }
 
@@ -922,7 +922,7 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         decoder.dateDecodingStrategy = .iso8601
         XCTAssertThrowsError(try decoder.decode(HostedMCPAgentRecord.self, from: Data("""
         {"id":"A4C36525-0000-4000-8000-000000000001","short_id":"a4c36525","label":"x",
-         "created_at":"2026-11-08T00:00:00Z","may_replace_work_folder_context":"yes"}
+         "created_at":"2026-11-08T22:00:00Z","may_replace_work_folder_context":"yes"}
         """.utf8)))
     }
 

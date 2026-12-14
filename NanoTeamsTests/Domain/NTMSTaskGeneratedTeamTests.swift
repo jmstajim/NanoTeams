@@ -84,8 +84,8 @@ final class NTMSTaskGeneratedTeamTests: XCTestCase {
             "supervisorTask": "Do work",
             "clippedTexts": [],
             "status": "running",
-            "createdAt": 757992800,
-            "updatedAt": 757992800,
+            "createdAt": 758068400,
+            "updatedAt": 758068400,
             "runs": [],
             "attachmentPaths": []
         }

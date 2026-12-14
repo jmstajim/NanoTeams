@@ -63,15 +63,14 @@ struct TeamSettingsCollaborationSection: View {
     let nonSupervisorRoles: [TeamRoleDefinition]
     let onSave: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var invitableRolesExpanded = false
 
     var body: some View {
         SettingsCard(
             header: "Collaboration",
-            footer: MeetingsSwitchPresentation.footer(for: availability)
+            info: MeetingsSwitchPresentation.footer(for: availability)
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 // The master switch. Off withholds `request_team_meeting` and
                 // `request_changes` from every role's step schema (see
                 // `TeamSettings.meetingsEnabled`); the rows below stay visible but
@@ -108,8 +107,12 @@ struct TeamSettingsCollaborationSection: View {
                 }
                 .disabled(!meetingsEnabled)
 
-                DisclosureGroup(isExpanded: $invitableRolesExpanded) {
-                    VStack(alignment: .leading) {
+                SettingsDisclosureRow(
+                    title: "Invitable Roles",
+                    icon: "person.2",
+                    isExpanded: $invitableRolesExpanded
+                ) {
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
                         ForEach(nonSupervisorRoles) { role in
                             Toggle(role.name, isOn: Binding(
                                 get: { team.settings.invitableRoles.contains(role.id) },
@@ -126,14 +129,7 @@ struct TeamSettingsCollaborationSection: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Button {
-                        withAnimation(reduceMotion ? .none : Animations.quick) { invitableRolesExpanded.toggle() }
-                    } label: {
-                        Text("Invitable Roles")
-                            .foregroundStyle(Colors.textPrimary)
-                    }
-                    .buttonStyle(.plain)
+                    .padding(.top, Spacing.xs)
                 }
                 .disabled(!meetingsEnabled)
             }
@@ -166,7 +162,7 @@ struct TeamSettingsCollaborationSection: View {
                 onSave: {}
             )
         }
-        .padding(Spacing.xl)
+        .padding(Spacing.m)
     }
     .frame(width: 480)
     .background(Colors.surfacePrimary)

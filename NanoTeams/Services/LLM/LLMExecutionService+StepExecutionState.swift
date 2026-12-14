@@ -278,6 +278,18 @@ extension LLMExecutionService {
         /// raw tool results are discarded there, and on step teardown (`cleanup`).
         var mcpServersContactedInStep: [UUID: String] = [:]
 
+        /// Approval-presence and macOS-integration inputs an Autovisor step last resolved its
+        /// active `tools` array against. Compared per iteration in `runOneLLMToolIteration` so a
+        /// mid-pass human message (`humanPresent`: `false → true`) or live Settings edit to
+        /// `macOSIntegrationsPolicy` refreshes `tools`, `allowedToolNames`, `stepKnownNames`, and
+        /// `conversation[0]` in place without re-resolving on unchanged turns.
+        struct AutovisorToolsSnapshot: Equatable {
+            let humanPresent: Bool
+            let macOSPolicy: MacOSIntegrationPolicy
+        }
+
+        var autovisorToolsSnapshot: AutovisorToolsSnapshot?
+
         // MARK: Context compaction
 
         /// A compaction epoch this step owes, set by a trigger and consumed at the top of the

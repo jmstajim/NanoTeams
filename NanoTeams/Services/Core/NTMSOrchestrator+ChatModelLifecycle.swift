@@ -491,10 +491,10 @@ extension NTMSOrchestrator {
     ///
     /// Equatable so SwiftUI's `onChange` fires once per real change rather
     /// than on every unrelated configuration write.
-    /// True while at least one enabled MCP server is in Auto approval mode in the open folder.
+    /// True while at least one enabled, folder-allowed MCP server has its LLM judge enabled.
     var mcpJudgeIsActive: Bool {
         mcpServerManager?.serverRows.contains {
-            $0.config.isEnabled && $0.isAllowedInThisFolder && $0.config.approvalMode == .auto
+            $0.config.isEnabled && $0.isAllowedInThisFolder && $0.config.judgeEnabled
         } ?? false
     }
 
@@ -502,13 +502,18 @@ extension NTMSOrchestrator {
         ResidencySettingsFingerprint(
             visionEnabled: configuration.visionEnabled,
             bashMode: configuration.bashMode,
+            bashJudgeEnabled: configuration.bashJudgeEnabled,
             bashRestriction: configuration.bashRestrictionLevel,
             bashJudgeOverride: configuration.bashJudgeLLMOverride,
             computerUseMode: configuration.computerUseMode,
+            computerUseJudgeEnabled: configuration.computerUseJudgeEnabled,
             computerUseRestriction: configuration.computerUseRestrictionLevel,
             computerUseJudgeOverride: configuration.computerUseJudgeLLMOverride,
             mcpJudgeActive: mcpJudgeIsActive,
             mcpJudgeOverride: configuration.mcpJudgeLLMOverride,
+            macOSJudgeActive: configuration.macOSIntegrationsPolicy.isJudgeActive,
+            macOSJudgeRestriction: configuration.macOSIntegrationsPolicy.judgeRestrictionLevel,
+            macOSJudgeOverride: configuration.macOSJudgeLLMOverride,
             teamGenOverride: configuration.teamGenLLMOverride
         )
     }
@@ -625,12 +630,17 @@ extension NTMSOrchestrator {
 nonisolated struct ResidencySettingsFingerprint: Equatable {
     let visionEnabled: Bool
     let bashMode: BashExecutionMode
+    let bashJudgeEnabled: Bool
     let bashRestriction: BashRestrictionLevel
     let bashJudgeOverride: LLMOverride?
     let computerUseMode: ComputerUseMode
+    let computerUseJudgeEnabled: Bool
     let computerUseRestriction: ComputerUseRestrictionLevel
     let computerUseJudgeOverride: LLMOverride?
     let mcpJudgeActive: Bool
     let mcpJudgeOverride: LLMOverride?
+    let macOSJudgeActive: Bool
+    let macOSJudgeRestriction: MacOSJudgeRestrictionLevel
+    let macOSJudgeOverride: LLMOverride?
     let teamGenOverride: LLMOverride?
 }

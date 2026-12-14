@@ -279,7 +279,6 @@ final class PromptBuilderTests: XCTestCase {
         
         ### Other agent instruction files
         
-        Read with read_file when relevant:
         - docs/AGENTS.md
         - z/GEMINI.md
         
@@ -310,7 +309,6 @@ final class PromptBuilderTests: XCTestCase {
         
         ### Other agent instruction files
         
-        Read with read_file when relevant:
         - mockup.png
         
         ### Which of these commands are yours to run
@@ -343,6 +341,21 @@ final class PromptBuilderTests: XCTestCase {
             workFolder: wf(context: ""),
             agentInstructions: snap(listed: ["CLAUDE.md"]),
             toolNames: [])
+
+        XCTAssertEqual(result, """
+        ### MyApp
+        
+        ### Other agent instruction files
+        
+        - CLAUDE.md
+        """)
+    }
+
+    func testBuildWFC_othersOnly_withReadFileTool_includesReadFileHint() {
+        let result = PromptBuilder.buildWorkFolderContextMessage(
+            workFolder: wf(context: ""),
+            agentInstructions: snap(listed: ["CLAUDE.md"]),
+            toolNames: [ToolNames.readFile])
 
         XCTAssertEqual(result, """
         ### MyApp
@@ -435,7 +448,6 @@ final class PromptBuilderTests: XCTestCase {
         
         ### Other agent instruction files
         
-        Read with read_file when relevant:
         - CLAUDE.md
         """)
     }
@@ -1482,5 +1494,79 @@ final class PromptBuilderTests: XCTestCase {
         var single = StepExecution(id: "test_step", role: .productManager, title: "S")
         single.messages = tiedMessages(1, at: Date(timeIntervalSince1970: 1_000))
         XCTAssertEqual(renderedBodies(single), ["message-0"])
+    }
+
+    func testReplayedAskSupervisorEnvelope_keepsForwardSlashesLiteral() {
+        let envelope = PromptBuilder.replayedAskSupervisorEnvelope(
+            question: "Should src/App/Main.swift use async/await?")
+        XCTAssertTrue(envelope.contains("src/App/Main.swift"), envelope)
+        XCTAssertTrue(envelope.contains("async/await"), envelope)
+        XCTAssertFalse(envelope.contains("\\/"), "forward slashes must not be escaped: \(envelope)")
+    }
+
+    func testBuildChatMessages_nativeMode_replaysAnsweredAskSupervisorAsNativeToolTurn() throws {
+        var step = StepExecution(id: "swe", role: .softwareEngineer, title: "SWE", status: .running)
+        step.supervisorQuestion = "Use SwiftUI or AppKit?"
+        step.supervisorAnswer = "Use SwiftUI."
+        let run = Run(id: 0, steps: [step])
+        let task = NTMSTask(id: 1, title: "Build UI", supervisorTask: "Create screen.", runs: [run])
+        let context = PromptBuilder.Context(
+            task: task,
+            step: step,
+            stepIndex: 0,
+            run: run,
+            workFolder: nil,
+            artifactReader: { _ in nil },
+            activeTeam: nil,
+            roleDefinition: nil,
+            toolCallingMode: .native)
+
+        let messages = PromptBuilder.buildChatMessages(context: context, tools: [])
+        let assistant = try XCTUnwrap(messages.first { $0.role == .assistant })
+        XCTAssertEqual(assistant.content, "")
+        XCTAssertFalse((assistant.content ?? "").contains("<|call|>"),
+                       "native replay must not emit Harmony text in assistant content")
+        let toolCall = try XCTUnwrap(assistant.toolCalls?.first)
+        XCTAssertEqual(toolCall.id, "replayed_ask_supervisor")
+        XCTAssertEqual(toolCall.name, ToolNames.askSupervisor)
+        XCTAssertEqual(toolCall.argumentsJSON, #"{"question":"Use SwiftUI or AppKit?"}"#)
+
+        let toolTurn = try XCTUnwrap(messages.first { $0.role == .tool })
+        XCTAssertEqual(toolTurn.toolCallID, "replayed_ask_supervisor")
+        let parsed = try XCTUnwrap(JSONUtilities.parseJSONDictionary(toolTurn.content ?? ""))
+        XCTAssertEqual(parsed["ok"] as? Bool, true)
+        XCTAssertEqual(parsed["tool"] as? String, ToolNames.askSupervisor)
+        XCTAssertEqual(parsed["response"] as? String, "Use SwiftUI.")
+    }
+
+    func testBuildPipelineContext_usesMarkdownSubheadingForArtifacts() {
+        let artifact = Artifact(name: "Architecture Notes", relativePath: "arch.md")
+        let step0 = StepExecution(
+            id: "s0", role: .techLead, title: "Tech Lead", status: .done, artifacts: [artifact])
+        let step1 = StepExecution(id: "s1", role: .softwareEngineer, title: "SWE")
+        let run = Run(id: 0, steps: [step0, step1])
+
+        let result = PromptBuilder.buildPipelineContext(run: run, upToStepIndex: 1, artifactReader: { _ in nil })
+        XCTAssertTrue(result.contains("### Artifacts"), result)
+        XCTAssertFalse(result.contains("\nArtifacts:\n"), "R1.3.2 forbids bare colon labels: \(result)")
+    }
+
+    func testBuildPositionContext_deduplicatesProducersPreservingOrder() {
+        let producer = TeamRoleDefinition(
+            id: "lead", name: "Tech Lead", prompt: "Lead", toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Spec A", "Spec B"]))
+        let other = TeamRoleDefinition(
+            id: "pm", name: "Product Manager", prompt: "PM", toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Brief"]))
+        let consumer = TeamRoleDefinition(
+            id: "swe", name: "Software Engineer", prompt: "Code", toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: ["Spec A", "Brief", "Spec B"], producesArtifacts: []))
+        let team = Team(
+            name: "T", roles: [producer, other, consumer], artifacts: [],
+            settings: .default, graphLayout: .default)
+
+        let position = PromptBuilder.buildPositionContext(roleDefinition: consumer, team: team)
+        XCTAssertTrue(position.contains("You work after Tech Lead, Product Manager."), position)
+        XCTAssertFalse(position.contains("Tech Lead, Product Manager, Tech Lead"), position)
     }
 }

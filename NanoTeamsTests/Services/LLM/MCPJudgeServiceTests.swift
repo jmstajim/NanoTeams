@@ -210,25 +210,85 @@ final class MCPJudgeServiceTests: XCTestCase {
         XCTAssertEqual(okClient.streamCallCount, 1)
         XCTAssertEqual(okClient.lastModelName, "override-judge")
     }
+
+    func testJudgeOnSplash_resolvesServedModelBeforeContextBudgetCheck_andRejectsForeignServer() async throws {
+        // Payload larger than `defaultContextWindow` (4096 tokens) but far smaller than 131_072.
+        let mediumPayload = String(repeating: "A", count: 25_000)
+        let call = Self.makeSampleCall(arguments: .object(["blob": .string(mediumPayload)]))
+        let served = try XCTUnwrap(ServedModel(names: ["org/served:Q4"], contextLength: 131_072))
+        let splashClient = StubMCPJudgeClient(
+            contextLength: 131_072,
+            reply: #"{"decision":"OK","reason":"Fits served window."}"#,
+            servedReading: .served(served),
+            contextByModel: ["org/served:Q4": 131_072])
+
+        let ruling = await MCPJudgeService.judge(
+            call: call,
+            strictness: .standard,
+            config: LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: ""),
+            override: nil,
+            client: splashClient)
+
+        XCTAssertEqual(
+            ruling,
+            .decided(MCPJudgeService.Decision(allowed: true, reason: "Fits served window.")))
+        XCTAssertEqual(splashClient.lastContextCheckedModel, "org/served:Q4")
+        XCTAssertEqual(splashClient.lastModelName, "org/served:Q4")
+
+        // Foreign server fails closed with callFailed rather than falsely reporting mcpPromptTooLarge.
+        let foreignClient = StubMCPJudgeClient(
+            contextLength: nil,
+            reply: #"{"decision":"OK"}"#,
+            servedReading: .foreignServer)
+        let foreignRuling = await MCPJudgeService.judge(
+            call: call,
+            strictness: .standard,
+            config: LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: ""),
+            override: nil,
+            client: foreignClient)
+        guard case .decided(let decision) = foreignRuling else {
+            return XCTFail("expected .decided, got \(foreignRuling)")
+        }
+        XCTAssertFalse(decision.allowed)
+        XCTAssertNotEqual(decision.reason, JudgeFailClosedReason.mcpPromptTooLarge)
+        XCTAssertEqual(foreignClient.streamCallCount, 0)
+    }
 }
 
 private final class StubMCPJudgeClient: LLMClient, @unchecked Sendable {
     private let lock = NSLock()
     let contextLength: Int?
     let reply: String
+    let servedReading: ServedModelReading
+    let contextByModel: [String: Int]?
     private var _streamCallCount = 0
     private var _lastModelName: String?
+    private var _lastContextCheckedModel: String?
 
-    init(contextLength: Int?, reply: String) {
+    init(
+        contextLength: Int?,
+        reply: String,
+        servedReading: ServedModelReading = .unknown,
+        contextByModel: [String: Int]? = nil
+    ) {
         self.contextLength = contextLength
         self.reply = reply
+        self.servedReading = servedReading
+        self.contextByModel = contextByModel
     }
 
     var streamCallCount: Int { lock.withLock { _streamCallCount } }
     var lastModelName: String? { lock.withLock { _lastModelName } }
+    var lastContextCheckedModel: String? { lock.withLock { _lastContextCheckedModel } }
 
-    func modelContextLength(config _: LLMConfig) async -> Int? {
-        contextLength
+    func servedModel(config _: LLMConfig) async -> ServedModelReading {
+        servedReading
+    }
+
+    func modelContextLength(config: LLMConfig) async -> Int? {
+        lock.withLock { _lastContextCheckedModel = config.modelName }
+        if let contextByModel { return contextByModel[config.modelName] }
+        return contextLength
     }
 
     func streamChat(

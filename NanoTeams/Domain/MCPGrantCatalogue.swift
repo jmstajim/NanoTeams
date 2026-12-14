@@ -130,6 +130,7 @@ nonisolated struct MCPGrantCatalogue: Hashable, Sendable {
         /// `status`: what the role editor's section header and a held grant's hint read.
         let standing: MCPServerStanding
         let approvalMode: MCPApprovalMode
+        let judgeEnabled: Bool
         let judgeStrictness: MCPJudgeStrictness
         let isTrusted: Bool
         /// Everything the server's last committed listing publishes — what it currently
@@ -166,6 +167,7 @@ nonisolated struct MCPGrantCatalogue: Hashable, Sendable {
             status: MCPServerStatus,
             standing: MCPServerStanding? = nil,
             approvalMode: MCPApprovalMode,
+            judgeEnabled: Bool = true,
             judgeStrictness: MCPJudgeStrictness = .standard,
             isTrusted: Bool,
             tools: [Tool],
@@ -179,6 +181,7 @@ nonisolated struct MCPGrantCatalogue: Hashable, Sendable {
             self.status = status
             self.standing = standing ?? .of(status: status)
             self.approvalMode = approvalMode
+            self.judgeEnabled = judgeEnabled
             self.judgeStrictness = judgeStrictness
             self.isTrusted = isTrusted
             self.tools = tools.sorted { $0.modelFacingName < $1.modelFacingName }
@@ -348,6 +351,7 @@ nonisolated struct MCPGrantCatalogue: Hashable, Sendable {
                     slug: server.slug,
                     serverDisplayName: server.displayName,
                     approvalMode: server.approvalMode,
+                    judgeEnabled: server.judgeEnabled,
                     judgeStrictness: server.judgeStrictness,
                     serverTrusted: server.isTrusted,
                     alwaysAllowed: tool.alwaysAllowed,

@@ -108,37 +108,37 @@ final class SearchExecutorCharacterizationTests: XCTestCase {
         }
     }
 
-    /// CRLF is the odd one out: `\r` and `\n` are each separators in their own right, so a CRLF
-    /// pair yields an EMPTY line between them and the needle lands on line 3.
+    /// CRLF (`\r\n`) is treated as ONE line separator, matching `TextLines` (`read_file`,
+    /// `read_lines`, `write_file`, `edit_file`) so line numbers handed from `search` into
+    /// `read_lines` agree on Windows-authored files.
     ///
-    /// This is the single most dangerous case for the rewrite — a `\n`-only scanner reports 2.
+    /// Note: method name retained because `CharacterizationPinTests` looks up this test by name.
     ///
-    /// CHOICE: CRLF as two separators with an empty line between, or as one line ending. Two is
-    /// forced by the same `.newlines` set as above, and the alternative is not merely different —
-    /// it is off by one on every CRLF file, silently, for the one field the model copies verbatim
-    /// into `read_lines`.
+    /// CHOICE: CRLF as one line ending matching `TextLines`, or as two separate `.newlines`
+    /// scalars inserting an empty line between them. Treating CRLF as one ending wins because
+    /// every other file tool numbers by `TextLines` and a model copies `search`'s line numbers
+    /// verbatim into `read_lines`.
     ///
-    /// FIXTURE: `alpha\r\nNEEDLE\r\nomega\r\n`, read back with `contextBefore: 2` so the empty
-    /// line is asserted directly rather than inferred from the number.
+    /// FIXTURE: `alpha\r\nNEEDLE\r\nomega\r\n`, read back with `contextBefore: 2` so line 2
+    /// and the single preceding line are asserted directly.
     func testCharacterization_lineNumbering_crlfIsTwoSeparators() async throws {
         try write("crlf.txt", content: "alpha\r\nNEEDLE\r\nomega\r\n")
 
         let out = try await run(["NEEDLE"], contextBefore: 2)
         let match = try XCTUnwrap(out.matches.first)
-        XCTAssertEqual(match.line, 3, "CR and LF each split, so line 2 is the empty string between them")
+        XCTAssertEqual(match.line, 2, "CRLF is one separator, so NEEDLE lands on line 2 matching TextLines")
 
         let before = try XCTUnwrap(match.context_before)
-        XCTAssertEqual(before.map(\.line), [1, 2])
-        XCTAssertEqual(before.map(\.text), ["alpha", ""], "line 2 is the empty part CRLF produces")
+        XCTAssertEqual(before.map(\.line), [1])
+        XCTAssertEqual(before.map(\.text), ["alpha"], "no phantom empty line between CR and LF")
     }
 
-    /// A trailing separator produces a final EMPTY line. `testContextAfter_atFileEnd_clamped`
-    /// depends on this, and a byte scanner that stops at the last terminator would drop it.
+    /// A trailing separator terminates the last line without opening a phantom empty final line,
+    /// matching `TextLines` so `search` and `read_lines` agree on total line counts and EOF context.
     ///
-    /// CHOICE: a trailing separator yields a final empty line, or is absorbed as a terminator so
-    /// the file has one fewer line. Absorbing it reads more naturally, and is wrong here for the
-    /// same handoff reason: `read_lines` does not absorb it, so `total_lines` and every line
-    /// number past the last content line would disagree between the two tools.
+    /// CHOICE: absorb a trailing newline as a line terminator matching `TextLines`, or emit a
+    /// trailing empty line after it. Absorbing it wins because `read_file` and `read_lines` both
+    /// use `TextLines` and do not count a phantom empty line after EOF.
     ///
     /// FIXTURE: `"NEEDLE\n"` read with `contextAfter: 3`.
     func testCharacterization_trailingSeparator_producesEmptyFinalLine() async throws {
@@ -148,9 +148,8 @@ final class SearchExecutorCharacterizationTests: XCTestCase {
         let match = try XCTUnwrap(out.matches.first)
         XCTAssertEqual(match.line, 1)
 
-        let after = try XCTUnwrap(match.context_after, "a trailing \\n yields one empty line after")
-        XCTAssertEqual(after.map(\.line), [2])
-        XCTAssertEqual(after.map(\.text), [""])
+        let after = try XCTUnwrap(match.context_after, "context_after is present-but-empty at EOF")
+        XCTAssertTrue(after.isEmpty, "a trailing \\n terminates line 1 with no phantom empty line after")
     }
 
     /// No trailing separator: the last line is real content and there is no phantom empty line.

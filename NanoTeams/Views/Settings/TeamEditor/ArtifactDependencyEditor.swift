@@ -72,7 +72,7 @@ struct ArtifactSelectorView: View {
                     .italic()
                     .padding(Spacing.s)
             } else {
-                FlowLayout(spacing: Spacing.s) {
+                TerminalFlowLayout(spacing: Spacing.s, lineSpacing: Spacing.s) {
                     ForEach(selected, id: \.self) { artifact in
                         HStack(spacing: Spacing.xs) {
                             Text(artifact)
@@ -81,21 +81,20 @@ struct ArtifactSelectorView: View {
                             Button {
                                 selected.removeAll { $0 == artifact }
                             } label: {
-                                Image(systemName: "xmark.circle")
+                                Image(systemName: "xmark")
                                     .font(Typography.caption)
                                     .foregroundStyle(Colors.textSecondary)
+                                    .frame(width: 16, height: 16)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(artifact)")
                         }
                         .padding(.horizontal, Spacing.s)
                         .padding(.vertical, Spacing.xs)
-                        // Squared chip — DS sharp corners (was `Capsule`).
-                        .background(
-                            RoundedRectangle.squircle(CornerRadius.small)
-                                .fill(Colors.surfaceCard)
-                        )
+                        .background(Colors.surfaceCard)
                         .overlay(
-                            RoundedRectangle.squircle(CornerRadius.small)
+                            Rectangle()
                                 .strokeBorder(Colors.borderSubtle, lineWidth: 1)
                         )
                     }
@@ -129,17 +128,14 @@ struct ArtifactSelectorView: View {
                         .font(Typography.caption)
                     Image(systemName: "chevron.down")
                         .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                 }
                 .foregroundStyle(Colors.textPrimary)
                 .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xxs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.surfaceElevated)
-                )
+                .background(Colors.surfaceElevated)
                 .overlay(
-                    RoundedRectangle.squircle(CornerRadius.small)
+                    Rectangle()
                         .strokeBorder(Colors.borderSubtle, lineWidth: 1)
                 )
             }
@@ -149,9 +145,10 @@ struct ArtifactSelectorView: View {
             .disabled(remaining.isEmpty && onCreateNew == nil)
         }
         .padding(Spacing.m)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.medium)
-                .fill(Colors.surfacePrimary)
+        .background(Colors.surfacePrimary)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
         )
         
     }
@@ -173,58 +170,4 @@ struct ArtifactSelectorView: View {
     .padding()
     .frame(width: 400)
     .background(Colors.surfacePrimary)
-}
-
-// MARK: - Flow Layout
-
-/// Simple flow layout for wrapping items horizontally.
-private struct FlowLayout: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let result = FlowResult(
-            in: proposal.replacingUnspecifiedDimensions().width,
-            subviews: subviews,
-            spacing: spacing
-        )
-        return result.size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = FlowResult(
-            in: bounds.width,
-            subviews: subviews,
-            spacing: spacing
-        )
-        for (index, subview) in subviews.enumerated() {
-            subview.place(at: CGPoint(x: bounds.minX + result.positions[index].x, y: bounds.minY + result.positions[index].y), proposal: .unspecified)
-        }
-    }
-
-    struct FlowResult {
-        var size: CGSize = .zero
-        var positions: [CGPoint] = []
-
-        init(in maxWidth: CGFloat, subviews: Subviews, spacing: CGFloat) {
-            var x: CGFloat = 0
-            var y: CGFloat = 0
-            var lineHeight: CGFloat = 0
-
-            for subview in subviews {
-                let size = subview.sizeThatFits(.unspecified)
-
-                if x + size.width > maxWidth && x > 0 {
-                    x = 0
-                    y += lineHeight + spacing
-                    lineHeight = 0
-                }
-
-                positions.append(CGPoint(x: x, y: y))
-                lineHeight = max(lineHeight, size.height)
-                x += size.width + spacing
-            }
-
-            self.size = CGSize(width: maxWidth, height: y + lineHeight)
-        }
-    }
 }

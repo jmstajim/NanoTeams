@@ -24,17 +24,20 @@ nonisolated enum ComputerUseArguments {
             let (x, y) = try point(args)
             return .click(
                 x: x, y: y,
-                button: ComputerUseAction.normalizedButton(optionalString(args, "button")),
+                button: try clickButton(args),
                 double: optionalBool(args, "double"),
                 target: target(args))
         case ToolNames.uiType:
-            guard let text = typedText(args) else { throw ToolArgumentError.missingRequired("text") }
+            let text = try requiredDirectNonEmptyString(
+                args, key: "text", allowWhitespaceOnly: true,
+                emptyRepair: "must not be empty — send the text to type.")
             return .typeText(text: text, target: target(args))
         case ToolNames.uiKey:
             // `key` arrives here as `keys` (`UIKeyTool.undeclaredArguments`); an empty value is
             // no keys.
-            guard let keys = nonEmpty(optionalString(args, "keys"))
-            else { throw ToolArgumentError.missingRequired("keys") }
+            let keys = try requiredDirectNonEmptyString(
+                args, key: "keys", allowWhitespaceOnly: false,
+                emptyRepair: "must not be empty — send a key name or combo (e.g. \"return\", \"tab\", \"cmd+s\").")
             return .pressKey(keys: keys, target: target(args))
         case ToolNames.uiScroll:
             let (x, y) = try point(args)
@@ -46,11 +49,46 @@ nonisolated enum ComputerUseArguments {
         }
     }
 
-    /// The declared `text` only — its other spellings arrive renamed to it
-    /// (`UITypeTool.undeclaredArguments`), and an OS action is never recovered from a document
-    /// that failed to parse (`__raw_input__` is not read here).
-    private static func typedText(_ args: [String: Any]) -> String? {
-        nonEmpty(optionalString(args, "text"))
+    /// Validates `ui_click.button` strictly (`"left"` / `"right"` only, case-insensitive after
+    /// trimming) instead of silently defaulting unknown values like `"middle"` to left-click.
+    private static func clickButton(_ args: [String: Any]) throws -> String {
+        guard let value = args["button"], !(value is NSNull) else { return "left" }
+        guard let raw = value as? String else {
+            throw ToolArgumentError.invalidValue(
+                key: "button",
+                detail: "must be a string; received \(ToolArgumentError.jsonTypeName(of: value))")
+        }
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized == "left" || normalized == "right" else {
+            throw ToolArgumentError.invalidValue(
+                key: "button",
+                detail: "must be one of: left, right; received '\(raw)'. Send \"left\" or \"right\", or omit button for left-click.")
+        }
+        return normalized
+    }
+
+    /// Reads a required non-empty string directly from `args[key]` without `__raw_input__`
+    /// fallback (an OS action is never recovered from a document that failed to parse).
+    /// Distinguishes absent / `null` (`missingRequired`) from empty or mistyped values
+    /// (`invalidValue`) per R1.8.5.
+    private static func requiredDirectNonEmptyString(
+        _ args: [String: Any], key: String, allowWhitespaceOnly: Bool, emptyRepair: String
+    ) throws -> String {
+        guard let value = args[key], !(value is NSNull) else {
+            throw ToolArgumentError.missingRequired(key)
+        }
+        guard let text = value as? String else {
+            throw ToolArgumentError.invalidValue(
+                key: key,
+                detail: "must be a string; received \(ToolArgumentError.jsonTypeName(of: value))")
+        }
+        let isEmpty = allowWhitespaceOnly
+            ? text.isEmpty
+            : text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !isEmpty else {
+            throw ToolArgumentError.invalidValue(key: key, detail: emptyRepair)
+        }
+        return text
     }
 
     /// Both coordinates. `requiredInt` tells a missing coordinate from one the coercion cannot

@@ -18,17 +18,20 @@ struct SupervisorAnswerHeaderView: View {
     let payload: SupervisorAnswerPayload
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(alignment: .top, spacing: Spacing.xsPlus) {
             ActivityFeedRoleAvatar(
                 role: payload.role,
                 roleDefinition: payload.roleDefinition,
-                size: 20
+                size: 16
             )
+            .padding(.top, 1)
 
             Text(statusLine)
                 .font(Typography.termMd)
                 .foregroundStyle(Colors.textSecondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(statusLine)
         }
     }
 

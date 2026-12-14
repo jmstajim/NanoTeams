@@ -69,4 +69,106 @@ final class WatchtowerHeaderTests: XCTestCase {
         XCTAssertEqual(parts.prefix, "")
         XCTAssertEqual(parts.accent, "all clear")
     }
+
+    // MARK: - quickCaptureShortcuts
+
+    /// Header shortcut hints stay in lockstep with the global Carbon hotkeys
+    /// advertised by `QuickCaptureController.unclaimedHotkeyMessage`, the menu
+    /// command table (`AppMenuCommand.quickTask`), and `KeyboardShortcutsSheetView`.
+    func testQuickCaptureShortcuts_matchRegisteredGlobalHotkeys() throws {
+        let hints = WatchtowerHeader.quickCaptureShortcuts
+        XCTAssertEqual(hints.map(\.keys), ["⌃⌥⌘0", "⌃⌥⌘K"])
+        XCTAssertEqual(Set(hints.map(\.id)).count, hints.count)
+        XCTAssertEqual(hints.first?.keys.last, AppMenuCommand.quickTask.shortcutKey)
+
+        let unclaimed = try XCTUnwrap(
+            QuickCaptureController.unclaimedHotkeyMessage(
+                openRegistered: false,
+                clipRegistered: false
+            )
+        )
+        let sheetURL = RatchetSourceScan.repoRoot
+            .appendingPathComponent("NanoTeams/Views/Settings/KeyboardShortcutsSheetView.swift")
+        let sheetCode = RatchetSourceScan.strippingLineComments(
+            try String(contentsOf: sheetURL, encoding: .utf8)
+        )
+        for hint in hints {
+            XCTAssertTrue(
+                unclaimed.contains("\(hint.keys) (\(hint.title))"),
+                "Expected '\(hint.keys) (\(hint.title))' in '\(unclaimed)'"
+            )
+            XCTAssertTrue(
+                sheetCode.contains("\"\(hint.keys)\""),
+                "Expected '\(hint.keys)' in KeyboardShortcutsSheetView.swift"
+            )
+        }
+    }
+
+    /// Each progressive density tier shortens or drops labels cleanly without changing key combos.
+    func testQuickCaptureShortcuts_densityLabels() {
+        XCTAssertEqual(WatchtowerHeader.ShortcutDensity.allCases, [.full, .compact, .keysOnly])
+        let hints = WatchtowerHeader.quickCaptureShortcuts
+        XCTAssertEqual(hints.map { $0.label(for: .full) }, ["Quick Capture", "Context"])
+        XCTAssertEqual(hints.map { $0.label(for: .compact) }, ["Quick", "Context"])
+        XCTAssertEqual(hints.map { $0.label(for: .keysOnly) }, [nil, nil])
+    }
+
+    /// Tooltip and VoiceOver copy keep both title and key glyphs so `.keysOnly` stays clear,
+    /// and Context Capture notes another app because `ClipboardCaptureService` skips self-capture.
+    func testQuickCaptureShortcuts_helpAndAccessibilityCarryTitleAndKeys() throws {
+        let hints = WatchtowerHeader.quickCaptureShortcuts
+        for hint in hints {
+            XCTAssertTrue(hint.help.contains(hint.title), hint.help)
+            XCTAssertTrue(hint.help.contains(hint.keys), hint.help)
+            XCTAssertTrue(hint.accessibilityLabel.contains(hint.title), hint.accessibilityLabel)
+            XCTAssertTrue(hint.accessibilityLabel.contains(hint.keys), hint.accessibilityLabel)
+            XCTAssertFalse(hint.accessibilityHint.allSatisfy(\.isWhitespace))
+        }
+
+        let contextHint = try XCTUnwrap(hints.first { $0.id == "contextCapture" })
+        XCTAssertTrue(contextHint.help.contains("another app"), contextHint.help)
+        XCTAssertTrue(contextHint.accessibilityHint.contains("another app"), contextHint.accessibilityHint)
+    }
+
+    /// Pins that `WatchtowerHeader.body` renders all three density tiers through `ViewThatFits`
+    /// with a single `Spacing.s` fallback gap (not a dead `quickCaptureShortcuts` constant).
+    func testWatchtowerHeaderBody_wiresAllShortcutDensityTiersAndFallback() throws {
+        let headerURL = RatchetSourceScan.repoRoot
+            .appendingPathComponent("NanoTeams/Views/Watchtower/WatchtowerHeader.swift")
+        let code = RatchetSourceScan.strippingLineComments(
+            try String(contentsOf: headerURL, encoding: .utf8)
+        )
+        let body = try XCTUnwrap(
+            RatchetSourceScan.functionBody(after: "var body: some View", in: code)
+        )
+        XCTAssertTrue(body.contains("ViewThatFits(in: .horizontal)"))
+        XCTAssertTrue(body.contains("shortcutStrip(.full)"))
+        XCTAssertTrue(body.contains("shortcutStrip(.compact)"))
+        XCTAssertTrue(body.contains("shortcutStrip(.keysOnly)"))
+        XCTAssertTrue(body.contains("frame(width: Spacing.s, height: 0)"))
+        XCTAssertTrue(code.contains("Self.quickCaptureShortcuts"))
+        XCTAssertTrue(code.contains(".help(hint.help)"))
+        XCTAssertTrue(code.contains(".accessibilityLabel(hint.accessibilityLabel)"))
+    }
+
+    // MARK: - Narrow Watchtower Breakpoints (240pt detail beside 200pt sidebar)
+
+    func testWatchtowerNarrowBreakpoints_compactAt240ptAndFullAtDefault() {
+        let minDetailWidth = WindowLayout.mainMinWidth - WindowLayout.sidebarMinWidth
+        XCTAssertEqual(minDetailWidth, 240)
+
+        XCTAssertTrue(WatchtowerHeader.isNarrow(forWidth: minDetailWidth))
+        XCTAssertFalse(WatchtowerHeader.isNarrow(forWidth: WatchtowerHeader.narrowBreakpoint))
+        XCTAssertFalse(WatchtowerHeader.isNarrow(forWidth: nil))
+
+        XCTAssertTrue(WatchtowerAutovisorCard.isCompactHeader(forWidth: minDetailWidth))
+        XCTAssertFalse(WatchtowerAutovisorCard.isCompactHeader(forWidth: WatchtowerAutovisorCard.compactHeaderBreakpoint))
+        XCTAssertFalse(WatchtowerAutovisorCard.isCompactHeader(forWidth: WindowLayout.mainMinWidth))
+        XCTAssertFalse(WatchtowerAutovisorCard.isCompactHeader(forWidth: nil))
+
+        XCTAssertTrue(WatchtowerTimeline.isCompactHeader(forWidth: minDetailWidth))
+        XCTAssertFalse(WatchtowerTimeline.isCompactHeader(forWidth: WatchtowerTimeline.compactHeaderBreakpoint))
+        XCTAssertFalse(WatchtowerTimeline.isCompactHeader(forWidth: WindowLayout.mainMinWidth))
+        XCTAssertFalse(WatchtowerTimeline.isCompactHeader(forWidth: nil))
+    }
 }

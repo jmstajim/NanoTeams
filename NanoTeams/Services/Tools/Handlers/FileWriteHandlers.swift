@@ -21,10 +21,12 @@ nonisolated struct WriteFileTool: ToolHandler {
     static let category: ToolCategory = .fileWrite
     /// `create_dirs` was this tool's own argument until 2026-09-06 (missing parents have been
     /// created unconditionally since), and models that learned it still send it.
-    static let undeclaredArguments: [String: UndeclaredArgument] = [
+    static let undeclaredArguments: [String: UndeclaredArgument] = ToolArgumentVocabulary.aliases(
+        ToolArgumentVocabulary.bodyAlternatives, of: "content"
+    ).merging([
         "file_path": .alias(of: "path"),
         "create_dirs": .ignored(reason: "missing parent folders are always created"),
-    ]
+    ]) { _, new in new }
     static let blockedInDefaultStorage = true
 
     let resolver: SandboxPathResolver
@@ -42,6 +44,21 @@ nonisolated struct WriteFileTool: ToolHandler {
             let content = try requiredString(args, "content")
 
             let fileURL = try resolver.resolveFileURL(relativePath: path)
+            let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            var targetIsDir: ObjCBool = false
+            let targetExists = fileManager.fileExists(atPath: fileURL.path, isDirectory: &targetIsDir)
+            if trimmedPath.isEmpty
+                || trimmedPath == "."
+                || fileURL.standardizedFileURL == resolver.workFolderRoot.standardizedFileURL
+                || (targetExists && targetIsDir.boolValue) {
+                return makeErrorResult(
+                    toolName: Self.name, args: args,
+                    code: .notAFile,
+                    message: "Path '\(path)' is a directory, not a file — pass a relative file path inside the work folder.",
+                    next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
+                )
+            }
+
             let parentDir = fileURL.deletingLastPathComponent()
 
             var isDir: ObjCBool = false
@@ -141,11 +158,21 @@ nonisolated struct EditFileTool: ToolHandler {
 
             let fileURL = try resolver.resolveFileURL(relativePath: path)
 
-            guard fileManager.fileExists(atPath: fileURL.path) else {
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
                 return makeErrorResult(
                     toolName: Self.name, args: args,
                     code: .fileNotFound, message: "File not found: \(path)",
                     next: NextHint.listingParent(of: path)
+                )
+            }
+            if isDir.boolValue {
+                let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                return makeErrorResult(
+                    toolName: Self.name, args: args,
+                    code: .notAFile,
+                    message: "Path is a directory: \(path) — edit_file modifies files only; name a file inside it.",
+                    next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
                 )
             }
 
@@ -260,8 +287,10 @@ nonisolated struct EditFileTool: ToolHandler {
                 }
             }
 
-            try VerifiedFile.writeAtomically(
-                Data(newContent.utf8), to: fileURL, resolver: resolver)
+            if newContent != content {
+                try VerifiedFile.writeAtomically(
+                    Data(newContent.utf8), to: fileURL, resolver: resolver)
+            }
 
             struct EditFileData: Codable {
                 var path: String
@@ -329,18 +358,27 @@ nonisolated struct EditFileTool: ToolHandler {
             // the interior tier owns spacing runs, the indentation tier leading
             // whitespace, and naming the wrong one sends the model to fix the wrong
             // characters.
-            if matchedIgnoringInteriorWhitespace, newContent == content {
-                warnings.append(
-                    "The edit left the file unchanged: old_text and new_text differ only "
-                        + "inside whitespace runs, where the file's own spacing wins. To change "
-                        + "spacing itself, old_text must match the file exactly."
-                )
-            } else if matchedIgnoringIndentation, newContent == content {
-                warnings.append(
-                    "The edit left the file unchanged: old_text and new_text differ only "
-                        + "in leading whitespace, where the file's own indentation wins. To "
-                        + "change indentation itself, old_text must match the file exactly."
-                )
+            if newContent == content {
+                if matchedIgnoringInteriorWhitespace && oldText != newText {
+                    warnings.append(
+                        "The edit left the file unchanged: old_text and new_text differ only "
+                            + "inside whitespace runs, where the file's own spacing wins. To change "
+                            + "spacing itself, old_text must match the file exactly."
+                    )
+                } else if matchedIgnoringIndentation && oldText != newText {
+                    warnings.append(
+                        "The edit left the file unchanged: old_text and new_text differ only "
+                            + "in leading whitespace, where the file's own indentation wins. To "
+                            + "change indentation itself, old_text must match the file exactly."
+                    )
+                } else if matchedIgnoringTrailingWhitespace && oldText != newText {
+                    warnings.append("The edit left the file unchanged: old_text and new_text differ only in trailing whitespace.")
+                } else {
+                    return makeErrorResult(
+                        toolName: Self.name, args: args, code: .invalidArgs,
+                        message: "old_text and new_text are identical — no changes were written; pass different text in new_text to modify the file."
+                    )
+                }
             }
 
             return makeSuccessResult(
@@ -485,7 +523,7 @@ nonisolated struct EditFileTool: ToolHandler {
         /// see `reindentToFileConvention` — so ambiguity is the only refusal left
         /// on this route.) Carries the first window's exact bytes: matching one
         /// occurrence byte-for-byte is itself a way to disambiguate.
-        case indentationMismatch(lines: [Int], fileText: String)
+        case indentationMismatch(lines: [Int], fileText: String, replaceAllRequested: Bool = false)
         /// The anchor's first line was found, but the window breaks at
         /// `anchorLine` (0-based into the anchor).
         case diverges(anchorLine: Int, fileLine: Int, modelText: String, fileText: String?)
@@ -575,7 +613,7 @@ nonisolated struct EditFileTool: ToolHandler {
                 return "old_text has \(anchorLines) lines but \(path) has \(fileLines), so it "
                     + "cannot match anywhere. Re-read the file and copy a span that fits it."
 
-            case .indentationMismatch(let lines, let fileText):
+            case .indentationMismatch(let lines, let fileText, let replaceAllRequested):
                 // The phrase "ignoring indentation" is load-bearing — existing pins
                 // are calibrated on it. The bytes are still handed over: they are
                 // evidence, and cheap.
@@ -586,13 +624,23 @@ nonisolated struct EditFileTool: ToolHandler {
                 // retries, the model reading the eight-space line back as "9 leading
                 // spaces" in its own reasoning. The cure for ambiguity — the ONE
                 // state on this route now — is more surrounding lines, not a
-                // character-level correction.
+                // character-level correction. When `replace_all` was requested, mirror
+                // Tier 3.5 so the caller is not told to make the target unique.
+                let detailAndAdvice: String
+                if replaceAllRequested {
+                    detailAndAdvice = "the occurrences differ in their indentation, so replace_all "
+                        + "cannot treat them as one — edit each occurrence separately, anchored "
+                        + "with a neighbouring line. "
+                } else {
+                    detailAndAdvice = "the anchor fits several regions that differ only in their "
+                        + "indentation, so editing one would be a wrong-location guess. "
+                        + "Include a neighbouring line in old_text to make the target unique. "
+                }
                 return "old_text not found in \(path). Lines match ignoring indentation near "
                     + "line\(lines.count > 1 ? "s" : "") "
                     + lines.prefix(3).map(String.init).joined(separator: ", ")
-                    + " — the anchor fits several regions that differ only in their "
-                    + "indentation, so editing one would be a wrong-location guess. "
-                    + "Include a neighbouring line in old_text to make the target unique. "
+                    + " — "
+                    + detailAndAdvice
                     + "The first region's exact text is:\n\(fileText)"
 
             case .interiorWhitespaceMismatch(let lines, let fileText, let cause):
@@ -752,7 +800,8 @@ nonisolated struct EditFileTool: ToolHandler {
                 lines: matches.prefix(3).map { $0 + 1 },
                 fileText: contentLines[matches[0]..<(matches[0] + oldLines.count)]
                     .map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-                    .joined(separator: "\n")
+                    .joined(separator: "\n"),
+                replaceAllRequested: replaceAll
             ))
         }
 
@@ -1204,8 +1253,12 @@ nonisolated struct DeleteFileTool: ToolHandler {
 
             let fileURL = try resolver.resolveFileURL(relativePath: path)
 
-            var isDir: ObjCBool = false
-            let exists = fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir)
+            // Use non-symlink-following `attributesOfItem(atPath:)` (backed by `lstat`) so a
+            // dangling symlink is recognised as an existing non-directory entry and removed by
+            // `VerifiedFile.removeFile`, rather than falsely reported as missing.
+            let itemAttributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
+            let exists = itemAttributes != nil
+            let isDirectory = (itemAttributes?[.type] as? FileAttributeType) == .typeDirectory
 
             struct DeleteData: Codable {
                 var path: String
@@ -1228,7 +1281,7 @@ nonisolated struct DeleteFileTool: ToolHandler {
                 }
             }
 
-            if isDir.boolValue {
+            if isDirectory {
                 return makeErrorResult(
                     toolName: Self.name, args: args,
                     code: .notAFile,

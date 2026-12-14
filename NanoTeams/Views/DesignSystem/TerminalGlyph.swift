@@ -43,7 +43,6 @@ nonisolated enum TerminalGlyph {
     static let uncheckedRadio = "( )"
 
     static let prompt    = "›"
-    static let cursor    = "█"
     static let bullet    = "●"
 
     /// Metric reference for `MonoCell` — not a status glyph, the yardstick the

@@ -95,12 +95,12 @@ nonisolated enum NativeToolTurnPairing {
                         out[index] = Pair(id: pending[cursor].id, name: pending[cursor].name)
                         cursor += 1
                     } else {
-                        out[index] = Pair(id: UUID().uuidString, name: nil)
+                        out[index] = Pair(id: "unpaired_tool_\(index)", name: nil)
                     }
                 } else {
                     // An id nothing in the preceding turn made, or one already answered: keep
                     // what the message says and let the server decide.
-                    out[index] = Pair(id: message.toolCallID ?? UUID().uuidString, name: nil)
+                    out[index] = Pair(id: message.toolCallID ?? "unpaired_tool_\(index)", name: nil)
                 }
             case .user, .system:
                 continue

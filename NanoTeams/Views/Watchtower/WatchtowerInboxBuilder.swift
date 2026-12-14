@@ -28,7 +28,9 @@ enum WatchtowerInboxBuilder {
     static func build(
         _ inputs: [TaskInput],
         bashApprovals: [BashApprovalRequest] = [],
-        mcpApprovals: [MCPApprovalRequest] = []
+        mcpApprovals: [MCPApprovalRequest] = [],
+        macOSApprovals: [MacOSApprovalRequest] = [],
+        computerUseApprovals: [ComputerUseApprovalRequest] = []
     ) -> [WatchtowerNotification] {
         inputs.flatMap { input -> [WatchtowerNotification] in
             // Closing is the Supervisor's explicit "done" — a closed task must not
@@ -42,7 +44,9 @@ enum WatchtowerInboxBuilder {
                 task: input.task,
                 teamRoles: input.teamRoles,
                 bashApprovals: bashApprovals,
-                mcpApprovals: mcpApprovals
+                mcpApprovals: mcpApprovals,
+                macOSApprovals: macOSApprovals,
+                computerUseApprovals: computerUseApprovals
             ).map {
                 WatchtowerNotification(
                     taskID: input.task.id,

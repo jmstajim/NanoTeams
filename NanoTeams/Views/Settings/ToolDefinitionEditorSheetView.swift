@@ -40,7 +40,7 @@ struct ToolDefinitionEditorView: View {
                     // selection + row dividers). Hover/selected backgrounds use
                     // `surfaceHover` / `accentTint`, squircle corners, no dividers.
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Spacing.m) {
+                        LazyVStack(alignment: .leading, spacing: Spacing.s) {
                             ForEach(categorizedTools, id: \.category.id) { group in
                                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                                     NTMSSectionHeader(title: group.category.name)
@@ -57,7 +57,7 @@ struct ToolDefinitionEditorView: View {
                             }
                         }
                         .padding(.horizontal, Spacing.s)
-                        .padding(.vertical, Spacing.s)
+                        .padding(.vertical, Spacing.xs)
                     }
                     .scrollContentBackground(.hidden)
                 }
@@ -261,7 +261,7 @@ struct ToolDetailEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 SettingsCard(header: "Identity") {
                     if isBuiltIn {
                         HStack {
@@ -281,12 +281,12 @@ struct ToolDetailEditor: View {
                 SettingsCard(header: "Description") {
                     if isBuiltIn {
                         Text(promptDraft)
-                            .font(.system(.body, design: .monospaced))
+                            .font(Typography.mono)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         TextEditor(text: Binding(get: { promptDraft }, set: { onPromptChange($0) }))
-                            .font(.system(.body, design: .monospaced))
+                            .font(Typography.mono)
                             .frame(minHeight: 80)
                             .inputSurface(.editor)
                     }
@@ -296,12 +296,12 @@ struct ToolDetailEditor: View {
                     VStack(alignment: .leading, spacing: Spacing.s) {
                         if isBuiltIn {
                             Text(parametersDraft)
-                                .font(.system(.body, design: .monospaced))
+                                .font(Typography.mono)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             TextEditor(text: Binding(get: { parametersDraft }, set: { onParametersChange($0) }))
-                                .font(.system(.body, design: .monospaced))
+                                .font(Typography.mono)
                                 .frame(minHeight: 120)
                                 .inputSurface(.editor)
                         }
@@ -316,7 +316,7 @@ struct ToolDetailEditor: View {
                     }
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -353,12 +353,15 @@ private struct ToolDefinitionListRow: View {
             Text(tool.name)
                 .font(Typography.termBase)
                 .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: Spacing.barHeight, alignment: .leading)
                 .padding(.horizontal, Spacing.s)
                 .padding(.vertical, Spacing.xs)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small).fill(rowBackground)
-                )
+                .background(rowBackground, ignoresSafeAreaEdges: [])
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(isSelected ? Colors.accent : .clear)
+                        .frame(width: 2)
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

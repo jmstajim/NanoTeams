@@ -15,6 +15,7 @@ final class ComputerUsePolicyCodableTests: XCTestCase {
         // Manual is the default: the feature is on but every action requires an
         // explicit human Allow — fail-safe without being unusable out of the box.
         XCTAssertEqual(p.mode, .manual)
+        XCTAssertTrue(p.judgeEnabled)
         XCTAssertEqual(p.restrictionLevel, .standard)
         XCTAssertTrue(p.targetAppAllowlist.isEmpty)
         XCTAssertTrue(p.blockedTypingPatterns.isEmpty)
@@ -33,7 +34,7 @@ final class ComputerUsePolicyCodableTests: XCTestCase {
 
     func testRoundTrip_preservesValues() throws {
         let original = ComputerUsePolicy(
-            mode: .auto, restrictionLevel: .strict,
+            mode: .auto, judgeEnabled: false, restrictionLevel: .strict,
             targetAppAllowlist: ["com.apple.Safari"],
             blockedTypingPatterns: ["password"], blockedKeyCombos: ["cmd\\+q"],
             raiseTargetWindowBeforeClick: false, gateFirstCaptureOnly: false)
@@ -66,10 +67,11 @@ final class ComputerUsePolicyCodableTests: XCTestCase {
         XCTAssertEqual(ComputerUseMode.manual.rawValue, "manual")
         XCTAssertEqual(ComputerUseMode.semiAutomatic.rawValue, "semiAutomatic")
         XCTAssertEqual(ComputerUseMode.auto.rawValue, "auto")
+        XCTAssertEqual(ComputerUseRestrictionLevel.allCases, [.permissive, .standard, .strict])
         XCTAssertEqual(ComputerUseRestrictionLevel.strict.rawValue, "strict")
         XCTAssertEqual(ComputerUseRestrictionLevel.standard.rawValue, "standard")
         XCTAssertEqual(ComputerUseRestrictionLevel.permissive.rawValue, "permissive")
-        XCTAssertEqual(ComputerUseRestrictionLevel.off.rawValue, "off")
+        XCTAssertNil(ComputerUseRestrictionLevel(rawValue: "off"))
     }
 
     func testIsEnabled_truthTable() {
@@ -81,20 +83,23 @@ final class ComputerUsePolicyCodableTests: XCTestCase {
         XCTAssertTrue(ComputerUsePolicy(mode: .auto).isEnabled)
     }
 
-    func testRestrictionLevelOff_roundTrips() throws {
-        let original = ComputerUsePolicy(mode: .auto, restrictionLevel: .off)
-        let decoded = try JSONDecoder().decode(
-            ComputerUsePolicy.self, from: JSONEncoder().encode(original))
-        XCTAssertEqual(decoded.restrictionLevel, .off)
-        XCTAssertEqual(decoded, original)
+    func testRestrictionLevelOff_throwsDecodingError() {
+        // `.off` was removed with no backward compatibility; legacy JSON with `"off"`
+        // must fail strict `ComputerUseRestrictionLevel` decoding rather than silently migrating.
+        XCTAssertThrowsError(try decode(#"{"mode":"auto","restrictionLevel":"off"}"#)) { error in
+            XCTAssertTrue(error is DecodingError, "Expected DecodingError, got \(error)")
+        }
     }
 
-    func testRestrictionLevelOff_decodesFromRawJSON() throws {
-        // The persisted shape a Safety=Off user's settings produce.
-        let p = try decode(#"{"mode":"auto","restrictionLevel":"off"}"#)
-        XCTAssertEqual(p.mode, .auto)
-        XCTAssertEqual(p.restrictionLevel, .off)
-        XCTAssertTrue(p.isEnabled)
+    func testJudgeEnabled_roundTripsAndDefaultsToTrueWhenOmitted() throws {
+        XCTAssertTrue(try decode(#"{"mode":"auto"}"#).judgeEnabled)
+        for enabled in [false, true] {
+            let original = ComputerUsePolicy(mode: .auto, judgeEnabled: enabled)
+            let decoded = try JSONDecoder().decode(
+                ComputerUsePolicy.self, from: JSONEncoder().encode(original))
+            XCTAssertEqual(decoded.judgeEnabled, enabled)
+            XCTAssertEqual(decoded, original)
+        }
     }
 
     func testMetadata_nonEmpty() {
@@ -104,6 +109,7 @@ final class ComputerUsePolicyCodableTests: XCTestCase {
         }
         for level in ComputerUseRestrictionLevel.allCases {
             XCTAssertFalse(level.displayName.isEmpty)
+            XCTAssertFalse(level.settingDescription.isEmpty)
             XCTAssertFalse(level.judgeGuidance.isEmpty)
         }
     }

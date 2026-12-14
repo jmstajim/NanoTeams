@@ -455,4 +455,100 @@ final class MCPPermissionServiceTests: XCTestCase {
         XCTAssertTrue(isAsk(trustedReadOnly), "\(trustedReadOnly)")
         XCTAssertEqual(reason(trustedReadOnly), reason(alwaysGranted))
     }
+
+    // MARK: - Judge enablement decoupling (M2)
+
+    func testAutoWithJudgeDisabledAllowsPinnedCallsIncludingCrossServerWhileKeepingPinningFloor() {
+        // 1. Unpinned or hash-changed still denies unconditionally even when judge is disabled.
+        let unpinned = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: true,
+            annotations: annotations(readOnly: true, destructive: false),
+            pin: nil, liveHash: approvedHash)
+        XCTAssertTrue(isDeny(unpinned))
+
+        let hashChanged = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: true,
+            annotations: annotations(readOnly: true, destructive: false),
+            pin: pin(approvedHash, alwaysAllow: true), liveHash: "changed")
+        XCTAssertTrue(isDeny(hashChanged))
+
+        // 2. Pinned untrusted destructive call under .auto + judgeEnabled: false -> .allow.
+        let destructiveUntrusted = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: false,
+            annotations: annotations(readOnly: false, destructive: true),
+            pin: pin(approvedHash, alwaysAllow: false), liveHash: approvedHash)
+        XCTAssertEqual(destructiveUntrusted, .allow)
+
+        // 3. Cross-server call under .auto + judgeEnabled: false -> .allow (no judge hold).
+        let crossServer = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: false,
+            annotations: annotations(readOnly: false, destructive: true),
+            pin: pin(approvedHash, alwaysAllow: false), liveHash: approvedHash,
+            priorServerNames: ["Folio Desktop"], targetServerName: "GitHub")
+        XCTAssertEqual(crossServer, .allow)
+
+        // 4. Contrasted with judgeEnabled: true -> .ask (routed to LLM judge).
+        let withJudge = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: true, serverTrusted: false,
+            annotations: annotations(readOnly: false, destructive: true),
+            pin: pin(approvedHash, alwaysAllow: false), liveHash: approvedHash)
+        XCTAssertTrue(isAsk(withJudge))
+
+        let crossWithJudge = MCPPermissionService.evaluate(
+            approvalMode: .auto, judgeEnabled: true, serverTrusted: false,
+            annotations: annotations(readOnly: false, destructive: true),
+            pin: pin(approvedHash, alwaysAllow: false), liveHash: approvedHash,
+            priorServerNames: ["Folio Desktop"], targetServerName: "GitHub")
+        XCTAssertTrue(isAsk(crossWithJudge))
+    }
+
+    func testManualAndSemiAutomaticAreUnaffectedWhenJudgeIsDisabled() {
+        for mode in [MCPApprovalMode.manual, .semiAutomatic] {
+            for trusted in [true, false] {
+                for readOnly in [true, false] {
+                    for destructive in [true, false] {
+                        for currentPin in [nil, pin(), pin(alwaysAllow: true)] as [MCPToolPin?] {
+                            for live in [approvedHash, "other"] {
+                                for prior in [[], ["Folio Desktop"]] {
+                                    let ann = annotations(readOnly: readOnly, destructive: destructive)
+                                    let enabledDecision = MCPPermissionService.evaluate(
+                                        approvalMode: mode, judgeEnabled: true, serverTrusted: trusted,
+                                        annotations: ann, pin: currentPin, liveHash: live,
+                                        priorServerNames: prior, targetServerName: "GitHub")
+                                    let disabledDecision = MCPPermissionService.evaluate(
+                                        approvalMode: mode, judgeEnabled: false, serverTrusted: trusted,
+                                        annotations: ann, pin: currentPin, liveHash: live,
+                                        priorServerNames: prior, targetServerName: "GitHub")
+                                    XCTAssertEqual(disabledDecision, enabledDecision, "\(mode)")
+
+                                    let enabledUnattended = MCPPermissionService.runsUnattended(
+                                        approvalMode: mode, judgeEnabled: true, serverTrusted: trusted,
+                                        annotations: ann, pin: currentPin, liveHash: live)
+                                    let disabledUnattended = MCPPermissionService.runsUnattended(
+                                        approvalMode: mode, judgeEnabled: false, serverTrusted: trusted,
+                                        annotations: ann, pin: currentPin, liveHash: live)
+                                    XCTAssertEqual(disabledUnattended, enabledUnattended, "\(mode)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testRunsUnattendedUnderAutoWithJudgeDisabledFollowsPinning() {
+        XCTAssertFalse(MCPPermissionService.runsUnattended(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: true,
+            annotations: annotations(readOnly: true, destructive: false),
+            pin: nil, liveHash: approvedHash))
+        XCTAssertFalse(MCPPermissionService.runsUnattended(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: true,
+            annotations: annotations(readOnly: true, destructive: false),
+            pin: pin(approvedHash, alwaysAllow: true), liveHash: "changed"))
+        XCTAssertTrue(MCPPermissionService.runsUnattended(
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: false,
+            annotations: annotations(readOnly: false, destructive: true),
+            pin: pin(approvedHash, alwaysAllow: false), liveHash: approvedHash))
+    }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - Settings View
@@ -52,10 +53,10 @@ struct SettingsView: View {
             .computerUse: "cursorarrow.rays",
             .debug: "ladybug",
             .teams: "rectangle.3.group",
-            .generateTeam: "wand.and.stars",
+            .generateTeam: "square.grid.2x2",
             .tools: "wrench.and.screwdriver", .mcpServers: "server.rack",
             .help: "questionmark.circle",
-            .updates: "sparkles",
+            .updates: "arrow.down.to.line",
         ]
 
         var icon: String { Self.iconMap[self] ?? "questionmark" }
@@ -115,6 +116,9 @@ struct SettingsView: View {
     /// (`SettingsNavigation.open(tab:)`), and a sheet the tab presented went down with the tab,
     /// taking a token nobody had copied (review 2026-11-08).
     @State private var externalAgentSheet: ExternalAgentSheet.Entry?
+    @State private var filterQuery = ""
+    @State private var keyMonitor: Any?
+    @FocusState private var isFilterFocused: Bool
 
     var body: some View {
         // Custom flat sidebar + detail (mirrors MainLayoutView) — replaces the
@@ -126,7 +130,7 @@ struct SettingsView: View {
                 .frame(maxHeight: .infinity)
                 .overlay(alignment: .trailing) {
                     Rectangle()
-                        .fill(Colors.borderSubtle)
+                        .fill(Colors.borderSubtle.opacity(0.55))
                         .frame(width: 1)
                         .ignoresSafeArea()
                 }
@@ -146,45 +150,188 @@ struct SettingsView: View {
         .sheet(item: $externalAgentSheet) { entry in
             ExternalAgentSheetHost(entry: entry)
         }
+        .onAppear { installFilterKeyMonitor() }
+        .onDisappear { removeFilterKeyMonitor() }
     }
 
     // MARK: - Sidebar
 
-    private var settingsSidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Self.sidebarSections) { section in
-                    settingsSection(section)
-                }
+    private static let flatSidebarEntries: [(sectionID: String, title: String?, tab: SettingsTab)] = {
+        var entries: [(sectionID: String, title: String?, tab: SettingsTab)] = []
+        for section in sidebarSections {
+            for tab in section.tabs {
+                entries.append((section.id, section.title, tab))
             }
-            .padding(.top, Spacing.standard)
         }
-        .background(Colors.surfaceBackground)
+        return entries
+    }()
+
+    private var filteredSections: [SettingsSection] {
+        let query = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return Self.sidebarSections }
+        var sections: [SettingsSection] = []
+        var currentID: String?
+        var currentTitle: String?
+        var currentTabs: [SettingsTab] = []
+        for entry in Self.flatSidebarEntries {
+            let matches = (entry.title?.localizedCaseInsensitiveContains(query) == true)
+                || entry.tab.rawValue.localizedCaseInsensitiveContains(query)
+                || (entry.tab.subtitle?.localizedCaseInsensitiveContains(query) == true)
+            guard matches else { continue }
+            if currentID != entry.sectionID {
+                if let currentID, !currentTabs.isEmpty {
+                    sections.append(SettingsSection(id: currentID, title: currentTitle, tabs: currentTabs))
+                }
+                currentID = entry.sectionID
+                currentTitle = entry.title
+                currentTabs = [entry.tab]
+            } else {
+                currentTabs.append(entry.tab)
+            }
+        }
+        if let currentID, !currentTabs.isEmpty {
+            sections.append(SettingsSection(id: currentID, title: currentTitle, tabs: currentTabs))
+        }
+        return sections
+    }
+
+    private var settingsSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                TextField("Filter settings", text: $filterQuery)
+                    .textFieldStyle(.plain)
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textPrimary)
+                    .focused($isFilterFocused)
+                    .onExitCommand {
+                        if !filterQuery.isEmpty {
+                            filterQuery = ""
+                        } else {
+                            isFilterFocused = false
+                        }
+                    }
+                    .inputSurface(
+                        .field,
+                        leading: {
+                            Text("/")
+                                .font(Typography.termSm)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Colors.accent)
+                                .padding(.trailing, Spacing.xxs)
+                                .accessibilityHidden(true)
+                        },
+                        trailing: {
+                            if !filterQuery.isEmpty {
+                                Button {
+                                    filterQuery = ""
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(Typography.termXs)
+                                        .foregroundStyle(Colors.textSecondary)
+                                        .frame(width: 16, height: 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear settings filter")
+                            }
+                        }
+                    )
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.top, Spacing.xs)
+            .padding(.bottom, Spacing.xs)
+            .background(Colors.surfaceBackground)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    let sections = filteredSections
+                    if sections.isEmpty {
+                        VStack(alignment: .leading, spacing: Spacing.xs) {
+                            Text("NO MATCHING SETTINGS")
+                                .font(Typography.term2xs)
+                                .tracking(Typography.labelTracking)
+                                .foregroundStyle(Colors.textSecondary)
+                                .lineLimit(1)
+                            Button("Clear filter") {
+                                filterQuery = ""
+                            }
+                            .buttonStyle(.terminalSecondary)
+                        }
+                        .padding(Spacing.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ForEach(sections) { section in
+                            settingsSection(section)
+                        }
+                    }
+                }
+                .padding(.bottom, Spacing.s)
+            }
+        }
+        .background(Colors.surfaceBackground.ignoresSafeArea())
     }
 
     private func settingsSection(_ section: SettingsSection) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xxs) {
+        VStack(alignment: .leading, spacing: 0) {
             if let title = section.title {
-                MonoLabel(text: title, rule: true)
-                    .padding(.horizontal, Spacing.standard)
-                    .padding(.top, Spacing.l)
-                    .padding(.bottom, Spacing.xs)
+                Text(title.uppercased())
+                    .font(Typography.term2xs.weight(.semibold))
+                    .tracking(Typography.labelTracking)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, Spacing.m)
+                    .padding(.top, Spacing.xsPlus)
+                    .padding(.bottom, Spacing.xxs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
             }
 
-            ForEach(section.tabs) { tab in
-                // LLM is THE emphasized tab (see the pinned-group rationale on
-                // `sidebarSections`), so it renders as the hero row wherever the
-                // grouping puts it — the array stays the pure source of truth.
-                if tab == .llm {
-                    SettingsLLMHeroRow(isSelected: storedTab == tab) {
-                        storedTab = tab
-                    }
-                } else {
-                    SettingsRowView(tab: tab, isSelected: storedTab == tab) {
-                        storedTab = tab
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(section.tabs) { tab in
+                    // LLM is THE emphasized tab (see the pinned-group rationale on
+                    // `sidebarSections`), so it renders as the hero row wherever the
+                    // grouping puts it — the array stays the pure source of truth.
+                    if tab == .llm {
+                        SettingsLLMHeroRow(isSelected: storedTab == tab) {
+                            storedTab = tab
+                        }
+                    } else {
+                        SettingsRowView(tab: tab, isSelected: storedTab == tab) {
+                            storedTab = tab
+                        }
                     }
                 }
             }
+            .padding(.top, 0)
+            .padding(.bottom, section.title == nil ? Spacing.xxs : 0)
+        }
+    }
+
+    private func installFilterKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard !isFilterFocused,
+                  event.charactersIgnoringModifiers == "/",
+                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                  let keyWindow = NSApp.keyWindow,
+                  keyWindow.identifier?.rawValue == SettingsNavigation.settingsWindowID,
+                  keyWindow.attachedSheet == nil,
+                  !(keyWindow.firstResponder is NSTextView),
+                  !(keyWindow.firstResponder is NSTextField)
+            else {
+                return event
+            }
+            Task { @MainActor in
+                isFilterFocused = true
+            }
+            return nil
+        }
+    }
+
+    private func removeFilterKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
         }
     }
 
@@ -269,30 +416,26 @@ struct SettingsLLMHeroRow: View {
     @Environment(StoreConfiguration.self) private var configuration
 
     @State private var isHovered = false
+    private static let iconWidth: CGFloat = 18
 
     private static let tab = SettingsView.SettingsTab.llm
 
     var body: some View {
         let isReachable = monitor.isReachable
         Button(action: onSelect) {
-            HStack(spacing: Spacing.m) {
-                RoundedRectangle.squircle(CornerRadius.small)
-                    // `accentTintStrong` under selection so the icon container stays
-                    // distinct from the row's own accentTint selection fill.
-                    .fill(isSelected ? Colors.accentTintStrong : Colors.accentTint)
-                    .frame(width: SettingsLayout.toggleIconSize, height: SettingsLayout.toggleIconSize)
-                    .overlay(
-                        Image(systemName: Self.tab.icon)
-                            .font(Typography.subheadlineSemibold)
-                            .foregroundStyle(Colors.accent)
-                    )
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+                Image(systemName: Self.tab.icon)
+                    .font(Typography.termSm.weight(.regular))
+                    .foregroundStyle(Colors.accent)
+                    .frame(width: Self.iconWidth)
 
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text(Self.tab.rawValue)
-                        .font(Typography.subheadlineMedium)
+                        .font(Typography.termRow)
                         .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(1)
                     Text(Self.subtitle(modelName: configuration.llmModelName, provider: configuration.llmProvider))
-                        .font(Typography.caption)
+                        .font(Typography.termXs)
                         .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -300,19 +443,23 @@ struct SettingsLLMHeroRow: View {
 
                 Spacer()
 
-                Text("●")
-                    .font(.system(size: 7))
-                    .foregroundStyle(isReachable ? Colors.success : Colors.error)
+                Rectangle()
+                    .fill(isReachable ? Colors.success : Colors.error)
+                    .frame(width: 6, height: 6)
             }
             .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Spacing.xxs)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : .clear))
-                    .padding(.horizontal, Spacing.s)
+                isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Color.clear),
+                ignoresSafeAreaEdges: []
             )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
@@ -345,29 +492,30 @@ private struct SettingsRowView: View {
     let onSelect: () -> Void
 
     @State private var isHovered = false
-    @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 20
+    private static let iconWidth: CGFloat = 18
 
     var body: some View {
         Button(action: onSelect) {
             // A subtitled row keeps its icon on the NAME's line: centred, the icon would float
             // beside the subtitle's wrap. A plain row stays centred, as it always was.
-            HStack(alignment: tab.subtitle == nil ? .center : .firstTextBaseline, spacing: Spacing.m) {
+            HStack(alignment: tab.subtitle == nil ? .center : .firstTextBaseline, spacing: Spacing.s) {
                 Image(systemName: tab.icon)
-                    .font(Typography.subheadlineSemibold)
-                    .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
-                    .frame(width: iconWidth)
+                    .font(Typography.termSm.weight(.regular))
+                    .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
+                    .frame(width: Self.iconWidth)
 
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text(tab.rawValue)
                         // Fixed weight across selected / unselected so the cell
                         // height + glyph metrics don't reflow on selection — DS
-                        // signals selection through the accentTint fill, not
+                        // signals selection through the accentTint fill + left bar, not
                         // through type-weight emphasis.
-                        .font(Typography.subheadlineMedium)
-                        .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
+                        .font(Typography.termRow)
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(1)
                     if let subtitle = tab.subtitle {
                         Text(subtitle)
-                            .font(Typography.caption)
+                            .font(Typography.termXs)
                             // textSecondary, like the LLM row's second line: this line carries
                             // the meaning, and textTertiary measures 2.5–3.8:1 on the sidebar
                             // in the light themes.
@@ -379,14 +527,18 @@ private struct SettingsRowView: View {
                 Spacer()
             }
             .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Spacing.xxs)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : .clear))
-                    .padding(.horizontal, Spacing.s)
+                isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Color.clear),
+                ignoresSafeAreaEdges: []
             )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
@@ -405,16 +557,27 @@ private struct SettingsRowView: View {
     @Previewable @State var dictation = DictationService()
     @Previewable @State var llmStatusMonitor = LLMStatusMonitor()
     @Previewable @State var contextEditor = WorkFolderContextEditor(save: { _, _ in .noFolder }, openFolder: { nil })
+    @Previewable @State var previewDefaults: UserDefaults = {
+        let suiteName = "com.nanoteams.preview.settings"
+        let storage = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        storage.removePersistentDomain(forName: suiteName)
+        return storage
+    }()
     SettingsView()
         .environment(store)
         .environment(store.engineState)
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
+        .environment(store.contextFill)
         .environment(modelCatalog)
         .environment(embeddingCatalog)
         .environment(dictation)
         .environment(AppUpdateState(config: store.configuration))
         .environment(llmStatusMonitor)
+        .environment(PreviewStore.benchmarkSweepRunner(store: store))
         .environment(contextEditor)
+        .defaultAppStorage(previewDefaults)
+        .fontDesign(.monospaced)
+        .tint(Colors.accent)
         .frame(width: 900, height: 700)
 }

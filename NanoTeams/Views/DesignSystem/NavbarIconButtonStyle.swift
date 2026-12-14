@@ -65,15 +65,12 @@ private struct NavbarIconCellChrome: ViewModifier {
             // button's minHeight, so the navbar icon cells and the pause/resume
             // secondary button share one baseline and can't drift if the grid retunes.
             .frame(width: Spacing.l + Spacing.s, height: Spacing.l + Spacing.s)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isHovered ? Colors.surfaceHover : .clear)
-            )
+            .background(isHovered ? Colors.surfaceHover : .clear)
             .overlay(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .strokeBorder(isHovered ? Colors.borderStrong : Colors.borderSubtle, lineWidth: 1)
+                Rectangle()
+                    .strokeBorder(isHovered ? Colors.borderStrong : Colors.borderSubtle, lineWidth: Spacing.hairline)
             )
-            .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+            .contentShape(Rectangle())
             .animationWithReduceMotion(Animations.quick, value: isHovered)
     }
 }
@@ -138,25 +135,5 @@ struct NavbarActionsCluster<Content: View>: View {
         .buttonStyle(.navbarIcon)
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-    }
-}
-
-// MARK: - Terminal Top Bar Chrome
-
-extension View {
-    /// The shared strip chrome for the terminal in-view navbars
-    /// (`TeamBoardTopBar`, `TeamEditorTopBar`): `m`/`s` padding, full-width fill,
-    /// `surfaceBackground`, and a 1px `borderSubtle` bottom hairline. Factored out
-    /// so the bar height / border token live in ONE place and the two bars can't
-    /// drift — a future third work-surface navbar applies this same modifier.
-    func terminalTopBarChrome() -> some View {
-        self
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
-            .frame(maxWidth: .infinity)
-            .background(Colors.surfaceBackground)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Colors.borderSubtle).frame(height: 1)
-            }
     }
 }

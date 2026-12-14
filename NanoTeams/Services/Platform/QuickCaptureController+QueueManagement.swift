@@ -18,7 +18,11 @@ extension QuickCaptureController {
         guard let store else {
             return
         }
-        guard let taskID = store.activeTaskID else {
+        if selectedTarget == .autovisor {
+            submitAutovisorMessage()
+            return
+        }
+        guard let taskID = resolvedTargetTaskID(for: resolveMode()) ?? store.activeTaskID else {
             store.lastErrorMessage = "No active task — open or create a task first."
             return
         }

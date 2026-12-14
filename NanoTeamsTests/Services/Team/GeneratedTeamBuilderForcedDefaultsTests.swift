@@ -135,7 +135,7 @@ final class GeneratedTeamBuilderForcedDefaultsTests: XCTestCase {
         let result = GeneratedTeamBuilder.build(from: config)
 
         let engineer = result.team.roles.first { $0.name == "Engineer" }
-        XCTAssertEqual(engineer?.toolIDs, [ToolNames.readFile])
+        XCTAssertEqual(engineer?.toolIDs, [ToolNames.readFile, ToolNames.readLines])
         let warning = result.warnings.first { $0.contains("dropped unknown tool") } ?? ""
         for tool in [ToolNames.controlTask, ToolNames.setWorkFolderContext, ToolNames.delegateToTeam] {
             XCTAssertTrue(warning.contains(tool), "the warning names \(tool): \(result.warnings)")

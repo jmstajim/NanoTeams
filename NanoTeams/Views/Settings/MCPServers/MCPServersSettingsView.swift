@@ -103,21 +103,25 @@ struct MCPServersSettingsView: View {
                         .font(Typography.termBase)
                         .foregroundStyle(Colors.accent)
                         .frame(width: 28, height: 28)
-                        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.accentTint))
-                        .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+                        .background(Colors.accentTint)
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Add an MCP server")
                 .accessibilityLabel("Add an MCP server")
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xs)
 
             if let error = manager?.lastError {
                 Text(error)
                     .font(Typography.caption)
                     .foregroundStyle(Colors.error)
-                    .padding(.horizontal, Spacing.m)
+                    .padding(.horizontal, Spacing.s)
                     .padding(.bottom, Spacing.xs)
             }
 
@@ -126,7 +130,7 @@ struct MCPServersSettingsView: View {
                     if visibleRows.isEmpty, !rows.isEmpty {
                         Text("No servers match “\(searchText)”.")
                             .font(Typography.caption)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .padding(.horizontal, Spacing.s)
                             .padding(.vertical, Spacing.xs)
                     }
@@ -138,7 +142,7 @@ struct MCPServersSettingsView: View {
                     }
                 }
                 .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.s)
+                .padding(.vertical, Spacing.xs)
             }
             .scrollContentBackground(.hidden)
         }
@@ -214,7 +218,7 @@ private struct MCPServerListRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-                Circle()
+                Rectangle()
                     .fill(MCPServerStatusStyle.dotColor(for: row))
                     .frame(width: 6, height: 6)
                 VStack(alignment: .leading, spacing: 2) {
@@ -224,15 +228,20 @@ private struct MCPServerListRow: View {
                         .lineLimit(1)
                     Text(row.subtitle)
                         .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Spacing.s)
             .padding(.vertical, Spacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle.squircle(CornerRadius.small).fill(background))
+            .frame(maxWidth: .infinity, minHeight: Spacing.barHeight, alignment: .leading)
+            .background(background, ignoresSafeAreaEdges: [])
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -262,15 +271,14 @@ struct MCPAutoJudgeModelCard: View {
 
     nonisolated static let headerTitle = "Auto judge model"
     nonisolated static let footerText =
-        "Shared by every server in Auto mode: the approval judge and the on-demand “Ask AI” "
-            + "advisor on held MCP calls run on it. Empty fields fall back to the calling role's configuration for Auto verdicts, and to the global LLM configuration for “Ask AI”."
+        "Shared by every server with the LLM judge enabled: Auto approval verdicts and on-demand “Ask AI” "
+            + "advice on held MCP calls run on it. Empty fields fall back to the calling role's configuration for Auto verdicts, and to the global LLM configuration for “Ask AI”."
 
     var body: some View {
-        SettingsCard(header: Self.headerTitle, footer: Self.footerText) {
+        SettingsCard(header: Self.headerTitle, info: Self.footerText) {
             LLMOverrideEditor(
                 config: config,
                 keyPath: \.mcpJudgeLLMOverride,
-                inheritance: .callingRole,
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError)
         }

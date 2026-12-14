@@ -29,14 +29,19 @@ nonisolated enum JudgeConfig {
         if let url = o.baseURLString?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
             config.baseURLString = url
         }
-        if let model = o.modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            config.modelName = model
-        }
         // Same resolution as `buildEffectiveConfig`: the override's provider
         // wins when set (its URL may point at a different provider's server),
         // else the base provider flows through.
         if let provider = o.provider {
             config.provider = provider
+        }
+        if let model = o.modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            config.modelName = model
+        } else if config.provider.modelChosenByServer,
+                  config.provider != base.provider
+                  || config.baseURLString.normalizedBaseURL != base.baseURLString.normalizedBaseURL
+        {
+            config.modelName = ""
         }
         return config
     }
@@ -135,6 +140,13 @@ nonisolated enum JudgeFailClosedReason {
     static let mcpUnparseable = "Could not parse the MCP judge's verdict; denied for safety."
     /// runtime-prompt
     static let mcpPromptTooLarge = "MCP call arguments exceed the judge model's context window; denied for safety."
+    // `MacOSJudgeService.parse` & budget pre-check
+    /// runtime-prompt
+    static let macOSNoVerdict = "macOS judge returned no verdict; denied for safety."
+    /// runtime-prompt
+    static let macOSUnparseable = "Could not parse the macOS judge's verdict; denied for safety."
+    /// runtime-prompt
+    static let macOSPromptTooLarge = "macOS call arguments exceed the judge model's context window; denied for safety."
 
     /// The judges, each by the noun its `callFailed` names. ONE list, and everything that must
     /// know every judge is derived from it: the prefixes `isFailClosed` matches, the set of
@@ -146,6 +158,7 @@ nonisolated enum JudgeFailClosedReason {
         case command = "Command"
         case action = "Action"
         case mcp = "MCP"
+        case macOS = "macOS"
 
         /// The sentences this judge's `parse` writes for a reply that is not a clean verdict.
         var unparseableReplyReasons: [String] {
@@ -153,6 +166,7 @@ nonisolated enum JudgeFailClosedReason {
             case .command: [bashNoVerdict, bashNotSingleObject, bashConflicting, bashMalformed]
             case .action: [actionNoVerdict, actionUnparseable]
             case .mcp: [mcpNoVerdict, mcpUnparseable, mcpPromptTooLarge]
+            case .macOS: [macOSNoVerdict, macOSUnparseable, macOSPromptTooLarge]
             }
         }
     }

@@ -16,9 +16,17 @@ struct RoleEditorDependenciesTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.m) {
-                MonoLabel(text: "Artifact Dependencies", marker: true)
-                    .padding(.horizontal, Spacing.standard)
-                    .padding(.top, Spacing.m)
+                HStack(spacing: Spacing.xs) {
+                    MonoLabel(text: "Artifact Dependencies")
+                    InfoTip(
+                        "Required artifacts must be produced by upstream roles before this role can start. Produced artifacts become available to downstream roles.",
+                        accessibilityLabel: "About artifact dependencies"
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Spacing.standard)
+                .padding(.top, Spacing.m)
+                .infoTipHoverScope()
 
                 if isEditingSupervisor {
                     supervisorDependenciesView
@@ -34,11 +42,6 @@ struct RoleEditorDependenciesTab: View {
                     )
                     .padding(.horizontal, Spacing.standard)
                 }
-
-                Text("Required artifacts must be produced by upstream roles before this role can start. Produced artifacts become available to downstream roles.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .padding(.horizontal, Spacing.standard)
 
                 roleTypeBanner
                     .padding(.horizontal, Spacing.standard)
@@ -100,8 +103,6 @@ struct RoleEditorDependenciesTab: View {
                 )
             }
 
-            TerminalDivider()
-
             VStack(alignment: .leading, spacing: Spacing.s) {
                 HStack {
                     Text("↑").font(Typography.termSm).foregroundStyle(Colors.artifact)
@@ -115,11 +116,11 @@ struct RoleEditorDependenciesTab: View {
                     .font(Typography.caption)
                     .padding(.horizontal, Spacing.s)
                     .padding(.vertical, Spacing.xs)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.surfaceCard)
+                    .background(Colors.surfaceCard)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                     )
-
                     .padding(Spacing.m)
             }
         }
@@ -145,7 +146,7 @@ struct RoleEditorDependenciesTab: View {
             } else {
                 roleTypeRow(
                     glyph: TerminalGlyph.skipped,
-                    color: Colors.textTertiary,
+                    color: Colors.textSecondary,
                     text: "Observer role \u{2014} participates only via consultations and meetings."
                 )
             }

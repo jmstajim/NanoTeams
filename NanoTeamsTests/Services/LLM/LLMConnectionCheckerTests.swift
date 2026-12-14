@@ -270,7 +270,7 @@ final class LLMConnectionCheckerTests: XCTestCase {
             baseURL: "http://127.0.0.1:8000", provider: .splash, session: session,
             resolver: StubLLMTokenResolver([:]))
         XCTAssertEqual(outcome, .http(200, served: ServedModel(
-            names: ["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"], contextLength: 131_072)))
+            names: ["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"], contextLength: 131_072, vision: true)))
     }
 
     /// A provider whose request names the model states none, whatever its 2xx carried.

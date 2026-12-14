@@ -133,6 +133,15 @@ enum RuntimePromptRegistry {
         name: "mcp__design__get_metadata",
         description: "Reads a node's metadata.",
         parameters: JSONSchema(type: "object", properties: ["node": JSONSchema.string("A node id.")], required: ["node"]))
+    /// One native macOS integration tool so the EventKit/Contacts injection boundary renders
+    /// in both `.promptTaught` and `.native` sample rows.
+    private static let sampleMacOSSchema = ToolSchema(
+        name: ToolNames.macOSCalendar,
+        description: "Read macOS Calendar events.",
+        parameters: JSONSchema(
+            type: "object",
+            properties: ["action": JSONSchema.string("Calendar action.", enumValues: ["list_events"])],
+            required: ["action"]))
     /// One refusal per verdict `LLMServerRefusal.modelFacingDescription` renders: both overflow
     /// kinds, then each disposition with and without a quotable code. The server's sentence is
     /// a sample on purpose — the text must come out the same whatever the server said.
@@ -301,6 +310,9 @@ enum RuntimePromptRegistry {
         rows.append(OneShotPrompt(file: "MCPJudgeService.swift", label: "MCPJudgeService.systemPrompt") {
             MCPJudgeService.systemPrompt(strictness: .standard)
         })
+        rows.append(OneShotPrompt(file: "MacOSJudgeService.swift", label: "MacOSJudgeService.systemPrompt") {
+            MacOSJudgeService.systemPrompt(restrictionLevel: .standard)
+        })
         rows.append(OneShotPrompt(file: "VisionAnalysisService.swift", label: "VisionAnalysisService.systemPrompt") {
             VisionAnalysisService.systemPrompt
         })
@@ -355,6 +367,94 @@ enum RuntimePromptRegistry {
                     reason: MCPPermissionService.reasonForAsking(.writesStated))
             ).outputJSON
         }
+        add("LLMExecutionService.gateMacOSCalls/declined") {
+            let service = LLMExecutionService(repository: NTMSRepository())
+            return service.makeMacOSDeniedResult(
+                call: StepToolCall(name: ToolNames.macOSCalendar, argumentsJSON: "{\"action\":\"create_event\"}"),
+                reason: "The Supervisor declined this call.").outputJSON
+        }
+        add("LLMExecutionService.gateMacOSCalls/nonAutovisor") {
+            let service = LLMExecutionService(repository: NTMSRepository())
+            return service.makeMacOSDeniedResult(
+                call: StepToolCall(name: ToolNames.macOSCalendar, argumentsJSON: "{\"action\":\"create_event\"}"),
+                reason: LLMExecutionService.macOSNonAutovisorMessage).outputJSON
+        }
+        add("MacOSIntegrationArgumentParser.notAutovisorError") {
+            MacOSIntegrationArgumentParser.notAutovisorError(
+                toolName: ToolNames.macOSCalendar, args: [:]
+            ).outputJSON
+        }
+        add("LLMExecutionService.gateMacOSCalls/approvalUnavailable") {
+            let service = LLMExecutionService(repository: NTMSRepository())
+            var policy = MacOSIntegrationPolicy.default
+            policy.masterEnabled = true
+            policy.calendar.enabled = true
+            policy.calendar.create = .ask
+            let reason = Self.macOSDecisionReason(MacOSPermissionService.evaluate(
+                integration: .calendar, action: "create_event", targetContainers: [], policy: policy))
+            return service.makeApprovalUnavailableResult(
+                call: StepToolCall(name: ToolNames.macOSCalendar, argumentsJSON: "{\"action\":\"create_event\"}"),
+                reason: LLMExecutionService.macOSNoApproverMessage(reason: reason)
+            ).outputJSON
+        }
+        // Every reason branch of `MacOSPermissionService.evaluate` plus all 4 `allowlistSummary`
+        // shapes so any rewording moves the fingerprint instead of shipping unversioned.
+        let macOSEvalSamples: [(String, MacOSIntegrationKind, String, [String], MacOSIntegrationPolicy)] = {
+            var rows: [(String, MacOSIntegrationKind, String, [String], MacOSIntegrationPolicy)] = []
+            rows.append(("masterOff", .calendar, "list_events", [], .default))
+            var intOff = MacOSIntegrationPolicy.default
+            intOff.masterEnabled = true
+            rows.append(("integrationOff", .calendar, "list_events", [], intOff))
+            var base = intOff
+            base.calendar.enabled = true
+            rows.append(("unknownAction", .calendar, "bogus", [], base))
+            var disallowed = base
+            disallowed.calendar.allowlistScope = .selectedOnly
+            disallowed.calendarNames = ["Work"]
+            rows.append(("disallowedContainer", .calendar, "create_event", ["Personal"], disallowed))
+            var emptyAllow = base
+            emptyAllow.calendar.allowlistScope = .selectedOnly
+            emptyAllow.calendarNames = []
+            rows.append(("emptyAllowlist", .calendar, "create_event", [], emptyAllow))
+            var modeOff = base
+            modeOff.calendar.create = .off
+            rows.append(("modeOff", .calendar, "create_event", [], modeOff))
+            var modeAsk = base
+            modeAsk.calendar.create = .ask
+            rows.append(("modeAsk", .calendar, "create_event", [], modeAsk))
+            var modeAutoJudge = base
+            modeAutoJudge.judgeEnabled = true
+            modeAutoJudge.calendar.create = .autoJudge
+            rows.append(("modeAutoJudge", .calendar, "create_event", [], modeAutoJudge))
+            var modeAutoJudgeOff = base
+            modeAutoJudgeOff.judgeEnabled = false
+            modeAutoJudgeOff.calendar.create = .autoJudge
+            rows.append(("modeAutoJudgeJudgeDisabled", .calendar, "create_event", [], modeAutoJudgeOff))
+            return rows
+        }()
+        for (name, integration, action, containers, policy) in macOSEvalSamples {
+            add("MacOSPermissionService.evaluate/\(name)") {
+                Self.macOSDecisionReason(MacOSPermissionService.evaluate(
+                    integration: integration, action: action, targetContainers: containers, policy: policy))
+            }
+        }
+        add("MacOSPermissionService.allowlistSummary/contacts") {
+            MacOSPermissionService.allowlistSummary(for: .contacts, rule: .defaultRule(for: .contacts))
+        }
+        add("MacOSPermissionService.allowlistSummary/all") {
+            MacOSPermissionService.allowlistSummary(for: .calendar, rule: .defaultRule(for: .calendar))
+        }
+        add("MacOSPermissionService.allowlistSummary/selectedOnlyEmpty") {
+            var rule = MacOSIntegrationRule.defaultRule(for: .calendar)
+            rule.allowlistScope = .selectedOnly
+            return MacOSPermissionService.allowlistSummary(for: .calendar, rule: rule)
+        }
+        add("MacOSPermissionService.allowlistSummary/selectedOnlyNamed") {
+            var rule = MacOSIntegrationRule.defaultRule(for: .calendar)
+            rule.allowlistScope = .selectedOnly
+            rule.allowedNames = ["Work"]
+            return MacOSPermissionService.allowlistSummary(for: .calendar, rule: rule)
+        }
         // The policy's reasons that sentence composes in — step 1's, and every arm of the
         // nearest-miss ladder. Until 2026-10-28 none was a row: the sample above spelled one
         // arm out as a literal, so an edit to any reason moved nothing.
@@ -374,6 +474,13 @@ enum RuntimePromptRegistry {
         add("NativeLMStudioClient.buildToolSchemaBody/mcpToolNative") {
             NativeLMStudioClient.buildToolSchemaBody(
                 tools: [sampleSchema, sampleMCPSchema], mode: .native)
+        }
+        add("NativeLMStudioClient.buildToolSchemaBody/macOSTool") {
+            NativeLMStudioClient.buildToolSchemaBody(tools: [sampleSchema, sampleMacOSSchema])
+        }
+        add("NativeLMStudioClient.buildToolSchemaBody/macOSToolNative") {
+            NativeLMStudioClient.buildToolSchemaBody(
+                tools: [sampleSchema, sampleMacOSSchema], mode: .native)
         }
         add("NativeLMStudioClient.buildToolSchemaBody/native") {
             NativeLMStudioClient.buildToolSchemaBody(tools: [sampleSchema], mode: .native)
@@ -477,6 +584,18 @@ enum RuntimePromptRegistry {
             LLMExecutionService.noToolCallNudge(
                 allowedToolNames: [ToolNames.readFile], questionnaire: false)
         }
+        add("LLMExecutionService.noToolCallNudge/native") {
+            LLMExecutionService.noToolCallNudge(
+                allowedToolNames: sampleTools, questionnaire: false, mode: .native)
+        }
+        add("LLMExecutionService.noToolCallNudge/waitForEventsNative") {
+            LLMExecutionService.noToolCallNudge(
+                allowedToolNames: [ToolNames.waitForEvents], questionnaire: false, mode: .native)
+        }
+        add("LLMExecutionService.noToolCallNudge/noneNative") {
+            LLMExecutionService.noToolCallNudge(
+                allowedToolNames: [ToolNames.readFile], questionnaire: false, mode: .native)
+        }
         add("LLMExecutionService.repetitiveNonToolNudge/askSupervisor") {
             LLMExecutionService.repetitiveNonToolNudge(
                 count: 2, allowedToolNames: [ToolNames.askSupervisor], questionnaire: false)
@@ -503,7 +622,26 @@ enum RuntimePromptRegistry {
             LLMExecutionService.repetitiveNonToolNudge(
                 count: 2, allowedToolNames: [ToolNames.readFile], questionnaire: false)
         }
+        add("LLMExecutionService.repetitiveNonToolNudge/native") {
+            LLMExecutionService.repetitiveNonToolNudge(
+                count: 2, allowedToolNames: sampleTools, questionnaire: false, mode: .native)
+        }
+        add("LLMExecutionService.repetitiveNonToolNudge/askSupervisorNative") {
+            LLMExecutionService.repetitiveNonToolNudge(
+                count: 2, allowedToolNames: [ToolNames.askSupervisor], questionnaire: false, mode: .native)
+        }
+        add("LLMExecutionService.repetitiveNonToolNudge/waitForEventsNative") {
+            LLMExecutionService.repetitiveNonToolNudge(
+                count: 2, allowedToolNames: [ToolNames.waitForEvents], questionnaire: false, mode: .native)
+        }
+        add("LLMExecutionService.repetitiveNonToolNudge/noneNative") {
+            LLMExecutionService.repetitiveNonToolNudge(
+                count: 2, allowedToolNames: [ToolNames.readFile], questionnaire: false, mode: .native)
+        }
         add("LLMExecutionService.missingArtifactsNudge") { LLMExecutionService.missingArtifactsNudge(missing: sampleArtifacts) }
+        add("LLMExecutionService.missingArtifactsNudge/native") {
+            LLMExecutionService.missingArtifactsNudge(missing: sampleArtifacts, mode: .native)
+        }
         add("LLMExecutionService.escalationClause") {
             LLMExecutionService.escalationClause(code: nil, tool: ToolNames.readFile, allowedToolNames: sampleTools)
         }
@@ -545,17 +683,40 @@ enum RuntimePromptRegistry {
         add("NoToolTurnNudges.noCallEnvelope") {
             NoToolTurnNudges.noCallEnvelope(allowedToolNames: sampleTools)
         }
-        add("NoToolTurnNudges.tokensOnly") { NoToolTurnNudges.tokensOnly() }
+        add("NoToolTurnNudges.tokensOnly") {
+            NoToolTurnNudges.tokensOnly(allowedToolNames: sampleTools)
+        }
+        add("NoToolTurnNudges.tokensOnly/native") {
+            NoToolTurnNudges.tokensOnly(allowedToolNames: sampleTools, mode: .native)
+        }
         add("NoToolTurnNudges.planningSalvage") {
             NoToolTurnNudges.planningSalvage(allowedToolNames: sampleTools)
         }
-        // The native arms (2026-09-13): no envelope to illustrate, a tool to name.
+        // The native arms: no envelope to illustrate, a tool to name.
         add("NoToolTurnNudges.planningSalvage/native") {
             NoToolTurnNudges.planningSalvage(allowedToolNames: sampleTools, mode: .native)
         }
         add("NoToolTurnNudges.reasoningChannel/native") {
             NoToolTurnNudges.reasoningChannel(
                 namedCalls: [ToolNames.readFile], allowedToolNames: sampleTools, mode: .native)
+        }
+        add("NoToolTurnNudges.missingToolName/native") {
+            NoToolTurnNudges.missingToolName(allowedToolNames: sampleTools, mode: .native)
+        }
+        add("NoToolTurnNudges.toolNameInsideArguments/native") {
+            NoToolTurnNudges.toolNameInsideArguments(allowedToolNames: sampleTools, mode: .native)
+        }
+        add("NoToolTurnNudges.malformedJSON/native") {
+            NoToolTurnNudges.malformedJSON(
+                defect: "parser error: unescaped control character",
+                allowedToolNames: sampleTools, mode: .native)
+        }
+        add("NoToolTurnNudges.noCallEnvelope/native") {
+            NoToolTurnNudges.noCallEnvelope(allowedToolNames: sampleTools, mode: .native)
+        }
+        add("NoToolTurnNudges.unrecognisedSentinel/native") {
+            NoToolTurnNudges.unrecognisedSentinel(
+                sentinel: "<|tool_call|", allowedToolNames: sampleTools, mode: .native)
         }
         add("NoToolTurnNudges.nativeCallRejected") {
             NoToolTurnNudges.nativeCallRejected(
@@ -575,6 +736,9 @@ enum RuntimePromptRegistry {
         }
         add("NoToolTurnNudges.revisionArtifacts") {
             NoToolTurnNudges.revisionArtifacts(allowedToolNames: sampleTools)
+        }
+        add("NoToolTurnNudges.revisionArtifacts/native") {
+            NoToolTurnNudges.revisionArtifacts(allowedToolNames: sampleTools, mode: .native)
         }
         add("HarmonyCallExample.envelope") {
             HarmonyCallExample.envelope(preferring: sampleTools)!
@@ -705,6 +869,9 @@ enum RuntimePromptRegistry {
         add("ToolRuntimeError.duplicateArgumentKey") {
             ToolRuntimeError.duplicateArgumentKey("command").errorDescription ?? ""
         }
+        add("ToolRuntimeError.malformedArgumentsJSON") {
+            ToolRuntimeError.malformedArgumentsJSON.errorDescription ?? ""
+        }
 
         // The argument vocabulary (2026-11-09). The refusals and the rename sentence over
         // sample inputs; every alias DETAIL and every IGNORE reason from the handlers' own
@@ -756,7 +923,7 @@ enum RuntimePromptRegistry {
                 add("ToolArgumentVocabulary.ignoredNote/\(row.tool)/\(row.key)") {
                     ToolArgumentVocabulary.ignoredNote(key: row.key, reason: reason)
                 }
-            case .alias, .readByHandler:
+            case .alias, .booleanAlias, .aliasMultiple, .readByHandler:
                 continue
             }
         }
@@ -791,6 +958,20 @@ enum RuntimePromptRegistry {
             add("LLMExecutionService.loopWarningMessage/\(name)") {
                 LLMExecutionService.loopWarningMessage(loopDetection: detection, allowedToolNames: sampleTools)
             }
+        }
+        add("LLMExecutionService.loopWarningMessage/repetitiveFailureInvalidArgs") {
+            LLMExecutionService.loopWarningMessage(
+                loopDetection: .repetitiveFailure(
+                    tool: ToolNames.readFile, count: 3, errorCode: ToolErrorCode.invalidArgs.rawValue),
+                allowedToolNames: sampleTools,
+                mode: .promptTaught)
+        }
+        add("LLMExecutionService.loopWarningMessage/repetitiveFailureInvalidArgsNative") {
+            LLMExecutionService.loopWarningMessage(
+                loopDetection: .repetitiveFailure(
+                    tool: ToolNames.readFile, count: 3, errorCode: ToolErrorCode.invalidArgs.rawValue),
+                allowedToolNames: sampleTools,
+                mode: .native)
         }
         add("LoopRecoveryPolicy.nudgePrefix") { LoopRecoveryPolicy.nudgePrefix }
         add("LoopRecoveryPolicy.stuckQuestionMarker") { LoopRecoveryPolicy.stuckQuestionMarker }
@@ -927,6 +1108,16 @@ enum RuntimePromptRegistry {
                 notes: "- sample note",
                 record: ["Ship the smaller change first."])
         }
+        add("CompactionPolicy.overflowFallbackSummary") {
+            CompactionPolicy.overflowFallbackSummary(
+                toolCalls: [
+                    StepToolCall(name: ToolNames.readFile, argumentsJSON: #"{"path":"src/App.swift"}"#, isError: false),
+                    StepToolCall(name: ToolNames.editFile, argumentsJSON: #"{"path":"src/App.swift"}"#, isError: false),
+                    StepToolCall(name: ToolNames.createArtifact, argumentsJSON: #"{"name":"Engineering Notes"}"#, isError: false),
+                ],
+                oversizedToolName: ToolNames.bash,
+                includeActivityDigest: true)!
+        }
 
         // Meetings and votes.
         add("ChangeRequestService.voteInstruction") { ChangeRequestService.voteInstruction }
@@ -978,6 +1169,9 @@ enum RuntimePromptRegistry {
                 reason: .iterationLimitReached(limit: 50))
         }
         add("JudgeReplyChannelPolicy.retryInstruction") { JudgeReplyChannelPolicy.retryInstruction }
+        add("BashJudgeService.judgeSystemPrompt/sandboxDisabled") {
+            BashJudgeService.judgeSystemPrompt(policy: BashPolicy(sandboxEnabled: false))
+        }
         add("BashJudgeService.judgeUserPrompt") { BashJudgeService.judgeUserPrompt(command: "ls", workingDirectory: nil) }
         // The computer-use judge's user turn, twice: a bare click renders the fence alone, and
         // the screen-context lines — the stale note among them — render only with a context.
@@ -1012,6 +1206,24 @@ enum RuntimePromptRegistry {
         add("MCPJudgeService.deniedEnvelopeMessage") {
             MCPJudgeService.deniedEnvelopeMessage(reason: "Deletes records.")
         }
+        for level in [MacOSJudgeRestrictionLevel.permissive, .strict] {
+            add("MacOSJudgeService.systemPrompt/\(level.rawValue)") {
+                MacOSJudgeService.systemPrompt(restrictionLevel: level)
+            }
+        }
+        add("MacOSJudgeService.userPrompt") {
+            MacOSJudgeService.userPrompt(call: MacOSJudgeCall(
+                integration: .calendar,
+                toolName: ToolNames.macOSCalendar,
+                action: "delete_event",
+                actionKind: .delete,
+                targetContainer: "Work",
+                allowlistSummary: "Selected calendars: Work",
+                argumentsJSON: #"{"action":"delete_event","id":"evt-1"}"#))
+        }
+        add("MacOSJudgeService.deniedEnvelopeMessage") {
+            MacOSJudgeService.deniedEnvelopeMessage(reason: "Deletes calendar event.")
+        }
         // What a judge's deny envelope carries when the RUNTIME wrote the reason: a transport
         // failure, an unparseable reply, an allow that stayed in the reasoning channel.
         add("JudgeFailClosedReason.bashNoVerdict") { JudgeFailClosedReason.bashNoVerdict }
@@ -1023,6 +1235,9 @@ enum RuntimePromptRegistry {
         add("JudgeFailClosedReason.mcpNoVerdict") { JudgeFailClosedReason.mcpNoVerdict }
         add("JudgeFailClosedReason.mcpUnparseable") { JudgeFailClosedReason.mcpUnparseable }
         add("JudgeFailClosedReason.mcpPromptTooLarge") { JudgeFailClosedReason.mcpPromptTooLarge }
+        add("JudgeFailClosedReason.macOSNoVerdict") { JudgeFailClosedReason.macOSNoVerdict }
+        add("JudgeFailClosedReason.macOSUnparseable") { JudgeFailClosedReason.macOSUnparseable }
+        add("JudgeFailClosedReason.macOSPromptTooLarge") { JudgeFailClosedReason.macOSPromptTooLarge }
         for subject in JudgeFailClosedReason.Subject.allCases {
             add("JudgeFailClosedReason.callFailed/\(subject.rawValue)") {
                 JudgeFailClosedReason.callFailed(subject: subject, message: "The request timed out.")
@@ -1037,6 +1252,9 @@ enum RuntimePromptRegistry {
         }
         add("MCPJudgeService.parse/denyWithoutReason") {
             MCPJudgeService.parse(#"{"decision":"DENY"}"#).reason
+        }
+        add("MacOSJudgeService.parse/denyWithoutReason") {
+            MacOSJudgeService.parse(#"{"decision":"DENY"}"#).reason
         }
         add("BashExplainService.explainUserPrompt") { BashExplainService.explainUserPrompt(command: "ls", workingDirectory: nil) }
 
@@ -1079,6 +1297,16 @@ enum RuntimePromptRegistry {
         // error messages / close-hint reason — every string `LLMExecutionService+Autovisor`
         // returns to the manager's tool-result channel.
         let sampleClock = Date(timeIntervalSince1970: 1_700_000_000)
+        let sampleUTC = TimeZone(secondsFromGMT: 0)!
+        add("AutovisorClockContext.format") {
+            AutovisorClockContext.format(now: sampleClock, timeZone: sampleUTC)
+        }
+        add("AutovisorClockContext.prepending") {
+            AutovisorClockContext.prepending(
+                to: "Review active folder tasks.",
+                now: sampleClock,
+                timeZone: sampleUTC)
+        }
         add("LLMExecutionService.autovisorUnavailableMessage") {
             LLMExecutionService.autovisorUnavailableMessage
         }
@@ -1227,6 +1455,12 @@ enum RuntimePromptRegistry {
         add("NTMSOrchestrator.timeoutNotPastElapsedMessage", audience: .externalAgent) {
             NTMSOrchestrator.timeoutNotPastElapsedMessage(elapsedSeconds: 7_200)
         }
+        // Shared with the built-in Autovisor (`applyControlTask` `.setTimeout`); register a
+        // separate `.localModel` row so local provenance tracks edits without moving
+        // `expectedExternalAgentFingerprint`.
+        add("NTMSOrchestrator.timeoutNotPastElapsedMessage/localModel") {
+            NTMSOrchestrator.timeoutNotPastElapsedMessage(elapsedSeconds: 7_200)
+        }
         add("NTMSOrchestrator.foreignTaskRefusalMessage", audience: .externalAgent) {
             NTMSOrchestrator.foreignTaskRefusalMessage(taskID: 3)
         }
@@ -1305,6 +1539,11 @@ enum RuntimePromptRegistry {
         add("ExternalAutovisorOperations.continuationPausesAtOnceWarning", audience: .externalAgent) {
             ExternalAutovisorOperations.continuationPausesAtOnceWarning
         }
+        // Shared with the built-in Autovisor (`applyControlTask` `.setTimeout`); kept beside
+        // the `.externalAgent` row so `expectedExternalAgentFingerprint` stays unchanged.
+        add("ExternalAutovisorOperations.continuationPausesAtOnceWarning/localModel") {
+            ExternalAutovisorOperations.continuationPausesAtOnceWarning
+        }
         // The refusals production writes, rendered through the builders it calls (F6 T3: hand-
         // written copies until 2026-11-12).
         for sample in ControlVerb.TimeoutRefusal.registrySamples {
@@ -1368,5 +1607,12 @@ enum RuntimePromptRegistry {
 
     nonisolated private static func orNone(_ value: String?) -> String {
         value ?? "(none)"
+    }
+
+    nonisolated private static func macOSDecisionReason(_ decision: MacOSPermissionDecision) -> String {
+        switch decision {
+        case .allow: "(allow)"
+        case .deny(let reason), .ask(let reason), .autoJudge(let reason): reason
+        }
     }
 }

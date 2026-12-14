@@ -17,13 +17,20 @@ import SwiftUI
 /// writes entirely — the field becomes a no-op so a disabled URL doesn't
 /// orphan a Keychain entry.
 struct LLMTokenField: View {
+    /// Default short hint string kept for `init` compatibility with existing callers.
+    nonisolated static let defaultInheritedHint = "Inherits the token from the main LLM server"
+
+    /// Shared click-only `InfoTip` copy for hosts that attach an info button beside a
+    /// Server Address field while `LLMTokenField.canEdit(...)` is `false`.
+    nonisolated static let inheritedHintTooltip =
+        "Inherits the token from the main LLM server. Enter a custom Server Address to save a separate API token."
+
     let baseURL: String
     @Binding var token: String
     var isEnabled: Bool = true
-    /// Caption shown in place of the field when it's disabled because the
-    /// URL is empty (e.g. Vision card inheriting the main LLM token).
-    /// Default fits the most common case.
-    var inheritedHint: String = "Inherits the token from the main LLM server"
+    /// Optional host-supplied hint kept for source compatibility; rendered via a
+    /// hover-revealed `InfoTip` on the Server Address row when `canEdit == false`.
+    var inheritedHint: String = LLMTokenField.defaultInheritedHint
 
     private let storage: any SecureTokenStorage
     /// Optional callback invoked on Keychain write failure so the parent can
@@ -39,7 +46,7 @@ struct LLMTokenField: View {
         baseURL: String,
         token: Binding<String>,
         isEnabled: Bool = true,
-        inheritedHint: String = "Inherits the token from the main LLM server",
+        inheritedHint: String = LLMTokenField.defaultInheritedHint,
         storage: any SecureTokenStorage = KeychainSecureTokenStorage(),
         onSaveError: ((Error) -> Void)? = nil,
         onLoadError: ((Error) -> Void)? = nil
@@ -71,8 +78,6 @@ struct LLMTokenField: View {
         Group {
             if canEdit {
                 editableField
-            } else {
-                inheritedHintRow
             }
         }
         .onAppear { reload() }
@@ -110,31 +115,17 @@ struct LLMTokenField: View {
                     Button {
                         token = ""
                     } label: {
-                        Image(systemName: "xmark.circle")
-                            .foregroundStyle(Colors.textTertiary)
+                        Image(systemName: "xmark")
+                            .font(Typography.termXs.weight(.medium))
+                            .foregroundStyle(Colors.textSecondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Clear API token")
                     .accessibilityLabel("Clear API token")
                 }
             }
-    }
-
-    @ViewBuilder
-    private var inheritedHintRow: some View {
-        HStack(spacing: Spacing.xs) {
-            Image(systemName: "arrow.turn.down.right")
-                .foregroundStyle(Colors.textTertiary)
-            Text(inheritedHint)
-                .foregroundStyle(Colors.textTertiary)
-            Spacer(minLength: 0)
-        }
-        .font(Typography.monoCaption)
-        .padding(Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceElevatedSubtle)
-        )
     }
 
     private var persistence: LLMTokenFieldPersistence {

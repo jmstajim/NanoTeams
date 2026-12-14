@@ -15,6 +15,7 @@ nonisolated enum ToolCategory: String, Codable {
     case delegation
     case shell
     case computerUse
+    case macOS
 }
 
 // MARK: - ToolHandlerDependencies
@@ -48,6 +49,9 @@ nonisolated struct ToolHandlerDependencies {
     let searchContextBefore: Int
     /// Default `context_after` for `search` when the LLM omits the argument.
     let searchContextAfter: Int
+    /// Native macOS adapters (Calendar, Reminders, Contacts). Defaults to `.inert` everywhere
+    /// except `NanoTeamsApp.swift` where `.live` is injected.
+    let macOSAdapters: MacOSSystemAdapters
     // Nothing of the `bash` sandbox is a dependency: the loopback ports it reserves and the
     // sandbox settings (switch, grants, fallback) are read per tool batch and ride
     // `ToolExecutionContext.guardedLoopbackPorts` / `.bashSandbox` — a step-entry value baked in
@@ -63,7 +67,8 @@ nonisolated struct ToolHandlerDependencies {
         readFileMaxLines: Int,
         searchMaxResults: Int,
         searchContextBefore: Int,
-        searchContextAfter: Int
+        searchContextAfter: Int,
+        macOSAdapters: MacOSSystemAdapters = .inert
     ) {
         self.workFolderRoot = workFolderRoot
         self.resolver = resolver
@@ -74,6 +79,7 @@ nonisolated struct ToolHandlerDependencies {
         self.searchMaxResults = searchMaxResults
         self.searchContextBefore = searchContextBefore
         self.searchContextAfter = searchContextAfter
+        self.macOSAdapters = macOSAdapters
     }
 }
 

@@ -16,7 +16,8 @@ import SwiftUI
 /// `.preferredColorScheme(_:)` modifier in `NanoTeamsApp`.
 struct ThemeSettingsView: View {
     @AppStorage(UserDefaultsKeys.activeTheme) private var activeThemeRaw: String = Theme.defaultTheme.rawValue
-    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var spinnerGlitchEnabled: Bool = true
+    @AppStorage(UserDefaultsKeys.spinnerGlitchEnabled) private var spinnerGlitchEnabled: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Drives the Effects-card preview spinner's ticker on/off as the card
     /// scrolls in/out of the viewport (it sits below the tall theme grid, so
     /// it's usually off-screen). Starts `true` so an on-screen card animates
@@ -30,11 +31,11 @@ struct ThemeSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 pickerCard
                 effectsCard
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -45,19 +46,19 @@ struct ThemeSettingsView: View {
     private var pickerCard: some View {
         SettingsCard(
             header: "Theme",
-            footer: "System follows your macOS appearance setting."
+            info: "System follows your macOS appearance setting."
         ) {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: Spacing.m)],
+                columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: Spacing.s)],
                 alignment: .leading,
-                spacing: Spacing.m
+                spacing: Spacing.s
             ) {
                 ForEach(Theme.allCases) { theme in
                     ThemeTile(
                         theme: theme,
                         isSelected: activeTheme == theme
                     ) {
-                        withAnimation(Animations.quick) {
+                        withAnimation(reduceMotion ? nil : Animations.quick) {
                             activeThemeRaw = theme.rawValue
                         }
                     }
@@ -72,27 +73,19 @@ struct ThemeSettingsView: View {
         SettingsCard(
             header: "Effects"
         ) {
-            VStack(spacing: 0) {
-                HStack(spacing: Spacing.m) {
-                    SettingsToggleRow(
-                        title: "Spinner glitch effect",
-                        icon: "waveform.path",
-                        isOn: $spinnerGlitchEnabled
-                    )
-                    // Live preview so the user sees the effect while toggling.
-                    // Gated on scroll visibility so its 80ms ticker doesn't run
-                    // while the card is scrolled out of view below the grid.
-                    NTMSLoader(.small, isVisible: isPreviewVisible)
-                        .padding(.trailing, Spacing.s)
-                        .onScrollVisibilityChange(threshold: 0.1) { isPreviewVisible = $0 }
-                }
-
-                Text("Occasional hacker-style glitch bursts on the loading spinner. The spinner keeps rotating either way.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
+            HStack(spacing: Spacing.s) {
+                SettingsToggleRow(
+                    title: "Spinner glitch effect",
+                    icon: "waveform.path",
+                    isOn: $spinnerGlitchEnabled,
+                    info: "Occasional hacker-style glitch bursts on the loading spinner. The spinner keeps rotating either way."
+                )
+                // Live preview so the user sees the effect while toggling.
+                // Gated on scroll visibility so its 80ms ticker doesn't run
+                // while the card is scrolled out of view below the grid.
+                NTMSLoader(.small, isVisible: isPreviewVisible)
+                    .padding(.trailing, Spacing.s)
+                    .onScrollVisibilityChange(threshold: 0.1) { isPreviewVisible = $0 }
             }
         }
     }
@@ -117,15 +110,15 @@ private struct ThemeTile: View {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 preview
                 Text(theme.displayName)
-                    .font(Typography.caption)
+                    .font(Typography.termXs)
                     .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
                     .lineLimit(1)
             }
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
-        .animation(Animations.quick, value: isSelected)
-        .animation(Animations.quick, value: isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isSelected)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
     }
 
     @ViewBuilder
@@ -133,16 +126,15 @@ private struct ThemeTile: View {
         ZStack {
             previewSurface
                 .frame(height: tileHeight)
-                .clipShape(RoundedRectangle.squircle(CornerRadius.medium))
+                .clipped()
 
-            RoundedRectangle.squircle(CornerRadius.medium)
+            Rectangle()
                 .strokeBorder(
                     isSelected ? Colors.accent : (isHovered ? Colors.borderStrong : Colors.borderSubtle),
                     lineWidth: isSelected ? 2 : 1
                 )
                 .frame(height: tileHeight)
         }
-        .shadow(.ui)
     }
 
     @ViewBuilder
@@ -165,22 +157,28 @@ private struct ThemeTile: View {
         }
     }
 
-    /// Renders a palette's surfaces ramp + accent stripe inside the tile.
+    /// Renders a palette's surfaces ramp + text/accent stripe inside the flat tile.
     private func paletteStripe(_ palette: ThemePalette) -> some View {
         ZStack {
             hexColor(palette.surfacePrimary)
 
-            HStack(spacing: 4) {
-                hexColor(palette.surfaceCard)
-                hexColor(palette.surfaceElevated)
-                hexColor(palette.accent)
-            }
-            .mask {
-                HStack(spacing: 4) {
-                    RoundedRectangle.squircle(CornerRadius.small)
-                    RoundedRectangle.squircle(CornerRadius.small)
-                    RoundedRectangle.squircle(CornerRadius.small)
+            VStack(spacing: Spacing.xxs) {
+                HStack(spacing: Spacing.hairline) {
+                    hexColor(palette.surfaceCard)
+                    hexColor(palette.surfaceElevated)
+                    hexColor(palette.accent)
                 }
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(hexColor(palette.borderSubtle), lineWidth: Spacing.hairline)
+                )
+
+                HStack(spacing: Spacing.hairline) {
+                    hexColor(palette.textPrimary)
+                    hexColor(palette.textTertiary)
+                    hexColor(palette.accent)
+                }
+                .frame(height: 3)
             }
             .padding(Spacing.s)
         }
@@ -198,6 +196,16 @@ private struct ThemeTile: View {
 // MARK: - Previews
 
 #Preview("Theme Settings") {
+    @Previewable @State var previewDefaults: UserDefaults = {
+        let suiteName = "com.nanoteams.preview.theme"
+        let storage = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        storage.removePersistentDomain(forName: suiteName)
+        return storage
+    }()
     ThemeSettingsView()
-        .frame(width: 720, height: 600)
+        .defaultAppStorage(previewDefaults)
+        .fontDesign(.monospaced)
+        .tint(Colors.accent)
+        .background(Colors.surfacePrimary)
+        .frame(width: 720, height: 660)
 }

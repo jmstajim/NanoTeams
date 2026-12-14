@@ -86,7 +86,7 @@ final class StatusRecoveryServiceTests: XCTestCase {
     /// RED before 2026-11-07: recovery recorded no cause.
     func testParkingAnInterruptedRun_recordsTheRecoveredCause() {
         var task = makePairedTask(stepStatus: .running, roleStatus: .working)
-        task.runs[0].timedOutAt = Date(timeIntervalSince1970: 1_799_971_200)
+        task.runs[0].timedOutAt = Date(timeIntervalSince1970: 1_800_050_400)
         task.runs[0].pauseCause = .runTimedOut
 
         StatusRecoveryService.recoverStaleStatuses(in: &task, team: Self.finalOnly)
@@ -100,7 +100,7 @@ final class StatusRecoveryServiceTests: XCTestCase {
     /// of the pause it stands in.
     func testARunAlreadyPausedByItsTimeout_keepsItsCause() {
         var task = makePairedTask(stepStatus: .paused, roleStatus: .working)
-        task.runs[0].timedOutAt = Date(timeIntervalSince1970: 1_799_971_200)
+        task.runs[0].timedOutAt = Date(timeIntervalSince1970: 1_800_050_400)
         task.runs[0].pauseCause = .runTimedOut
 
         StatusRecoveryService.recoverStaleStatuses(in: &task, team: Self.finalOnly)
@@ -118,7 +118,7 @@ final class StatusRecoveryServiceTests: XCTestCase {
     /// RED before D2: `.pending` survived the launch.
     func testRecovery_closesAPendingChangeRequestAsFailed() {
         var task = makePairedTask(stepStatus: .done, roleStatus: .done)
-        let decidedAt = Date(timeIntervalSince1970: 1_799_971_200)
+        let decidedAt = Date(timeIntervalSince1970: 1_800_050_400)
         task.runs[0].changeRequests = [
             ChangeRequest(requestingRoleID: "r", targetRoleID: "software_engineer",
                           changes: "c", reasoning: "r", status: .pending),

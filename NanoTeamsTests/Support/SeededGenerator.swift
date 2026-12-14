@@ -4,7 +4,7 @@ import Foundation
 /// its seed alone (Swift ships no seedable RNG; production uses `SystemRandomNumberGenerator`).
 ///
 /// One home (CLAUDE.md #51): until 2026-09-03 this was a `private` copy in each of
-/// `ModelTokenCleanerTailTests`, `WatchtowerFigletBannerTests` and `PromptImprovementDisplayTests`,
+/// `ModelTokenCleanerTailTests` and `PromptImprovementDisplayTests`,
 /// and the fourth randomized suite (`MessageLoopDetectorTests`) drew from the system generator —
 /// so a failing trial there printed its trial number and nothing that could be replayed. Include the seed in
 /// every assertion message: `xcodebuild` strips them (CLAUDE.md Testing Conventions #7), but a

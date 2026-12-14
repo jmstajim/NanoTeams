@@ -277,7 +277,14 @@ extension LLMExecutionService {
             if case .failed = amendmentResult {
                 return .failed("Change request had a TIED VOTE — auto-approved, but \(amendmentResult.text)")
             }
-            return .ok("Change request had a TIED VOTE — auto-approved. \(amendmentResult.text)")
+            // Mirror `case .approved`: a tied vote auto-approves and runs the exact same
+            // amendment, so this step is superseded and its build runners are withheld too.
+            return .ok(
+                "Change request had a TIED VOTE — auto-approved. \(amendmentResult.text) "
+                    + "Your current output will be superseded by your own re-run once "
+                    + "\(targetRoleDef.name) finishes, and the build runners are withheld "
+                    + "until then — the tree is being rewritten. Finish this step with what "
+                    + "you already have.")
         }
     }
 

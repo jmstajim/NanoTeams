@@ -27,9 +27,10 @@ struct GenerateTeamSheet: View {
                 idleBody
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: 380)
-        .background(Colors.surfaceBackground)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         .task { isFocused = true }
         // HAZARD (CLAUDE.md #50): a `.background { ViewBuilder }` holding a focusable,
         // responder-participating view on an ANCESTOR is a measured per-CA-frame hitch — the
@@ -43,7 +44,7 @@ struct GenerateTeamSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .hidden()
         }
-        .animation(Animations.quick, value: isGenerating)
+        .animationWithReduceMotion(Animations.quick, value: isGenerating)
         .onChange(of: isGenerating) { _, newValue in
             if !newValue { isFocused = true }
         }
@@ -68,17 +69,16 @@ struct GenerateTeamSheet: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .top, spacing: Spacing.s) {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                MonoLabel(text: "Generate a team", marker: true)
-
-                Text("Describe what you need the team for — a task, a project, or a goal.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-            }
-            Spacer(minLength: 0)
+        HStack(spacing: Spacing.xs) {
+            MonoLabel(text: "Generate a team")
+            InfoTip(
+                "Describe what you need the team for — a task, a project, or a goal.",
+                accessibilityLabel: "About generating a team"
+            )
+            Spacer()
             CloseButton(action: cancel)
         }
+        .infoTipHoverScope()
     }
 
     // MARK: - Input
@@ -95,7 +95,7 @@ struct GenerateTeamSheet: View {
         .foregroundStyle(Colors.textPrimary)
         .focused($isFocused)
         .disabled(isGenerating)
-        .inputSurface(.editor, minHeight: 220, alignment: .topLeading) { PromptMarker(cursor: true) }
+        .inputSurface(.editor, minHeight: 220, alignment: .topLeading) { PromptMarker(cursor: false) }
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -112,23 +112,11 @@ struct GenerateTeamSheet: View {
 
             DictationMicButton(text: $taskDescription)
 
-            Button {
-                submit()
-            } label: {
-                Text("Generate")
-                    .font(Typography.subheadlineSemibold)
-                    .foregroundStyle(canSubmit ? Colors.textOnAccent : Colors.textTertiary)
-                    .padding(.horizontal, Spacing.standard)
-                    .padding(.vertical, Spacing.s)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(canSubmit ? Colors.accent : Colors.surfaceElevated)
-                    )
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!canSubmit)
-            .animation(Animations.quick, value: canSubmit)
+            Button("Generate", action: submit)
+                .buttonStyle(.terminalPrimary)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSubmit)
+                .animationWithReduceMotion(Animations.quick, value: canSubmit)
         }
     }
 
@@ -140,21 +128,10 @@ struct GenerateTeamSheet: View {
             NTMSLoader(.large)
             MonoLabel(text: "Generating team", accent: true)
             Spacer(minLength: 0)
-            capsuleCancelButton
+            Button("Cancel", action: cancel)
+                .buttonStyle(.terminalSecondary)
         }
         .frame(maxWidth: .infinity, minHeight: idleContentHeight)
-    }
-
-    private var capsuleCancelButton: some View {
-        Button(action: cancel) {
-            Text("Cancel")
-                .font(Typography.subheadlineSemibold)
-                .foregroundStyle(Colors.textSecondary)
-                .padding(.horizontal, Spacing.standard)
-                .padding(.vertical, Spacing.s)
-                .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
-        }
-        .buttonStyle(.plain)
     }
 
     private func cancel() {
@@ -206,4 +183,5 @@ struct GenerateTeamSheet: View {
 #Preview("Generate Team Sheet") {
     GenerateTeamSheet(onGenerate: { _ in nil })
         .environment(DictationService())
+        .fontDesign(.monospaced)
 }

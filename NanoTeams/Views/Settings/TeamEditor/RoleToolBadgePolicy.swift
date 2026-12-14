@@ -282,6 +282,13 @@ nonisolated enum RoleToolBadgePolicy {
         /// (that is the step set) and not selectable; listed so the editor and the
         /// row tooltip can say the role has it.
         let meetingOnly: [String]
+        /// Tools auto-injected for Autovisor ONLY on interactive passes (human present),
+        /// when resolved against an unattended baseline (`approval.humanPresent == false`) —
+        /// enabled `macos_*` tools whose active axes require `.ask` (no unattended actions)
+        /// and `ask_supervisor_form` while Supervisor mode is not `.off`. Not in `effective`
+        /// (that is the unattended step set); listed so the editor and the row tooltip
+        /// honestly report what becomes available in interactive chats.
+        let interactiveOnly: [String]
         /// What this role can truthfully be told about the gavel, computed over every legal
         /// `(requester, target)` pair on this roster. `meetingOnly` above answers "does it
         /// hold `conclude_meeting` in a MEETING"; this answers the question 1.9.18 opened —
@@ -299,12 +306,14 @@ nonisolated enum RoleToolBadgePolicy {
         var isSilent: Bool {
             effective.isEmpty && notInstalled.isEmpty
                 && policyBlocked.isEmpty && unavailableHere.isEmpty
+                && interactiveOnly.isEmpty
         }
 
         /// A tool the role selected has no handler at all, or nothing ships despite
         /// a non-empty selection. Everything else is routine configuration.
         var needsAttention: Bool {
-            !notInstalled.isEmpty || (effective.isEmpty && !isSilent)
+            !notInstalled.isEmpty
+                || (effective.isEmpty && (!unavailableHere.isEmpty || !policyBlocked.isEmpty))
         }
 
         /// Shipped names the user DID select.
@@ -317,13 +326,15 @@ nonisolated enum RoleToolBadgePolicy {
     /// Names that are stripped out of `toolIDs` structurally, whatever the role
     /// configured. Mirrors `resolveToolSchemas` step 3.0 + `unavailableToRoles`.
     private static var structurallyBlocked: Set<String> {
-        ToolHandlerRegistry.unavailableToRoles.union([
-            ToolNames.delegateToTeam,
-            ToolNames.cancelDelegation,
-            ToolNames.resumeDelegation,
-            ToolNames.forwardToTeam,
-            "list_teams",
-        ])
+        ToolHandlerRegistry.unavailableToRoles
+            .union(ToolNames.macOSIntegrationTools)
+            .union([
+                ToolNames.delegateToTeam,
+                ToolNames.cancelDelegation,
+                ToolNames.resumeDelegation,
+                ToolNames.forwardToTeam,
+                "list_teams",
+            ])
     }
 
     /// Compact digest of every role field `model(…)` reads, for memo keys.
@@ -358,6 +369,7 @@ nonisolated enum RoleToolBadgePolicy {
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy,
         mcpGrants: MCPGrantCatalogue = .empty,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
         fileManager: FileManager = .default
     ) -> Model {
         let shipped = EffectiveToolset.resolve(
@@ -374,6 +386,7 @@ nonisolated enum RoleToolBadgePolicy {
             // approver: asked with `true` "by construction", every Manual server's tool counted
             // as shipped on an Autonomous team while the runtime withheld it (F46).
             mcpTools: mcpGrants.resolvedTools(humanPresent: approval.humanPresent),
+            macOSPolicy: macOSPolicy,
             fileManager: fileManager
         )
         let effectiveNames = Set(shipped.map(\.name))
@@ -427,6 +440,28 @@ nonisolated enum RoleToolBadgePolicy {
         // runtime appends (`MeetingCoordinator.speakerTools`), not restated here.
         let isCoordinator = team.map { $0.canHoldMeetings && $0.meetingCoordinatorID == role.id } ?? false
         let meetingOnly = isCoordinator ? MeetingCoordinator.coordinatorOnlyToolNames.sorted() : []
+        // Autovisor tools that ship only on interactive passes (`humanPresent == true`):
+        // `.ask`-only macOS integrations (zero unattended actions) and `ask_supervisor_form`.
+        let isAutovisor = !role.isSupervisor
+            && (team?.templateID == AutovisorConstants.teamTemplateID
+                || role.systemRoleID == AutovisorConstants.managerRoleSystemID)
+        var interactiveOnly: [String] = []
+        if isAutovisor, !approval.humanPresent {
+            if team?.settings.supervisorMode != .off,
+               installed.contains(ToolNames.askSupervisorForm),
+               !effectiveNames.contains(ToolNames.askSupervisorForm) {
+                interactiveOnly.append(ToolNames.askSupervisorForm)
+            }
+            for kind in MacOSIntegrationKind.allCases {
+                let name = kind.toolName
+                guard !effectiveNames.contains(name),
+                      !MacOSPermissionService.allowedActions(
+                          for: kind, policy: macOSPolicy, humanPresent: true
+                      ).isEmpty
+                else { continue }
+                interactiveOnly.append(name)
+            }
+        }
         // The editor holds no vote, but it is not ignorant: which `(requester, target)` pairs
         // are legal is a static property of the team GRAPH, and the graph is what it is
         // editing. So the standing is COMPUTED over every legal pair by the one seat rule,
@@ -444,6 +479,7 @@ nonisolated enum RoleToolBadgePolicy {
             policyBlocked: policyBlocked.sorted(),
             unavailableHere: unavailable.mapValues { $0.sorted() },
             meetingOnly: meetingOnly,
+            interactiveOnly: interactiveOnly.sorted(),
             chair: chair
         )
     }
@@ -496,6 +532,9 @@ nonisolated enum RoleToolBadgePolicy {
         }
         if !model.meetingOnly.isEmpty {
             blocks.append("In meeting turns only (coordinator): " + model.meetingOnly.joined(separator: ", "))
+        }
+        if !model.interactiveOnly.isEmpty {
+            blocks.append("In interactive chats only: " + model.interactiveOnly.joined(separator: ", "))
         }
         if let chair = chairSentence(model.chair, roleNames: roleNames) {
             blocks.append(chair)

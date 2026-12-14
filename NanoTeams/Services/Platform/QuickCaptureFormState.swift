@@ -561,6 +561,13 @@ final class QuickCaptureFormState {
             return hasSubmittableAnswerText || !answerAttachments.isEmpty
                 || !answerClippedTexts.isEmpty || hasAnsweredInquiry(of: payload)
         }
+        if case .autovisorReady = mode {
+            return hasSubmittableAnswerText || !answerAttachments.isEmpty
+                || !answerClippedTexts.isEmpty
+        }
+        if case .autovisorUnavailable = mode {
+            return false
+        }
         // Chat-mode working lets the user queue the next message — same rules as answer mode.
         // Non-chat working has no composer, so submit is always disabled there.
         if let isChatMode = mode.liveTaskChatMode {

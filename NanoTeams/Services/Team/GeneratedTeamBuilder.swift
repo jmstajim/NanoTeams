@@ -63,7 +63,11 @@ nonisolated enum GeneratedTeamBuilder {
 
         var roles: [TeamRoleDefinition] = [supervisorRole]
         for roleConfig in config.roles where !isSupervisorName(roleConfig.name) {
-            let (validTools, dropped) = validateToolNames(roleConfig.tools)
+            var (validTools, dropped) = validateToolNames(roleConfig.tools)
+            let validToolSet = Set(validTools)
+            if validToolSet.contains(ToolNames.readFile), !validToolSet.contains(ToolNames.readLines) {
+                validTools.append(ToolNames.readLines)
+            }
             if !dropped.isEmpty {
                 warnings.append(
                     "Role '\(roleConfig.name)': dropped unknown tool(s) \(dropped.joined(separator: ", "))."
@@ -175,6 +179,7 @@ nonisolated enum GeneratedTeamBuilder {
             id: NTMSID.from(name: "\(teamSeed)_gen_\(uniqueSuffix)"),
             name: config.name,
             description: config.description,
+            systemPromptTemplate: Self.generatedSystemPromptTemplate,
             roles: roles,
             artifacts: artifacts,
             settings: settings,
@@ -183,6 +188,51 @@ nonisolated enum GeneratedTeamBuilder {
 
         return BuildResult(team: team, warnings: warnings)
     }
+
+    /// System-prompt template for generated teams. Extends `SystemTemplates.genericTemplate`
+    /// with a mode-neutral `## Constraints` section so every generated role carries all five
+    /// contract blocks (`R3.1.2`).
+    static let generatedSystemPromptTemplate: String = """
+    ## Role
+    {roleName}.
+    
+    ## Team
+    Members: {teamRoles}.
+    
+    Team purpose: {teamDescription}
+    {positionContext}
+    
+    ## Conversation mechanics
+    {conversationMechanics}
+    
+    ## Work folder
+    {workFolderContext}
+    
+    ## Guidance
+    {roleGuidance}
+    
+    ## Skills
+    {roleSkills}
+    
+    ## Constraints
+    - Describe only steps an LLM can execute with your available tools; skip meetings, staffing, budgets, schedules, external approvals, and placeholder links.
+    - Focus only on your own responsibilities — teammates own theirs.
+    - Stay within the scope defined by the Supervisor task and work folder context.
+    - Only claim files, artifacts, or verification results you actually produced or observed via tools.
+    
+    ## Deliverables
+    {expectedArtifacts}
+    {artifactInstructions}
+    
+    ## Global guidance
+    {globalContext}
+    
+    ## Tool Calling
+    {toolCalling}
+    
+    ## Final reminder
+    {stepEnding}
+    """
 
     /// Convenience for callers that don't care about warnings (notably tests).
     static func buildTeam(from config: GeneratedTeamConfig) -> Team {
@@ -240,6 +290,7 @@ nonisolated enum GeneratedTeamBuilder {
         ToolHandlerRegistry.allTypes.filter { $0.availableToRoles }.map { $0.name })
         .subtracting(ToolHandlerRegistry.delegationToolsExcludedFromToolIDs)
         .subtracting(AutovisorConstants.managerMandatoryToolIDs)
+        .subtracting(ToolHandlerRegistry.macOSIntegrationTools)
 
     private static func validateToolNames(_ names: [String]) -> (valid: [String], dropped: [String]) {
         var valid: [String] = []

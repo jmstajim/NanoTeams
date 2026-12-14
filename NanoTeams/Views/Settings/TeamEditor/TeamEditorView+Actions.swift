@@ -50,9 +50,11 @@ extension TeamEditorView {
         // to be opened, and the team it builds belongs to this one.
         let lifecycle = store.currentFolderLifecycle
         do {
-            var effectiveConfig = LLMExecutionService.buildEffectiveConfig(
-                globalConfig: store.globalLLMConfig,
-                roleOverride: store.configuration.teamGenLLMOverride
+            var effectiveConfig = try await store.resolveServedModel(
+                for: LLMExecutionService.buildEffectiveConfig(
+                    globalConfig: store.globalLLMConfig,
+                    roleOverride: store.configuration.teamGenLLMOverride
+                )
             )
             // The same memo the runtime path reads, for the model the override names.
             effectiveConfig.toolCallingMode = await store.resolveToolCallingMode(for: effectiveConfig)

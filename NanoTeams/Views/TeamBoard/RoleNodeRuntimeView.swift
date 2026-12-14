@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Role Node Runtime View
 
-/// A role node in the runtime graph showing execution status.
+/// A flat Phosphor Tiling role node in the runtime graph showing role icon, name, and execution status.
 struct RoleNodeRuntimeView: View {
     let roleID: String
     let roleName: String
@@ -18,8 +18,6 @@ struct RoleNodeRuntimeView: View {
     var isEngineRunning: Bool = true
     var isInMeeting: Bool = false
     /// Ready to run, but waiting for a concurrency slot (`RoleConcurrencyMode.single`).
-    /// An engine-pass projection, not a `RoleExecutionStatus` — the role really is
-    /// `.idle`/`.ready`; what this says is why it is still sitting there.
     var isQueued: Bool = false
     var isReviewNode: Bool = false
     var roleTintColor: Color = Colors.neutral
@@ -29,11 +27,6 @@ struct RoleNodeRuntimeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canRestart: Bool { onRestart != nil && status.canRestart }
-    /// Matches `NTMSOrchestrator.correctRole` acceptance: the orchestrator only
-    /// requires engine `.paused` + a paused step. The role's own status can sit at
-    /// `.working` (normal pause) or `.idle`/`.ready` (post-app-restart recovery),
-    /// so allow any non-terminal role here — the orchestrator re-verifies and
-    /// surfaces errors if the user picks a role that can't actually be corrected.
     private var canCorrect: Bool {
         guard onCorrect != nil, isPaused else { return false }
         switch status {
@@ -53,42 +46,34 @@ struct RoleNodeRuntimeView: View {
     }
     private var statusDisplayColor: Color {
         if isReviewNode { return Colors.purple }
-        // The same neutral a not-yet-started role wears: queued is a WAIT, and giving it its
-        // own colour would put a ninth hue on a graph whose eight already carry a meaning.
         if isQueued { return Colors.neutral }
         return status.displayColor(isInMeeting: isInMeeting, isPaused: isPaused)
     }
 
     var body: some View {
+        let style = nodeStyle
+        let effectiveBorderColor = isSelected ? Colors.accent : (status == .idle ? Colors.borderSubtle : style.borderColor)
+        let effectiveBorderWidth: CGFloat = isSelected ? 2 : max(Spacing.hairline, style.borderWidth)
+
         Button(action: onSelect) {
-            VStack(spacing: 4) {
-                // Role icon (SF Symbol) in a sharp terminal chip
-                ZStack {
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.surfaceElevated)
-                        .frame(width: 32, height: 32)
-                        .overlay(
-                            RoundedRectangle.squircle(CornerRadius.small)
-                                .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-                        )
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                HStack(alignment: .top, spacing: Spacing.xs) {
                     Image(systemName: roleIcon)
-                        .font(Typography.caption.weight(.medium))
-                        .foregroundStyle(status == .idle ? roleTintColor : statusDisplayColor)
+                        .font(Typography.termSm.weight(.semibold))
+                        .foregroundStyle(roleTintColor)
+                        .frame(width: 16, height: 16)
+                        .fixedSize()
+
+                    Text(roleName)
+                        .font(Typography.termXs.weight(.semibold))
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 0)
                 }
-                // Known 32×32. Short-circuits the constraint-walk
-                // `minSize()` query for this NSHostingView's subtree.
-                .fixedSize()
 
-                // Role name
-                Text(roleName)
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(Colors.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-
-                // Status row — terminal glyph carries the status (braille spinner
-                // when live), paired with the status name.
-                HStack(spacing: 4) {
+                HStack(spacing: Spacing.xs) {
                     StatusGlyph(
                         glyph: isQueued
                             ? TerminalGlyph.queued
@@ -98,37 +83,26 @@ struct RoleNodeRuntimeView: View {
                             && status == .working,
                         font: Typography.term2xs
                     )
-                    Text(statusDisplayName)
-                        .font(Typography.caption2)
+                    Text(statusDisplayName.uppercased())
+                        .font(Typography.term2xs.weight(.medium))
+                        .tracking(Typography.labelTracking)
                         .lineLimit(1)
                         .foregroundStyle(statusDisplayColor)
                 }
             }
-            .padding(Spacing.s)
-            .frame(minWidth: 80, maxWidth: Self.nodeMaxWidth, minHeight: 60)
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xsPlus)
+            .frame(minWidth: 108, maxWidth: Self.nodeMaxWidth, minHeight: 54, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            // Consolidate fill + stroke into a single `.background` so
-            // SwiftUI sees them as one structural unit. The two
-            // RoundedRectangle shape draws still happen, but they share
-            // the same modifier chain entry, which tends to coalesce into
-            // fewer CALayer allocations under CA::Transaction commit.
-            // Honest caveat: SwiftUI doesn't promise layer coalescing,
-            // and the saving here is modest (small per-node win × N
-            // nodes). Combined with the deferred-hydration change above
-            // it shaves a measurable chunk off the first-paint constraint
-            // walk — worth doing.
             .background {
                 ZStack {
-                    RoundedRectangle.squircle(CornerRadius.large)
-                        .fill(isHovered ? Colors.surfaceElevated : Colors.surfaceCard)
-                    RoundedRectangle.squircle(CornerRadius.large)
-                        .stroke(nodeStyle.borderColor, lineWidth: nodeStyle.borderWidth)
+                    Rectangle()
+                        .fill(isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Colors.surfaceCard))
+                    Rectangle()
+                        .strokeBorder(effectiveBorderColor, lineWidth: effectiveBorderWidth)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                meetingBadge
-            }
-            .opacity(nodeStyle.opacity)
+            .opacity(style.opacity)
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
@@ -160,9 +134,6 @@ struct RoleNodeRuntimeView: View {
                 }
             }
 
-            // The full finish policy (advisory · non-chat · ready/working) is applied by
-            // the parent's `onFinish` nil-map via `RoleFinishPolicy.canFinish`; a non-nil
-            // `onFinish` means finishable. No rule is re-encoded here.
             if onFinish != nil {
                 Button {
                     onFinish?()
@@ -183,33 +154,18 @@ struct RoleNodeRuntimeView: View {
         }
         .accessibilityLabel("\(roleName), \(statusDisplayName)")
         .accessibilityHint("Tap to view role details. Right-click for more actions.")
-        // During NSWindow live-resize, suppress per-node spring/easeInOut
-        // animations. Spring rebounds firing mid-drag stack with the graph
-        // re-layout (same frame budget) and contribute to the hang. Passing
-        // `nil` to `.animation` disables it for the current state change.
-        // When NOT resizing, preserve the prior `animationWithReduceMotion`
-        // semantics: substitute `Animations.reducedMotion` when the user
-        // has Reduce Motion enabled.
         .animation(
             resizeMonitor.isResizing
                 ? nil
-                : (reduceMotion ? Animations.reducedMotion : .spring(response: 0.3)),
+                : (reduceMotion ? Animations.reducedMotion : Animations.quick),
             value: isSelected
         )
-        .animation(resizeMonitor.isResizing ? nil : .easeInOut(duration: 0.15), value: isHovered)
-    }
-
-    // MARK: - Meeting Badge
-
-    @ViewBuilder
-    private var meetingBadge: some View {
-        if isInMeeting {
-            Circle()
-                .fill(Colors.purple)
-                .frame(width: 8, height: 8)
-                .fixedSize()  // known 8×8 — skip constraint-walk round-trip
-                .offset(x: 4, y: -4)
-        }
+        .animation(
+            resizeMonitor.isResizing
+                ? nil
+                : (reduceMotion ? Animations.reducedMotion : Animations.quick),
+            value: isHovered
+        )
     }
 
     // MARK: - Node Style
@@ -217,7 +173,6 @@ struct RoleNodeRuntimeView: View {
     private var nodeStyle: RoleNodeStyle {
         var style = status.nodeStyle
 
-        // Supervisor node during task review — purple without glow
         if isReviewNode {
             return RoleNodeStyle(
                 borderColor: Colors.purple,
@@ -227,7 +182,6 @@ struct RoleNodeRuntimeView: View {
             )
         }
 
-        // When paused and working, show paused style (no animation)
         if isPaused && status == .working {
             style = RoleNodeStyle(
                 borderColor: Colors.warning,
@@ -237,7 +191,6 @@ struct RoleNodeRuntimeView: View {
             )
         }
 
-        // Override border if selected
         if isSelected {
             return RoleNodeStyle(
                 borderColor: Colors.accent,

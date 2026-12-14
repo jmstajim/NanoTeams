@@ -211,7 +211,7 @@ extension LLMExecutionService {
             switch result.signal {
             case .visionAnalysis:
                 let toolCallID = resolvedToolCalls[idx].id
-                await appendVisionResult(
+                effectiveResults[idx].isError = await appendVisionResult(
                     result: result,
                     toolCallID: toolCallID,
                     stepID: stepID,
@@ -225,7 +225,7 @@ extension LLMExecutionService {
                 )
             case .exploratorySearch:
                 let toolCallID = resolvedToolCalls[idx].id
-                await appendExploratorySearchResult(
+                effectiveResults[idx].isError = await appendExploratorySearchResult(
                     result: result,
                     toolCallID: toolCallID,
                     stepID: stepID,
@@ -235,7 +235,7 @@ extension LLMExecutionService {
                 )
             case .computerUse:
                 let toolCallID = resolvedToolCalls[idx].id
-                await appendComputerUseResult(
+                effectiveResults[idx].isError = await appendComputerUseResult(
                     result: result,
                     toolCallID: toolCallID,
                     stepID: stepID,

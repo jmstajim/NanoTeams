@@ -72,8 +72,8 @@ final class XcodeTestOutcomeParserTests: XCTestCase {
     /// the totals by roughly the number of classes.
     func testSuiteLines_areNotCountedAsTests() {
         let output = """
-        Test Suite 'FooTests' passed at 2026-08-08 00:00:00.000.
-        Test Suite 'All tests' failed at 2026-08-08 00:00:01.000.
+        Test Suite 'FooTests' passed at 2026-08-08 22:15:00.000.
+        Test Suite 'All tests' failed at 2026-08-08 22:15:01.000.
         Test case 'FooTests.testA()' passed on 'My Mac' (0.1 seconds)
         """
 
@@ -81,6 +81,25 @@ final class XcodeTestOutcomeParserTests: XCTestCase {
 
         XCTAssertEqual(outcome.passed, 1, "only per-CASE lines count: \(outcome)")
         XCTAssertEqual(outcome.failed, 0)
+    }
+
+    /// T25: Swift Testing emits `Test "…" passed after` / `Test "…" failed after` alongside
+    /// `Suite "…"` summary lines (which must be excluded just like `Test Suite`).
+    func testSwiftTestingLines_areCountedAndSuiteLinesExcluded() {
+        let output = """
+        ◇ Test run started.
+        ✔ Test "adds numbers" passed after 0.001 seconds.
+        ✔ Test "Suite helper" with 3 test cases passed after 0.002 seconds.
+        ✘ Test "handles empty input" failed after 0.004 seconds with 1 issue.
+        ✔ Suite "MathSuite" passed after 0.005 seconds.
+        ✘ Suite "EdgeSuite" failed after 0.006 seconds with 1 issue.
+        ✘ Test run with 3 tests in 2 suites failed after 0.010 seconds with 1 issue.
+        """
+
+        let outcome = parse(output)
+
+        XCTAssertEqual(outcome.passed, 2, "Suite and Test run lines must be excluded: \(outcome)")
+        XCTAssertEqual(outcome.failed, 1, "Suite and Test run lines must be excluded: \(outcome)")
     }
 
     func testNoTestLines_isZeroZeroRatherThanAFailure() {

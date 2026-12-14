@@ -119,17 +119,17 @@ nonisolated struct LLMServerRefusal: Equatable, Sendable {
 
 /// The server was reached and does not serve the model the request names.
 ///
-/// A type of its own rather than a `LLMServerRefusal` because it carries what turns the failure
-/// into one click: what the server serves INSTEAD. On a provider whose model is chosen by the
-/// server (`LLMProvider.modelChosenByServer` — Splash serves one model per process and changes
-/// it by restarting), this is the routine consequence of the person switching models there, not
-/// a misconfiguration.
+/// A type of its own rather than a `LLMServerRefusal` because it carries what the server serves
+/// INSTEAD. On a provider whose model is chosen by the server (`LLMProvider.modelChosenByServer` —
+/// Splash serves one model per process and changes it by restarting), runtime callers auto-select
+/// the served model up front, so this surfaces on a mid-step restart (`404 model_not_found`), a
+/// blank name whose listing could not be read, or a stale planned benchmark target.
 nonisolated struct ModelNotServed: Equatable, Sendable {
     var provider: LLMProvider
     var baseURLString: String
-    /// The configured name. Blank when no model was selected at all — refused before anything
-    /// is sent, because a server that treats a missing name as "whatever I serve" would
-    /// otherwise answer under a label the app never chose.
+    /// The configured name. Blank when no model was selected at all — auto-resolved when the
+    /// listing can be read, and refused otherwise (or on planned benchmarks) so no request runs
+    /// under an empty label.
     var requested: String
     /// What the server lists now. `nil` when the listing could not be read — distinct from
     /// `[]`, a server that answered and lists nothing.

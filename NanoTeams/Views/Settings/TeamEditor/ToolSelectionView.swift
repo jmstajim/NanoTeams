@@ -2,11 +2,51 @@ import SwiftUI
 
 // MARK: - Tool Selection Logic (pure, testable)
 
-/// Pure set logic behind `ToolSelectionView`'s editable-tools filtering and
-/// Select-All / Clear-All. Extracted so the locked-tool-preservation invariant
-/// (Clear-All must never drop the Autovisor manager's mandatory tools) is unit-tested
-/// without rendering a view. See `ToolSelectionLogicTests`.
+/// Live availability state of one native macOS integration tool on Autovisor,
+/// computed directly from `MacOSPermissionService.allowedActions(for:policy:humanPresent:)`.
+nonisolated enum MacOSIntegrationToolStatus: Equatable, Sendable {
+    /// At least one action can execute on unattended/background passes as well as interactive chats.
+    case activeAllPasses
+    /// Actions exist only when a human is present to approve (e.g. default `.ask` with no standing grant).
+    case interactiveOnly
+    /// Master switch off, integration switch off, or every supported axis `.off`.
+    case disabled
+
+    var badgeLabel: String {
+        switch self {
+        case .activeAllPasses: "Auto"
+        case .interactiveOnly: "Ask"
+        case .disabled: "Off"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .activeAllPasses: "Enabled in Settings → Autovisor"
+        case .interactiveOnly: "Interactive chats only (Ask in Settings → Autovisor)"
+        case .disabled: "Off in Settings → Autovisor → macOS Integrations"
+        }
+    }
+}
+
+/// One read-only native macOS integration row rendered in Autovisor's `MACOS INTEGRATIONS` section.
+nonisolated struct MacOSIntegrationToolRow: Identifiable, Equatable, Sendable {
+    let kind: MacOSIntegrationKind
+    let toolName: String
+    let status: MacOSIntegrationToolStatus
+    let description: String
+
+    var id: String { toolName }
+    var hint: String { status.hint }
+}
+
+/// Pure set logic behind `ToolSelectionView`'s editable-tools filtering,
+/// Select-All / Clear-All, auto-injected deduplication, and Autovisor macOS integration status.
+/// Extracted so every invariant is unit-tested without rendering a view.
+/// See `ToolSelectionLogicTests`.
 nonisolated enum ToolSelectionLogic {
+
+    static let macOSIntegrationsSectionTitle = "macOS Integrations"
 
     /// Tools the user may toggle: all category tools minus `locked`, narrowed to
     /// `restrictTo` when non-nil. Order preserved.
@@ -31,6 +71,99 @@ nonisolated enum ToolSelectionLogic {
         return editableSet.isSubset(of: selected)
             ? selected.subtracting(editableSet)
             : selected.union(editableSet)
+    }
+
+    /// Live status of one macOS integration derived from `MacOSPermissionService.allowedActions`.
+    static func macOSIntegrationStatus(
+        for kind: MacOSIntegrationKind,
+        policy: MacOSIntegrationPolicy
+    ) -> MacOSIntegrationToolStatus {
+        let unattended = MacOSPermissionService.allowedActions(
+            for: kind, policy: policy, humanPresent: false)
+        if !unattended.isEmpty { return .activeAllPasses }
+        let interactive = MacOSPermissionService.allowedActions(
+            for: kind, policy: policy, humanPresent: true)
+        if !interactive.isEmpty { return .interactiveOnly }
+        return .disabled
+    }
+
+    /// Read-only rows for Autovisor's `MACOS INTEGRATIONS` section, filtered by `searchText`
+    /// across tool name, section title, display name, and description. Always empty for regular
+    /// (non-Autovisor) roles.
+    static func macOSIntegrationRows(
+        isManagedSingletonRole: Bool,
+        policy: MacOSIntegrationPolicy,
+        searchText: String,
+        descriptions: [String: String]
+    ) -> [MacOSIntegrationToolRow] {
+        guard isManagedSingletonRole else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sectionMatches = query.isEmpty
+            || macOSIntegrationsSectionTitle.lowercased().contains(query)
+        return MacOSIntegrationKind.allCases.compactMap { kind in
+            let toolName = kind.toolName
+            let description = descriptions[toolName] ?? kind.subtitle
+            if !sectionMatches {
+                let matchesName = toolName.lowercased().contains(query)
+                let matchesDisplayName = kind.displayName.lowercased().contains(query)
+                let matchesDescription = description.lowercased().contains(query)
+                guard matchesName || matchesDisplayName || matchesDescription else { return nil }
+            }
+            return MacOSIntegrationToolRow(
+                kind: kind,
+                toolName: toolName,
+                status: macOSIntegrationStatus(for: kind, policy: policy),
+                description: description
+            )
+        }
+    }
+
+    /// Auto-injected rows after removing `macos_*` tools already shown in the dedicated
+    /// `MACOS INTEGRATIONS` section (preventing duplicate rows) and applying `searchText`.
+    static func visibleAutoInjectedTools(
+        autoInjectedTools: [String],
+        excludesMacOSIntegrations: Bool,
+        searchText: String
+    ) -> [String] {
+        let base = excludesMacOSIntegrations
+            ? autoInjectedTools.filter { !ToolNames.macOSIntegrationTools.contains($0) }
+            : autoInjectedTools
+        guard !searchText.isEmpty else { return base }
+        let query = searchText.lowercased()
+        return base.filter { $0.lowercased().contains(query) }
+    }
+
+    /// Per-tool hint shown inside `AutoInjectedToolsSection`.
+    static func autoInjectedHint(
+        for toolName: String,
+        producedArtifacts: [String],
+        delegationHint: String,
+        isManagedSingletonRole: Bool
+    ) -> String {
+        switch toolName {
+        case ToolNames.createArtifact:
+            return producedArtifacts.isEmpty
+                ? "Role produces artifacts"
+                : "produces: \(producedArtifacts.joined(separator: ", "))"
+        case ToolNames.askSupervisor:
+            return "Role has no output artifacts, or holds \(ToolNames.askSupervisorForm)"
+        case ToolNames.askSupervisorForm:
+            return isManagedSingletonRole
+                ? "Interactive chats only"
+                : "Role has no output artifacts"
+        case ToolNames.concludeMeeting:
+            return "Meeting coordinator — meeting turns only"
+        case ToolNames.delegateToTeam:
+            return delegationHint
+        case ToolNames.cancelDelegation, ToolNames.resumeDelegation, ToolNames.forwardToTeam:
+            return "Pause-and-Decide control plane"
+        case ToolNames.macOSCalendar, ToolNames.macOSReminders, ToolNames.macOSContacts:
+            return "Enabled in Settings → Autovisor"
+        default:
+            // A future auto-injection reaches the user as a row with no copy rather
+            // than being silently dropped from the list.
+            return ""
+        }
     }
 }
 
@@ -71,6 +204,12 @@ struct ToolSelectionView: View {
     /// Select All stay about the tools this app ships, because one click that hands a role a
     /// broker's order-placing tools is not a convenience.
     var mcpGrants: MCPGrantCatalogue = .empty
+    /// True when editing the managed singleton's (Autovisor's) Manager role.
+    /// Surfaces the read-only `MACOS INTEGRATIONS` section and Autovisor-specific hints.
+    var isManagedSingletonRole: Bool = false
+    /// Live app-level policy for Calendar, Reminders, and Contacts (`Settings → Autovisor`).
+    var macOSPolicy: MacOSIntegrationPolicy = .default
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText: String = ""
     @State private var showDescriptions: Bool = false
 
@@ -126,11 +265,25 @@ struct ToolSelectionView: View {
     /// Auto-injected tools matching the current search. Filtering the resolved set
     /// rather than a hardcoded name list keeps the section honest when the
     /// injection rules change — the old version searched 7 fixed names whether or
-    /// not the role actually received them.
+    /// not the role actually received them. On Autovisor, `macos_*` tools are excluded
+    /// here so they are not duplicated beside the dedicated `MACOS INTEGRATIONS` section.
     private var visibleAutoInjectedTools: [String] {
-        guard !searchText.isEmpty else { return autoInjectedTools }
-        let query = searchText.lowercased()
-        return autoInjectedTools.filter { $0.lowercased().contains(query) }
+        ToolSelectionLogic.visibleAutoInjectedTools(
+            autoInjectedTools: autoInjectedTools,
+            excludesMacOSIntegrations: isManagedSingletonRole,
+            searchText: searchText
+        )
+    }
+
+    /// Read-only `MACOS INTEGRATIONS` rows for `query`, non-private so tests can inspect
+    /// what this view hands the pure helper (mirroring `mcpSections(matching:)`).
+    func macOSIntegrationRows(matching query: String) -> [MacOSIntegrationToolRow] {
+        ToolSelectionLogic.macOSIntegrationRows(
+            isManagedSingletonRole: isManagedSingletonRole,
+            policy: macOSPolicy,
+            searchText: query,
+            descriptions: toolDescriptions
+        )
     }
 
     /// Locked tools matching the current search (shown in the Required section).
@@ -172,28 +325,40 @@ struct ToolSelectionView: View {
     }
 
     var body: some View {
+        let descriptions = toolDescriptions
+        let macOSRows = ToolSelectionLogic.macOSIntegrationRows(
+            isManagedSingletonRole: isManagedSingletonRole,
+            policy: macOSPolicy,
+            searchText: searchText,
+            descriptions: descriptions
+        )
+        let autoInjected = visibleAutoInjectedTools
         VStack(spacing: 0) {
             // Toolbar
             HStack(spacing: Spacing.s) {
                 SearchFieldView(placeholder: "Filter tools...", text: $searchText)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : Animations.quick) {
                         showDescriptions.toggle()
                     }
                 } label: {
-                    Image(systemName: showDescriptions ? "info.circle.fill" : "info.circle")
+                    Image(systemName: showDescriptions ? "info.square.fill" : "info.square")
                         .font(Typography.termBase)
-                        .foregroundStyle(showDescriptions ? Colors.accent : Colors.textTertiary)
+                        .foregroundStyle(showDescriptions ? Colors.accent : Colors.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(showDescriptions ? "Hide descriptions" : "Show descriptions")
+                .accessibilityLabel(showDescriptions ? "Hide tool descriptions" : "Show tool descriptions")
 
                 Spacer()
 
                 Text("\(selectedTools.intersection(editableToolNames).count)/\(editableToolNames.count)")
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
                     .fixedSize()
 
                 Button {
@@ -215,9 +380,9 @@ struct ToolSelectionView: View {
             TerminalDivider()
 
             // Categories
-            if filteredCategories.isEmpty && visibleAutoInjectedTools.isEmpty
-                && visibleLockedTools.isEmpty && mcpSections.isEmpty
-                && unplaceableMCPGrants.isEmpty {
+            if filteredCategories.isEmpty && autoInjected.isEmpty
+                && visibleLockedTools.isEmpty && macOSRows.isEmpty
+                && mcpSections.isEmpty && unplaceableMCPGrants.isEmpty {
                 NTMSSearchEmptyState(searchText: searchText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -227,11 +392,19 @@ struct ToolSelectionView: View {
                             RequiredToolsSection(tools: visibleLockedTools)
                         }
 
-                        if !visibleAutoInjectedTools.isEmpty {
+                        if !autoInjected.isEmpty {
                             AutoInjectedToolsSection(
-                                tools: visibleAutoInjectedTools,
+                                tools: autoInjected,
                                 producedArtifacts: producedArtifacts,
-                                delegationHint: delegationHint
+                                delegationHint: delegationHint,
+                                isManagedSingletonRole: isManagedSingletonRole
+                            )
+                        }
+
+                        if !macOSRows.isEmpty {
+                            MacOSIntegrationsToolsSection(
+                                rows: macOSRows,
+                                showDescriptions: showDescriptions
                             )
                         }
 
@@ -242,7 +415,7 @@ struct ToolSelectionView: View {
                                 tools: category.tools,
                                 selectedTools: $selectedTools,
                                 toolHints: toolHints,
-                                toolDescriptions: toolDescriptions,
+                                toolDescriptions: descriptions,
                                 showDescriptions: showDescriptions
                             )
                         }
@@ -282,30 +455,17 @@ private struct AutoInjectedToolsSection: View {
     let tools: [String]
     let producedArtifacts: [String]
     let delegationHint: String
+    var isManagedSingletonRole: Bool = false
 
     /// Per-tool wording. Deliberately local: the SET of injected tools is the rule
     /// (owned by the resolver), the copy explaining each one is presentation.
     private func hint(for toolName: String) -> String {
-        switch toolName {
-        case ToolNames.createArtifact:
-            return producedArtifacts.isEmpty
-                ? "Role produces artifacts"
-                : "produces: \(producedArtifacts.joined(separator: ", "))"
-        case ToolNames.askSupervisor:
-            return "Role has no output artifacts, or holds \(ToolNames.askSupervisorForm)"
-        case ToolNames.askSupervisorForm:
-            return "Role has no output artifacts"
-        case ToolNames.concludeMeeting:
-            return "Meeting coordinator — meeting turns only"
-        case ToolNames.delegateToTeam:
-            return delegationHint
-        case ToolNames.cancelDelegation, ToolNames.resumeDelegation, ToolNames.forwardToTeam:
-            return "Pause-and-Decide control plane"
-        default:
-            // A future auto-injection reaches the user as a row with no copy rather
-            // than being silently dropped from the list.
-            return ""
-        }
+        ToolSelectionLogic.autoInjectedHint(
+            for: toolName,
+            producedArtifacts: producedArtifacts,
+            delegationHint: delegationHint,
+            isManagedSingletonRole: isManagedSingletonRole
+        )
     }
 
     var body: some View {
@@ -336,17 +496,22 @@ private struct AutoInjectedToolsSection: View {
                 .font(Typography.termBase)
 
             Text("Auto")
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .font(Typography.termXs.weight(.semibold))
+                .lineLimit(1)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.successTint))
+                .background(Colors.successTint)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.success.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+                )
                 .foregroundStyle(Colors.success)
 
             Spacer()
 
             Text(hint)
                 .font(Typography.term2xs)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         }
         .padding(.horizontal, Spacing.s)
@@ -366,7 +531,7 @@ private struct RequiredToolsSection: View {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "lock")
                     .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 MonoLabel(text: "Required")
             }
             .padding(.horizontal, Spacing.s)
@@ -386,10 +551,15 @@ private struct RequiredToolsSection: View {
                         Spacer(minLength: 0)
 
                         Text("Required")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .font(Typography.termXs.weight(.semibold))
+                            .lineLimit(1)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.neutralTint))
+                            .background(Colors.neutralTint)
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+                            )
                             .foregroundStyle(Colors.textSecondary)
                     }
                     .padding(.horizontal, Spacing.s)
@@ -397,8 +567,156 @@ private struct RequiredToolsSection: View {
                 }
             }
             .background(Colors.surfaceCard)
-            .clipShape(RoundedRectangle.squircle(CornerRadius.small))
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+            )
         }
+    }
+}
+
+// MARK: - macOS Integrations Section
+
+/// Read-only section shown exclusively for Autovisor listing the three native macOS
+/// integration tools (`macos_calendar`, `macos_reminders`, `macos_contacts`) with live
+/// status derived from `MacOSIntegrationPolicy` (single source of truth in Settings → Autovisor).
+private struct MacOSIntegrationsToolsSection: View {
+    let rows: [MacOSIntegrationToolRow]
+    var showDescriptions: Bool = false
+
+    private var enabledCount: Int {
+        rows.count { $0.status != .disabled }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "macwindow")
+                    .font(Typography.term2xs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .frame(width: 14)
+
+                MonoLabel(text: ToolSelectionLogic.macOSIntegrationsSectionTitle)
+
+                Spacer()
+
+                Text("\(enabledCount)/\(rows.count)")
+                    .font(Typography.term2xs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.top, Spacing.m)
+            .padding(.bottom, Spacing.xs)
+
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    MacOSIntegrationToolRowView(
+                        row: row,
+                        description: showDescriptions ? row.description : nil
+                    )
+                }
+            }
+            .background(Colors.surfaceCard)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+            )
+        }
+    }
+}
+
+private struct MacOSIntegrationToolRowView: View {
+    let row: MacOSIntegrationToolRow
+    let description: String?
+
+    private var statusGlyph: String {
+        switch row.status {
+        case .activeAllPasses: TerminalGlyph.done
+        case .interactiveOnly: TerminalGlyph.review
+        case .disabled: TerminalGlyph.skipped
+        }
+    }
+
+    private var statusColor: Color {
+        switch row.status {
+        case .activeAllPasses: Colors.success
+        case .interactiveOnly: Colors.warning
+        case .disabled: Colors.textTertiary
+        }
+    }
+
+    private var badgeForeground: Color {
+        switch row.status {
+        case .activeAllPasses: Colors.success
+        case .interactiveOnly: Colors.warning
+        case .disabled: Colors.textSecondary
+        }
+    }
+
+    private var badgeBackground: Color {
+        switch row.status {
+        case .activeAllPasses: Colors.successTint
+        case .interactiveOnly: Colors.warningTint
+        case .disabled: Colors.neutralTint
+        }
+    }
+
+    private var badgeBorder: Color {
+        switch row.status {
+        case .activeAllPasses, .interactiveOnly: Colors.borderStrong
+        case .disabled: Colors.borderSubtle
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            StatusGlyph(glyph: statusGlyph, color: statusColor)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Spacing.s) {
+                    Text(row.toolName)
+                        .font(Typography.termBase)
+                        .foregroundStyle(row.status == .disabled ? Colors.textSecondary : Colors.textPrimary)
+                        .lineLimit(1)
+
+                    Text(row.status.badgeLabel)
+                        .font(Typography.termXs.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(badgeBackground)
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(badgeBorder, lineWidth: Spacing.hairline)
+                        )
+                        .foregroundStyle(badgeForeground)
+
+                    Spacer(minLength: Spacing.s)
+
+                    Text(row.hint)
+                        .font(Typography.term2xs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(1)
+                }
+
+                if let description, !description.isEmpty {
+                    Text(description)
+                        .font(Typography.term2xs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.s)
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+        .help(row.hint)
     }
 }
 
@@ -437,7 +755,7 @@ private struct ToolCategorySection: View {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: icon)
                     .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .frame(width: 14)
 
                 MonoLabel(text: name)
@@ -462,7 +780,9 @@ private struct ToolCategorySection: View {
 
                 Text("\(selectedInCategory)/\(tools.count)")
                     .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
                     .fixedSize()
             }
             .padding(.horizontal, Spacing.s)
@@ -481,7 +801,10 @@ private struct ToolCategorySection: View {
                 }
             }
             .background(Colors.surfaceCard)
-            .clipShape(RoundedRectangle.squircle(CornerRadius.small))
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+            )
         }
     }
 }
@@ -500,7 +823,7 @@ private struct ToolRow: View {
             isSelected.toggle()
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-                Image(systemName: isSelected ? "checkmark.circle" : "circle")
+                Image(systemName: isSelected ? "checkmark.square" : "square")
                     .font(Typography.termBase)
                     .foregroundStyle(isSelected ? Colors.accent : Colors.textTertiary)
                     .frame(width: 16, alignment: .center)
@@ -513,7 +836,7 @@ private struct ToolRow: View {
                     if let description {
                         Text(description)
                             .font(Typography.term2xs)
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -523,7 +846,7 @@ private struct ToolRow: View {
                 if let hint {
                     Text(hint)
                         .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                 }
             }
@@ -602,6 +925,101 @@ private struct ToolRow: View {
         delegationHint: ""
     )
     .frame(width: 460, height: 600)
+    .background(Colors.surfacePrimary)
+}
+
+#Preview("Autovisor — macOS Integrations (Blush)") {
+    @Previewable @State var selected = Set(AutovisorConstants.managerDefaultToolIDs)
+    let _ = PreviewFixtures.applyTheme(.blush)
+    let policy: MacOSIntegrationPolicy = {
+        var p = MacOSIntegrationPolicy.default
+        p.masterEnabled = true
+        p.calendar.enabled = true
+        p.calendar.read = .allow
+        p.reminders.enabled = true
+        p.reminders.read = .ask
+        p.contacts.enabled = false
+        return p
+    }()
+    ToolSelectionView(
+        selectedTools: $selected,
+        producedArtifacts: [],
+        isVisionConfigured: true,
+        approval: ToolApprovalAvailability(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            humanPresent: false
+        ),
+        autoInjectedTools: [ToolNames.askSupervisorForm, ToolNames.macOSCalendar],
+        delegationHint: "",
+        lockedTools: AutovisorConstants.managerMandatoryToolIDs,
+        restrictToTools: Set(AutovisorConstants.managerDefaultToolIDs),
+        isManagedSingletonRole: true,
+        macOSPolicy: policy
+    )
+    .fontDesign(.monospaced)
+    .tint(Colors.accent)
+    .preferredColorScheme(.light)
+    .frame(width: 740, height: 680)
+    .background(Colors.surfacePrimary)
+}
+
+#Preview("Autovisor — macOS Off (Blush)") {
+    @Previewable @State var selected = Set(AutovisorConstants.managerDefaultToolIDs)
+    let _ = PreviewFixtures.applyTheme(.blush)
+    ToolSelectionView(
+        selectedTools: $selected,
+        producedArtifacts: [],
+        isVisionConfigured: true,
+        approval: ToolApprovalAvailability(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            humanPresent: false
+        ),
+        autoInjectedTools: [ToolNames.askSupervisorForm],
+        delegationHint: "",
+        lockedTools: AutovisorConstants.managerMandatoryToolIDs,
+        restrictToTools: Set(AutovisorConstants.managerDefaultToolIDs),
+        isManagedSingletonRole: true,
+        macOSPolicy: .default
+    )
+    .fontDesign(.monospaced)
+    .tint(Colors.accent)
+    .preferredColorScheme(.light)
+    .frame(width: 740, height: 680)
+    .background(Colors.surfacePrimary)
+}
+
+#Preview("Autovisor — macOS Descriptions (Blush)") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    let policy: MacOSIntegrationPolicy = {
+        var p = MacOSIntegrationPolicy.default
+        p.masterEnabled = true
+        p.calendar.enabled = true
+        p.calendar.read = .allow
+        p.reminders.enabled = true
+        p.reminders.read = .ask
+        p.contacts.enabled = false
+        return p
+    }()
+    let descriptions = Dictionary(
+        uniqueKeysWithValues: ToolHandlerRegistry.allSchemas.map { ($0.name, $0.description) }
+    )
+    let rows = ToolSelectionLogic.macOSIntegrationRows(
+        isManagedSingletonRole: true,
+        policy: policy,
+        searchText: "",
+        descriptions: descriptions
+    )
+    VStack(spacing: 0) {
+        MacOSIntegrationsToolsSection(rows: rows, showDescriptions: true)
+            .padding(Spacing.m)
+        Spacer()
+    }
+    .fontDesign(.monospaced)
+    .tint(Colors.accent)
+    .preferredColorScheme(.light)
+    .frame(width: 740, height: 260)
     .background(Colors.surfacePrimary)
 }
 

@@ -219,7 +219,8 @@ struct TeamGraphView: View {
                 drawingOffset: localOffset,
                 nodeHeight: Self.runtimeNodeHeight,
                 precomputedLayout: sharedLayout,
-                connectionFilter: selectedRoleID != nil ? .excludeHighlighted : .all
+                connectionFilter: selectedRoleID != nil ? .excludeHighlighted : .all,
+                showsUnselectedArtifactLabels: false
             )
 
             // Role nodes - positioned in graph-local coordinates
@@ -280,7 +281,8 @@ struct TeamGraphView: View {
                     drawingOffset: localOffset,
                     nodeHeight: Self.runtimeNodeHeight,
                     precomputedLayout: sharedLayout,
-                    connectionFilter: .onlyHighlighted
+                    connectionFilter: .onlyHighlighted,
+                    showsUnselectedArtifactLabels: false
                 )
                 .allowsHitTesting(false)
             }

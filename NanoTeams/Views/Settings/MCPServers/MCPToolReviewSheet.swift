@@ -57,7 +57,7 @@ struct MCPToolReviewSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.xl) {
+                VStack(alignment: .leading, spacing: Spacing.s) {
                     // Built once per render: the raw schema's escape is a pass over the frame.
                     let serverText = MCPToolReviewText(descriptor: descriptor)
                     if let actionError {
@@ -77,12 +77,14 @@ struct MCPToolReviewSheet: View {
                     annotationsCard
                     rawSchemaCard(serverText)
                 }
-                .padding(Spacing.xl)
+                .padding(Spacing.m)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 680, minHeight: 560)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         .confirmationDialog(
             "Revoke approval of \(descriptor.modelFacingName)?",
             isPresented: $isConfirmingRevoke,
@@ -99,7 +101,7 @@ struct MCPToolReviewSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.m) {
-            MonoLabel(text: "Review tool", marker: true)
+            MonoLabel(text: "Review tool", rule: true)
             // Which tool, in the bar that holds the decision: the name the model would call.
             Text(descriptor.modelFacingName)
                 .font(Typography.monoCaption)
@@ -114,8 +116,8 @@ struct MCPToolReviewSheet: View {
                     .keyboardShortcut(keyboardShortcut(for: action.shortcut))
             }
         }
-        .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.s)
     }
 
     private func press(_ action: MCPToolReviewChrome.Action) {
@@ -180,7 +182,7 @@ struct MCPToolReviewSheet: View {
         banner(
             "You rejected this text. It reaches no prompt and stays out of bulk approval; "
                 + "approving it here still works if you change your mind.",
-            tint: Colors.neutralTint, ink: Colors.textTertiary)
+            tint: Colors.neutralTint, ink: Colors.textSecondary)
     }
 
     private func banner(_ text: String, tint: Color, ink: Color) -> some View {
@@ -191,9 +193,13 @@ struct MCPToolReviewSheet: View {
                 .foregroundStyle(Colors.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(tint))
+        .background(tint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(ink.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+        )
     }
 
     // MARK: - Cards
@@ -202,7 +208,7 @@ struct MCPToolReviewSheet: View {
     private var changesCard: some View {
         SettingsCard(
             header: "What changed since it was approved",
-            footer: "Removed lines are marked −, added lines +. Compared against the text you approved."
+            info: "Removed lines are marked −, added lines +. Compared against the text you approved."
         ) {
             switch approvedPin.map({ MCPToolChangeReview.between(approved: $0, live: descriptor) }) ?? .notRecorded {
             case .notRecorded:
@@ -235,7 +241,7 @@ struct MCPToolReviewSheet: View {
             switch line.kind {
             case .unchanged:
                 run = AttributedString("  " + line.text)
-                run.foregroundColor = Colors.textTertiary
+                run.foregroundColor = Colors.textSecondary
             case .removed:
                 run = AttributedString("− " + line.text)
                 run.foregroundColor = Colors.error
@@ -252,7 +258,7 @@ struct MCPToolReviewSheet: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
     }
 
     private func originCard(_ serverText: MCPToolReviewText) -> some View {

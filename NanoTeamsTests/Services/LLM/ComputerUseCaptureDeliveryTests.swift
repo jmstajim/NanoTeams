@@ -275,7 +275,8 @@ final class ComputerUseCaptureDeliveryTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(caption.contains("no longer valid"), "got: \(caption)")
     }
 
-    /// Text-only main model, Vision configured: the description arrives as an ordinary text turn.
+    /// Text-only main model, Vision configured: the description is folded into `data.description`
+    /// on the `screen_capture` tool envelope — zero standalone `.user` turn on the wire (P1.1).
     func testTextOnlyMainModel_receivesAVisionDescriptionAsText() async {
         client.mainModelSeesImages = false
         installDelegate(vision: visionConfig())
@@ -284,21 +285,54 @@ final class ComputerUseCaptureDeliveryTests: XCTestCase, @unchecked Sendable {
 
         XCTAssertTrue(d.ok, d.toolEnvelope)
         XCTAssertTrue(d.imageTurns.isEmpty, "a text-only model must not be sent base64")
-        XCTAssertTrue(
-            d.userTurns.contains { ($0.content ?? "").contains("A window with a Post button.") },
-            "got: \(d.userTurns.map { $0.content ?? "" })")
+        XCTAssertTrue(d.userTurns.isEmpty,
+                      "description must ride inside screen_capture's .tool envelope, not a separate .user turn")
+        let description = d.data["description"] as? String ?? ""
+        XCTAssertTrue(description.contains("A window with a Post button."), "got: \(description)")
     }
 
-    /// The description turn must say where coordinates come from. Prose describing a screenshot
-    /// invites the model to estimate positions from it; the element list is the only source.
+    /// The folded description must still say where coordinates come from. Prose describing a
+    /// screenshot invites the model to estimate positions from it; the element list is the only source.
     func testVisionDescriptionTurn_pointsCoordinatesAtTheElementList() async {
         client.mainModelSeesImages = false
         installDelegate(vision: visionConfig())
 
         let d = await deliver()
-        let turn = d.userTurns.first { ($0.content ?? "").contains("A window with a Post button.") }?.content ?? ""
+        let description = d.data["description"] as? String ?? ""
 
-        XCTAssertTrue(turn.contains("ax_elements"), "got: \(turn)")
+        XCTAssertTrue(description.contains("ax_elements"), "got: \(description)")
+    }
+
+    /// P0.4: cancellation during Vision description still appends a paired `CANCELLED` `.tool`
+    /// turn so `wireTranscript` never retains an orphaned tool_call, returns `isError == true`,
+    /// and never commits the undelivered capture as the click coordinate space.
+    func testVisionCancellation_appendsCancelledToolEnvelope_andDoesNotCommitCapture() async {
+        client.mainModelSeesImages = false
+        client.visionError = CancellationError()
+        installDelegate(vision: visionConfig())
+
+        var messages: [ChatMessage] = []
+        sut._testRegisterStepTask(stepID: "role-1", taskID: 1)
+        let isError = await sut.deliverCapture(
+            captured: Self.makeCapture(), collection: collection(),
+            target: "Safari", key: TaskStepKey(taskID: 1, stepID: "role-1"),
+            allowedToolNames: [],
+            client: client,
+            config: LLMConfig(provider: .lmStudio, baseURLString: "http://localhost:1234",
+                              modelName: "m1", temperature: nil),
+            networkLogger: nil,
+            result: ToolExecutionResult(
+                providerID: "call-cancel", toolName: ToolNames.screenCapture,
+                argumentsJSON: "{}", outputJSON: "", isError: false),
+            toolCallID: UUID(), stepID: "role-1", taskID: 1,
+            conversationMessages: &messages, tracker: nil)
+
+        XCTAssertTrue(isError)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.role, .tool)
+        XCTAssertEqual(messages.first?.toolCallID, "call-cancel")
+        XCTAssertTrue((messages.first?.content ?? "").contains("CANCELLED"))
+        XCTAssertNil(committedCapture())
     }
 
     // MARK: - Delivery failures

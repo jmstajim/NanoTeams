@@ -12,11 +12,12 @@ struct GenerateTeamDefaultsCard: View {
     var body: some View {
         SettingsCard(
             header: "Generation Defaults",
-            footer: "Auto = keep whatever the LLM chose for this team."
+            info: "Auto = keep whatever the LLM chose for this team."
         ) {
             HStack {
                 Text("Supervisor Mode")
                     .font(Typography.subheadline)
+                    .foregroundStyle(Colors.textSecondary)
                 Spacer()
                 TerminalPicker(
                     selection: $config.teamGenForcedSupervisorMode,
@@ -25,10 +26,12 @@ struct GenerateTeamDefaultsCard: View {
                 )
                 .frame(maxWidth: 220)
             }
+            .frame(minHeight: Spacing.barHeight)
 
             HStack {
                 Text("Acceptance Mode")
                     .font(Typography.subheadline)
+                    .foregroundStyle(Colors.textSecondary)
                 Spacer()
                 TerminalPicker(
                     selection: $config.teamGenForcedAcceptanceMode,
@@ -37,6 +40,7 @@ struct GenerateTeamDefaultsCard: View {
                 )
                 .frame(maxWidth: 220)
             }
+            .frame(minHeight: Spacing.barHeight)
         }
     }
 }

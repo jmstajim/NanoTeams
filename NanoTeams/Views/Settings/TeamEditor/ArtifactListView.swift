@@ -43,8 +43,12 @@ struct ArtifactListView: View {
                         .font(Typography.termBase.weight(.bold))
                         .foregroundStyle(Colors.accent)
                         .frame(width: 28, height: 28)
-                        .background(Colors.accentTint, in: RoundedRectangle.squircle(CornerRadius.small))
-                        .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+                        .background(Colors.accentTint)
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Add artifact")
@@ -229,7 +233,18 @@ private struct SelectableArtifactRow: View {
     var body: some View {
         ArtifactListItemView(artifact: artifact, team: team)
             .padding(.horizontal, Spacing.s)
-            .background(rowBackground, in: RoundedRectangle.squircle(CornerRadius.small))
+            .frame(minHeight: Spacing.barHeight)
+            .background(rowBackground, ignoresSafeAreaEdges: [])
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(height: Spacing.hairline)
+            }
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             // Higher-count gesture first so SwiftUI gives double-tap priority.
@@ -245,16 +260,15 @@ private struct ArtifactListItemView: View {
     let artifact: TeamArtifact
     let team: Team
 
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .caption2) private var glyphSize: CGFloat = 10
+    private static let iconSize: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Spacing.m) {
             // Artifact icon — bare glyph, matching `RoleListItemView`.
             Image(systemName: artifact.icon)
-                .font(.system(size: glyphSize + 6, weight: .semibold))
+                .font(Typography.termLg)
                 .foregroundStyle(Colors.accent)
-                .frame(width: iconSize, height: iconSize)
+                .frame(width: Self.iconSize, height: Self.iconSize)
 
             // Name + details
             VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -267,7 +281,7 @@ private struct ArtifactListItemView: View {
                 if !roleConnectionSummary.isEmpty {
                     Text(roleConnectionSummary)
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                 }
             }
@@ -278,7 +292,7 @@ private struct ArtifactListItemView: View {
             Text(artifact.mimeType)
                 .font(Typography.term2xs)
                 .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
         .padding(.vertical, Spacing.xs)
     }

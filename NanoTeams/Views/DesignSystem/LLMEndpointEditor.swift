@@ -82,11 +82,14 @@ struct LLMEndpointEditor<TestSlot: View>: View {
     var urlVisible: Bool = true
     var modelVisible: Bool = true
     var emptyModelLabel: String = "Select a model"
+    /// Forwarded to `LLMModelPickerSection.allowsClear`. `false` on root endpoints whose server
+    /// chooses its own model (`LLMProvider.modelChosenByServer`).
+    var allowsClear: Bool = true
     /// Hint shown in place of the token field when the URL is empty. The
     /// LLM card overrides this to "Set a server address…" since it's the
     /// root server (nothing to inherit from); Vision/Embeddings/Role-
     /// override surfaces use the default ("inherits from main LLM server").
-    var tokenInheritedHint: String = "Inherits the token from the main LLM server"
+    var tokenInheritedHint: String = LLMTokenField.defaultInheritedHint
     /// Shown in place of the model picker when `modelVisible == false`.
     /// `nil` or empty → no inheritance row (URL-only override surfaces).
     var inheritedModelLabel: String? = nil
@@ -122,24 +125,47 @@ struct LLMEndpointEditor<TestSlot: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             if urlVisible {
-                LLMElevatedTextField(
-                    "Server Address",
-                    text: $baseURL,
-                    prompt: urlPrompt,
-                    defaultValue: urlDefaultValue,
-                    onCommit: onURLCommit
-                )
-                .disabled(!urlIsEnabled)
-                .opacity(urlIsEnabled ? 1 : 0.5)
+                let canEditToken = LLMTokenField.canEdit(isEnabled: urlIsEnabled, baseURL: baseURL)
+                let resolvedTokenTip = tokenInheritedHint == LLMTokenField.defaultInheritedHint
+                    ? LLMTokenField.inheritedHintTooltip
+                    : tokenInheritedHint
+                VStack(alignment: .leading, spacing: canEditToken ? Spacing.s : 0) {
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        HStack(spacing: Spacing.xs) {
+                            Text("Server Address")
+                                .font(Typography.caption)
+                                .foregroundStyle(Colors.textSecondary)
+                            if !canEditToken {
+                                InfoTip(
+                                    resolvedTokenTip,
+                                    accessibilityLabel: "About API token inheritance"
+                                )
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 18)
 
-                LLMTokenField(
-                    baseURL: baseURL,
-                    token: $apiToken,
-                    isEnabled: urlIsEnabled,
-                    inheritedHint: tokenInheritedHint,
-                    onSaveError: onTokenSaveError,
-                    onLoadError: onTokenLoadError
-                )
+                        LLMElevatedTextField(
+                            "Server Address",
+                            text: $baseURL,
+                            prompt: urlPrompt,
+                            defaultValue: urlDefaultValue,
+                            onCommit: onURLCommit
+                        )
+                        .disabled(!urlIsEnabled)
+                        .opacity(urlIsEnabled ? 1 : 0.5)
+                    }
+                    .infoTipHoverScope()
+
+                    LLMTokenField(
+                        baseURL: baseURL,
+                        token: $apiToken,
+                        isEnabled: urlIsEnabled,
+                        inheritedHint: tokenInheritedHint,
+                        onSaveError: onTokenSaveError,
+                        onLoadError: onTokenLoadError
+                    )
+                }
             }
 
             testSlot
@@ -150,6 +176,7 @@ struct LLMEndpointEditor<TestSlot: View>: View {
                     availableModels: availableModels,
                     isFetching: isFetchingModels,
                     emptyLabel: emptyModelLabel,
+                    allowsClear: allowsClear,
                     onRefresh: onRefreshModels
                 )
             } else if let label = inheritedModelLabel?
@@ -168,12 +195,12 @@ struct LLMEndpointEditor<TestSlot: View>: View {
     private func inheritedModelRow(_ label: String) -> some View {
         HStack(spacing: Spacing.xs) {
             Image(systemName: "arrow.turn.down.right")
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
             Text("Inherits global model:")
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .fixedSize()
             Text(label)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.head)
                 .help(label)
@@ -231,7 +258,8 @@ extension LLMEndpointEditor where TestSlot == EmptyView {
         urlVisible: Bool = true,
         modelVisible: Bool = true,
         emptyModelLabel: String = "Select a model",
-        tokenInheritedHint: String = "Inherits the token from the main LLM server",
+        allowsClear: Bool = true,
+        tokenInheritedHint: String = LLMTokenField.defaultInheritedHint,
         inheritedModelLabel: String? = nil,
         onTokenSaveError: ((Error) -> Void)? = nil,
         onTokenLoadError: ((Error) -> Void)? = nil,
@@ -251,6 +279,7 @@ extension LLMEndpointEditor where TestSlot == EmptyView {
             urlVisible: urlVisible,
             modelVisible: modelVisible,
             emptyModelLabel: emptyModelLabel,
+            allowsClear: allowsClear,
             tokenInheritedHint: tokenInheritedHint,
             inheritedModelLabel: inheritedModelLabel,
             onTokenSaveError: onTokenSaveError,

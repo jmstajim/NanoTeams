@@ -120,27 +120,77 @@ final class BashAdviceServiceTests: XCTestCase {
                        "Lists files in the current directory. It looks safe — it only reads.")
     }
 
-    func testAdvise_strictnessOff_shortCircuits_noLLMCall() async {
-        // With the judge strictness Off, the configured judge approves everything
-        // without review — advice "identical to what Auto would conclude" is a
-        // constant, so advise must return canned allow verdicts without spending
-        // a single LLM round-trip (neither judge nor explainer).
-        let client = ScriptedJudgeClient { _ in #"{"decision":"DENY","reason":"must never be consulted"}"# }
+    func testAdvise_judgeDisabled_stillEvaluatesWithStandardStrictnessAndIgnoresJudgeOverride() async {
+        // On-demand "Ask AI" remains available even when `judgeEnabled == false` (or `mode == .off`),
+        // running judge + explain on the caller's active model (`config`) with `.standard` strictness
+        // instead of the hidden strictness or unreferenced `policy.judgeOverride`, while honoring `sandboxEnabled`.
+        let cases: [(mode: BashExecutionMode, judgeEnabled: Bool)] = [
+            (.manual, false),
+            (.semiAutomatic, false),
+            (.auto, false),
+            (.off, true),
+        ]
+        for testCase in cases {
+            for sandboxEnabled in [true, false] {
+                let client = ScriptedJudgeClient { userPrompt in
+                    userPrompt.contains("whether it is safe")
+                        ? "Builds the project."
+                        : #"{"decision":"DENY","reason":"modifies build output"}"#
+                }
+                var policy = BashPolicy(mode: testCase.mode, restrictionLevel: .strict, sandboxEnabled: sandboxEnabled)
+                policy.judgeEnabled = testCase.judgeEnabled
+                policy.judgeOverride = LLMOverride(modelName: "disabled-judge-override")
+                let advices = await BashAdviceService.advise(
+                    commands: ["make install", "rm -rf build"],
+                    workingDirectories: [nil, nil],
+                    policy: policy,
+                    config: LLMConfig(modelName: "active-role-model"),
+                    client: client)
+
+                let ctx = "mode=\(testCase.mode), judgeEnabled=\(testCase.judgeEnabled), sandbox=\(sandboxEnabled)"
+                XCTAssertEqual(client.callCount, 4, "judge + explain per command (\(ctx))")
+                XCTAssertEqual(advices.count, 2, ctx)
+                XCTAssertEqual(advices.map(\.command), ["make install", "rm -rf build"])
+                XCTAssertEqual(advices.map(\.allowed), [false, false])
+                XCTAssertEqual(advices.map(\.reason), ["modifies build output", "modifies build output"])
+                XCTAssertEqual(advices.map(\.explanation), ["Builds the project.", "Builds the project."])
+                XCTAssertEqual(
+                    client.configs.map(\.modelName),
+                    Array(repeating: "active-role-model", count: 4),
+                    "disabled/hidden judge override must not be called (\(ctx))")
+                var expectedPolicy = policy
+                expectedPolicy.restrictionLevel = .standard
+                expectedPolicy.judgeOverride = nil
+                let expectedJudgeSystem = BashJudgeService.judgeSystemPrompt(policy: expectedPolicy)
+                let expectedExplainSystem = BashExplainService.explainSystemPrompt(policy: expectedPolicy)
+                XCTAssertEqual(
+                    client.systemPrompts,
+                    [expectedJudgeSystem, expectedExplainSystem, expectedJudgeSystem, expectedExplainSystem],
+                    "hidden .strict strictness must fall back to .standard while preserving sandbox (\(ctx))")
+            }
+        }
+    }
+
+    func testAdvise_judgeEnabled_sandboxOff_stillCallsJudgeAndExplainer() async {
+        let client = ScriptedJudgeClient { userPrompt in
+            userPrompt.contains("whether it is safe")
+                ? "Runs a build script. Looks safe in the project."
+                : #"{"decision":"OK","reason":"safe build"}"#
+        }
+        var policy = BashPolicy(mode: .semiAutomatic, sandboxEnabled: false)
+        policy.judgeEnabled = true
         let advices = await BashAdviceService.advise(
-            commands: ["make install", "rm -rf build"],
-            workingDirectories: [nil, nil],
-            policy: BashPolicy(mode: .auto, restrictionLevel: .off),
+            commands: ["make build"],
+            workingDirectories: [nil],
+            policy: policy,
             config: LLMConfig(),
             client: client)
 
-        XCTAssertEqual(client.callCount, 0, "strictness Off must not issue any LLM call")
-        XCTAssertEqual(advices.count, 2)
-        XCTAssertEqual(advices.map(\.id), [0, 1])
-        for advice in advices {
-            XCTAssertTrue(advice.allowed)
-            XCTAssertFalse(advice.reason.isEmpty)
-            XCTAssertEqual(advice.explanation, "")
-        }
+        XCTAssertEqual(client.callCount, 2, "judge + explain must still run when judgeEnabled is true and sandbox is off")
+        XCTAssertEqual(advices.count, 1)
+        XCTAssertTrue(advices[0].allowed)
+        XCTAssertEqual(advices[0].reason, "safe build")
+        XCTAssertEqual(advices[0].explanation, "Runs a build script. Looks safe in the project.")
     }
 
     func testAdvise_cancellationStopsTheLoopEarly_doesNotDrainTheBatch() async {

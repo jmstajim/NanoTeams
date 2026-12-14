@@ -369,25 +369,29 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
 
     var displayLabel: String { Self.displayLabelMap[self] ?? rawValue }
 
-    /// Does this turn render as the Supervisor's OWN utterance — no secondary `(source)`
-    /// label beside the role name, and the filled bubble that matches the initial task
-    /// brief?
+    /// Does this turn render in the activity feed as the Supervisor's OWN utterance —
+    /// `› Supervisor` header with no secondary `(source)` label, and the filled bubble
+    /// (`Colors.surfaceElevated`) that matches the initial task brief?
     ///
-    /// The decision lives on the VALUE because it is read by two files that cannot see each
-    /// other (`LLMMessage.sourceAttribution` and `MessageBubbleView`), and a
-    /// hand-written `== .supervisorMessage` at each was how `.supervisorAnswer` came to be
-    /// bolted onto one of the four render facets and none of the others (CLAUDE.md #51).
+    /// Covers all three Supervisor-authored contexts (`.supervisorMessage`,
+    /// `.supervisorFeedback`, `.supervisorAnswer`) so every Supervisor bubble that reaches
+    /// `MessageBubbleView` shares one visual treatment — including already-persisted
+    /// `.supervisorAnswer` turns from Autovisor idle parks (`wait_for_events`) and
+    /// re-parked escalations. Exhaustive so any new context is classified explicitly.
     ///
-    /// `.supervisorAnswer` is deliberately NOT here, and that is a per-member re-check
-    /// rather than an oversight (CLAUDE.md #119): it answers a call the model itself made,
-    /// so `(supervisor answer)` states something the crowned header does not — which of the
-    /// role's own questions came back. `.supervisorMessage` and `.supervisorFeedback` are
-    /// unprompted, and there the label only repeats the avatar.
+    /// ``LLMMessage/sourceAttribution`` still retains `"supervisor answer"` for
+    /// `.supervisorAnswer` so `conversation_log.md` audit transcripts keep distinguishing
+    /// answer turns from queued messages; `MessageBubbleView.headerAttribution` suppresses
+    /// the context word in the feed header while preserving the author mark.
     var rendersAsSupervisorUtterance: Bool {
         switch self {
-        case .supervisorMessage, .supervisorFeedback:
+        case .supervisorMessage, .supervisorFeedback, .supervisorAnswer:
             return true
-        default:
+        case .consultation, .meeting, .changeRequest,
+             .delegatedQuestion, .delegationEscalation,
+             .serverError, .loopCorrection, .retryNudge,
+             .toolAcknowledgement, .runtimeWarning, .autovisorEvent,
+             .screenDescription, .compaction, .questionnaireRequest, .personNotice:
             return false
         }
     }
@@ -688,10 +692,15 @@ nonisolated struct LLMMessage: Codable, Identifiable, Hashable {
         let author = (trimmedAuthor?.isEmpty == false)
             ? trimmedAuthor
             : (isFromAutomatedSupervisor == true ? Self.automatedSupervisorLabel : nil)
-        // Supervisor utterances are rendered with bubble styling matching the
-        // initial Supervisor task brief — the avatar + role name already convey
-        // the context, so no secondary "(message)" label; only the author, when not the person.
-        if sourceContext?.rendersAsSupervisorUtterance == true {
+        // Unprompted Supervisor utterances carry no secondary "(message)" /
+        // "(supervisor feedback)" label in either the feed or `conversation_log.md` — the
+        // avatar + role name already convey the context; only the author when not the person.
+        // Derived from `rendersAsSupervisorUtterance && !resolvesSupervisorAsk` (both exhaustive
+        // switches on `MessageSourceContext`) so the decision stays on the enum value instead of
+        // a hand-written `==` list (CLAUDE.md #51): `.supervisorAnswer` retains
+        // `"supervisor answer"` here for `conversation_log.md`, while
+        // `MessageBubbleView.headerAttribution` suppresses it in the feed bubble.
+        if let ctx = sourceContext, ctx.rendersAsSupervisorUtterance && !ctx.resolvesSupervisorAsk {
             return SourceAttribution(context: nil, author: author)
         }
         // The red bubble + self-describing content already convey "server error";

@@ -51,6 +51,7 @@ nonisolated enum QuickCapturePresentationPolicy {
     enum SubmitAction: Equatable, Sendable {
         case submitSupervisorAnswer
         case queueChatMessage
+        case sendAutovisorMessage
         case disabled
         case createTask
     }
@@ -65,6 +66,10 @@ nonisolated enum QuickCapturePresentationPolicy {
             // FIRST one, which is the most useful moment to line something up.
             // Non-chat working is loader-only.
             return isChatMode ? .queueChatMessage : .disabled
+        case .autovisorReady:
+            return .sendAutovisorMessage
+        case .autovisorUnavailable:
+            return .disabled
         case .overlay:
             return .createTask
         }
@@ -109,7 +114,12 @@ nonisolated enum QuickCapturePresentationPolicy {
         resolvedMode: QuickCaptureMode,
         newTaskID: Int?
     ) -> ChatComposerHandoff {
-        guard resolvedMode.liveTaskChatMode == true,
+        let isChatComposerDestination: Bool = {
+            if resolvedMode.liveTaskChatMode == true { return true }
+            if case .autovisorReady = resolvedMode { return true }
+            return false
+        }()
+        guard isChatComposerDestination,
               let from = liveFieldsOwnerKey,
               let to = newTaskID.map(AnswerDraftKey.taskChat),
               from != to
@@ -182,6 +192,10 @@ nonisolated enum QuickCapturePresentationPolicy {
             // two render different captions, so collapsing them would leave the panel
             // showing `Initializing…` after the engine came up.
             return (["initializing", isChatMode ? "1" : "0"] as [String]).joined(separator: sep)
+        case .autovisorReady(let taskID, let lastMessage):
+            return (["autovisorReady", String(taskID), lastMessage ?? ""] as [String]).joined(separator: sep)
+        case .autovisorUnavailable(let reason):
+            return (["autovisorUnavailable", reason.rawValue] as [String]).joined(separator: sep)
         }
     }
 

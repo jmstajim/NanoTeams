@@ -127,20 +127,28 @@ private struct MCPApprovalCard: View {
                 .id(request.createdAt)
         }
         .padding(Spacing.s)
+        .padding(.leading, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.small).fill(Colors.surfaceElevated))
+        .background(Colors.surfaceElevated)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Colors.warning)
+                .frame(width: 2)
+        }
     }
 
     /// The tool is named once, by the server's own title for it; the `mcp__…` name the model
     /// wrote is the tooltip. The chips row used to repeat it.
     private var header: some View {
-        HStack(spacing: Spacing.xxs) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xxs) {
             Image(systemName: "server.rack")
+                .foregroundStyle(Colors.warning)
                 .accessibilityHidden(true)
             Text(MCPApprovalCardText.headline(roleName: roleName, request: request))
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Typography.caption.weight(.medium))
-        .foregroundStyle(Colors.textSecondary)
+        .font(Typography.termSm.weight(.semibold))
+        .foregroundStyle(Colors.textPrimary)
         .help(request.toolName)
     }
 
@@ -156,10 +164,14 @@ private struct MCPApprovalCard: View {
         if request.hasNoArguments {
             Text("No arguments")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .padding(Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceOverlay))
+                .background(Colors.surfaceOverlay)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
         } else {
             let shown = request.argumentsDisplay
             if shown.hadHidden { hiddenCharactersWarning }
@@ -174,7 +186,11 @@ private struct MCPApprovalCard: View {
             .frame(height: MCPApprovalCardText.argumentsHeight(measured: argumentsHeight))
             .padding(Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceOverlay))
+            .background(Colors.surfaceOverlay)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+            )
         }
     }
 
@@ -188,7 +204,7 @@ private struct MCPApprovalCard: View {
         }
         .padding(Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.warningTint))
+        .background(Colors.warningTint)
     }
 
     private var hiddenCharactersWarning: some View {
@@ -202,7 +218,7 @@ private struct MCPApprovalCard: View {
         }
         .padding(Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.warningTint))
+        .background(Colors.warningTint)
     }
 
     /// The same reading the review sheet shows for the tool, and on a server the person has
@@ -259,7 +275,7 @@ private struct MCPApprovalAdviceView: View {
             if adviceResolvedEmpty {
                 Text("Nothing to review — the call was already resolved.")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let verdict {
                 verdictRow(verdict)
@@ -274,9 +290,10 @@ private struct MCPApprovalAdviceView: View {
                 if isLoading {
                     NTMSLoader(font: Typography.termXs, color: Colors.accent)
                 } else {
-                    Image(systemName: "sparkles").accessibilityHidden(true)
+                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
                 }
                 Text(isLoading ? "Stop" : "Ask AI")
+                    .lineLimit(1)
             }
         }
         .buttonStyle(.terminalSecondary)
@@ -289,17 +306,11 @@ private struct MCPApprovalAdviceView: View {
             StatusGlyph(
                 glyph: verdict.allowed ? TerminalGlyph.done : TerminalGlyph.failed,
                 color: verdict.allowed ? Colors.success : Colors.error)
-            HStack(alignment: .top, spacing: Spacing.xxs) {
-                Image(systemName: "sparkles")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.accent)
-                    .accessibilityHidden(true)
-                Text(verdict.reason)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .lineLimit(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(verdict.reason)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -329,4 +340,47 @@ private struct MCPApprovalAdviceView: View {
         adviceTask?.cancel()
         adviceTask = nil
     }
+}
+
+#Preview("MCP Approval — Cross-Server & Headers") {
+    @Previewable @State var store = PreviewStore.make()
+    let previewDate = Calendar.current.date(
+        from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
+    ) ?? Date()
+    let req = MCPApprovalRequest(
+        taskID: 1,
+        stepID: "software_engineer",
+        callKey: "preview-mcp-1",
+        toolName: "mcp__linear__create_issue",
+        serverSlug: "linear",
+        serverDisplayName: "Linear",
+        toolTitle: "Create Issue",
+        toolDescription: "Creates a tracked issue in the specified team project.",
+        outgoing: MCPDynamicTool.OutgoingCall(
+            arguments: .object([
+                "team": .string("CORE"),
+                "title": .string("Tighten approval card header contrast"),
+                "priority": .int(2),
+            ]),
+            headerParameters: [
+                "X-Workspace": "prod-eu",
+                "X-Actor": "supervisor-gate",
+            ]
+        ),
+        annotations: MCPToolAnnotations(
+            title: "Create Issue",
+            stated: [.readOnly: false, .openWorld: true]
+        ),
+        serverTrusted: false,
+        pinHash: "sha256:preview01",
+        offerAlways: true,
+        priorServerNames: ["GitHub"],
+        createdAt: previewDate
+    )
+    MCPApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+        .environment(store)
+        .padding(Spacing.m)
+        .frame(width: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
 }

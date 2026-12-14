@@ -80,6 +80,10 @@ final class LLMExecutionService {
     /// See `LLMExecutionService+MCPApproval`.
     var mcpApprovalWaiters = ApprovalHoldTable<MCPApprovalDecision>()
 
+    /// Held native macOS integration calls (Autovisor only) awaiting a Supervisor's in-loop decision.
+    /// See `LLMExecutionService+MacOSApproval`.
+    var macOSApprovalWaiters = ApprovalHoldTable<MacOSApprovalDecision>()
+
     /// Fallback per-step contacted MCP server map for gate calls made when no `executionStates`
     /// entry is registered (e.g., direct gate unit tests). When `executionStates[stepKey]` exists,
     /// `StepExecutionState.mcpServersContactedInStep` is authoritative.
@@ -123,6 +127,14 @@ final class LLMExecutionService {
     /// be HANDED this instance, not reach for a global.
     let prefixLedger: PromptPrefixLedger
 
+    /// Last `.native` `nativeToolsText(tools:)` FNV-1a hash sent by each step, sharing the same
+    /// owner lifetime as `prefixLedger` (cleared in `forgetPrefixChainForFreshConversation` and
+    /// out-of-loop compaction's `forgetOwner`). Used on `.native` Autovisor resume so a deliberate
+    /// toolset change that leaves `conversation[0]` untouched (e.g. unlocking `ask_supervisor_form`
+    /// or `.ask` Calendar when `macOSResultBoundary` is already present) still arms
+    /// `expectedPrefixResetPending`, while an unchanged resume leaves genuine misses observable.
+    var lastNativeToolsHashByStep: [TaskStepKey: UInt64] = [:]
+
     /// Provider answers to "was this model trained for tool use?", keyed by
     /// `"<normalizedBase>|<model>"` — the input of `ToolCallingModeResolver`.
     ///
@@ -145,6 +157,16 @@ final class LLMExecutionService {
     /// base URL — what `noteServedModel` compares a reading with, so the status monitor and a
     /// step's own check reporting the same server twice forget the memos above only once.
     var notedServedModels: [String: ServedModel] = [:]
+
+    /// Called when a runtime lookup reads what a server that chooses its own model serves
+    /// (`resolveServedModel`), so the app can sync matching persisted settings slots without
+    /// waiting for the next status-monitor poll.
+    var onServedModelObserved: (@MainActor (_ served: ServedModel, _ baseURLString: String, _ provider: LLMProvider) -> Void)?
+
+    /// Called when `mainModelSeesImages` records a definitive `modelSupportsVision` verdict, so
+    /// the app can mirror the runtime capability into `StoreConfiguration` for orchestrator-free
+    /// views (e.g. `MessageComposer`, Team Editor badges).
+    var onModelVisionObserved: (@MainActor (_ config: LLMConfig, _ supportsVision: Bool) -> Void)?
 
     /// The OS surfaces the computer-use finalizer drives — screenshots, AX enumeration, and the
     /// synthesis of real clicks and keystrokes.
@@ -181,6 +203,7 @@ final class LLMExecutionService {
         // step never leaves a waiter hung on a call that will be re-held on resume.
         failPendingMCPApprovals(stepID: stepID, taskID: taskID)
         mcpServersContactedByStep[TaskStepKey(taskID: taskID, stepID: stepID)] = nil
+        failPendingMacOSApprovals(stepID: stepID, taskID: taskID)
     }
 
     /// Drops the per-TASK computer-use session state (the "always allow in app" grants and the
@@ -281,6 +304,7 @@ final class LLMExecutionService {
             return
         }
         guard state.replaySource == nil else { return }
+        lastNativeToolsHashByStep.removeValue(forKey: TaskStepKey(taskID: taskID, stepID: stepID))
         await prefixLedger.forgetOwner(.step(taskID: taskID, stepID: stepID))
     }
 
@@ -438,6 +462,7 @@ final class LLMExecutionService {
         // into a newly-opened folder — where task ids repeat and it would be mis-attributed.
         mcpApprovalWaiters.failAll(with: .cancelled)
         mcpServersContactedByStep.removeAll()
+        macOSApprovalWaiters.failAll(with: .cancelled)
         // Drop the orchestrator's published cards too — resolving the waiters above
         // resumes the orphaned awaits which will each call `bashApprovalDidEnd`, but
         // that may run AFTER a newly-opened folder has rendered; clear directly so no
@@ -445,6 +470,7 @@ final class LLMExecutionService {
         delegate?.clearAllBashApprovalRequests()
         delegate?.clearAllComputerUseApprovalRequests()
         delegate?.clearAllMCPApprovalRequests()
+        delegate?.clearAllMacOSApprovalRequests()
     }
 
     /// Request graceful finish for an advisory role's step. At the next iteration

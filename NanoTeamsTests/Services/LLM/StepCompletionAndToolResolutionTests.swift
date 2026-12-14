@@ -1161,8 +1161,8 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         let system = messages.first(where: { $0.role == .system })?.content ?? ""
         XCTAssertTrue(system.contains("GLOBAL-CTX-SENTINEL"))
         XCTAssertFalse(
-            system.contains("Current Memory"),
-            "A whitespace-only memory must not ship an empty `## Current Memory` header")
+            system.contains("Current memory"),
+            "A whitespace-only memory must not ship an empty `### Current memory` header")
     }
 
     // MARK: - persistWireTranscript
@@ -1463,11 +1463,11 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
         XCTAssertTrue(results.isEmpty)
     }
 
-    /// `{not json` reaches `BashTool` as prose under `__raw_input__`, and the handler runs that
-    /// text — so the gate judges it (here: denied, the tool is Off). Until 2026-11-09 this pin
-    /// asserted the opposite, that an undecodable document was "passed to the handler" unjudged:
-    /// the handler did not refuse it, it ran it.
-    func testGateBashCalls_undecodableArgumentsJSON_isJudgedAsTheProseTheHandlerRuns() async {
+    /// `{not json` starts with `{` and fails `JSONSerialization`, so `ToolCallArguments.prepare`
+    /// now refuses it as `.unreadable(ToolRuntimeError.malformedArgumentsJSON)` before `BashTool`
+    /// ever runs (T17d). `gateBashCalls` holds no card and returns no denial — the runtime
+    /// answers `INVALID_ARGS` (matching `BashGateTests.testTwoKeysThatTrimToCommand_areRefused_neverJudgedOnTheDecoy`).
+    func testGateBashCalls_undecodableArgumentsJSON_isLeftForRuntimeInvalidArgsRefusal() async {
         delegate.snapshot = nil
         delegate.bashPolicy = BashPolicy(mode: .off)
         let task = NTMSTask(id: 1, title: "T", supervisorTask: "G", runs: [])
@@ -1480,10 +1480,7 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             stepID: "swe", taskID: 1, supervisorMode: .autonomous, task: task,
             client: StubStreamingClient(), config: LLMConfig(), networkLogger: nil)
 
-        XCTAssertEqual(results[0]?.isError, true, "the prose the handler would run is judged")
-        XCTAssertTrue(
-            results[0]?.outputJSON.contains(ToolErrorCode.bashDenied.rawValue) ?? false,
-            results[0]?.outputJSON ?? "nil")
+        XCTAssertTrue(results.isEmpty, "malformed `{...}` JSON is rejected by ToolRuntime before bash runs")
     }
 
     func testGateBashCalls_mixedBatch_synthesizesOnlyForTheDeniedIndices() async {

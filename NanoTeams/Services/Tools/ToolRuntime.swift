@@ -10,6 +10,10 @@ import Foundation
 /// never runs — the `LLMStepStop.needsAcceptance` class.
 nonisolated enum ToolRuntimeError: LocalizedError {
     case argumentsNotObject
+    /// Malformed JSON starting with `{` or `[` that failed `JSONSerialization` even after
+    /// control-character sanitization. Refused as `INVALID_ARGS` rather than wrapped as
+    /// `__raw_input__` so broken JSON syntax never silently runs under handler defaults.
+    case malformedArgumentsJSON
     /// Two keys that are the same name once the whitespace around them is trimmed. Neither
     /// is chosen: which one survived the trim depended on dictionary order, and the bash gate
     /// judged one while the runtime ran the other (2026-11-09).
@@ -22,6 +26,8 @@ nonisolated enum ToolRuntimeError: LocalizedError {
             // a concrete placeholder here is copyable, and one was copied verbatim into
             // `read_file` on 2026-09-08 (playbook R3.8.8).
             "Tool arguments must be a JSON object whose keys are this tool's parameter names."
+        case .malformedArgumentsJSON:
+            "Arguments could not be parsed as a JSON object — fix the JSON syntax and send an object matching this tool's parameters."
         case .duplicateArgumentKey(let key):
             "The arguments name `\(key)` more than once, with whitespace around one of the names. "
                 + "Send `\(key)` once."
@@ -184,8 +190,8 @@ nonisolated final class ToolRuntime: @unchecked Sendable {
 
         guard let handler = registry.handler(for: name) else {
             let hint = name == call.name
-                ? "No handler for '\(call.name)'. Check the tool list in your system prompt."
-                : "No handler for '\(call.name)' (resolved to '\(name)'). Check the tool list in your system prompt."
+                ? "No handler for '\(call.name)'. Use a tool in your tool list."
+                : "No handler for '\(call.name)' (resolved to '\(name)'). Use a tool in your tool list."
             let result = ToolExecutionResult(
                 providerID: providerID,
                 toolName: call.name,
@@ -253,7 +259,13 @@ nonisolated final class ToolRuntime: @unchecked Sendable {
             // model on the result of the call it changed (REC.5). Both logs record it too:
             // they record this envelope, beside the RAW arguments the model sent.
             result.outputJSON = appendingWarnings(dispatch.notes, toEnvelope: result.outputJSON)
-            logger?.append(baseRecord.withResult(result: result, durationMS: elapsedMS()))
+            // Non-parking deferred signals emit an interim `"pending"`/`"exploring"` stub here and
+            // are resolved asynchronously by their finalizers, which log ONE resolved record with
+            // the raw untagged output and true end-to-end duration (R4.6.2). Parking signals
+            // (`ask_supervisor`, `ask_supervisor_form`, `wait_for_events`) still log pending here.
+            if !Self.isDeferredFinalizedSignal(result.signal) {
+                logger?.append(baseRecord.withResult(result: result, durationMS: elapsedMS()))
+            }
             appendNetworkRecord(context: context, call: call, result: result, errorMessage: nil)
             return result
         } catch {
@@ -292,6 +304,53 @@ nonisolated final class ToolRuntime: @unchecked Sendable {
             resultJSON: result.outputJSON,
             errorMessage: errorMessage,
             stepID: context.roleID
+        ))
+    }
+
+    /// True when `signal` is a non-parking deferred signal whose interim `"pending"`/`"exploring"`
+    /// stub is replaced asynchronously by a finalizer (`LLMExecutionService`). Those finalizers
+    /// write ONE resolved `ToolCallLogRecord` to `tool_calls.jsonl` with the real outcome and
+    /// end-to-end duration; parking signals (`ask_supervisor`, `ask_supervisor_form`,
+    /// `wait_for_events`) and synchronous results log directly in `executeOne`.
+    ///
+    /// Exhaustive over `ToolSignal` (no `default`) so adding a new signal forces an explicit choice.
+    nonisolated static func isDeferredFinalizedSignal(_ signal: ToolSignal?) -> Bool {
+        guard let signal else { return false }
+        switch signal {
+        case .exploratorySearch, .visionAnalysis, .computerUse,
+             .teammateConsultation, .teamMeeting, .changeRequest,
+             .delegateToTeam, .cancelDelegation, .resumeDelegation, .forwardToTeam,
+             .listTasks, .taskStatus, .createManagedTask, .controlTask, .manageRole,
+             .answerTaskQuestion, .messageTask, .scheduleTask, .setWorkFolderContext:
+            return true
+        case .supervisorQuestion, .supervisorForm, .waitForEvents,
+             .concludeMeeting, .artifact, .teamCreation:
+            return false
+        }
+    }
+
+    /// Records the resolved outcome of a deferred call whose interim stub was skipped in
+    /// `executeOne`, preserving the `durationMS != nil ⟺ handler executed` invariant.
+    func logDeferredCall(
+        taskID: Int,
+        runID: Int,
+        roleID: String,
+        toolName: String,
+        argumentsJSON: String,
+        resultJSON: String,
+        errorMessage: String?,
+        durationMS: Double
+    ) {
+        logger?.append(ToolCallLogRecord(
+            createdAt: MonotonicClock.shared.now(),
+            taskID: taskID,
+            runID: runID,
+            roleID: roleID,
+            toolName: toolName,
+            argumentsJSON: argumentsJSON,
+            resultJSON: resultJSON,
+            errorMessage: errorMessage,
+            durationMS: durationMS
         ))
     }
 
@@ -363,9 +422,11 @@ nonisolated final class ToolRuntime: @unchecked Sendable {
                let parsed = try? JSONSerialization.jsonObject(with: data, options: [])
             {
                 argsAny = parsed
+            } else if trimmedArgs.hasPrefix("{") || trimmedArgs.hasPrefix("[") {
+                throw ToolRuntimeError.malformedArgumentsJSON
             } else {
                 // LLM passed a plain string instead of a JSON object — wrap it so
-                // tool handlers can recover via the __raw_input__ fallback key.
+                // tool handlers declaring a required string can recover via __raw_input__.
                 argsAny = [rawInputKey: trimmedArgs] as [String: Any]
             }
         }

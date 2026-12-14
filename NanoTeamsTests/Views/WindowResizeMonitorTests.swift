@@ -211,6 +211,59 @@ final class WindowResizeMonitorTests: XCTestCase {
         )
     }
 
+    // MARK: - WindowMinSizeEnforcer
+
+    func testWindowMinSizeEnforcer_clampedContentSize_enforcesFloor() async {
+        let minSize = NSSize(width: WindowLayout.mainMinWidth, height: WindowLayout.mainMinHeight)
+        XCTAssertEqual(
+            WindowMinSizeEnforcer.clampedContentSize(NSSize(width: 320, height: 300), minSize: minSize),
+            minSize
+        )
+        XCTAssertEqual(
+            WindowMinSizeEnforcer.clampedContentSize(NSSize(width: 760, height: 700), minSize: minSize),
+            NSSize(width: 760, height: 700)
+        )
+    }
+
+    func testWindowMinSizeEnforcer_applyMinimumSize_setsContentMinSizeAndExpandsNarrowWindow() async {
+        let minSize = NSSize(width: WindowLayout.mainMinWidth, height: WindowLayout.mainMinHeight)
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 200, width: 320, height: 300),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let initialTopY = window.frame.maxY
+
+        WindowMinSizeEnforcer.applyMinimumSize(to: window, minSize: minSize)
+
+        XCTAssertEqual(window.contentMinSize, minSize)
+        let contentSize = window.contentRect(forFrameRect: window.frame).size
+        XCTAssertGreaterThanOrEqual(contentSize.width, WindowLayout.mainMinWidth)
+        XCTAssertGreaterThanOrEqual(contentSize.height, WindowLayout.mainMinHeight)
+        XCTAssertEqual(window.frame.maxY, initialTopY, accuracy: 1.0)
+    }
+
+    func testWindowMinSizeEnforcer_applyMinimumSize_leavesWiderWindowFrameUntouched() async {
+        let minSize = NSSize(width: WindowLayout.mainMinWidth, height: WindowLayout.mainMinHeight)
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 200, width: 760, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let initialFrame = window.frame
+
+        WindowMinSizeEnforcer.applyMinimumSize(to: window, minSize: minSize)
+
+        XCTAssertEqual(window.contentMinSize, minSize)
+        XCTAssertEqual(window.frame, initialFrame)
+    }
+
     // MARK: - Helpers
 
     /// Spin the main run loop briefly so `OperationQueue.main`-scheduled

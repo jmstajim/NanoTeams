@@ -1810,4 +1810,135 @@ final class TeamActivityFeedLogicTests: XCTestCase {
             "Descendant step's needsSupervisorInput must contribute — otherwise child-team escalations also stay hidden until task switch."
         )
     }
+
+    // MARK: - Consecutive Tool Call Grouping
+
+    private func makeTaggedToolCall(
+        name: String,
+        resultJSON: String? = #"{"ok":true}"#,
+        isError: Bool? = false,
+        role: Role = .softwareEngineer,
+        stepID: String = "software_engineer",
+        originTaskID: Int = 1,
+        showSectionHeader: Bool = false,
+        boundary: ActivityFeedBuilder.TeamBoundary? = nil
+    ) -> ActivityFeedBuilder.TaggedItem {
+        let call = StepToolCall(
+            name: name,
+            argumentsJSON: "{}",
+            resultJSON: resultJSON,
+            isError: isError
+        )
+        return ActivityFeedBuilder.TaggedItem(
+            item: .toolCall(call: call, role: role, stepID: stepID, originTaskID: originTaskID),
+            showSectionHeader: showSectionHeader,
+            boundary: boundary
+        )
+    }
+
+    func testGroupConsecutiveToolCalls_collapsesRunAndDeduplicatesOrderedSummary() throws {
+        let c1 = makeTaggedToolCall(name: ToolNames.readFile)
+        let c2 = makeTaggedToolCall(name: ToolNames.search)
+        let c3 = makeTaggedToolCall(name: ToolNames.readFile)
+
+        let entries = TeamActivityFeedView.groupConsecutiveToolCalls([c1, c2, c3])
+        XCTAssertEqual(entries.count, 1)
+        guard case .toolCallGroup(let group) = try XCTUnwrap(entries.first) else {
+            return XCTFail("Expected consecutive completed calls to collapse into a toolCallGroup")
+        }
+        XCTAssertEqual(group.id, "tool-group-\(c1.id)")
+        XCTAssertEqual(entries[0].id, group.id)
+        XCTAssertEqual(entries[0].leadingTagged.id, c1.id)
+        XCTAssertEqual(group.count, 3)
+        XCTAssertEqual(group.toolSummary, "\(ToolNames.readFile) · \(ToolNames.search)")
+        XCTAssertEqual(group.role, .softwareEngineer)
+        XCTAssertEqual(group.stepID, "software_engineer")
+        XCTAssertEqual(group.originTaskID, 1)
+    }
+
+    func testGroupConsecutiveToolCalls_singleCallPassesThroughUncollapsed() throws {
+        let single = makeTaggedToolCall(name: ToolNames.listFiles)
+        let entries = TeamActivityFeedView.groupConsecutiveToolCalls([single])
+        XCTAssertEqual(entries.count, 1)
+        guard case .item(let tagged) = try XCTUnwrap(entries.first) else {
+            return XCTFail("Single tool call must remain an uncollapsed .item")
+        }
+        XCTAssertEqual(tagged.id, single.id)
+        XCTAssertEqual(entries[0].id, single.id)
+        XCTAssertEqual(entries[0].leadingTagged.id, single.id)
+    }
+
+    func testGroupConsecutiveToolCalls_excludesErrorsInFlightAndCollaborationCalls() {
+        let excluded: [ActivityFeedBuilder.TaggedItem] = [
+            makeTaggedToolCall(name: ToolNames.readFile, isError: true),
+            makeTaggedToolCall(name: ToolNames.readFile, resultJSON: nil, isError: nil),
+            makeTaggedToolCall(name: ToolNames.analyzeImage, resultJSON: #"{"status":"analyzing"}"#),
+            makeTaggedToolCall(name: ToolNames.createTeam, resultJSON: #"{"status":"generating"}"#),
+            makeTaggedToolCall(name: ToolNames.askTeammate),
+            makeTaggedToolCall(name: ToolNames.requestTeamMeeting),
+        ]
+
+        for breaker in excluded {
+            let before1 = makeTaggedToolCall(name: ToolNames.readFile)
+            let before2 = makeTaggedToolCall(name: ToolNames.search)
+            let after1 = makeTaggedToolCall(name: ToolNames.listFiles)
+            let after2 = makeTaggedToolCall(name: ToolNames.readLines)
+
+            let entries = TeamActivityFeedView.groupConsecutiveToolCalls([before1, before2, breaker, after1, after2])
+            XCTAssertEqual(entries.count, 3, "Breaker \(breaker.id) should split into group + item + group")
+            guard case .toolCallGroup(let left) = entries[0],
+                  case .item(let mid) = entries[1],
+                  case .toolCallGroup(let right) = entries[2] else {
+                XCTFail("Expected [toolCallGroup, item, toolCallGroup] around breaker")
+                continue
+            }
+            XCTAssertEqual(left.count, 2)
+            XCTAssertEqual(mid.id, breaker.id)
+            XCTAssertEqual(right.count, 2)
+        }
+    }
+
+    func testGroupConsecutiveToolCalls_splitsOnIdentityHeaderAndBoundary() throws {
+        let boundary = ActivityFeedBuilder.TeamBoundary(
+            direction: .intoChild, teamName: "Child", delegatedFromRoleName: "Lead", delegationDepth: 1)
+        let a1 = makeTaggedToolCall(name: ToolNames.readFile, role: .softwareEngineer, stepID: "se", originTaskID: 1)
+        let a2 = makeTaggedToolCall(name: ToolNames.search, role: .softwareEngineer, stepID: "se", originTaskID: 1)
+        let b1 = makeTaggedToolCall(
+            name: ToolNames.readFile, role: .softwareEngineer, stepID: "se", originTaskID: 1, showSectionHeader: true)
+        let b2 = makeTaggedToolCall(name: ToolNames.listFiles, role: .softwareEngineer, stepID: "se", originTaskID: 1)
+        let c1 = makeTaggedToolCall(
+            name: ToolNames.readFile, role: .softwareEngineer, stepID: "se", originTaskID: 2, boundary: boundary)
+        let c2 = makeTaggedToolCall(name: ToolNames.search, role: .softwareEngineer, stepID: "se", originTaskID: 2)
+        let d1 = makeTaggedToolCall(name: ToolNames.readFile, role: .codeReviewer, stepID: "cr", originTaskID: 2)
+
+        let entries = TeamActivityFeedView.groupConsecutiveToolCalls([a1, a2, b1, b2, c1, c2, d1])
+        XCTAssertEqual(entries.count, 4)
+        guard case .toolCallGroup(let gA) = entries[0],
+              case .toolCallGroup(let gB) = entries[1],
+              case .toolCallGroup(let gC) = entries[2],
+              case .item(let itemD) = entries[3] else {
+            return XCTFail("Expected 3 groups + trailing single item")
+        }
+        XCTAssertEqual(gA.items.map(\.id), [a1.id, a2.id])
+        XCTAssertTrue(gB.firstItem.showSectionHeader)
+        XCTAssertEqual(gB.items.map(\.id), [b1.id, b2.id])
+        XCTAssertEqual(gC.firstItem.boundary, boundary)
+        XCTAssertEqual(gC.items.map(\.id), [c1.id, c2.id])
+        XCTAssertEqual(itemD.id, d1.id)
+    }
+
+    func testGroupConsecutiveToolCalls_groupIDStaysStableWhenMoreCallsAppend() throws {
+        let c1 = makeTaggedToolCall(name: ToolNames.readFile)
+        let c2 = makeTaggedToolCall(name: ToolNames.search)
+        let c3 = makeTaggedToolCall(name: ToolNames.listFiles)
+
+        let two = TeamActivityFeedView.groupConsecutiveToolCalls([c1, c2])
+        let three = TeamActivityFeedView.groupConsecutiveToolCalls([c1, c2, c3])
+        guard case .toolCallGroup(let g2) = try XCTUnwrap(two.first),
+              case .toolCallGroup(let g3) = try XCTUnwrap(three.first) else {
+            return XCTFail("Expected toolCallGroup for both lengths")
+        }
+        XCTAssertEqual(g2.id, g3.id)
+        XCTAssertEqual(g2.id, "tool-group-\(c1.id)")
+    }
 }

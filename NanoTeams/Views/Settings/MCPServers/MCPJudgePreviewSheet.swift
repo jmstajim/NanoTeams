@@ -35,7 +35,7 @@ struct MCPJudgePreviewSheet: View {
         let rendered = Self.renderedPrompt(strictness: strictness)
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "MCP Judge Prompt Preview", marker: true)
+                MonoLabel(text: "MCP Judge Prompt Preview", rule: true)
 
                 TerminalStatusBadge.tag(label: "Auto · \(strictness.displayName)")
 
@@ -48,13 +48,11 @@ struct MCPJudgePreviewSheet: View {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(Typography.caption)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
 
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -72,5 +70,7 @@ struct MCPJudgePreviewSheet: View {
             .background(Colors.surfacePrimary)
         }
         .frame(minWidth: 640, minHeight: 520)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }

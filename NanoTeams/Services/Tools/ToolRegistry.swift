@@ -70,13 +70,23 @@ nonisolated struct ToolExecutionContext: Hashable {
     /// old setting to the task's close in chat mode (review 2026-11-08).
     var bashSandbox: BashPolicy.Sandbox = BashPolicy.Sandbox()
 
+    /// True only when this tool batch executes on the Autovisor manager step.
+    /// Runtime guard for native macOS integration tools (`macos_calendar`, `macos_reminders`,
+    /// `macos_contacts`). Defaults to `false` so non-Autovisor contexts fail closed.
+    var isAutovisorStep: Bool = false
+
+    /// Live native macOS integration policy read per batch so allowlist edits take effect immediately.
+    var macOSPolicy: MacOSIntegrationPolicy = .default
+
     /// `stepID` defaults to `roleID` — the step shape, and what every handler test builds.
     init(
         workFolderRoot: URL, taskID: Int, runID: Int, roleID: String, stepID: String? = nil,
         expectedArtifacts: [String] = [], isPlanningPhase: Bool = false,
         questionnaireAvailable: Bool = false,
         guardedLoopbackPorts: [UInt16] = SeatbeltSandbox.effectiveGuardedPorts([]),
-        bashSandbox: BashPolicy.Sandbox = BashPolicy.Sandbox()
+        bashSandbox: BashPolicy.Sandbox = BashPolicy.Sandbox(),
+        isAutovisorStep: Bool = false,
+        macOSPolicy: MacOSIntegrationPolicy = .default
     ) {
         self.workFolderRoot = workFolderRoot
         self.taskID = taskID
@@ -88,6 +98,8 @@ nonisolated struct ToolExecutionContext: Hashable {
         self.questionnaireAvailable = questionnaireAvailable
         self.guardedLoopbackPorts = guardedLoopbackPorts
         self.bashSandbox = bashSandbox
+        self.isAutovisorStep = isAutovisorStep
+        self.macOSPolicy = macOSPolicy
     }
 }
 
@@ -184,6 +196,8 @@ nonisolated struct ExploratorySearchPayload: Hashable {
     let contextAfter: Int
     let maxResults: Int
     let offset: Int
+    let caseSensitive: Bool
+    let countOnly: Bool
 
     /// Upper bound on `maxResults`, i.e. the largest page a caller can request.
     ///
@@ -193,13 +207,10 @@ nonisolated struct ExploratorySearchPayload: Hashable {
     /// the model 500, and the executor enforced 1000 — so a model asking for 800 got 800 while
     /// being told it could not.
     ///
-    /// Do not restate the value in prose here. This doc block previously said "max 500" while the
-    /// constant read 300 — an anti-drift comment that had itself drifted. The schema string
-    /// interpolates the constant for the same reason.
+    /// Do not restate the value in prose here. The schema string interpolates the constant.
     static let maxAllowedResults = AppDefaults.searchMaxResultsMax
-    /// Upper bound on `contextBefore`/`contextAfter` — a handful of lines
-    /// either side is all any sensible review flow needs; wider only bloats
-    /// the envelope.
+    /// Upper bound on `contextBefore`/`contextAfter` — a handful of lines either side is all any
+    /// sensible review flow needs; wider only bloats the envelope.
     static let maxAllowedContextLines = 100
 
     enum ValidationError: Error, Equatable {
@@ -214,24 +225,22 @@ nonisolated struct ExploratorySearchPayload: Hashable {
         contextBefore: Int,
         contextAfter: Int,
         maxResults: Int,
-        offset: Int = 0
+        offset: Int = 0,
+        caseSensitive: Bool = false,
+        countOnly: Bool = false
     ) throws {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ValidationError.emptyQuery }
         self.query = query  // preserve original casing/spacing for display
         self.mode = mode
-        // Normalize empty arrays to nil so the consumer switches on one
-        // shape, not two.
-        if let paths, !paths.isEmpty {
-            self.paths = paths
-        } else {
-            self.paths = nil
-        }
+        self.paths = (paths?.isEmpty == false) ? paths : nil
         self.fileGlob = fileGlob
         self.contextBefore = max(0, min(contextBefore, Self.maxAllowedContextLines))
         self.contextAfter = max(0, min(contextAfter, Self.maxAllowedContextLines))
         self.maxResults = max(1, min(maxResults, Self.maxAllowedResults))
         self.offset = max(0, offset)
+        self.caseSensitive = caseSensitive
+        self.countOnly = countOnly
     }
 }
 
@@ -363,6 +372,9 @@ nonisolated final class ToolRegistry: @unchecked Sendable {
             "creat_artifact": TN.createArtifact,
             "describe_image": TN.analyzeImage,
             "vision": TN.analyzeImage,
+            "calendar": TN.macOSCalendar,
+            "reminders": TN.macOSReminders,
+            "contacts": TN.macOSContacts,
         ]
     }()
 

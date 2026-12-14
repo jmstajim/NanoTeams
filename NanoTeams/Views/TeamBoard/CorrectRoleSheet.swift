@@ -13,15 +13,15 @@ struct CorrectRoleSheet: View {
     @Environment(DictationService.self) private var dictation
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             SheetHeader(
                 title: "Correct Role",
                 subtitle: "\(roleName) will resume with your guidance applied",
-                systemImage: "arrow.uturn.backward.circle"
+                systemImage: "arrow.uturn.backward"
             )
 
             VStack(alignment: .leading, spacing: Spacing.s) {
-                MonoLabel(text: "Guidance", marker: true)
+                MonoLabel(text: "Guidance")
 
                 TextEditor(text: $comment)
                     .frame(height: SheetLayout.textEditorHeight)
@@ -36,6 +36,7 @@ struct CorrectRoleSheet: View {
                     isPresented = false
                 }
                 .buttonStyle(.terminalSecondary)
+                .keyboardShortcut(.cancelAction)
 
                 Spacer()
 
@@ -53,8 +54,10 @@ struct CorrectRoleSheet: View {
                 .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: SheetLayout.standardWidth)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }
 

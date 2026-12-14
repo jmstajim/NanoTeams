@@ -89,7 +89,7 @@ nonisolated enum HarmonyToolCallEnvelope {
     /// Foundation does the escaping so the rules are not re-implemented here; it leaves
     /// non-ASCII as UTF-8, which keeps a Cyrillic tool name byte-stable.
     private static func jsonStringLiteral(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+        guard let data = try? JSONSerialization.data(withJSONObject: [value], options: [.withoutEscapingSlashes]),
               let wrapped = String(data: data, encoding: .utf8),
               wrapped.hasPrefix("["), wrapped.hasSuffix("]")
         else {

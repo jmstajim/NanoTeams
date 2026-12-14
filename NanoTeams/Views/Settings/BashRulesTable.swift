@@ -63,7 +63,7 @@ struct BashRulesTable: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(Typography.caption2.weight(.semibold))
-                            .foregroundStyle(Colors.textTertiary)
+                            .foregroundStyle(Colors.textSecondary)
                             .frame(width: Spacing.standard, height: Spacing.standard)
                             .contentShape(Rectangle())
                     }

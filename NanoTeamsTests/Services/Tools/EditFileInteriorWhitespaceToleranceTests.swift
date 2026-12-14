@@ -556,7 +556,7 @@ final class EditFileInteriorWhitespaceToleranceTests: XCTestCase {
         let crlf = Self.constBlock.replacingOccurrences(of: "\n", with: "\r\n")
         try writeFile("game.js", crlf)
 
-        let result = await runEdit(path: "game.js", oldText: Self.anchor2, newText: Self.anchor2)
+        let result = await runEdit(path: "game.js", oldText: Self.anchor2, newText: Self.new2)
 
         XCTAssertFalse(result.isError, result.outputJSON)
         let disk = try readFile("game.js")
@@ -592,7 +592,9 @@ final class EditFileInteriorWhitespaceToleranceTests: XCTestCase {
     func testCleanExactEdit_carriesNoInteriorDisclosure() async throws {
         try writeFile("game.js", Self.constBlock)
         let result = await runEdit(
-            path: "game.js", oldText: Self.fileLineStepUp, newText: Self.fileLineStepUp)
+            path: "game.js",
+            oldText: Self.fileLineStepUp,
+            newText: Self.fileLineStepUp.replacingOccurrences(of: "1.05", with: "1.10"))
         XCTAssertFalse(result.isError, result.outputJSON)
         XCTAssertNil(dataField(result, "matched_ignoring_interior_whitespace"), result.outputJSON)
 

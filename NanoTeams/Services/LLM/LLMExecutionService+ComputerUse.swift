@@ -71,6 +71,7 @@ extension LLMExecutionService {
             + "prompted. Do not retry input actions in this step; screen_capture uses a different "
             + "permission and is unaffected."
 
+    @discardableResult
     func appendComputerUseResult(
         result: ToolExecutionResult,
         toolCallID: UUID,
@@ -82,8 +83,9 @@ extension LLMExecutionService {
         networkLogger: NetworkLogger?,
         conversationMessages: inout [ChatMessage],
         tracker: ToolCallTracker?
-    ) async {
-        guard case .computerUse(let action) = result.signal else { return }
+    ) async -> Bool {
+        guard case .computerUse(let action) = result.signal else { return false }
+        let started = ContinuousClock.now
         let key = TaskStepKey(taskID: taskID, stepID: stepID)
 
         // Input synthesis (click / type / key / scroll) needs Accessibility ("control your
@@ -97,68 +99,80 @@ extension LLMExecutionService {
                 envelope: makeErrorEnvelope(code: .computerUseDenied,
                                             message: Self.accessibilityDeniedMessage),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
 
         switch action {
         case .capture(let target, let windowTitle):
-            await runCapture(
+            return await runCapture(
                 target: target, windowTitle: windowTitle, key: key, allowedToolNames: allowedToolNames,
                 client: client, config: config, networkLogger: networkLogger,
                 result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-                conversationMessages: &conversationMessages, tracker: tracker)
+                started: started, conversationMessages: &conversationMessages, tracker: tracker)
 
         case .click(let x, let y, let button, let double, let target):
             // Right-clicks skip the miss warning: opening a context menu on empty background
             // is a legitimate dead-space click.
-            await runPointerAction(
+            return await runPointerAction(
                 x: x, y: y, target: target, key: key, warnOnMiss: button != "right",
                 perform: { [computerUse] point in
                     computerUse.input.click(globalPoint: point, button: button == "right" ? .right : .left, double: double)
                     return "Clicked at image (\(x), \(y))."
                 },
                 result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-                conversationMessages: &conversationMessages, tracker: tracker)
+                started: started, conversationMessages: &conversationMessages, tracker: tracker)
 
         case .scroll(let x, let y, let dx, let dy, let target):
             // Scroll keeps the element echo but never warns: scrolling legitimately targets
             // areas outside every advertised element (scroll containers aren't actionable).
-            await runPointerAction(
+            return await runPointerAction(
                 x: x, y: y, target: target, key: key, warnOnMiss: false,
                 perform: { [computerUse] point in
                     computerUse.input.scroll(globalPoint: point, dx: dx, dy: dy)
                     return "Scrolled (\(dx), \(dy)) at image (\(x), \(y))."
                 },
                 result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-                conversationMessages: &conversationMessages, tracker: tracker)
+                started: started, conversationMessages: &conversationMessages, tracker: tracker)
 
         case .typeText(let text, let target):
-            // Cancelled mid-settle ⇒ type nothing and append nothing. Silent return matches the
-            // capture path's `catch is CancellationError { return }`: the step is being torn
-            // down, so finalizing would write a tool result into a conversation nobody will send.
-            guard await activateTargetAndSettle(target: target) else { return }
+            // Cancelled mid-settle ⇒ type nothing, keep wireTranscript paired on Pause without
+            // persisting a red error banner/card (P0.4 / R4.2.3).
+            guard await activateTargetAndSettle(target: target) else {
+                appendCancelledToolMessage(for: result, to: &conversationMessages)
+                return true
+            }
             computerUse.input.typeText(text)
             executionStates[key]?.computerUseActionsSinceCapture += 1
             await finalizeToolResult(
                 envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "type"]),
                 isError: false, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return false
 
         case .pressKey(let keys, let target):
-            guard await activateTargetAndSettle(target: target) else { return }
+            guard await activateTargetAndSettle(target: target) else {
+                appendCancelledToolMessage(for: result, to: &conversationMessages)
+                return true
+            }
             do {
                 try computerUse.input.pressKeys(keys)
                 executionStates[key]?.computerUseActionsSinceCapture += 1
                 await finalizeToolResult(
                     envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "key", "keys": keys]),
                     isError: false, result: result, toolCallID: toolCallID,
-                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
+                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                    tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+                return false
             } catch {
                 await finalizeToolResult(
                     envelope: makeErrorEnvelope(code: .invalidArgs, message: errorText(error)),
                     isError: true, result: result, toolCallID: toolCallID,
-                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
+                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                    tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+                return true
             }
         }
     }
@@ -188,6 +202,42 @@ extension LLMExecutionService {
     /// `stepKey` has no default: both production call sites have one, and a caller that
     /// omits it silently loses the bound — the shape wave 28 found in `taskElapsedSeconds`.
     /// Tests with no step pass `nil` explicitly, which is the honest answer for them.
+    /// Memoized definitive vision verdict for `config`, or `nil` when not yet cached.
+    ///
+    /// - For a server-chosen provider (Splash), reads the server's noted `ServedModel.vision` when
+    ///   `config.allowsServedModelFallback` is `true` (matching `SplashClient.modelSupportsVision`
+    ///   and auto-selection of blank/stale names) or when `modelName` is blank or a known alias.
+    /// - For named-model providers (LM Studio / Ollama), falls back to `ChatModelEnsurer.sameModel`
+    ///   (trimmed, case-insensitive) on entries for the same normalized server URL, matching
+    ///   `StoreConfiguration.modelSupportsVision(for:)` and `isSameVisionEndpoint(_:as:)`.
+    func cachedMainModelSeesImages(config: LLMConfig) -> Bool? {
+        let normalizedBase = config.baseURLString.normalizedBaseURL
+        let prefix = "\(normalizedBase)|"
+        if let cached = mainModelVisionCache[prefix + config.modelName] {
+            return cached
+        }
+        let trimmedModel = config.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if config.provider.modelChosenByServer {
+            if let served = notedServedModels[normalizedBase],
+               let vision = served.vision,
+               config.allowsServedModelFallback
+               || trimmedModel.isEmpty
+               || served.answers(to: config.modelName)
+            {
+                return vision
+            }
+            return nil
+        }
+        guard !trimmedModel.isEmpty else { return nil }
+        let prefixLength = prefix.count
+        for (entryKey, verdict) in mainModelVisionCache where entryKey.hasPrefix(prefix) {
+            if ChatModelEnsurer.sameModel(String(entryKey.dropFirst(prefixLength)), trimmedModel) {
+                return verdict
+            }
+        }
+        return nil
+    }
+
     func mainModelSeesImages(
         config: LLMConfig, client: any LLMClient, stepKey: TaskStepKey?
     ) async -> Bool {
@@ -196,13 +246,14 @@ extension LLMExecutionService {
         // to it), and a trailing slash or a capitalized host would otherwise mint a second
         // cache entry and a second probe for one server.
         let key = "\(config.baseURLString.normalizedBaseURL)|\(config.modelName)"
-        if let cached = mainModelVisionCache[key] { return cached }
+        if let cached = cachedMainModelSeesImages(config: config) { return cached }
         if let stepKey, executionStates[stepKey]?.probedVisionKeys.contains(key) == true {
             return false
         }
         if let stepKey { executionStates[stepKey]?.probedVisionKeys.insert(key) }
         guard let verdict = await client.modelSupportsVision(config: config) else { return false }
         mainModelVisionCache[key] = verdict
+        onModelVisionObserved?(config, verdict)
         return verdict
     }
 
@@ -222,21 +273,24 @@ extension LLMExecutionService {
         target: String, windowTitle: String?, key: TaskStepKey, allowedToolNames: Set<String>,
         client: any LLMClient, config: LLMConfig, networkLogger: NetworkLogger?,
         result: ToolExecutionResult, toolCallID: UUID, stepID: String, taskID: Int,
+        started: ContinuousClock.Instant = .now,
         conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?
-    ) async {
+    ) async -> Bool {
         let ownBundle = computerUse.ownBundleIdentifier ?? ""
         let captured: CapturedScreen
         do {
             captured = try await computerUse.screen.capture(
                 targetSpec: target, windowTitle: windowTitle, ownBundleID: ownBundle)
         } catch is CancellationError {
-            return
+            appendCancelledToolMessage(for: result, to: &conversationMessages)
+            return true
         } catch {
             await finalizeToolResult(
                 envelope: makeErrorEnvelope(code: .commandFailed, message: errorText(error)),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
 
         // Per-RUN count (survives step/pause boundaries) so the first-capture privacy prompt
@@ -245,12 +299,12 @@ extension LLMExecutionService {
         computerUseCaptureCountByTask[key.taskID, default: 0] += 1
 
         let collection = await axElements(for: captured, ownBundle: ownBundle)
-        await deliverCapture(
+        return await deliverCapture(
             captured: captured, collection: collection, target: target, key: key,
             allowedToolNames: allowedToolNames,
             client: client, config: config, networkLogger: networkLogger,
             result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-            conversationMessages: &conversationMessages, tracker: tracker)
+            started: started, conversationMessages: &conversationMessages, tracker: tracker)
     }
 
     /// Everything that happens to a screenshot AFTER the OS has produced it: compose the
@@ -265,13 +319,15 @@ extension LLMExecutionService {
     ///
     /// `internal`, not `private`: driven directly by `ComputerUseCaptureDeliveryTests`, since
     /// producing a real `CapturedScreen` means taking a real screenshot.
+    @discardableResult
     func deliverCapture(
         captured: CapturedScreen, collection: AXCollectionResult, target: String, key: TaskStepKey,
         allowedToolNames: Set<String>,
         client: any LLMClient, config: LLMConfig, networkLogger: NetworkLogger?,
         result: ToolExecutionResult, toolCallID: UUID, stepID: String, taskID: Int,
+        started: ContinuousClock.Instant = .now,
         conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?
-    ) async {
+    ) async -> Bool {
         let elements = collection.elements
         // Commit the click-coordinate state (capture geometry + its element list + reset
         // staleness) ATOMICALLY, guarded by liveness, and ONLY on the paths that actually
@@ -301,15 +357,17 @@ extension LLMExecutionService {
         if let note = ScreenCaptureService.titleOnlyMatchNote(requestedTarget: target, captured: captured) {
             warnings.append(note)
         }
+        let meta = ToolResultMeta(
+            truncated: elements.count < collection.totalAfterDedup, warnings: warnings)
         let envelope = makeSuccessEnvelope(
             data: CaptureEnvelope(captured: captured, elements: elements),
-            meta: ToolResultMeta(truncated: elements.count < collection.totalAfterDedup, warnings: warnings))
+            meta: meta)
 
         // Route the pixels by the MAIN model's (auto-detected) vision capability:
         // vision-capable → the image itself goes into the chat; text-only → the
         // configured Vision model describes it (same engine as `analyze_image`)
-        // and the description goes in as text. Clicks aim with `ax_elements`
-        // either way, so the description path stays fully operable.
+        // and the description rides inside `screen_capture`'s own `.tool` envelope.
+        // Clicks aim with `ax_elements` either way, so the description path stays fully operable.
         if await mainModelSeesImages(config: config, client: client, stepKey: key) {
             commitCaptureState()
             await appendImageToMainChat(
@@ -318,8 +376,9 @@ extension LLMExecutionService {
                 pixelWidth: captured.pixelWidth, pixelHeight: captured.pixelHeight,
                 userCaption: "[Screenshot for tool_call \(result.providerID ?? "")] Coordinates are in image pixels; act on what you see here. This capture replaces earlier ones — coordinates from previous screenshots are no longer valid.",
                 result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-                conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                conversationMessages: &conversationMessages, tracker: tracker,
+                durationMS: (ContinuousClock.now - started).milliseconds)
+            return false
         }
 
         guard let visionConfig = delegate?.visionLLMConfig else {
@@ -330,47 +389,54 @@ extension LLMExecutionService {
                                                 + "will be identical. Work from the ax_elements list"
                                                 + "\(Self.visionEscalationClause(allowedToolNames: allowedToolNames))."),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
 
         let description: String
         do {
+            let resolvedVisionConfig = try await resolvingServedModel(visionConfig, client: client)
             // Same interleaver as the `analyze_image` path — see the note there.
-            await noteInterleavingCall(label: "vision", config: visionConfig)
+            await noteInterleavingCall(label: "vision", config: resolvedVisionConfig)
             description = try await VisionAnalysisService.analyze(
                 prompt: Self.captureDescriptionPrompt,
                 imageBase64: captured.pngBase64,
                 mimeType: "image/png",
-                config: visionConfig,
+                config: resolvedVisionConfig,
                 client: client,
                 logger: networkLogger)
         } catch is CancellationError {
-            return
+            appendCancelledToolMessage(for: result, to: &conversationMessages)
+            return true
         } catch {
             await finalizeToolResult(
                 envelope: makeErrorEnvelope(code: .commandFailed,
                                             message: "Screenshot captured, but the Vision model failed to describe it: \(errorText(error))"),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
 
-        commitCaptureState()
-        await finalizeToolResult(
-            envelope: envelope, isError: false, result: result, toolCallID: toolCallID,
-            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-        // Text turn instead of the image turn: the description is plain text, so
-        // (unlike the base64 image) it persists verbatim and rides the normal
-        // stateful chain — no store:false single-send special-casing.
+        // Embed the text-only vision description inside `screen_capture`'s own `.tool` envelope
+        // BEFORE `finalizeToolResult` (Playbook R3.8.3 / P1.1) instead of appending a standalone
+        // `.user` turn that breaks prefix-cache continuity on native wires.
         let descriptionTurn = "[Screenshot description via vision model — coordinates come from ax_elements, "
             + "not this text] \(description)"
-        conversationMessages.append(ChatMessage(role: .user, content: descriptionTurn))
+        let describedEnvelope = makeSuccessEnvelope(
+            data: CaptureEnvelope(captured: captured, elements: elements, description: descriptionTurn),
+            meta: meta)
+        commitCaptureState()
+        await finalizeToolResult(
+            envelope: describedEnvelope, isError: false, result: result, toolCallID: toolCallID,
+            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+            tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
         // `.screenDescription` rather than a system-notice context: this is the only record of
-        // what the model was actually shown, so it renders as a full bubble. Attributed at all
-        // because the feed drops `.user` turns carrying neither a source role nor a context.
+        // what the model was actually shown, so it renders as a full bubble in the human feed.
         await appendLLMMessage(stepID: stepID, taskID: taskID, role: .user, content: descriptionTurn,
                                sourceContext: .screenDescription)
+        return false
     }
 
     /// AX element list for the captured target. Window captures use the window's app;
@@ -397,19 +463,22 @@ extension LLMExecutionService {
 
     // `internal`, not `private`: the `#if DEBUG` seam that drives this with an injected
     // `perform` lives in `+TestHelpers.swift`, and Swift's `private` is file-scoped.
+    @discardableResult
     func runPointerAction(
         x: Int, y: Int, target: String?, key: TaskStepKey, warnOnMiss: Bool,
         perform: (CGPoint) -> String,
         result: ToolExecutionResult, toolCallID: UUID, stepID: String, taskID: Int,
+        started: ContinuousClock.Instant = .now,
         conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?
-    ) async {
+    ) async -> Bool {
         guard let captured = executionStates[key]?.lastComputerUseCapture else {
             await finalizeToolResult(
                 envelope: makeErrorEnvelope(code: .computerUseDenied,
                                             message: "No screenshot yet — call screen_capture before clicking or scrolling."),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
         guard let point = InputControlService.imagePixelToGlobalPoint(
             imageX: Double(x), imageY: Double(y),
@@ -421,11 +490,15 @@ extension LLMExecutionService {
                 envelope: makeErrorEnvelope(code: .invalidArgs,
                                             message: "Coordinates (\(x), \(y)) are outside the \(captured.pixelWidth)×\(captured.pixelHeight) screenshot. Use x in 0…\(captured.pixelWidth - 1) and y in 0…\(captured.pixelHeight - 1), read off the latest screenshot."),
                 isError: true, result: result, toolCallID: toolCallID,
-                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
-            return
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
         guard await activateTargetAndSettle(target: target ?? captured.bundleID ?? captured.appName)
-        else { return }
+        else {
+            appendCancelledToolMessage(for: result, to: &conversationMessages)
+            return true
+        }
         // Echo which ADVERTISED element the point falls in — pure containment against the
         // exact ax_elements list shipped with this capture (no live AX IPC on the click path:
         // a hit-test can block the main actor for seconds and contradicts the advertised list
@@ -457,7 +530,9 @@ extension LLMExecutionService {
         await finalizeToolResult(
             envelope: makeSuccessEnvelope(data: data, meta: ToolResultMeta(warnings: warnings)),
             isError: false, result: result, toolCallID: toolCallID,
-            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
+            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+            tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+        return false
     }
 
     /// Activates + raises the target app before acting so input lands there (when the policy
@@ -489,6 +564,22 @@ extension LLMExecutionService {
 
     // MARK: - Shared finalize helpers
 
+    /// Appends a paired `CANCELLED` `.tool` message on Pause/cancellation without persisting a
+    /// red error banner/card or logging to `tool_calls.jsonl`, keeping `wireTranscript` paired
+    /// across Pause → Resume (P0.4 / R4.2.3).
+    func appendCancelledToolMessage(
+        for result: ToolExecutionResult, to conversationMessages: inout [ChatMessage]
+    ) {
+        conversationMessages.append(ChatMessage(
+            role: .tool,
+            content: makeCancelledResult(
+                toolName: result.toolName,
+                argumentsJSON: result.argumentsJSON,
+                providerID: result.providerID
+            ).outputJSON,
+            toolCallID: result.providerID))
+    }
+
     /// Appends the tool_result envelope AND a `.user` image into the main chat (shared with
     /// `analyze_image`'s in-chat branch). The persisted copy stores only a `[screenshot W×H]`
     /// placeholder — the base64 lives only in the in-memory conversation (single send) + the
@@ -499,14 +590,16 @@ extension LLMExecutionService {
         pixelWidth: Int, pixelHeight: Int,
         userCaption: String,
         result: ToolExecutionResult, toolCallID: UUID, stepID: String, taskID: Int,
-        conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?
+        conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?,
+        durationMS: Double = 0
     ) async {
         // The tool-result commit (append tool message, persist [CALL]/[RESULT], update the tool
         // card, record the tracker) is identical to every other computer-use / vision result —
         // reuse `finalizeToolResult` for it.
         await finalizeToolResult(
             envelope: envelope, isError: false, result: result, toolCallID: toolCallID,
-            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages, tracker: tracker)
+            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+            tracker: tracker, durationMS: durationMS)
         // The extra image-bearing turn is what makes this path special: a separate `.user` turn
         // carrying the image so the reasoning model SEES it next iteration. Persist only a
         // REDACTED placeholder for it — never the base64.
@@ -525,13 +618,16 @@ extension LLMExecutionService {
     func finalizeToolResult(
         envelope: String, isError: Bool,
         result: ToolExecutionResult, toolCallID: UUID, stepID: String, taskID: Int,
-        conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?
+        conversationMessages: inout [ChatMessage], tracker: ToolCallTracker?,
+        durationMS: Double = 0
     ) async {
         // The handler's `pending` placeholder is replaced here; its warnings are not
         // (`carryingWarnings`) — a `ui_key` sent as `key` is still told so.
         let envelope = Self.appendingRepairNote(
             result.argumentRepairNote, to: carryingWarnings(from: result.outputJSON, into: envelope))
-        conversationMessages.append(ChatMessage(role: .tool, content: envelope, toolCallID: result.providerID))
+        let wireEnvelope = WireToolOutputGuard.clampIfNeeded(
+            toolName: result.toolName, outputJSON: envelope)
+        conversationMessages.append(ChatMessage(role: .tool, content: wireEnvelope, toolCallID: result.providerID))
         await appendLLMMessage(stepID: stepID, taskID: taskID, role: .tool, content: """
         [CALL] \(result.toolName)
         Arguments: \(result.argumentsJSON)
@@ -545,6 +641,15 @@ extension LLMExecutionService {
                                        argumentsJSON: result.argumentsJSON, outputJSON: envelope, isError: isError))
         tracker?.record(toolName: result.toolName, argumentsJSON: result.argumentsJSON,
                         resultJSON: envelope, isError: isError)
+        logResolvedDeferredToolCall(
+            stepID: stepID,
+            taskID: taskID,
+            toolName: result.toolName,
+            argumentsJSON: result.argumentsJSON,
+            resultJSON: envelope,
+            isError: isError,
+            durationMS: durationMS
+        )
     }
 
     /// Model-read: the ONE reader of a foreign error is `ToolErrorHandler.classify`, which
@@ -568,6 +673,7 @@ private struct CaptureEnvelope: Encodable {
     let origin_y: Double
     let target: TargetInfo
     let ax_elements: [AXElementInfo]
+    let description: String?
 
     struct TargetInfo: Encodable {
         let kind: String
@@ -576,7 +682,7 @@ private struct CaptureEnvelope: Encodable {
         let display_id: UInt32?
     }
 
-    init(captured: CapturedScreen, elements: [AXElementInfo]) {
+    init(captured: CapturedScreen, elements: [AXElementInfo], description: String? = nil) {
         self.coordinate_space = "image_pixels"
         self.pixel_width = captured.pixelWidth
         self.pixel_height = captured.pixelHeight
@@ -587,5 +693,6 @@ private struct CaptureEnvelope: Encodable {
         self.target = TargetInfo(kind: captured.targetKind, app: captured.appName,
                                  window_title: captured.windowTitle, display_id: captured.displayID)
         self.ax_elements = elements
+        self.description = description
     }
 }

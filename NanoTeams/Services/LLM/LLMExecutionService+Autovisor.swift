@@ -29,9 +29,10 @@ extension LLMExecutionService {
     /// duplicate it.
     func autovisorPromptBlock() -> String {
         guard let settings = delegate?.snapshot?.workFolder.settings else { return "" }
-        let memory = settings.autovisorMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let memory = MCPTextSanitizer.sanitizeDisplayedData(settings.autovisorMemory)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !memory.isEmpty else { return "" }
-        return "## Current Memory (your standing notes from prior reviews)\n" + memory
+        return "### Current memory\n" + SkillConstants.nestedBody(memory, under: 3)
     }
 
     // MARK: - Reads
@@ -118,6 +119,7 @@ extension LLMExecutionService {
         now: Date,
         tuning: AutovisorTuning = .default,
         lastError: String? = nil,
+        liveIterationLimitPause: Bool = false,
         streamLastActivityAt: (String) -> Date? = { _ in nil },
         streamLiveText: (String) -> String? = { _ in nil },
         streamProcessingStatus: (String) -> PromptProcessingStatus? = { _ in nil }
@@ -173,6 +175,9 @@ extension LLMExecutionService {
             var elapsed_seconds: Int?
             var run_timeout_seconds: Int?
             var timed_out: Bool
+            /// Why the task stands paused (`timed_out` | `by_person` | `by_agent` | `recovered` |
+            /// `iteration_limit`). Omitted whenever the task is not paused.
+            var pause_reason: String?
             var steps: [StepRow]
             var artifacts: [ArtifactRow]
             var pending_question: String?
@@ -193,10 +198,10 @@ extension LLMExecutionService {
         var taskStuck: StuckRow?
         let run = task.runs.last
         // `resumable` promises a resume that runs, and the person's Pause refuses the manager's
-        // (D-M18). No engine here: the two shapes that needs — a delegating task's Pause, the
-        // iteration limit — have no `.paused` step, so `isResumable` reads `false` for them anyway.
+        // (D-M18). Pass the live iteration-limit pause flag through so pause classification matches
+        // External Autovisor's `autovisorPauseReason(of:)`.
         let pausedByThePerson = AutovisorPauseReason.isThePersons(
-            task: task, enginePaused: false, liveIterationLimitPause: false)
+            task: task, enginePaused: false, liveIterationLimitPause: liveIterationLimitPause)
         // Role kind per role id, from the resolved team's definitions. Empty when the
         // team can't be resolved (nil snapshot / unpinnable team) → `role_kind` is then
         // omitted per row rather than asserting a kind the payload can't prove.
@@ -275,6 +280,12 @@ extension LLMExecutionService {
         }
 
         let derivedStatus = task.derivedStatusFromActiveRun()
+        let pauseReason = AutovisorPauseReason.resolve(
+            run: run,
+            taskStatus: task.status,
+            isPaused: derivedStatus == .paused,
+            liveIterationLimitPause: liveIterationLimitPause
+        )
         let data = StatusData(
             task_id: task.id,
             title: task.title,
@@ -282,7 +293,8 @@ extension LLMExecutionService {
             chat_mode: task.isChatMode,
             elapsed_seconds: AutovisorStatus.taskElapsedSeconds(run: run, closedAt: task.closedAt, now: now),
             run_timeout_seconds: task.runTimeoutSeconds.map { Int($0) },
-            timed_out: run?.timedOutAt != nil,
+            timed_out: pauseReason == .timedOut,
+            pause_reason: pauseReason?.rawValue,
             steps: steps,
             artifacts: artifacts,
             pending_question: pendingQuestion,
@@ -334,6 +346,7 @@ extension LLMExecutionService {
             now: now,
             tuning: tuning,
             lastError: delegate.lastErrorMessageForTask(taskID),
+            liveIterationLimitPause: delegate.autovisorPauseReason(of: task) == .iterationLimit,
             streamLastActivityAt: { delegate.streamLastActivityAt(stepID: $0, taskID: task.id) },
             streamLiveText: { delegate.streamLiveText(stepID: $0, taskID: task.id) },
             streamProcessingStatus: { delegate.streamProcessingStatus(stepID: $0, taskID: task.id) }
@@ -441,14 +454,31 @@ extension LLMExecutionService {
         let lifecycle = capturedLifecycle ?? delegate.currentFolderLifecycle
         let result = await delegate.performAutovisorAction(action, as: actor, within: lifecycle)
         if result.ok {
-            struct OKData: Codable { var status: String; var message: String; var task_id: Int? }
+            struct OKData: Codable {
+                var status: String
+                var message: String
+                var task_id: Int?
+                var timeout: AutovisorTimeoutInfo?
+            }
             return makeSuccessEnvelope(
-                data: OKData(status: "ok", message: result.message, task_id: result.createdTaskID),
-                next: result.next)
+                data: OKData(
+                    status: "ok",
+                    message: result.message,
+                    task_id: result.createdTaskID,
+                    timeout: result.timeout
+                ),
+                next: result.next,
+                meta: ToolResultMeta(warnings: result.warnings)
+            )
         }
         // The `next` slot on the collaboration path: empty for every Autovisor rejection
         // until `NextHint` became a Domain type — see `Domain/NextHint.swift`.
-        return makeErrorEnvelope(code: .commandFailed, message: result.message, next: result.next)
+        return makeErrorEnvelope(
+            code: result.failure == .invalidArgs ? .invalidArgs : .commandFailed,
+            message: result.message,
+            details: result.errorDetails,
+            next: result.next
+        )
     }
 
 }

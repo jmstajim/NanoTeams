@@ -233,6 +233,15 @@ nonisolated enum AutovisorAction: Hashable {
     }
 }
 
+/// Timeout state echoed on a successful `control_task` `set_timeout` reply across both built-in
+/// and external Autovisor surfaces. `deadline_at` and `remaining` are present only while the
+/// task's latest run is still going (`NTMSOrchestrator.runIsStillGoing`).
+nonisolated struct AutovisorTimeoutInfo: Codable, Hashable, Sendable {
+    var value: Int
+    var deadline_at: String?
+    var remaining: Int?
+}
+
 /// Result of a `performAutovisorAction` call, formatted into the tool-result
 /// envelope the manager LLM sees.
 nonisolated struct AutovisorActionResult: Hashable {
@@ -251,12 +260,30 @@ nonisolated struct AutovisorActionResult: Hashable {
     /// on that surface (`AutovisorReply.failureKind`). `nil` for a success and for every other
     /// failure.
     var failure: AutovisorActionFailure?
+    /// Timeout telemetry returned on a successful `control_task` `set_timeout` action.
+    var timeout: AutovisorTimeoutInfo?
+    /// Advisory warnings attached to a successful action's envelope `meta.warnings`.
+    var warnings: [String] = []
+    /// Structured error details riding alongside `failure` (e.g. `["elapsed": "..."]` on a
+    /// `set_timeout` refusal).
+    var errorDetails: [String: String]?
 
-    init(ok: Bool, message: String, createdTaskID: Int? = nil, next: NextHint? = nil) {
+    init(
+        ok: Bool,
+        message: String,
+        createdTaskID: Int? = nil,
+        next: NextHint? = nil,
+        timeout: AutovisorTimeoutInfo? = nil,
+        warnings: [String] = [],
+        errorDetails: [String: String]? = nil
+    ) {
         self.ok = ok
         self.message = message
         self.createdTaskID = createdTaskID
         self.next = next
+        self.timeout = timeout
+        self.warnings = warnings
+        self.errorDetails = errorDetails
     }
 
     static func success(_ message: String, createdTaskID: Int? = nil, next: NextHint? = nil)
@@ -270,7 +297,7 @@ nonisolated struct AutovisorActionResult: Hashable {
 }
 
 /// A failure an external agent branches on, by cause — each is its own error code on the hosted
-/// MCP surface. The built-in manager reads only the message.
+/// MCP surface. The built-in manager also surfaces `.invalidArgs` as `INVALID_ARGS`.
 nonisolated enum AutovisorActionFailure: Hashable, Sendable {
     case taskNotFound
     case roleNotFound
@@ -281,6 +308,9 @@ nonisolated enum AutovisorActionFailure: Hashable, Sendable {
     /// The Work Folder Context was replaced after the writer read it, so its write was refused
     /// (`AutovisorReply.workFolderContextChangedSinceRead`).
     case contextChanged
+    /// An argument value failed runtime validation against current task state (e.g. `set_timeout`
+    /// at or below the elapsed time of a run still going).
+    case invalidArgs
 }
 
 /// A success that is not a plain `ok`: the action landed, and left something standing that the
@@ -475,7 +505,7 @@ nonisolated enum AutovisorStatus {
     static func closeTaskHint(taskID: Int, reason: String) -> NextHint {
         NextHint(
             suggested_cmd: ToolNames.controlTask,
-            suggested_args: ["task_id": String(taskID), "action": "close"],
+            suggested_args: ["task_id": .int(taskID), "action": .string("close")],
             reason: reason
         )
     }
@@ -529,7 +559,7 @@ nonisolated enum AutovisorStatus {
         func statusHint(_ reason: String) -> NextHint {
             NextHint(
                 suggested_cmd: ToolNames.taskStatus,
-                suggested_args: ["task_id": String(taskID)],
+                suggested_args: ["task_id": .int(taskID)],
                 reason: reason
             )
         }
@@ -540,7 +570,7 @@ nonisolated enum AutovisorStatus {
             NextHint(
                 suggested_cmd: ToolNames.manageRole,
                 suggested_args: [
-                    "task_id": String(taskID), "role_id": roleID, "action": "restart",
+                    "task_id": .int(taskID), "role_id": .string(roleID), "action": .string("restart"),
                 ],
                 reason: reason
             )

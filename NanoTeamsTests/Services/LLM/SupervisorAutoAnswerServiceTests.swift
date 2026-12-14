@@ -222,6 +222,150 @@ final class SupervisorAutoAnswerServiceTests: XCTestCase {
             status: status
         )
     }
+
+    func testGenerateAnswer_onSplash_autoSelectsServedModel_preservesAlias_andRejectsForeignServer() async throws {
+        let step = makeStep(role: .productManager, status: .running)
+        let task = makeTask(withSteps: [step])
+        let served = try XCTUnwrap(ServedModel(names: ["org/live:Q4", "local"], contextLength: 131_072))
+
+        for (configured, expected) in [("", "org/live:Q4"), ("org/old:Q4", "org/live:Q4"), ("local", "local")] {
+            let client = SplashAutoAnswerStubClient(reading: .served(served), reply: "Proceed with option A.")
+            let config = LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: configured)
+            let reply = try await SupervisorAutoAnswerService.generateAnswer(
+                question: "Option A or B?",
+                task: task,
+                runIndex: 0,
+                stepIndex: 0,
+                client: client,
+                config: config,
+                artifactReader: { _ in nil })
+            XCTAssertEqual(reply, .answered("Proceed with option A."))
+            XCTAssertEqual(client.lastStreamedModel, expected, "configured=\(configured)")
+        }
+
+        let foreignClient = SplashAutoAnswerStubClient(reading: .foreignServer, reply: "unused")
+        let foreignReply = try await SupervisorAutoAnswerService.generateAnswer(
+            question: "Option A or B?",
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: foreignClient,
+            config: LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: ""),
+            artifactReader: { _ in nil })
+        XCTAssertEqual(foreignReply, .unavailable)
+        XCTAssertNil(foreignClient.lastStreamedModel)
+    }
+
+    // MARK: - P2.3: In-stream content repetition loop abort without maxOutputTokens
+
+    func testGenerateAnswer_contentRepetitionLoop_abortsEarlyAndReturnsUnavailable() async throws {
+        let step = makeStep(role: .productManager, status: .running)
+        let task = makeTask(withSteps: [step])
+        let chunk = "Proceed with checking the options again. "
+        let client = LoopingOneShotStubClient(chunk: chunk, totalChunks: 50)
+        let config = LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
+
+        let reply = try await SupervisorAutoAnswerService.generateAnswer(
+            question: "Option A or B?",
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: client,
+            config: config,
+            artifactReader: { _ in nil })
+
+        XCTAssertEqual(reply, .unavailable)
+        XCTAssertNil(client.lastMaxOutputTokens, "one-shot calls must keep maxOutputTokens == nil (R2.4.1 / R2.5.8)")
+        XCTAssertLessThan(client.yieldedChunks, 50, "loop detector should stop reading early")
+    }
+
+    func testCompactionSummary_contentRepetitionLoop_abortsEarlyAndReturnsNilSummary() async {
+        let chunk = "Completed phase one and verifying the next step. "
+        let client = LoopingOneShotStubClient(chunk: chunk, totalChunks: 50)
+        let config = LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
+
+        let outcome = await ContextCompactionSummaryService.summarize(
+            wire: [ChatMessage(role: .system, content: "Sys"), ChatMessage(role: .user, content: "Task")],
+            client: client,
+            config: config,
+            tools: [],
+            logger: nil,
+            stepID: "s1",
+            roleName: "Engineer",
+            onDelta: { _ in })
+
+        XCTAssertNil(outcome.summary)
+        XCTAssertFalse(outcome.wasCancelled)
+        XCTAssertNil(client.lastMaxOutputTokens, "compaction summary must keep maxOutputTokens == nil")
+        XCTAssertLessThan(client.yieldedChunks, 50, "loop detector should stop reading early")
+    }
+}
+
+private final class LoopingOneShotStubClient: LLMClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private let chunk: String
+    private let totalChunks: Int
+    private var _yieldedChunks = 0
+    private var _lastMaxOutputTokens: Int?
+
+    init(chunk: String, totalChunks: Int) {
+        self.chunk = chunk
+        self.totalChunks = totalChunks
+    }
+
+    var yieldedChunks: Int { lock.withLock { _yieldedChunks } }
+    var lastMaxOutputTokens: Int? { lock.withLock { _lastMaxOutputTokens } }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+
+    func streamChat(
+        config: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _lastMaxOutputTokens = config.maxOutputTokens }
+        let chunk = self.chunk
+        let total = self.totalChunks
+        return AsyncThrowingStream(unfolding: { [weak self] in
+            guard let self else { return nil }
+            let emit = self.lock.withLock { () -> Bool in
+                guard self._yieldedChunks < total else { return false }
+                self._yieldedChunks += 1
+                return true
+            }
+            return emit ? StreamEvent(contentDelta: chunk) : nil
+        })
+    }
+}
+
+private final class SplashAutoAnswerStubClient: LLMClient, @unchecked Sendable {
+    private let lock = NSLock()
+    let reading: ServedModelReading
+    let reply: String
+    private var _lastStreamedModel: String?
+
+    init(reading: ServedModelReading, reply: String) {
+        self.reading = reading
+        self.reply = reply
+    }
+
+    var lastStreamedModel: String? { lock.withLock { _lastStreamedModel } }
+
+    func servedModel(config _: LLMConfig) async -> ServedModelReading { reading }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+
+    func streamChat(
+        config: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _lastStreamedModel = config.modelName }
+        let reply = self.reply
+        return AsyncThrowingStream { continuation in
+            continuation.yield(StreamEvent(contentDelta: reply))
+            continuation.yield(StreamEvent(serverDoneReason: "stop"))
+            continuation.finish()
+        }
+    }
 }
 
 // MARK: - Integration Tests (require running LLM server)

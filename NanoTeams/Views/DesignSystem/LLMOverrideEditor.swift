@@ -13,10 +13,6 @@ import SwiftUI
 struct LLMOverrideEditor: View {
     @Bindable var config: StoreConfiguration
     let keyPath: ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>
-    /// How this slot's empty fields resolve at request time — which server and model its
-    /// served-model row compares (`LLMOverrideInheritance`). No default: a judge inherits the
-    /// calling role's config, team generation the global one.
-    let inheritance: LLMOverrideInheritance
     var onTokenSaveError: ((Error) -> Void)? = nil
     var onTokenLoadError: ((Error) -> Void)? = nil
 
@@ -29,7 +25,39 @@ struct LLMOverrideEditor: View {
     }
 
     private var emptyModelLabel: String {
-        let global = config.llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.emptyModelLabel(
+            effectiveProvider: effectiveFetchProvider,
+            effectiveURL: effectiveFetchURL,
+            globalProvider: config.llmProvider,
+            globalURL: config.llmBaseURLString,
+            globalModel: config.llmModelName,
+            availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider))
+    }
+
+    /// Placeholder shown in an override's model picker when no model is explicitly set.
+    ///
+    /// When the override points at a server-chosen provider (Splash) whose provider or normalized
+    /// URL differs from the global slot, the global model belongs to another server — display the
+    /// model that server serves (`"Served: <name>"`), or `"Served by <Provider>"` before it answers.
+    nonisolated static func emptyModelLabel(
+        effectiveProvider: LLMProvider,
+        effectiveURL: String,
+        globalProvider: LLMProvider,
+        globalURL: String,
+        globalModel: String,
+        availableModels: [String]
+    ) -> String {
+        let pointsAtOwnServer = effectiveProvider != globalProvider
+            || effectiveURL.normalizedBaseURL != globalURL.normalizedBaseURL
+        if effectiveProvider.modelChosenByServer, pointsAtOwnServer {
+            if let served = availableModels.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !served.isEmpty
+            {
+                return "Served: \(served)"
+            }
+            return "Served by \(effectiveProvider.displayName)"
+        }
+        let global = globalModel.trimmingCharacters(in: .whitespacesAndNewlines)
         return global.isEmpty ? "Use global model" : "Use global: \(global)"
     }
 
@@ -64,7 +92,7 @@ struct LLMOverrideEditor: View {
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError,
                 onURLCommit: {
-                    Task { await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await syncModels(refresh: false) }
                 },
                 availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
                 isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
@@ -73,21 +101,26 @@ struct LLMOverrideEditor: View {
                     isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
                 ),
                 onRefreshModels: {
-                    Task { await modelCatalog.refreshModelField(url: effectiveFetchURL, provider: effectiveFetchProvider) }
+                    Task { await syncModels(refresh: true) }
                 }
             )
-
-            // The model this slot's server CHOSE, when it is not the one this slot sends — only
-            // while the slot names a model the row can speak for (`inheritance`).
-            ServedModelMismatchRow(
-                target: inheritance.target(of: config[keyPath: keyPath], global: config.globalLLMConfig),
-                onUse: { notice in config.useServedModel(notice, inOverride: keyPath) })
         }
-        .task {
-            // First-appear load only. URL edits re-trigger via onURLCommit; the
-            // Refresh button forces a re-fetch. Each also asks a server that chooses
-            // its model what it serves now, for the row above.
-            await modelCatalog.loadModelField(url: effectiveFetchURL, provider: effectiveFetchProvider)
+        .task(id: effectiveFetchProvider) {
+            // Load on first appear and when switching provider. URL edits re-trigger via
+            // onURLCommit; the Refresh button forces a re-fetch. On a server that chooses its
+            // model (Splash), automatically adopts the served model.
+            await syncModels(refresh: false)
+        }
+    }
+
+    private func syncModels(refresh: Bool) async {
+        let url = effectiveFetchURL
+        let provider = effectiveFetchProvider
+        let served = refresh
+            ? await modelCatalog.refreshModelField(url: url, provider: provider)
+            : await modelCatalog.loadModelField(url: url, provider: provider)
+        if let served {
+            config.adoptServedModel(served, baseURL: url, provider: provider)
         }
     }
 
@@ -125,17 +158,5 @@ extension StoreConfiguration {
         var override = self[keyPath: keyPath] ?? LLMOverride()
         override[keyPath: field] = value
         self[keyPath: keyPath] = override.isEmpty ? nil : override
-    }
-
-    /// The served-model row's action on an override slot (`ServedModelMismatchRow` under
-    /// `LLMOverrideEditor`): the slot's model becomes the one its server serves, through the
-    /// slot's own writer — its address, its provider and every other slot untouched.
-    func useServedModel(
-        _ notice: ServedModelMismatch.Notice,
-        inOverride keyPath: ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>
-    ) {
-        var model = self[keyPath: keyPath]?.modelName ?? ""
-        notice.apply(to: &model)
-        writeOverride(keyPath, \.modelName, Optional(model))
     }
 }

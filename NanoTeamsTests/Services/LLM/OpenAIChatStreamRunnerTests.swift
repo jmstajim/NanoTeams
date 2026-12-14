@@ -60,7 +60,7 @@ final class OpenAIChatStreamRunnerTests: XCTestCase {
         func requestBegan(config: LLMConfig) async { await journal.note("began \(config.modelName)") }
         func requestEnded(config: LLMConfig) async { await journal.note("ended \(config.modelName)") }
 
-        func prepareServer(config: LLMConfig) async throws -> ClientResidencyFacts? {
+        func prepareServer(config: inout LLMConfig) async throws -> ClientResidencyFacts? {
             await journal.note("prepare")
             if let prepareError { throw prepareError }
             return residency
@@ -75,6 +75,12 @@ final class OpenAIChatStreamRunnerTests: XCTestCase {
         func error(forHTTP failure: OpenAIChatHTTPFailure, config _: LLMConfig) async -> Error {
             await journal.note("http \(failure.status) body=\(failure.body ?? "nil") retry=\(failure.retryAfterSeconds.map { String($0) } ?? "nil")")
             return Marker(what: "http")
+        }
+
+        func fallbackConfig(
+            afterHTTP _: OpenAIChatHTTPFailure, mappedError _: Error, config _: LLMConfig
+        ) -> LLMConfig? {
+            nil
         }
 
         func error(
@@ -412,12 +418,28 @@ final class OpenAIChatStreamRunnerTests: XCTestCase {
         XCTAssertEqual(response.doneReason, "stop")
     }
 
-    func testLog_recordsARefusal_asAnErrorResponse() async throws {
+    func testLog_recordsARefusal_asAnErrorResponseWithActualHTTPStatus() async throws {
         let logURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("runner-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: logURL) }
         session.status = 400
         session.payload = #"{"error":{"message":"nope"}}"#
+        let out = await drain(policy(), logger: NetworkLogger(logURL: logURL))
+        XCTAssertNotNil(out.error)
+        let records = try NetworkLogTestReading.strictRecords(at: logURL)
+        let responses = records.filter { $0.direction == .response }
+        XCTAssertEqual(responses.count, 1, "HTTP failure must log once with its real status, not a duplicate statusCode 0")
+        let last = try XCTUnwrap(responses.last)
+        XCTAssertEqual(last.statusCode, 400)
+        XCTAssertEqual(last.body, #"{"error":{"message":"nope"}}"#)
+        XCTAssertNotNil(last.errorMessage)
+    }
+
+    func testLog_recordsTransportError_withZeroStatus() async throws {
+        let logURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("runner-transport-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: logURL) }
+        session.transportError = URLError(.networkConnectionLost)
         let out = await drain(policy(), logger: NetworkLogger(logURL: logURL))
         XCTAssertNotNil(out.error)
         let last = try XCTUnwrap(try NetworkLogTestReading.strictRecords(at: logURL).last)

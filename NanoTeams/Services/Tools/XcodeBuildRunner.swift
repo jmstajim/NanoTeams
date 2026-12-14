@@ -353,13 +353,16 @@ nonisolated enum XcodeBuildRunner {
         var outcome = TestOutcome.empty
         let fullRange = NSRange(output.startIndex..., in: output)
 
-        func count(_ pattern: String) -> Int {
+        func count(_ pattern: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> Int {
             guard let regex = try? NSRegularExpression(
-                pattern: pattern, options: [.caseInsensitive]) else { return 0 }
+                pattern: pattern, options: options) else { return 0 }
             return regex.numberOfMatches(in: output, range: fullRange)
         }
-        outcome.passed = count(#"Test Case .+ passed"#)
-        outcome.failed = count(#"Test Case .+ failed"#)
+        let swiftTestingOptions: NSRegularExpression.Options = [.caseInsensitive, .anchorsMatchLines]
+        let swiftTestingPassed = #"^(?:\s*(?:[^\s\w"']+\s+)?)Test "[^"\n]+"(?:\s+with\s+\d+\s+test\s+cases?)?\s+passed after\b"#
+        let swiftTestingFailed = #"^(?:\s*(?:[^\s\w"']+\s+)?)Test "[^"\n]+"(?:\s+with\s+\d+\s+test\s+cases?)?\s+failed after\b"#
+        outcome.passed = count(#"Test Case .+ passed"#) + count(swiftTestingPassed, options: swiftTestingOptions)
+        outcome.failed = count(#"Test Case .+ failed"#) + count(swiftTestingFailed, options: swiftTestingOptions)
 
         guard let failureRegex = try? NSRegularExpression(
             pattern: #"(.+?):(\d+):\s*error:\s*(.+)"#) else { return outcome }
@@ -588,7 +591,7 @@ nonisolated enum XcodeBuildRunner {
             message: "No .xcodeproj, .xcworkspace, or Package.swift found in project root.",
             next: NextHint(
                 suggested_cmd: ToolNames.listFiles,
-                suggested_args: ["path": "."],
+                suggested_args: ["path": .string(".")],
                 reason: "Check project structure"
             )
         )
@@ -651,7 +654,7 @@ nonisolated enum XcodeBuildRunner {
                 issues: issues,
                 log: success ? "" : log
             ),
-            lineTruncated
+            success ? false : lineTruncated
         )
     }
 
@@ -681,7 +684,7 @@ nonisolated enum XcodeBuildRunner {
             failures.append(contentsOf: outcome.failures)
         }
 
-        let (log, truncated) = truncateLog(combinedLog(for: runs), maxLines: maxLines)
+        let (log, lineTruncated) = truncateLog(combinedLog(for: runs), maxLines: maxLines)
         let success = exitedCleanly && failed == 0
 
         return (
@@ -695,7 +698,7 @@ nonisolated enum XcodeBuildRunner {
                 failures: failures,
                 log: success ? "" : log
             ),
-            truncated
+            success ? false : lineTruncated
         )
     }
 

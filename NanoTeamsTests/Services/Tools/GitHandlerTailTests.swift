@@ -677,12 +677,14 @@ final class GitHandlerTailTests: XCTestCase {
                        "the newest commits must be the ones kept: \(messages)")
     }
 
-    /// Boundary: `max: 0` is a valid `git log -0` (exit 0, no output), so the
-    /// parse loop never runs.
-    func testGitLog_maxZero_succeedsWithNoCommits() async throws {
-        let data = try await dataOf(ToolNames.gitLog, ["max": 0])
+    /// Boundary (T18): `max` has `minimum: 1`, so `max: 0` is rejected as `INVALID_ARGS`
+    /// instead of silently returning an empty commit list.
+    func testGitLog_maxZero_isInvalidArgs() async throws {
+        let result = try await call(ToolNames.gitLog, ["max": 0])
 
-        XCTAssertEqual((data["commits"] as? [[String: Any]])?.count, 0, "got: \(data)")
+        XCTAssertTrue(result.isError, "max: 0 must be rejected as INVALID_ARGS: \(result.outputJSON)")
+        let error = try errorOf(result)
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.invalidArgs.rawValue, result.outputJSON)
     }
 
     /// Degenerate: a negative `max` interpolates into `--2`, which git rejects.

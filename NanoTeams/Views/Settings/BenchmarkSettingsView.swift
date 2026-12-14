@@ -39,7 +39,7 @@ struct BenchmarkSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 switch mode {
                 case .single:
                     BenchmarkRunCard(
@@ -54,13 +54,17 @@ struct BenchmarkSettingsView: View {
                             modelName: target.modelName),
                         isFetchingModels: modelCatalog.isFetching(target.baseURLString, provider: target.provider),
                         onRefreshModels: {
-                            Task {
-                                _ = await modelCatalog.refresh(
-                                    url: target.baseURLString, provider: target.provider)
-                            }
+                            Task { await syncTargetModels(refresh: true) }
                         },
                         onUseAppSettings: {
-                            config.benchmarkTarget = BenchmarkTarget(seededFrom: config.globalLLMConfig)
+                            let previousKey = catalogKey
+                            let seeded = BenchmarkTarget(seededFrom: config.globalLLMConfig)
+                            config.benchmarkTarget = seeded
+                            if seeded.provider.modelChosenByServer,
+                               "\(seeded.provider.rawValue)|\(seeded.baseURLString)" == previousKey
+                            {
+                                Task { await syncTargetModels(refresh: false) }
+                            }
                         },
                         wireConfig: benchmarkConfig,
                         // The SINGLE run's phase, which is `.idle` while a sweep is measuring — a
@@ -119,7 +123,7 @@ struct BenchmarkSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -132,9 +136,10 @@ struct BenchmarkSettingsView: View {
             await sweep.scanIfNeeded()
         }
         // Fetch the model list for whatever the target points at, and re-fetch when it moves. The
-        // catalog is idempotent, so this costs one request per distinct (endpoint, provider).
+        // catalog is idempotent, so this costs one request per distinct (endpoint, provider). On a
+        // server that chooses its model (Splash), automatically adopts the served model.
         .task(id: catalogKey) {
-            await modelCatalog.loadIfNeeded(url: target.baseURLString, provider: target.provider)
+            await syncTargetModels(refresh: false)
         }
         // One edge per settled measurement. A counter rather than the phase, because a sweep whose
         // 3rd and 4th models both fail produces an identical phase twice and `onChange` would see
@@ -155,7 +160,9 @@ struct BenchmarkSettingsView: View {
         AnyView(
             TerminalSegmentedPicker(
                 selection: $mode,
-                options: Mode.allCases.map { ($0, $0.rawValue) }))
+                options: Mode.allCases.map { ($0, $0.rawValue) },
+                fillsWidth: false
+            ))
     }
 
     /// Why the single Run is unavailable. A task's stream and this screen's own sweep both make a
@@ -215,6 +222,18 @@ struct BenchmarkSettingsView: View {
         reload()
     }
 
+    private func syncTargetModels(refresh: Bool) async {
+        config.seedBenchmarkTargetIfNeeded()
+        let url = target.baseURLString
+        let provider = target.provider
+        let served = refresh
+            ? await modelCatalog.refreshModelField(url: url, provider: provider)
+            : await modelCatalog.loadModelField(url: url, provider: provider)
+        if let served {
+            config.adoptBenchmarkServedModel(served, baseURL: url, provider: provider)
+        }
+    }
+
     /// Re-reads both files. Cheap enough to do synchronously on every change — the history is
     /// capped at `BenchmarkMetricsPolicy.historyRowLimit` rows — and synchronous is what keeps the
     /// table and the disk from disagreeing after a delete.
@@ -228,4 +247,20 @@ struct BenchmarkSettingsView: View {
         runs = sweep.history.loadRuns()
         samples = sweep.history.loadSamples()
     }
+}
+
+// MARK: - Previews
+
+#Preview("Benchmark Settings") {
+    @Previewable @State var store = PreviewStore.make()
+    @Previewable @State var config = PreviewFixtures.makeConfiguration()
+    @Previewable @State var modelCatalog = PreviewStore.catalog(serving: PreviewStore.servedSplashModel)
+    BenchmarkSettingsView()
+        .environment(store)
+        .environment(config)
+        .environment(modelCatalog)
+        .environment(PreviewStore.benchmarkSweepRunner(store: store))
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
+        .frame(width: 720, height: 680)
 }

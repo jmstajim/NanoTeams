@@ -106,6 +106,15 @@ nonisolated enum Colors {
     /// Neutral/Idle — mid gray. Visible but inactive.
     static var neutral: Color { themed(\.neutral) }
 
+    // MARK: - Tool-Call Status Colors (calibrated green / red / gray per theme)
+
+    /// Tool call succeeded — theme-calibrated green across every palette.
+    static var toolSuccess: Color { themed(\.toolSuccess) }
+    /// Tool call failed — theme-calibrated red across every palette.
+    static var toolError: Color { themed(\.toolError) }
+    /// Tool call in flight — theme-calibrated neutral gray for tool name and left spinner.
+    static var toolPending: Color { themed(\.toolPending) }
+
     // MARK: - Extended Status Palette (each visually unique)
 
     // Token names are kept stable across themes so every call site compiles;
@@ -364,7 +373,10 @@ private extension Colors {
                     ColorPreviewItem(name: "warning", color: warning),
                     ColorPreviewItem(name: "error", color: error),
                     ColorPreviewItem(name: "info", color: info),
-                    ColorPreviewItem(name: "neutral", color: neutral)
+                    ColorPreviewItem(name: "neutral", color: neutral),
+                    ColorPreviewItem(name: "toolSuccess", color: toolSuccess),
+                    ColorPreviewItem(name: "toolError", color: toolError),
+                    ColorPreviewItem(name: "toolPending", color: toolPending)
                 ]
             ),
             ColorPreviewSection(

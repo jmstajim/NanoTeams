@@ -9,7 +9,7 @@ struct RestartRoleSheet: View {
     let onRestart: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             SheetHeader(
                 title: "Restart Role",
                 subtitle: "This will reset \(roleName) and all downstream roles back to idle",
@@ -17,16 +17,22 @@ struct RestartRoleSheet: View {
             )
 
             VStack(alignment: .leading, spacing: Spacing.s) {
-                MonoLabel(text: "Instructions (optional)", marker: true)
+                // Sibling of MonoLabel, never inside it — MonoLabel combines its
+                // subtree for accessibility, which would drop the button's action.
+                HStack(spacing: Spacing.xs) {
+                    MonoLabel(text: "Instructions (optional)")
+                    InfoTip(
+                        "Provide instructions for the role on restart.",
+                        accessibilityLabel: "About instructions"
+                    )
+                    Spacer(minLength: 0)
+                }
+                .infoTipHoverScope()
 
                 TextEditor(text: $comment)
                     .frame(height: SheetLayout.textEditorHeight)
                     .inputSurface(.editor)
                     .accessibilityLabel("Instructions for restart")
-
-                Text("Provide instructions for the role on restart.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
             }
 
             HStack {
@@ -35,6 +41,7 @@ struct RestartRoleSheet: View {
                     isPresented = false
                 }
                 .buttonStyle(.terminalSecondary)
+                .keyboardShortcut(.cancelAction)
 
                 Spacer()
 
@@ -47,8 +54,10 @@ struct RestartRoleSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: SheetLayout.standardWidth)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 }
 

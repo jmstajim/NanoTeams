@@ -175,42 +175,16 @@ struct TeamEditorView: View {
 
                     // Right: segmented tabs + tab content
                     VStack(spacing: 0) {
-                        // Terminal-idiom tab strip — sharp corners (DS rule:
-                        // radius ≤ 4pt) replacing the prior `Capsule` pill.
-                        // Mirrors `TerminalSegmentedPicker`'s squared chrome
-                        // so RoleEditor and TeamEditor tabs read identically.
-                        HStack(spacing: 2) {
-                            ForEach(availableTabs) { tab in
-                                Button { selectedTab = tab } label: {
-                                    Label(tab.label, systemImage: tab.icon)
-                                        .labelStyle(.titleOnly)
-                                        .font(Typography.termXs.weight(.medium))
-                                        .foregroundStyle(selectedTab == tab ? Colors.textOnAccent : Colors.textSecondary)
-                                        .padding(.horizontal, Spacing.s)
-                                        .padding(.vertical, Spacing.xxs)
-                                        .frame(maxWidth: .infinity)
-                                        .background(
-                                            RoundedRectangle.squircle(CornerRadius.micro)
-                                                .fill(selectedTab == tab ? Colors.accent : Color.clear)
-                                        )
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(selectedTab == tab ? [.isSelected] : [])
-                            }
-                        }
-                        .padding(Spacing.xxs)
-                        .background(Colors.surfaceElevated, in: RoundedRectangle.squircle(CornerRadius.small))
-                        .overlay(
-                            RoundedRectangle.squircle(CornerRadius.small)
-                                .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                        TerminalSegmentedPicker(
+                            selection: $selectedTab,
+                            options: availableTabs.map { ($0, $0.label) }
                         )
-                        .padding(.horizontal, Spacing.standard)
-                        .padding(.vertical, Spacing.s)
+                        .padding(.horizontal, Spacing.m)
+                        .padding(.vertical, Spacing.xs)
 
                         tabContent(for: team)
                     }
-                    .frame(minWidth: 280, idealWidth: 400, maxWidth: 900)
+                    .frame(minWidth: 310, idealWidth: 400, maxWidth: 900)
                 }
             } else {
                 noTeamView
@@ -340,7 +314,7 @@ struct TeamEditorView: View {
     /// `DesignSystemByClaude/ui_kits/desktop/TeamEditor.jsx` lines 408–420.
     @ViewBuilder
     private func teamEditorTopBar(_ issues: [TeamEditorValidation.Issue]) -> some View {
-        TeamEditorTopBar(issues: issues) {
+        TeamEditorTopBar(issues: issues, showsValidation: activeTeam != nil) {
             if let snapshot = store.snapshot {
                 // Hide only the Generated Team placeholder from the config list.
                 // The Autovisor team IS shown here (protected: non-deletable,
@@ -407,7 +381,7 @@ struct TeamEditorView: View {
 
     private func validationBanner(_ issues: [TeamEditorValidation.Issue]) -> some View {
         let hasError = issues.contains(where: \.isError)
-        return VStack(alignment: .leading, spacing: Spacing.s) {
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
             ForEach(issues) { issue in
                 HStack(spacing: Spacing.s) {
                     StatusGlyph(
@@ -420,7 +394,7 @@ struct TeamEditorView: View {
                 }
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(hasError ? Colors.errorTint : Colors.warningTint)
         .overlay(alignment: .bottom) {
@@ -441,7 +415,9 @@ struct TeamEditorView: View {
             allTeams: store.snapshot?.workFolder.teams ?? [],
             storage: .from(orchestratorURL: store.workFolderURL),
             selectedScheme: store.snapshot?.workFolder.settings.selectedScheme,
-            isVisionConfigured: store.configuration.isVisionConfigured,
+            isVisionConfigured: store.configuration.isVisionAvailable,
+            roleVisionAvailability: Self.roleVisionAvailability(
+                for: activeTeam, config: store.configuration),
             approval: ToolApprovalAvailability.forTeam(
                 bashMode: store.configuration.bashMode,
                 computerUseMode: store.configuration.computerUseMode,
@@ -449,8 +425,20 @@ struct TeamEditorView: View {
                 workFolderSettings: store.snapshot?.workFolder.settings),
             autovisorTeamPolicy: store.snapshot.map { AutovisorTeamPolicy(settings: $0.workFolder.settings) }
                 ?? .unrestricted,
-            mcpGrants: store.mcpServerManager?.grantCatalogue ?? .empty
+            mcpGrants: store.mcpServerManager?.grantCatalogue ?? .empty,
+            macOSPolicy: store.macOSIntegrationsPolicy
         )
+    }
+
+    private static func roleVisionAvailability(
+        for team: Team?, config: StoreConfiguration
+    ) -> [String: Bool] {
+        guard let team else { return [:] }
+        var map: [String: Bool] = [:]
+        for role in team.roles where role.llmOverride != nil {
+            map[role.id] = config.isVisionAvailable(for: role.llmOverride)
+        }
+        return map
     }
 
     @ViewBuilder
@@ -557,9 +545,47 @@ struct TeamEditorView: View {
 #Preview {
     @Previewable @State var store = PreviewStore.make()
     @Previewable @State var dictation = DictationService()
+    @Previewable @State var catalog = PreviewStore.catalog()
     TeamEditorView()
         .environment(store)
         .environment(store.configuration)
         .environment(dictation)
+        .environment(catalog)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
+        .frame(width: 900, height: 700)
+}
+
+#Preview("Team Editor — Populated") {
+    @Previewable @State var store = PreviewFixtures.makeStore(for: .watchtowerAllClear)
+    @Previewable @State var dictation = DictationService()
+    @Previewable @State var catalog = PreviewStore.catalog()
+    let _ = PreviewFixtures.applyTheme(.terminal)
+    TeamEditorView()
+        .environment(store)
+        .environment(store.configuration)
+        .environment(dictation)
+        .environment(catalog)
+        .fontDesign(.monospaced)
+        .tint(Colors.accent)
+        .preferredColorScheme(.dark)
+        .background(Colors.surfacePrimary)
+        .frame(width: 900, height: 700)
+}
+
+#Preview("Team Editor — Populated (Blush)") {
+    @Previewable @State var store = PreviewFixtures.makeStore(for: .watchtowerAllClear)
+    @Previewable @State var dictation = DictationService()
+    @Previewable @State var catalog = PreviewStore.catalog()
+    let _ = PreviewFixtures.applyTheme(.blush)
+    TeamEditorView()
+        .environment(store)
+        .environment(store.configuration)
+        .environment(dictation)
+        .environment(catalog)
+        .fontDesign(.monospaced)
+        .tint(Colors.accent)
+        .preferredColorScheme(.light)
+        .background(Colors.surfacePrimary)
         .frame(width: 900, height: 700)
 }

@@ -26,17 +26,14 @@ struct InsertVariableButton: View {
                     .font(Typography.caption)
                 Image(systemName: "chevron.down")
                     .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             .foregroundStyle(Colors.textPrimary)
             .padding(.horizontal, Spacing.s)
             .padding(.vertical, Spacing.xxs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.surfaceElevated)
-            )
+            .background(Colors.surfaceElevated)
             .overlay(
-                RoundedRectangle.squircle(CornerRadius.small)
+                Rectangle()
                     .strokeBorder(Colors.borderSubtle, lineWidth: 1)
             )
         }

@@ -40,7 +40,7 @@ struct BenchmarkPromptSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Benchmark Prompt", marker: true)
+                MonoLabel(text: "Benchmark Prompt", rule: true)
 
                 Spacer()
 
@@ -50,13 +50,11 @@ struct BenchmarkPromptSheet: View {
                     Label(Self.copyLabel(lastCopy), systemImage: Self.copyIcon(lastCopy))
                         .font(Typography.caption)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
 
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -72,7 +70,7 @@ struct BenchmarkPromptSheet: View {
                     .foregroundStyle(Colors.textSecondary)
                 Text(Self.explanation(for: facet))
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,6 +92,8 @@ struct BenchmarkPromptSheet: View {
             }
         }
         .frame(minWidth: 640, minHeight: 480)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         .onChange(of: facet) {
             // The button describes the LAST copy, and after a facet switch that description is
             // about a payload no longer on screen.

@@ -85,11 +85,11 @@ extension LLMExecutionService {
                 synthetic[idx] = makeComputerUseDeniedResult(call: call, reason: reason)
             case .ask(let reason):
                 if policy.mode == .auto {
-                    // Safety = Off (`restrictionLevel == .off`) never reaches here:
-                    // `ComputerUsePermissionService.evaluate` step 8 returns `.allow`
-                    // for auto+off before emitting `.ask`. If you add another judge
-                    // call site (e.g. a manual-unattended fallback), re-check that
-                    // contract — the off-switch lives in the evaluator.
+                    // Auto mode with the LLM judge disabled (`!policy.judgeEnabled`) never
+                    // reaches here: `ComputerUsePermissionService.evaluate` step 9 returns
+                    // `.allow` before emitting `.ask`. If you add another judge call site
+                    // (e.g. a manual-unattended fallback), re-check that contract — the
+                    // judge toggle lives in the evaluator.
                     let context = judgeContext(action: action, key: key)
                     let ruling = await askApprovalJudge(label: "computer-use judge", config: config) {
                         await ComputerUseJudgeService.judge(

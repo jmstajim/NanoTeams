@@ -26,7 +26,7 @@ import Foundation
 /// `suggested_cmd` / `suggested_args` as the model reads them.
 nonisolated struct NextHint: Codable, Hashable {
     var suggested_cmd: String?
-    var suggested_args: [String: String]?
+    var suggested_args: [String: JSONValue]?
     var reason: String?
 
     /// The wire names, spelled out rather than synthesized (a synthesized `CodingKeys` is private)
@@ -50,7 +50,7 @@ nonisolated extension NextHint {
         let parent = (path as NSString).deletingLastPathComponent
         return NextHint(
             suggested_cmd: ToolNames.listFiles,
-            suggested_args: ["path": parent.isEmpty ? "." : parent],
+            suggested_args: ["path": .string(parent.isEmpty ? "." : parent)],
             reason: "Check available files"
         )
     }
@@ -60,7 +60,7 @@ nonisolated extension NextHint {
     static func listing(_ path: String) -> NextHint {
         NextHint(
             suggested_cmd: ToolNames.listFiles,
-            suggested_args: ["path": path],
+            suggested_args: ["path": .string(path)],
             reason: "List directory contents"
         )
     }

@@ -82,13 +82,18 @@ nonisolated struct ReadFileTool: ToolHandler {
                 return makeErrorResult(
                     toolName: Self.name, args: args,
                     code: .invalidArgs,
-                    message: "File has \(totalLines) lines, exceeding the \(lineLimit)-line read_file limit. Use read_lines with explicit ranges.",
+                    message: "File has \(totalLines) lines, exceeding the \(lineLimit)-line read_file limit. Use read_lines with start_line/end_line ranges.",
                     next: NextHint(
                         suggested_cmd: TN.readLines,
-                        suggested_args: ["path": path, "start_line": "1", "end_line": String(lineLimit)],
-                        reason: "Read first \(lineLimit) lines; paginate from end_line for the rest"
+                        suggested_args: ["path": .string(path), "start_line": .int(1)],
+                        reason: "Read from line 1 (auto-capped at \(lineLimit) lines; follow next_start_line for the rest)"
                     )
                 )
+            }
+            if let byteErr = Self.oversizeByteError(
+                args: args, path: path, byteCount: fullContent.utf8.count,
+                totalLines: totalLines, lineLimit: lineLimit) {
+                return byteErr
             }
 
             return makeSuccessResult(
@@ -116,7 +121,7 @@ nonisolated struct ReadLinesTool: ToolHandler {
         parameters: JS.object(
             properties: [
                 "path": JS.string("Relative path to file"),
-                "start_line": JS.integer("Start line number (1-based)."),
+                "start_line": JS.integer("Start line number (1-based).", minimum: 1),
                 "end_line": JS.integer("End line number (1-based, inclusive). Omit to read to end of file."),
                 "include_line_numbers": JS.boolean("Set false to drop the line-number gutter when you only need raw text."),
             ],
@@ -124,7 +129,7 @@ nonisolated struct ReadLinesTool: ToolHandler {
         )
     )
     static let category: ToolCategory = .fileRead
-    static let undeclaredArguments = ToolArgumentVocabulary.filePath
+    static let undeclaredArguments = Self.readLinesUndeclaredArguments
 
     let resolver: SandboxPathResolver
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
@@ -149,12 +154,15 @@ nonisolated struct ReadLinesTool: ToolHandler {
             let readToEOF = endLineRaw <= 0
 
             // Transposed range (e.g. start: 100, end: 50) clearly meant 50..100.
-            // Silently swap and proceed.
+            // Swap and proceed per R1.8.4, surfacing a warning note per REC.5.
             let startLine: Int
             let endLine: Int
+            var swapWarnings: [String] = []
             if !readToEOF && endLineRaw < startLineRaw {
                 startLine = endLineRaw
                 endLine = startLineRaw
+                swapWarnings.append(
+                    "start_line (\(startLineRaw)) exceeded end_line (\(endLineRaw)); swapped to \(startLine)\u{2013}\(endLine). Omit end_line to read forward from start_line.")
             } else {
                 startLine = startLineRaw
                 endLine = endLineRaw
@@ -192,8 +200,8 @@ nonisolated struct ReadLinesTool: ToolHandler {
                 var start_line: Int
                 var end_line: Int
                 var total_lines: Int
-                /// Where to resume when the range was capped, or `nil` when the file ended here.
-                /// Present exactly when unread lines remain past `end_line`.
+                /// Where to resume when the requested range was capped by `lineLimit`, or `nil`
+                /// when the requested range completed uncapped.
                 var next_start_line: Int?
             }
 
@@ -205,22 +213,22 @@ nonisolated struct ReadLinesTool: ToolHandler {
                     toolName: Self.name, args: args,
                     data: ReadRangeData(
                         path: path, content: "", start_line: 0, end_line: 0, total_lines: 0,
-                        next_start_line: nil))
+                        next_start_line: nil),
+                    meta: ToolResultMeta(warnings: swapWarnings))
             }
 
             guard startLine <= totalLines else {
                 // The fault AND the repair in one sentence (playbook R1.8.1): the value form
                 // to send next, plus the machine-copyable call in `next` — the same shape
                 // `read_file`'s over-cap rejection hands back.
-                let firstPageEnd = lineLimit > 0 ? min(totalLines, lineLimit) : totalLines
                 return makeErrorResult(
                     toolName: Self.name, args: args,
                     code: .rangeOutOfBounds,
                     message: "start_line \(startLine) exceeds file length \(totalLines) — send start_line between 1 and \(totalLines).",
                     next: NextHint(
                         suggested_cmd: ToolNames.readLines,
-                        suggested_args: ["path": path, "start_line": "1", "end_line": "\(firstPageEnd)"],
-                        reason: "Read from the top of the file"
+                        suggested_args: ["path": .string(path), "start_line": .int(1)],
+                        reason: "Read from the top of the file (auto-capped; follow next_start_line for the rest)"
                     )
                 )
             }
@@ -260,8 +268,9 @@ nonisolated struct ReadLinesTool: ToolHandler {
                     start_line: startLine,
                     end_line: actualEndLine,
                     total_lines: totalLines,
-                    next_start_line: actualEndLine < totalLines ? actualEndLine + 1 : nil
-                )
+                    next_start_line: actualEndLine < requestedEndLine ? actualEndLine + 1 : nil
+                ),
+                meta: ToolResultMeta(warnings: swapWarnings)
             )
         }
     }
@@ -277,21 +286,20 @@ nonisolated struct ListFilesTool: ToolHandler {
         parameters: JS.object(
             properties: [
                 "path": JS.string("Relative path to directory ('.' or omit = work-folder root)"),
-                "depth": JS.integer("Recursion depth: 0 = direct contents, 1 = one level deeper."),
+                "depth": JS.integer("Recursion depth: 0 = direct contents, 1 = one level deeper.", minimum: 0),
                 "name_glob": JS.string("Only include entries whose name matches this basename glob (e.g. *.gd). Combine with depth to list a file type recursively."),
             ]
         )
     )
     static let category: ToolCategory = .fileRead
-    /// `search`'s name for the same glob, and grep's.
-    static let undeclaredArguments = ToolArgumentVocabulary.aliases(["file_glob", "glob"], of: "name_glob")
+    /// `search`'s name for the same glob, grep's, and common path/depth aliases.
+    static let undeclaredArguments = Self.listFilesUndeclaredArguments
 
     let resolver: SandboxPathResolver
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
     nonisolated(unsafe) let fileManager: FileManager
     let internalDir: URL?
 
-    
     static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
         Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager, internalDir: dependencies.internalDir)
     }
@@ -316,44 +324,15 @@ nonisolated struct ListFilesTool: ToolHandler {
             //
             // Clamped below at 0 (negatives are the same nonsense as the old zero) and
             // below `Int.max` so the `+ 1` cannot overflow on a wild model-supplied value.
-            let depth = min(max(0, optionalInt(args, "depth") ?? 0), Int.max - 1)
+            let depth = try Self.validatedDepth(args)
             let levels = depth + 1
-            // Trim to content and treat empty/whitespace as "no filter": an
-            // untrimmed `"*.gd "` anchors to `^.*\.gd $` (matches nothing) and a
-            // literal `""` anchors to `^$` (matches only empty names) — both
-            // silently exclude every entry.
             let nameGlob = optionalString(args, "name_glob").flatMap {
                 let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : trimmed
             }
-            // Validate up front so a bad glob surfaces as a typed error instead
-            // of fail-closing on every entry. Translate the file_glob-scoped
-            // SearchExecutorError into a name_glob-named message — surfacing it
-            // verbatim would tell the model to fix a `file_glob` arg that
-            // `list_files` doesn't have (a loop hazard for weaker models).
-            // Compiling it here doubles as that validation, and is the whole point: the previous
-            // shape called the now-removed `GlobMatcher.matches(name:glob:)` inside the per-entry loop, which
-            // built a fresh `NSRegularExpression` for EVERY directory entry — the same defect
-            // already fixed in the search walk.
-            // A basename glob with a folder in it matches nothing — a silent zero under ok:true.
-            // grep's and the agent harness's globs are path globs (`src/*.gd`), so this is the
-            // shape a model brings; say where each half goes instead.
-            if let nameGlob, nameGlob.contains("/") {
-                throw ToolArgumentError.invalidValue(
-                    key: "name_glob",
-                    detail: "matches entry names only, and '\(nameGlob)' names a folder: send the folder "
-                        + "in `path` and the name pattern alone here.")
-            }
-            let compiledNameGlob: CompiledGlob?
-            do {
-                compiledNameGlob = try nameGlob.map {
-                    try CompiledGlob(glob: $0, caseInsensitive: false)
-                }
-            } catch {
-                throw ToolArgumentError.invalidValue(
-                    key: "name_glob",
-                    detail: "'\(nameGlob ?? "")' is not a valid glob (only * is a wildcard).")
-            }
+            // Validate up front so a bad glob surfaces as a typed error instead of fail-closing
+            // on every entry, rewritten in `name_glob`'s vocabulary (R1.8.3).
+            let compiledNameGlob = try Self.compileNameGlob(nameGlob, depth: depth)
 
             let dirURL = try resolver.resolveFileURL(relativePath: path)
 
@@ -388,7 +367,7 @@ nonisolated struct ListFilesTool: ToolHandler {
                 let rootComponents = resolver.workFolderRoot.standardizedFileURL.pathComponents
                 let dirComponents = dirURL.standardizedFileURL.pathComponents
                 guard dirComponents.count > rootComponents.count else { return "" }
-                return dirComponents.dropFirst(rootComponents.count).joined(separator: "/")
+                return dirComponents.dropFirst(rootComponents.count).joined(separator: "/").precomposedStringWithCanonicalMapping
             }()
 
             var entries: [(path: String, isDir: Bool)] = []
@@ -409,7 +388,10 @@ nonisolated struct ListFilesTool: ToolHandler {
                 guard currentDepth <= levels else { return }
                 guard entries.count <= maxEntries else { return }
 
-                guard let contents = try? fm.contentsOfDirectory(atPath: url.path) else { return }
+                guard let rawContents = try? fm.contentsOfDirectory(atPath: url.path) else { return }
+                // Sort BEFORE capping at `maxEntries` so truncated listings are deterministic across
+                // runs and preserve prefix-cache stability (KF6 / R4.2.1).
+                let contents = rawContents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
                 // Each entry is judged where it really is, as `read_file` would judge it: a link
                 // a role's bash planted must not list what lies outside the work folder, and a
                 // hidden location inside it (a credential store, an agent token) is left
@@ -439,13 +421,13 @@ nonisolated struct ListFilesTool: ToolHandler {
                         continue
                     }
 
-                    let entryPath = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
+                    let entryPath = (relativePath.isEmpty ? name : "\(relativePath)/\(name)").precomposedStringWithCanonicalMapping
 
                     // `name_glob` filters which entries are LISTED; recursion
                     // below is unconditional so nested matches under a non-
                     // matching subdirectory are still reachable (mirrors
                     // SearchExecutor's file-glob-filters-files / always-recurse).
-                    let matchesGlob = compiledNameGlob?.matches(name) ?? true
+                    let matchesGlob = compiledNameGlob?.matches(name.precomposedStringWithCanonicalMapping) ?? true
 
                     if matchesGlob {
                         entries.append((path: entryPath, isDir: itemIsDir.boolValue))
@@ -526,25 +508,32 @@ nonisolated struct ListFilesTool: ToolHandler {
 
 nonisolated struct SearchTool: ToolHandler {
     static let name = TN.search
-    static let schema = ToolSchema(
-        name: TN.search,
-        description: "Search the work folder for text. Auto-extracts PDF/DOCX/RTF/RTFD/ODT/XLSX/PPTX. Returns `matches` (the matching line) and `filename_matches` (basename hits first). Results are paged: when `has_more` is true, repeat the same call with `offset` set to `next_offset`.",
-        parameters: JS.object(
-            properties: [
-                "query": JS.string("Case-insensitive literal substring; one keyword per call for distinct concepts. Omit to list all files matching file_glob or paths."),
-                "mode": JS.string("Set regex to treat query as an NSRegularExpression pattern.", enumValues: ["substring", "regex"]),
-                // ONE description, on the array: the renderer prints `prop.description ??
-                // items.description`, so an item text beside an array text never ships.
-                "paths": JS.array(items: JS.string(), description: "Relative paths under the work folder that narrow the scope; folders are walked recursively, files scanned in place."),
-                "file_glob": JS.string("Basename glob (e.g. *.swift, test_*.md)."),
-                "max_results": JS.integer("Page size, max \(AppDefaults.searchMaxResultsMax)."),
-                "offset": JS.integer("Matches to skip."),
-                "context_before": JS.integer("Lines of context before each match. Omit for the matching line alone."),
-                "context_after": JS.integer("Lines of context after each match. Omit for the matching line alone."),
-                "exploratory": JS.boolean("Set true when a literal `query` found nothing and the wording may differ: adds a vector-index pass over synonyms, cross-language, and camel/snake variants."),
-            ]
+    static let schema = buildSchema(exploratoryEnabled: true)
+
+    static func buildSchema(exploratoryEnabled: Bool) -> ToolSchema {
+        var properties: [String: JSONSchemaProperty] = [
+            "query": JS.string("Literal substring; one keyword per call for distinct concepts. Omit to list all files matching file_glob or paths."),
+            "mode": JS.string("Set regex to treat query as a single-line NSRegularExpression pattern.", enumValues: ["substring", "regex"]),
+            // ONE description, on the array: the renderer prints `prop.description ??
+            // items.description`, so an item text beside an array text never ships.
+            "paths": JS.array(items: JS.string(), description: "Relative paths under the work folder that narrow the scope; folders are walked recursively, files scanned in place."),
+            "file_glob": JS.string("Basename glob (e.g. *.swift, *.{ts,tsx}, test_*.md)."),
+            "case_sensitive": JS.boolean("Set true to match exact letter case in substring and regex modes."),
+            "count_only": JS.boolean("Set true to return exact match counts without line text."),
+            "max_results": JS.integer("Page size, max \(AppDefaults.searchMaxResultsMax).", minimum: 1),
+            "offset": JS.integer("Matches to skip.", minimum: 0),
+            "context_before": JS.integer("Lines of context before each match. Omit for the matching line alone.", minimum: 0),
+            "context_after": JS.integer("Lines of context after each match. Omit for the matching line alone.", minimum: 0),
+        ]
+        if exploratoryEnabled {
+            properties["exploratory"] = JS.boolean("Set true when a literal `query` found nothing and the wording may differ: adds a vector-index pass over synonyms, cross-language, and camel/snake variants.")
+        }
+        return ToolSchema(
+            name: TN.search,
+            description: "Search the work folder for text. Auto-extracts PDF/DOCX/RTF/RTFD/ODT/XLSX/PPTX. Returns `matches` (the matching line) and `filename_matches` (basename hits first). Results are paged: when `has_more` is true, repeat the same call with `offset` set to `next_offset`.",
+            parameters: JS.object(properties: properties)
         )
-    )
+    }
     static let category: ToolCategory = .fileRead
     /// grep's vocabulary (`grep` and `find` already resolve to this tool by NAME,
     /// `ToolRegistry.defaultAliases`) and the singular `path` every sibling file tool takes —
@@ -557,7 +546,7 @@ nonisolated struct SearchTool: ToolHandler {
         "path": .alias(of: "paths"),
         "glob": .alias(of: "file_glob"),
         "name_glob": .alias(of: "file_glob"),
-    ]
+    ].merging(Self.extraSearchUndeclaredArguments) { first, _ in first }
 
     let resolver: SandboxPathResolver
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
@@ -568,7 +557,6 @@ nonisolated struct SearchTool: ToolHandler {
     let defaultMaxResults: Int
     let defaultContextBefore: Int
     let defaultContextAfter: Int
-
 
     static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
         Self(
@@ -596,33 +584,19 @@ nonisolated struct SearchTool: ToolHandler {
             // trigger (paired with file_glob or paths). `requiredString` would
             // reject an omitted key and block that path.
             let query = optionalString(canonicalArgs, "query") ?? ""
-            let mode = SearchMode(raw: optionalString(canonicalArgs, "mode"))
-            // Normalize constraints so a present-but-empty value can't pose as a
-            // real one: drop blank/whitespace `paths` entries and treat an empty
-            // `file_glob` as absent. Otherwise `paths: [""]` (which resolves to
-            // the work-folder root) or `file_glob: ""` (which compiles to `^$`,
-            // matching nothing) would slip an empty query past the constraint
-            // guard below into a whole-tree walk / silent zero — the exact two
-            // outcomes that guard exists to prevent. The normalized values flow
-            // to the executor too, so the guard and the walk stay consistent.
+            let rawMode = optionalString(canonicalArgs, "mode")
+            guard let mode = SearchMode(strict: rawMode) else {
+                throw ToolArgumentError.invalidValue(
+                    key: "mode",
+                    detail: "must be one of: substring, regex; received '\(rawMode ?? "")'. Fix the value, or omit the argument."
+                )
+            }
+            let caseSensitive = optionalBool(canonicalArgs, "case_sensitive", default: false)
+            let countOnly = optionalBool(canonicalArgs, "count_only", default: false)
+            // Normalize constraints so a present-but-empty value can't pose as a real one.
             let paths = optionalStringArray(canonicalArgs, "paths")?
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            // Trim the glob to its content: `CompiledGlob` anchors with `^…$`, so
-            // a padded `"*.gd "` compiles to `^.*\.gd $` and matches nothing —
-            // a silent zero. Store the trimmed value (nil when empty).
-            let fileGlob = optionalString(canonicalArgs, "file_glob").flatMap {
-                let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
-            }
-            // Same silent zero as `list_files`' `name_glob`: `file_glob` matches basenames, so
-            // `src/*.js` — grep's spelling, and what `glob` renamed to this carries — matches
-            // nothing. Where each half goes is the repair.
-            if let fileGlob, fileGlob.contains("/") {
-                throw ToolArgumentError.invalidValue(
-                    key: "file_glob",
-                    detail: "matches file names only, and '\(fileGlob)' names a folder: send the folder "
-                        + "in `paths` and the name pattern alone here.")
-            }
+            let fileGlob = try Self.normalizeFileGlob(optionalString(canonicalArgs, "file_glob"))
             let maxResults = optionalInt(canonicalArgs, "max_results") ?? defaultMaxResults
             let offset = optionalInt(canonicalArgs, "offset") ?? 0
             let contextBefore = optionalInt(canonicalArgs, "context_before") ?? defaultContextBefore
@@ -633,11 +607,8 @@ nonisolated struct SearchTool: ToolHandler {
 
             // Empty query + a narrowing constraint = "list matching files".
             // Handled here, BEFORE the exploratory branch, because an empty
-            // query has nothing to expand semantically — it must reach the
-            // plain executor's list mode (`queries: [""]`) even when
-            // `exploratory` is the default-on setting, not hit the exploratory
-            // `emptyQuery` throw. Empty query with NO constraint is a typed
-            // error — never a silent zero, never a whole-tree dump.
+            // query has nothing to expand semantically. `count_only: true` also
+            // runs the exact plain count pass rather than semantic expansion.
             if trimmedQuery.isEmpty {
                 guard hasConstraint else {
                     return makeErrorResult(
@@ -647,12 +618,7 @@ nonisolated struct SearchTool: ToolHandler {
                     )
                 }
                 // Falls through to the plain executor below in list mode.
-            } else if exploratory {
-                // Exploratory-search mode: hand off to the processor via a
-                // signal. Body of the final result is produced in
-                // `appendExploratorySearchResult`. Payload init throws on empty
-                // query and clamps out-of-range numerics — `ToolErrorHandler`
-                // turns the throw into a standard error envelope for the LLM.
+            } else if exploratory && !countOnly {
                 let payload = try ExploratorySearchPayload(
                     query: query,
                     mode: mode,
@@ -661,7 +627,9 @@ nonisolated struct SearchTool: ToolHandler {
                     contextBefore: contextBefore,
                     contextAfter: contextAfter,
                     maxResults: maxResults,
-                    offset: offset
+                    offset: offset,
+                    caseSensitive: caseSensitive,
+                    countOnly: false
                 )
                 return ToolExecutionResult(
                     toolName: Self.name,
@@ -675,52 +643,58 @@ nonisolated struct SearchTool: ToolHandler {
             }
 
             // Plain search path: delegate to SearchExecutor.
-            let output = try await SearchExecutor.run(SearchExecutorInput(
-                workFolderRoot: workFolderRoot,
-                resolver: resolver,
-                fileManager: fileManager,
-                queries: [query],
-                mode: mode,
-                paths: paths,
-                fileGlob: fileGlob,
-                contextBefore: contextBefore,
-                contextAfter: contextAfter,
-                maxResults: maxResults,
-                offset: offset,
-                internalDir: internalDir
-            ))
+            let output: SearchExecutorOutput
+            do {
+                output = try await SearchExecutor.run(SearchExecutorInput(
+                    workFolderRoot: workFolderRoot,
+                    resolver: resolver,
+                    fileManager: fileManager,
+                    queries: [query],
+                    mode: mode,
+                    paths: paths,
+                    fileGlob: fileGlob,
+                    contextBefore: contextBefore,
+                    contextAfter: contextAfter,
+                    maxResults: maxResults,
+                    offset: offset,
+                    internalDir: internalDir,
+                    caseSensitive: caseSensitive,
+                    countOnly: countOnly && !trimmedQuery.isEmpty
+                ))
+            } catch let error as SearchExecutorError {
+                if case .pathsNotFound = error {
+                    return makeErrorResult(
+                        toolName: Self.name, args: canonicalArgs,
+                        code: .fileNotFound,
+                        message: error.errorDescription
+                            ?? "Path not found. Check the path spelling, or omit paths to search the work folder."
+                    )
+                }
+                throw error
+            }
+
+            let isCountOnly = countOnly && !trimmedQuery.isEmpty
 
             struct SearchData: Codable {
                 var query: String
                 /// Content hits folded by file — see `SearchFileGroup` for why the envelope
                 /// carries a different shape from the executor's per-hit `SearchMatch`.
                 var matches: [SearchFileGroup]
-                /// Results on this page that `offset` advances over — content hits normally, or
-                /// `filename_matches` in list mode (no `query`), where the file roster IS the
-                /// result.
-                ///
-                /// Sourced from `output.pageCount`, never `matches.count`, and since the fold by
-                /// file the two differ in BOTH modes: `matches` counts FILES while this counts
-                /// HITS, and in list mode there are no content matches at all, so `matches.count`
-                /// is 0 and "advance `offset` by `count`" would re-request the same page forever.
-                /// What ties them on a content page is `matches.flatMap(\.hits).count == count`.
+                /// Results on this page that `offset` advances over — content hits normally,
+                /// `file_counts` in `count_only` mode, or `filename_matches` in list mode.
                 var count: Int
                 /// Echoed so a paging caller can see which slice it got back.
                 var offset: Int?
                 /// Another page exists. Repeat the call with `offset: next_offset`.
                 var has_more: Bool?
                 /// Where the next page starts. Present exactly when `has_more` is.
-                ///
-                /// Carried rather than described because the alternative was an instruction to
-                /// compute `offset + count` — arithmetic a 7–32B model performs on every page,
-                /// where a wrong sum silently re-reads or skips results. Costs nothing: the walk
-                /// already knows both terms. NOT a total and not a page count (those would need
-                /// the whole corpus scanned); just the cursor for the next call.
                 var next_offset: Int?
-                /// Exact total for the paged list, present only when it is actually known — the
-                /// walk finished, everything fit on this page, and nothing was capped. Never
-                /// present together with `has_more`.
+                /// Exact total for the paged list (or exact corpus match count in `count_only` mode).
                 var total_matches: Int?
+                /// Exact number of files with >= 1 match when `count_only: true`.
+                var hit_files: Int?
+                /// Per-file exact match counts (paged) when `count_only: true`.
+                var file_counts: [SearchFileCount]?
                 var filename_matches: [FilenameMatch]?
                 var skipped_files: [SkippedFileGroup]?
                 var skipped_binary_count: Int?
@@ -730,12 +704,14 @@ nonisolated struct SearchTool: ToolHandler {
                 toolName: Self.name, args: canonicalArgs,
                 data: SearchData(
                     query: query,
-                    matches: SearchFileGroup.group(output.matches),
+                    matches: isCountOnly ? [] : SearchFileGroup.group(output.matches),
                     count: output.pageCount,
                     offset: offset > 0 ? offset : nil,
                     has_more: output.truncated ? true : nil,
                     next_offset: output.truncated ? offset + output.pageCount : nil,
                     total_matches: output.totalMatches,
+                    hit_files: isCountOnly ? output.hitFiles : nil,
+                    file_counts: isCountOnly ? output.fileCounts : nil,
                     filename_matches: output.filenameMatches.isEmpty ? nil : output.filenameMatches,
                     skipped_files: output.skipped.isEmpty ? nil : SkippedFileGroup.group(output.skipped),
                     skipped_binary_count: output.skippedBinaryCount > 0 ? output.skippedBinaryCount : nil
@@ -743,5 +719,150 @@ nonisolated struct SearchTool: ToolHandler {
                 meta: ToolResultMeta(truncated: output.truncated, warnings: output.warnings)
             )
         }
+    }
+}
+
+// MARK: - Helper Extensions (placed at EOF to preserve Playbook line citations above)
+
+private nonisolated extension ReadFileTool {
+    /// R2.5.6 / R3.9.3 source-level byte ceiling rejection when `lineLimit > 0`.
+    /// Never truncates `read_file`; routes multi-line files to `read_lines` and single-line files
+    /// (where `read_lines` would still return the full line) to `search`.
+    static func oversizeByteError(
+        args: [String: Any],
+        path: String,
+        byteCount: Int,
+        totalLines: Int,
+        lineLimit: Int
+    ) -> ToolExecutionResult? {
+        guard lineLimit > 0, byteCount > ToolConstants.readFileMaxBytes else { return nil }
+        if totalLines <= 1 {
+            return makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .invalidArgs,
+                message: "File is \(byteCount) bytes on \(totalLines) line, exceeding the \(ToolConstants.readFileMaxBytes)-byte read_file limit. Because read_lines returns full lines, use search to locate excerpts in this file.",
+                next: NextHint(
+                    suggested_cmd: TN.search,
+                    suggested_args: ["paths": .array([.string(path)])],
+                    reason: "Search inside this single-line file for excerpted matches"
+                )
+            )
+        }
+        return makeErrorResult(
+            toolName: Self.name, args: args,
+            code: .invalidArgs,
+            message: "File is \(byteCount) bytes across \(totalLines) lines, exceeding the \(ToolConstants.readFileMaxBytes)-byte read_file limit. Use read_lines with start_line/end_line ranges.",
+            next: NextHint(
+                suggested_cmd: TN.readLines,
+                suggested_args: ["path": .string(path), "start_line": .int(1)],
+                reason: "Read a slice with read_lines (pass end_line if individual lines are very long)"
+            )
+        )
+    }
+}
+
+private nonisolated extension ReadLinesTool {
+    static let readLinesUndeclaredArguments: [String: UndeclaredArgument] = [
+        "file_path": .alias(of: "path"),
+        "from_line": .alias(of: "start_line"),
+        "start": .alias(of: "start_line"),
+        "to_line": .alias(of: "end_line"),
+        "end": .alias(of: "end_line"),
+    ]
+}
+
+private nonisolated extension ListFilesTool {
+    static let listFilesUndeclaredArguments: [String: UndeclaredArgument] = [
+        "file_glob": .alias(of: "name_glob"),
+        "glob": .alias(of: "name_glob"),
+        "directory": .alias(of: "path"),
+        "dir": .alias(of: "path"),
+        "folder": .alias(of: "path"),
+        "file_path": .alias(of: "path"),
+        "max_depth": .alias(of: "depth"),
+    ]
+
+    static func validatedDepth(_ args: [String: Any]) throws -> Int {
+        let raw = optionalInt(args, "depth") ?? 0
+        guard raw >= 0 else {
+            throw ToolArgumentError.invalidValue(
+                key: "depth",
+                detail: "must be >= 0 — send 0 for direct contents or a positive depth to recurse.")
+        }
+        return min(raw, Int.max - 1)
+    }
+
+    static func compileNameGlob(_ nameGlob: String?, depth: Int) throws -> CompiledGlob? {
+        guard let rawGlob = nameGlob else { return nil }
+        var effectiveGlob = rawGlob
+        if rawGlob.hasPrefix("**/") {
+            var stripped = rawGlob
+            while stripped.hasPrefix("**/") {
+                stripped = String(stripped.dropFirst(3))
+            }
+            if !stripped.isEmpty && !stripped.contains("/") {
+                guard depth > 0 else {
+                    throw ToolArgumentError.invalidValue(
+                        key: "name_glob",
+                        detail: "matches entry names only — pass the filename pattern (e.g. '\(stripped)') in `name_glob` and set `depth` (e.g. 5) to walk subdirectories.")
+                }
+                effectiveGlob = stripped
+            }
+        }
+        if effectiveGlob.contains("/") {
+            throw ToolArgumentError.invalidValue(
+                key: "name_glob",
+                detail: "matches entry names only, and '\(rawGlob)' names a folder: send the folder "
+                    + "in `path` and the name pattern alone here.")
+        }
+        do {
+            return try CompiledGlob(glob: effectiveGlob, caseInsensitive: true)
+        } catch {
+            throw ToolArgumentError.invalidValue(
+                key: "name_glob",
+                detail: "'\(rawGlob)' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b}).")
+        }
+    }
+}
+
+private nonisolated extension SearchTool {
+    static let extraSearchUndeclaredArguments: [String: UndeclaredArgument] = [
+        "directory": .alias(of: "paths"),
+        "dir": .alias(of: "paths"),
+        "folder": .alias(of: "paths"),
+        "file_path": .alias(of: "paths"),
+        "file": .alias(of: "paths"),
+        "include": .alias(of: "file_glob"),
+        "limit": .alias(of: "max_results"),
+        "head_limit": .alias(of: "max_results"),
+        "A": .alias(of: "context_after"),
+        "B": .alias(of: "context_before"),
+        "context": .aliasMultiple(of: ["context_before", "context_after"]),
+        "C": .aliasMultiple(of: ["context_before", "context_after"]),
+        "ignore_case": .booleanAlias(of: "case_sensitive", invert: true),
+        "case_insensitive": .booleanAlias(of: "case_sensitive", invert: true),
+    ]
+
+    static func normalizeFileGlob(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var effective = trimmed
+        if trimmed.hasPrefix("**/") {
+            var stripped = trimmed
+            while stripped.hasPrefix("**/") {
+                stripped = String(stripped.dropFirst(3))
+            }
+            if !stripped.isEmpty && !stripped.contains("/") {
+                effective = stripped
+            }
+        }
+        if effective.contains("/") {
+            throw ToolArgumentError.invalidValue(
+                key: "file_glob",
+                detail: "matches file names only, and '\(trimmed)' includes a folder path: send the folder "
+                    + "in `paths` and the file pattern alone here.")
+        }
+        return effective
     }
 }

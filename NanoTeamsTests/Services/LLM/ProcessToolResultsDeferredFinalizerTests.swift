@@ -74,6 +74,8 @@ final class ProcessToolResultsDeferredFinalizerTests: XCTestCase {
             conversation: &conversation)
 
         XCTAssertFalse(outcome.shouldStopForSupervisor)
+        XCTAssertEqual(outcome.effectiveResults.first?.isError, true,
+                       "failed vision analysis must mark effectiveResults.isError so ToolTurnProductivity does not re-arm")
         let card = card(callID)
         XCTAssertEqual(card?.isError, true, "an unconfigured vision model is a failure, not a pending state")
         XCTAssertFalse(card?.resultJSON?.contains("analyzing") ?? true,
@@ -83,6 +85,57 @@ final class ProcessToolResultsDeferredFinalizerTests: XCTestCase {
         XCTAssertEqual(conversation.first?.role, .tool)
         XCTAssertTrue((conversation.first?.content ?? "").contains(#""ok":false"#),
                       "got: \(conversation.first?.content ?? "nil")")
+    }
+
+    func testVisionSignal_nativeInChatSuccess_keepsEffectiveResultNonError_andMissingFileMarksError() async throws {
+        let base = "http://127.0.0.1:8000"
+        mockDelegate.visionLLMConfig = nil
+        service.noteServedModel(
+            try XCTUnwrap(ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true)),
+            baseURLString: base)
+        let stepConfig = LLMConfig(provider: .splash, baseURLString: base, modelName: "org/vlm:Q4")
+
+        // 1. Readable image → native in-chat success (`isError == false`).
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        try pngBytes.write(to: tempDir.appendingPathComponent("ok.png"))
+        let okID = UUID()
+        seedStep(callID: okID, toolName: ToolNames.analyzeImage)
+        var okConversation: [ChatMessage] = []
+        let okCall = mockDelegate.taskToMutate!.runs[0].steps[0].toolCalls[0]
+        let okOutcome = await service.processToolResults(
+            resolvedToolCalls: [okCall],
+            results: [ToolExecutionResult(
+                providerID: okCall.providerID, toolName: ToolNames.analyzeImage,
+                argumentsJSON: #"{"path":"ok.png","prompt":"desc"}"#,
+                outputJSON: #"{"ok":true,"data":{"status":"analyzing"}}"#,
+                isError: false, signal: .visionAnalysis(imagePath: "ok.png", prompt: "desc"))],
+            stepID: stepID, roleForMessage: .softwareEngineer, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0, assistantContent: "",
+            client: InertVisionClient(), config: stepConfig, tracker: tracker,
+            memoryStore: memoryStore, wireIsMidPlanning: false, allowedToolNames: [],
+            conversationMessages: &okConversation, networkLogger: nil)
+        XCTAssertEqual(okOutcome.effectiveResults.first?.isError, false)
+        XCTAssertEqual(okConversation.count, 2)
+
+        // 2. Missing image with Vision OFF on a vision-capable model → `isError == true` with file error.
+        let missID = UUID()
+        seedStep(callID: missID, toolName: ToolNames.analyzeImage)
+        var missConversation: [ChatMessage] = []
+        let missCall = mockDelegate.taskToMutate!.runs[0].steps[0].toolCalls[0]
+        let missOutcome = await service.processToolResults(
+            resolvedToolCalls: [missCall],
+            results: [ToolExecutionResult(
+                providerID: missCall.providerID, toolName: ToolNames.analyzeImage,
+                argumentsJSON: #"{"path":"missing.png","prompt":"desc"}"#,
+                outputJSON: #"{"ok":true,"data":{"status":"analyzing"}}"#,
+                isError: false, signal: .visionAnalysis(imagePath: "missing.png", prompt: "desc"))],
+            stepID: stepID, roleForMessage: .softwareEngineer, task: mockDelegate.taskToMutate!,
+            runIndex: 0, stepIndex: 0, assistantContent: "",
+            client: InertVisionClient(), config: stepConfig, tracker: tracker,
+            memoryStore: memoryStore, wireIsMidPlanning: false, allowedToolNames: [],
+            conversationMessages: &missConversation, networkLogger: nil)
+        XCTAssertEqual(missOutcome.effectiveResults.first?.isError, true)
+        XCTAssertTrue((missConversation.first?.content ?? "").contains("Image file not found"))
     }
 
     /// The skip/compensate pair: `processToolResults` must NOT record the

@@ -222,7 +222,7 @@ final class ExternalAutovisorErrorCodeTests: NTMSOrchestratorTestBase, @unchecke
         tuning.maxOpenExternalTasks = 10
         tuning.maxConcurrentManagedTasks = 10
         let actor = AutovisorActor.externalAgent(agentA)
-        let t0 = Date(timeIntervalSince1970: 1_799_971_200)
+        let t0 = Date(timeIntervalSince1970: 1_800_050_400)
 
         XCTAssertNil(ledger.externalWindowReopensAt(for: agentA.id, windowMinutes: 15, now: t0),
                      "an empty window has nothing to wait for")
@@ -301,6 +301,7 @@ final class ExternalAutovisorErrorCodeTests: NTMSOrchestratorTestBase, @unchecke
         XCTAssertEqual(NTMSOrchestrator.externalCode(for: .roleNotFound), .roleNotFound)
         XCTAssertEqual(NTMSOrchestrator.externalCode(for: .notWaiting), .notWaiting)
         XCTAssertEqual(NTMSOrchestrator.externalCode(for: .limitReached), .limitReached)
+        XCTAssertEqual(NTMSOrchestrator.externalCode(for: .invalidArgs), .invalidArgs)
         XCTAssertEqual(NTMSOrchestrator.externalCode(for: nil), .commandFailed)
 
         XCTAssertEqual(NTMSOrchestrator.externalNext(for: .notWaiting, taskID: 7).suggested_cmd,
@@ -311,6 +312,8 @@ final class ExternalAutovisorErrorCodeTests: NTMSOrchestratorTestBase, @unchecke
                        ExternalAutovisorToolNames.taskStatus)
         XCTAssertEqual(NTMSOrchestrator.externalNext(for: .limitReached, taskID: 7).suggested_cmd,
                        ExternalAutovisorToolNames.listTasks)
+        XCTAssertEqual(NTMSOrchestrator.externalNext(for: .invalidArgs, taskID: 7).suggested_cmd,
+                       ExternalAutovisorToolNames.taskStatus)
         XCTAssertEqual(NTMSOrchestrator.externalNext(for: nil, taskID: 7).suggested_cmd,
                        ExternalAutovisorToolNames.taskStatus)
     }

@@ -162,6 +162,7 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
         sut.configuration.llmBaseURLString = baseURL
         sut.configuration.llmModelName = "chat-model"
         sut.configuration.bashMode = .auto
+        sut.configuration.bashJudgeEnabled = true
         sut.configuration.bashRestrictionLevel = .standard
         sut.configuration.bashJudgeLLMOverride = LLMOverride(modelName: "judge-model")
         let ensurer = await managed(["judge-model"], client: client)
@@ -169,8 +170,8 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
         await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
         XCTAssertEqual(unloadedIDs(client), [], "An active judge still needs its model")
 
-        // Safety=Off short-circuits to allow before the judge is ever called.
-        sut.configuration.bashRestrictionLevel = .off
+        // Turning the LLM judge off retires its override model even when strictness/sandbox stay set.
+        sut.configuration.bashJudgeEnabled = false
         await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
 
         XCTAssertEqual(unloadedIDs(client), ["judge-model"])
@@ -182,6 +183,32 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
         sut.configuration.llmBaseURLString = baseURL
         sut.configuration.llmModelName = "chat-model"
         sut.configuration.computerUseMode = .auto
+        sut.configuration.computerUseJudgeEnabled = true
+        sut.configuration.computerUseRestrictionLevel = .standard
+        sut.configuration.computerUseJudgeLLMOverride = LLMOverride(modelName: "cu-judge")
+        let ensurer = await managed(["cu-judge"], client: client)
+
+        await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
+        XCTAssertEqual(unloadedIDs(client), [], "An active Computer Use judge still needs its model")
+
+        let beforeFingerprint = sut.residencyRelevantSettings
+        sut.configuration.computerUseJudgeEnabled = false
+        XCTAssertNotEqual(
+            sut.residencyRelevantSettings, beforeFingerprint,
+            "Toggling computerUseJudgeEnabled must invalidate ResidencySettingsFingerprint")
+
+        await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
+
+        XCTAssertEqual(unloadedIDs(client), ["cu-judge"])
+    }
+
+    func testReconcile_computerUseModeOff_reclaimsItsOverrideModel() async {
+        let client = RecordingLLMClient()
+        client.listLoadedInstancesResults = resident(["cu-judge"])
+        sut.configuration.llmBaseURLString = baseURL
+        sut.configuration.llmModelName = "chat-model"
+        sut.configuration.computerUseMode = .auto
+        sut.configuration.computerUseJudgeEnabled = true
         sut.configuration.computerUseRestrictionLevel = .standard
         sut.configuration.computerUseJudgeLLMOverride = LLMOverride(modelName: "cu-judge")
         let ensurer = await managed(["cu-judge"], client: client)
@@ -207,6 +234,7 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
             transport: .http(MCPHTTPConfig(urlString: "http://127.0.0.1:9999/mcp")),
             isEnabled: true,
             approvalMode: .auto,
+            judgeEnabled: true,
             judgeStrictness: .standard)
         try sut.mcpCatalogueStore.save(MCPServerCatalogueFile(servers: [serverConfig]))
         await sut.setUpMCPServerManager()
@@ -216,14 +244,62 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
         await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
         XCTAssertEqual(unloadedIDs(client), [], "An active Auto MCP server still needs the MCP judge model")
 
+        // Semi-automatic and Manual still keep mcpJudgeIsActive == true while judgeEnabled == true,
+        // because held-card "Ask AI" uses mcpJudgeLLMOverride.
+        for mode in [MCPApprovalMode.semiAutomatic, MCPApprovalMode.manual] {
+            serverConfig.approvalMode = mode
+            try await sut.mcpServerManager?.save(serverConfig, secrets: MCPServerSecretEdit())
+            XCTAssertTrue(sut.mcpJudgeIsActive, "judgeEnabled == true must keep mcpJudgeIsActive in \(mode)")
+            await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
+            XCTAssertEqual(unloadedIDs(client), [], "Ask AI in \(mode) still needs mcp-judge")
+        }
+
+        // Disabling judgeEnabled (even in Auto) deactivates mcpJudgeIsActive and reclaims the model.
         let beforeFingerprint = sut.residencyRelevantSettings
-        serverConfig.approvalMode = .semiAutomatic
+        serverConfig.approvalMode = .auto
+        serverConfig.judgeEnabled = false
         try await sut.mcpServerManager?.save(serverConfig, secrets: MCPServerSecretEdit())
         XCTAssertFalse(sut.mcpJudgeIsActive)
         XCTAssertNotEqual(sut.residencyRelevantSettings, beforeFingerprint)
 
         await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
         XCTAssertEqual(unloadedIDs(client), ["mcp-judge"])
+    }
+
+    func testReconcile_mcpServerDisabledOrDisallowedInFolder_reclaimsItsOverrideModel() async throws {
+        await sut.openWorkFolder(tempDir)
+        let client = RecordingLLMClient()
+        client.listLoadedInstancesResults = resident(["mcp-judge"])
+        sut.configuration.llmBaseURLString = baseURL
+        sut.configuration.llmModelName = "chat-model"
+        sut.configuration.mcpJudgeLLMOverride = LLMOverride(modelName: "mcp-judge")
+        let ensurer = await managed(["mcp-judge"], client: client)
+
+        let slug = try XCTUnwrap(MCPServerSlug("desk"))
+        var serverConfig = MCPServerConfig(
+            slug: slug,
+            displayName: "Desk",
+            transport: .http(MCPHTTPConfig(urlString: "http://127.0.0.1:9999/mcp")),
+            isEnabled: true,
+            approvalMode: .manual,
+            judgeEnabled: true,
+            judgeStrictness: .standard)
+        try sut.mcpCatalogueStore.save(MCPServerCatalogueFile(servers: [serverConfig]))
+        await sut.setUpMCPServerManager()
+        XCTAssertTrue(sut.mcpJudgeIsActive)
+
+        // Disallowed in this folder -> inactive and reclaimed.
+        try await sut.mcpServerManager?.setServerEnabledInThisFolder(serverConfig.id, enabled: false)
+        XCTAssertFalse(sut.mcpJudgeIsActive)
+        await sut.reconcileAndReportResidency(client: client, ensurer: ensurer)
+        XCTAssertEqual(unloadedIDs(client), ["mcp-judge"])
+
+        // Re-allowed, then globally disabled -> inactive.
+        try await sut.mcpServerManager?.setServerEnabledInThisFolder(serverConfig.id, enabled: true)
+        XCTAssertTrue(sut.mcpJudgeIsActive)
+        serverConfig.isEnabled = false
+        try await sut.mcpServerManager?.save(serverConfig, secrets: MCPServerSecretEdit())
+        XCTAssertFalse(sut.mcpJudgeIsActive)
     }
 
     // MARK: - Ownership: only what the app manages
@@ -854,6 +930,20 @@ final class SwitchChatModelTests: NTMSOrchestratorTestBase, @unchecked Sendable 
         sut.configuration.visionEnabled = true
         let before = sut.residencyRelevantSettings
         sut.configuration.visionEnabled = false
+        XCTAssertNotEqual(sut.residencyRelevantSettings, before)
+    }
+
+    func testFingerprint_changesWhenBashJudgeIsToggled() {
+        sut.configuration.bashJudgeEnabled = true
+        let before = sut.residencyRelevantSettings
+        sut.configuration.bashJudgeEnabled = false
+        XCTAssertNotEqual(sut.residencyRelevantSettings, before)
+    }
+
+    func testFingerprint_changesWhenComputerUseJudgeIsToggled() {
+        sut.configuration.computerUseJudgeEnabled = true
+        let before = sut.residencyRelevantSettings
+        sut.configuration.computerUseJudgeEnabled = false
         XCTAssertNotEqual(sut.residencyRelevantSettings, before)
     }
 

@@ -45,7 +45,7 @@ struct SupervisorInputCard: View {
 
             Text(question)
                 .font(Typography.termBase)
-                .foregroundStyle(isResolved ? Colors.textTertiary : Colors.textPrimary)
+                .foregroundStyle(isResolved ? Colors.textSecondary : Colors.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
 
@@ -104,11 +104,11 @@ struct SupervisorInputCard: View {
             NTMSLoader(font: Typography.termXs, color: Colors.accent)
             Text("Supervisor auto-answering…")
                 .font(Typography.termXs.weight(.medium))
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
         .padding(Spacing.s)
         .background(
-            RoundedRectangle.squircle(CornerRadius.small)
+            Rectangle()
                 .fill(Colors.surfaceOverlay)
         )
     }
@@ -129,7 +129,7 @@ struct SupervisorInputCard: View {
     private func attributionLine(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
     }
 
     // MARK: - Thinking row
@@ -149,7 +149,7 @@ struct SupervisorInputCard: View {
                     // row used `captionSemibold`, the same 11pt at a fourth
                     // weight, for no reason anyone recorded.
                     .font(Typography.termXs.weight(.medium))
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 Spacer()
             }
             .contentShape(Rectangle())
@@ -170,7 +170,8 @@ struct SupervisorInputCard: View {
     .padding()
     .frame(width: 300)
     .background(Colors.surfacePrimary)
-    .environment(StoreConfiguration())
+    .fontDesign(.monospaced)
+    .environment(PreviewStore.configuration())
 }
 
 /// The questionnaire's answered card, auto-answered — the state where the "auto-answered"
@@ -207,5 +208,6 @@ struct SupervisorInputCard: View {
     .padding()
     .frame(width: 360)
     .background(Colors.surfaceCard)
-    .environment(StoreConfiguration())
+    .fontDesign(.monospaced)
+    .environment(PreviewStore.configuration())
 }

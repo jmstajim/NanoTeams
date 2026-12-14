@@ -28,6 +28,12 @@ extension WatchtowerNotificationBanner {
 
         case .mcpApprovalNeeded(_, _, let toolName, let serverName, _, _):
             mcpApprovalContent(toolName: toolName, serverName: serverName)
+
+        case .macOSApprovalNeeded(_, _, let integrationName, let action, _, _):
+            mcpApprovalContent(toolName: action, serverName: integrationName)
+
+        case .computerUseApprovalNeeded(_, _, let actionSummary, let targetApp, _, _):
+            computerUseApprovalContent(actionSummary: actionSummary, targetApp: targetApp)
         }
     }
 
@@ -48,7 +54,7 @@ extension WatchtowerNotificationBanner {
     func supervisorInputContent(
         stepID: String, question: String, askCallID: UUID?, isInquiry: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xsPlus) {
             HStack(alignment: .top, spacing: Spacing.xs) {
                 PromptMarker()
                 Text(question)
@@ -61,122 +67,172 @@ extension WatchtowerNotificationBanner {
                 Button {
                     onViewDetails()
                 } label: {
-                    Label("Open Task to Answer", systemImage: "arrow.right.circle")
-                        .font(Typography.subheadlineMedium)
+                    Text("Open Task to Answer")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                .fixedSize(horizontal: true, vertical: false)
             } else {
+                let showComposer = isComposerExpanded || canSubmitAnswer
+
                 // The plain question's counterpart to the form's "Open Task to Answer": the
                 // form is answered where its card lives, a plain question can be sent back to
                 // be asked as one from here — unless the park is not the role's own ask, in
                 // which case there is nothing to re-ask (`isAvailable`).
-                if SupervisorQuestionnaireRequest.isAvailable(
-                    inquiry: nil, askCallID: askCallID)
-                {
-                    QuestionnaireRequestButton {
-                        requestQuestionnaire(stepID: stepID)
+                HStack(spacing: Spacing.xs) {
+                    if !canSubmitAnswer {
+                        Button {
+                            withAnimation(reduceMotion ? nil : Animations.quick) {
+                                isComposerExpanded.toggle()
+                            }
+                        } label: {
+                            Text(isComposerExpanded ? "Hide reply" : "Reply")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(
+                            TerminalButtonStyle(
+                                variant: isComposerExpanded ? .secondary : .primary,
+                                size: .compact
+                            )
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
                     }
+
+                    if SupervisorQuestionnaireRequest.isAvailable(
+                        inquiry: nil, askCallID: askCallID)
+                    {
+                        QuestionnaireRequestButton {
+                            requestQuestionnaire(stepID: stepID)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Button {
+                        onViewDetails()
+                    } label: {
+                        Text(isChatMode ? "Open chat" : "Open")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                MessageComposer(
-                    text: $answerText,
-                    attachments: $answerAttachments,
-                    clips: $answerClippedTexts,
-                    placeholder: "Type your answer...",
-                    canSubmit: canSubmitAnswer,
-                    isSubmitting: isSubmitting,
-                    onSubmit: { submitAnswer(stepID: stepID) },
-                    onStageAttachment: { url in onStageAttachment(stepID, url) },
-                    onRemoveAttachment: { attachment in onRemoveAttachment(attachment) },
-                    skillsProjectRoot: skillsProjectRoot
-                )
+
+                if showComposer {
+                    MessageComposer(
+                        text: $answerText,
+                        attachments: $answerAttachments,
+                        clips: $answerClippedTexts,
+                        placeholder: "Type your answer...",
+                        canSubmit: canSubmitAnswer,
+                        isSubmitting: isSubmitting,
+                        onSubmit: { submitAnswer(stepID: stepID) },
+                        onStageAttachment: { url in onStageAttachment(stepID, url) },
+                        onRemoveAttachment: { attachment in onRemoveAttachment(attachment) },
+                        minLineCount: 1,
+                        skillsProjectRoot: skillsProjectRoot
+                    )
+                }
             }
         }
     }
 
     func acceptanceContent(roleID: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            Text("Completed — awaiting your review")
-                .font(Typography.caption)
+        HStack(spacing: Spacing.s) {
+            Text("Completed — awaiting review")
+                .font(Typography.termSm)
                 .foregroundStyle(Colors.textSecondary)
-            HStack(spacing: Spacing.s) {
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: Spacing.xs)
+
+            Button {
+                onViewDetails()
+            } label: {
+                Text("View")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                Task {
+                    let success = await onAcceptRole(roleID)
+                    if success {
+                        onDismiss()
+                    }
+                }
+            } label: {
+                Text("Accept")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    func failedContent(errorMessage: String?) -> some View {
+        HStack(spacing: Spacing.s) {
+            Text(errorMessage ?? "Step failed — open task for details")
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+
+            Spacer(minLength: Spacing.xs)
+
+            Button {
+                onViewDetails()
+            } label: {
+                Text("Open")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    var taskDoneContent: some View {
+        HStack(spacing: Spacing.s) {
+            Text("All roles completed — ready for final review")
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+
+            Spacer(minLength: Spacing.xs)
+
+            if case .taskDone(let taskID, _) = notification {
                 Button {
                     onViewDetails()
                 } label: {
-                    Label("View", systemImage: "arrow.right.circle")
-                        .font(Typography.subheadlineMedium)
+                    Text("Review")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
+                .fixedSize(horizontal: true, vertical: false)
 
                 Button {
                     Task {
-                        let success = await onAcceptRole(roleID)
+                        let success = await onAcceptTask(taskID)
                         if success {
                             onDismiss()
                         }
                     }
                 } label: {
-                    Label("Accept", systemImage: "checkmark")
-                        .font(Typography.subheadlineMedium)
+                    Text("Accept")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.terminalPrimary)
-                .controlSize(.small)
-            }
-        }
-    }
-
-    func failedContent(errorMessage: String?) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            if let error = errorMessage {
-                Text(error)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .lineLimit(2)
-            }
-
-            Button {
-                onViewDetails()
-            } label: {
-                Label("View Details", systemImage: "arrow.right.circle")
-                    .font(Typography.subheadlineMedium)
-            }
-            .buttonStyle(.terminalSecondary)
-            .controlSize(.small)
-        }
-    }
-
-    var taskDoneContent: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            Text("All team roles have completed their work. Review the deliverables and accept the task.")
-                .font(Typography.termBase)
-                .foregroundStyle(Colors.textSecondary)
-
-            HStack(spacing: Spacing.s) {
-                if case .taskDone(let taskID, _) = notification {
-                    Button {
-                        onViewDetails()
-                    } label: {
-                        Label("Review Task", systemImage: "eye.circle")
-                            .font(Typography.subheadlineMedium)
-                    }
-                    .buttonStyle(.terminalPrimary)
-                    .controlSize(.small)
-
-                    Button {
-                        Task {
-                            let success = await onAcceptTask(taskID)
-                            if success {
-                                onDismiss()
-                            }
-                        }
-                    } label: {
-                        Label("Accept Task", systemImage: "checkmark.circle")
-                            .font(Typography.subheadlineMedium)
-                    }
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
-                }
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
@@ -184,26 +240,31 @@ extension WatchtowerNotificationBanner {
     /// Informational pointer: shows the held command and navigates to the task,
     /// where the Allow/Deny/Always + "Ask AI" card (the single source of truth) lives.
     func bashApprovalContent(command: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            Text(command)
-                .font(Typography.monoCaption)
+        HStack(spacing: Spacing.s) {
+            Text("$ \(command)")
+                .font(Typography.termSm)
                 .foregroundStyle(Colors.textPrimary)
                 .textSelection(.enabled)
-                .lineLimit(2)
+                .lineLimit(1)
                 .truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(Spacing.xs)
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceOverlay))
+                .background(Colors.surfaceElevatedSubtle)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
 
             Button {
                 onViewDetails()
             } label: {
-                Label("Open Task to Approve", systemImage: "arrow.right.circle")
-                    .font(Typography.subheadlineMedium)
+                Text("Approve")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.terminalSecondary)
-            .controlSize(.small)
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -211,44 +272,89 @@ extension WatchtowerNotificationBanner {
     /// the thing that has to be read before allowing an outbound call, and a two-line banner
     /// is not where anything is read. It names the tool and the server, and opens the task.
     func mcpApprovalContent(toolName: String, serverName: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        HStack(spacing: Spacing.s) {
             Text("\(toolName) — \(serverName)")
-                .font(Typography.monoCaption)
+                .font(Typography.termSm)
                 .foregroundStyle(Colors.textPrimary)
                 .textSelection(.enabled)
-                .lineLimit(2)
+                .lineLimit(1)
                 .truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(Spacing.xs)
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle.squircle(CornerRadius.micro).fill(Colors.surfaceOverlay))
+                .background(Colors.surfaceElevatedSubtle)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
 
             Button {
                 onViewDetails()
             } label: {
-                Label("Open Task to Review", systemImage: "arrow.right.circle")
-                    .font(Typography.subheadlineMedium)
+                Text("Review")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.terminalSecondary)
-            .controlSize(.small)
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    /// Informational pointer to the task feed's computer-use card, which carries
+    /// the screenshot preview and Allow/Deny controls.
+    func computerUseApprovalContent(actionSummary: String, targetApp: String?) -> some View {
+        let label = if let targetApp, !targetApp.isEmpty {
+            "\(actionSummary) — \(targetApp)"
+        } else {
+            actionSummary
+        }
+        return HStack(spacing: Spacing.s) {
+            Text(label)
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textPrimary)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Colors.surfaceElevatedSubtle)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
+
+            Button {
+                onViewDetails()
+            } label: {
+                Text("Review")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
     var timedOutContent: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            Text("This run exceeded its time limit and was paused. Review it and resume from the task.")
-                .font(Typography.caption)
+        HStack(spacing: Spacing.s) {
+            Text("Run exceeded time limit and was paused")
+                .font(Typography.termSm)
                 .foregroundStyle(Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: Spacing.xs)
 
             Button {
                 onViewDetails()
             } label: {
-                Label("View Task", systemImage: "arrow.right.circle")
-                    .font(Typography.subheadlineMedium)
+                Text("View")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.terminalSecondary)
-            .controlSize(.small)
+            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 

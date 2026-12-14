@@ -96,16 +96,25 @@ nonisolated extension SplashClient {
         (try? await listing(baseURLString: config.baseURLString))?.entry(named: config.modelName)
     }
 
+    private func servedOrPrimaryEntry(config: LLMConfig) async -> ModelsResponse.Entry? {
+        (try? await listing(baseURLString: config.baseURLString))?.servedOrPrimaryEntry(named: config.modelName)
+    }
+
     func modelSupportsVision(config: LLMConfig) async -> Bool? {
-        await servedEntry(config: config)?.vision
+        guard let response = try? await listing(baseURLString: config.baseURLString) else { return nil }
+        return response.entry(named: config.modelName)?.vision ?? response.primaryEntry?.vision
     }
 
     func modelContextLength(config: LLMConfig) async -> Int? {
-        await servedEntry(config: config)?.servedContextLength
+        guard let response = try? await listing(baseURLString: config.baseURLString) else { return nil }
+        return response.entry(named: config.modelName)?.servedContextLength
+            ?? response.primaryEntry?.servedContextLength
     }
 
-    /// `true` when this server serves `config.modelName`; `nil` otherwise — unreachable, not
-    /// Splash, or serving another model — which resolves to prompt-taught, the fail-closed side.
+    /// `true` when this Splash server answers with a valid listing; `nil` otherwise — unreachable
+    /// or not Splash — which resolves to prompt-taught, the fail-closed side. Blank or stale slot
+    /// names fall back to the server's primary served entry because Splash serves one model per
+    /// process and auto-selects it.
     ///
     /// Splash has no per-model "tools" flag because it has no model without them: a model
     /// installs only as a family whose chat format declares its call syntax
@@ -114,7 +123,7 @@ nonisolated extension SplashClient {
     /// "served by this Splash" IS the provider's capability answer — the provider's own
     /// statement about the model, not a table of families kept here (CLAUDE.md #330).
     func toolCallingSupport(config: LLMConfig) async -> Bool? {
-        await servedEntry(config: config) == nil ? nil : true
+        await servedOrPrimaryEntry(config: config) == nil ? nil : true
     }
 
     func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? {

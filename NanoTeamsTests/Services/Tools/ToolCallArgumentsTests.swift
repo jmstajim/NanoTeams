@@ -137,4 +137,73 @@ final class ToolCallArgumentsTests: XCTestCase {
             else { return XCTFail("a collision is refused on every reading") }
         }
     }
+
+    // MARK: - read_file -> read_lines routing (T15)
+
+    func testReadFile_withRangeArguments_routesToReadLinesWithNote() throws {
+        for raw in [
+            #"{"path":"a.txt","start_line":1,"end_line":10}"#,
+            #"{"path":"a.txt","end_line":10}"#,
+            #"{"path":"a.txt","from_line":5,"to_line":10}"#,
+        ] {
+            let call = try XCTUnwrap(dispatched(raw, ToolNames.readFile), raw)
+            XCTAssertEqual(call.toolName, ToolNames.readLines, raw)
+            XCTAssertTrue(call.notes.contains(ToolCallArguments.routedToReadLinesNote), "\(call.notes)")
+        }
+    }
+
+    func testReadFile_withNullRangeKey_doesNotRoute() throws {
+        let call = try XCTUnwrap(dispatched(#"{"path":"a.txt","start_line":null}"#, ToolNames.readFile))
+        XCTAssertEqual(call.toolName, ToolNames.readFile)
+        XCTAssertTrue(call.notes.isEmpty)
+    }
+
+    func testReadFile_withRangeWhenCannotRoute_refusesUndeclaredKey() {
+        let prepared = ToolCallArguments.prepare(
+            rawJSON: #"{"path":"a.txt","start_line":1}"#,
+            emittedName: ToolNames.readFile,
+            canRoute: { _ in false })
+        guard case .invalid(let tool, _, let message) = prepared else {
+            return XCTFail("expected invalid when read_lines is unavailable")
+        }
+        XCTAssertEqual(tool, ToolNames.readFile)
+        XCTAssertTrue(message.contains("`start_line`"), message)
+    }
+
+    // MARK: - Malformed JSON & bare prose guards (T17d / P1.4)
+
+    func testMalformedBracedOrBracketedJSON_isUnreadableWithSyntaxMessage() {
+        for raw in ["{not valid json}", "[unclosed"] {
+            guard case .unreadable(let error) = ToolCallArguments.prepare(rawJSON: raw, emittedName: ToolNames.listFiles)
+            else { XCTFail("expected unreadable for \(raw)"); continue }
+            guard let runtimeError = error as? ToolRuntimeError,
+                  case .malformedArgumentsJSON = runtimeError
+            else { XCTFail("expected malformedArgumentsJSON for \(raw), got \(error)"); continue }
+            let message = ToolErrorHandler.classify(error).message
+            XCTAssertTrue(message.contains("fix the JSON syntax"), message)
+        }
+    }
+
+    func testBareProse_refusedOnZeroRequiredStringTools_allowedOnRequiredStringTools() throws {
+        for tool in [ToolNames.listFiles, ToolNames.gitStatus] {
+            guard case .unreadable = ToolCallArguments.prepare(rawJSON: "src/main.swift", emittedName: tool)
+            else { XCTFail("expected unreadable bare prose for \(tool)"); continue }
+        }
+        let bashCall = try XCTUnwrap(dispatched("echo hi", ToolNames.bash))
+        XCTAssertEqual(bashCall.args[ToolRuntime.rawInputKey] as? String, "echo hi")
+    }
+
+    // MARK: - Enum normalization & CreateArtifact preservation (T3 / P1.4)
+
+    func testEnumArgument_isNormalizedToCanonicalSchemaSpelling() throws {
+        let call = try XCTUnwrap(dispatched(#"{"query":"foo","mode":" REGEX "}"#, ToolNames.search))
+        XCTAssertEqual(call.args["mode"] as? String, "regex")
+    }
+
+    func testCreateArtifact_formatAliasAndUnsupportedFormatReachHandler() throws {
+        let mdCall = try XCTUnwrap(dispatched(#"{"name":"Plan","content":"body","format":"md"}"#, ToolNames.createArtifact))
+        XCTAssertEqual(mdCall.args["format"] as? String, "md")
+        let zipCall = try XCTUnwrap(dispatched(#"{"name":"Plan","content":"body","format":"zip"}"#, ToolNames.createArtifact))
+        XCTAssertEqual(zipCall.args["format"] as? String, "zip")
+    }
 }

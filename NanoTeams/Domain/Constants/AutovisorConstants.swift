@@ -113,6 +113,11 @@ nonisolated enum AutovisorConstants {
     /// accumulation across many review passes.
     static let maxConcurrentManagedTasks = 2
 
+    /// Maximum consecutive transient LLM retries within a single Autovisor review pass.
+    /// Autovisor passes already run on a recurring schedule, so an unreachable local server
+    /// should fail the current pass cleanly after bounded backoff instead of spinning for hours.
+    static let maxTransientRetriesPerPass = 6
+
     /// Max new tasks an external agent may create within `externalCreationWindowMinutes`.
     static let maxExternalCreationsPerWindow = 5
 
@@ -215,10 +220,9 @@ nonisolated enum AutovisorConstants {
     /// human sets a real goal, it directs the manager to just build context and go
     /// idle (via `wait_for_events`) instead of inventing work.
     static let defaultGoal = """
-    No goal set yet. For now, don't create or run any tasks — first explore and \
-    understand this work folder: read its files, its structure, and any existing \
-    tasks to build context, record what you find in memory, then call \
-    wait_for_events. I'll set a concrete goal here when I'm ready.
+    Explore and understand this work folder first — read its files, structure, and \
+    any existing tasks, record what you find in memory, then call wait_for_events \
+    until a concrete goal is set.
     """
 
     /// Seeded into `ProjectSettings.autovisorMemory` at first creation so the

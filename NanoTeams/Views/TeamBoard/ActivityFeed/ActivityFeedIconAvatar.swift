@@ -7,19 +7,23 @@ struct ActivityFeedIconAvatar: View {
     let color: Color
     var size: CGFloat = ActivityCardTokens.avatarSize
 
-    @ScaledMetric(relativeTo: .caption) private var iconScale: CGFloat = 1.0
+    private var iconFont: Font {
+        switch size {
+        case ..<16: Typography.termXs.weight(.semibold)
+        case ..<21: Typography.termMd.weight(.semibold)
+        case ..<32: Typography.termLg
+        default: Typography.term2xl
+        }
+    }
 
     var body: some View {
-        // Squared icon avatar — matches `ActivityFeedRoleAvatar` (Pass 16)
-        // so notifications and role rows render on the same chrome.
-        ZStack {
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(color.opacity(DynamicTintOpacity.badge))
-                .frame(width: size, height: size)
-            Image(systemName: icon)
-                .font(.system(size: size * 0.4 * iconScale, weight: .bold))
-                .foregroundStyle(color)
-        }
+        // Inline tinted glyph — zero squircle card box (Phosphor Tiling).
+        Image(systemName: icon)
+            .font(iconFont)
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .fixedSize()
     }
 }
 

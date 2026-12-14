@@ -111,7 +111,8 @@ extension NTMSOrchestrator {
         submission: SupervisorInquirySubmission? = nil,
         author: String? = nil,
         by answerer: ControlActor? = nil,
-        within callerLifecycle: WorkFolderLifecycle? = nil
+        within callerLifecycle: WorkFolderLifecycle? = nil,
+        isFeedback: Bool = false
     ) async -> Bool {
         // The answer belongs to the folder described now. Its write suspends, and once a folder
         // transition has ended this lifecycle the task id names the next folder's task of the
@@ -184,6 +185,7 @@ extension NTMSOrchestrator {
                 submission: submission,
                 author: author,
                 keepingPause: pauseStands,
+                isFeedback: isFeedback,
                 in: &task
             )
         }

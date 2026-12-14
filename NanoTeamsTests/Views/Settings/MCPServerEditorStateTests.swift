@@ -534,27 +534,39 @@ final class MCPServerEditorStateTests: XCTestCase {
         XCTAssertFalse(warning.contains("\(MCPRedaction.Credentials.Literals.minimumBytes)"), warning)
     }
 
-    /// Judge strictness defaults to `.standard`, round-trips through `from(config:)` and
-    /// `makeConfig(existing:)`, and `showsJudgeControls` is true only when `approvalMode == .auto`.
-    func testJudgeStrictnessDefaultsToStandardRoundTripsAndShowsControlsOnlyUnderAuto() throws {
+    /// `judgeEnabled` defaults to `true`, `judgeStrictness` defaults to `.standard`, both
+    /// round-trip through `from(config:)` and `makeConfig(existing:)`, and `showsJudgeControls`
+    /// follows `judgeEnabled` across every `MCPApprovalMode`.
+    func testJudgeEnabledAndStrictnessRoundTripAndShowsControlsFollowsJudgeEnabledAcrossModes() throws {
         var state = valid()
+        XCTAssertTrue(state.judgeEnabled)
         XCTAssertEqual(state.judgeStrictness, .standard)
         for mode in MCPApprovalMode.allCases {
             state.approvalMode = mode
-            XCTAssertEqual(state.showsJudgeControls, mode == .auto, "\(mode)")
+            state.judgeEnabled = true
+            XCTAssertTrue(state.showsJudgeControls, "\(mode) with judge enabled")
+            state.judgeEnabled = false
+            XCTAssertFalse(state.showsJudgeControls, "\(mode) with judge disabled")
         }
 
-        for strictness in MCPJudgeStrictness.allCases {
-            state.approvalMode = .auto
-            state.judgeStrictness = strictness
-            let saved = try XCTUnwrap(state.makeConfig(existing: []))
-            XCTAssertEqual(saved.approvalMode, .auto)
-            XCTAssertEqual(saved.judgeStrictness, strictness)
+        for mode in MCPApprovalMode.allCases {
+            for judgeEnabled in [true, false] {
+                for strictness in MCPJudgeStrictness.allCases {
+                    state.approvalMode = mode
+                    state.judgeEnabled = judgeEnabled
+                    state.judgeStrictness = strictness
+                    let saved = try XCTUnwrap(state.makeConfig(existing: []))
+                    XCTAssertEqual(saved.approvalMode, mode)
+                    XCTAssertEqual(saved.judgeEnabled, judgeEnabled)
+                    XCTAssertEqual(saved.judgeStrictness, strictness)
 
-            let reloaded = MCPServerEditorState.from(config: saved)
-            XCTAssertEqual(reloaded.approvalMode, .auto)
-            XCTAssertEqual(reloaded.judgeStrictness, strictness)
-            XCTAssertTrue(reloaded.showsJudgeControls)
+                    let reloaded = MCPServerEditorState.from(config: saved)
+                    XCTAssertEqual(reloaded.approvalMode, mode)
+                    XCTAssertEqual(reloaded.judgeEnabled, judgeEnabled)
+                    XCTAssertEqual(reloaded.judgeStrictness, strictness)
+                    XCTAssertEqual(reloaded.showsJudgeControls, judgeEnabled)
+                }
+            }
         }
     }
 }

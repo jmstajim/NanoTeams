@@ -21,7 +21,7 @@ struct LLMServerConfigCard: View {
     var body: some View {
         SettingsCard(
             header: "Server",
-            footer: "Requires a running \(config.llmProvider.displayName) server."
+            info: "Requires a running \(config.llmProvider.displayName) server."
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 // A newer build's server setup kept on this slot: said before the first change —
@@ -39,9 +39,9 @@ struct LLMServerConfigCard: View {
                         .foregroundStyle(Colors.textSecondary)
                     TerminalSegmentedPicker(
                         selection: $config.llmProvider,
-                        options: LLMProvider.allCases.map { ($0, $0.displayName) }
+                        options: LLMProvider.allCases.map { ($0, $0.displayName) },
+                        fillsWidth: false
                     )
-                    .frame(maxWidth: 320)
                     Spacer(minLength: 0)
                 }
 
@@ -50,22 +50,24 @@ struct LLMServerConfigCard: View {
                 // was; the two explicit values override the report in either direction. Takes
                 // effect on the next step that starts — the mode is pinned per step with its
                 // transcript, so a running role never switches protocol mid-conversation.
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.xs) {
                         Text("Tool calling")
                             .font(Typography.caption)
                             .foregroundStyle(Colors.textSecondary)
-                        TerminalSegmentedPicker(
-                            selection: $config.toolCallingPreference,
-                            options: ToolCallingPreference.allCases.map { ($0, $0.displayName) }
+                        InfoTip(
+                            config.toolCallingPreference.explanation,
+                            accessibilityLabel: "About tool calling"
                         )
-                        .frame(maxWidth: 320)
-                        Spacer(minLength: 0)
                     }
-                    Text(config.toolCallingPreference.explanation)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                    TerminalSegmentedPicker(
+                        selection: $config.toolCallingPreference,
+                        options: ToolCallingPreference.allCases.map { ($0, $0.displayName) },
+                        fillsWidth: false
+                    )
+                    Spacer(minLength: 0)
                 }
+                .infoTipHoverScope()
 
                 LLMEndpointEditor(
                     baseURL: $config.llmBaseURLString,
@@ -74,6 +76,7 @@ struct LLMServerConfigCard: View {
                     urlPrompt: config.llmProvider.defaultBaseURL,
                     urlDefaultValue: config.llmProvider.defaultBaseURL,
                     emptyModelLabel: "Choose a model",
+                    allowsClear: !config.llmProvider.modelChosenByServer,
                     tokenInheritedHint: "Set a server address to enable the token field",
                     onTokenSaveError: onTokenSaveError,
                     onTokenLoadError: onTokenLoadError,
@@ -85,15 +88,6 @@ struct LLMServerConfigCard: View {
                 ) {
                     testConnectionRow
                 }
-
-                // The model this server CHOSE, when it is not the one selected above. Its own
-                // leaf observes the status monitor; this card does not.
-                ServedModelMismatchRow(
-                    target: ModelFieldTarget(
-                        provider: config.llmProvider,
-                        baseURL: config.llmBaseURLString,
-                        model: config.llmModelName),
-                    onUse: { notice in notice.apply(to: &config.llmModelName) })
             }
         }
     }

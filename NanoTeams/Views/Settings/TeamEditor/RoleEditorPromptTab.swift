@@ -24,30 +24,26 @@ struct RoleEditorPromptTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        MonoLabel(text: "Role Guidance", marker: true)
-                        Text("This text is injected into the team's system prompt template as **{roleGuidance}**. It defines what this role focuses on, its expertise, and how it should approach tasks.")
-                            .font(Typography.caption)
-                            .foregroundStyle(Colors.textSecondary)
-                    }
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Role Guidance")
+                InfoTip(
+                    "This text is injected into the team's system prompt template as **{roleGuidance}**. It defines what this role focuses on, its expertise, and how it should approach tasks.",
+                    accessibilityLabel: "About role guidance"
+                )
+                Spacer(minLength: 0)
 
-                    Spacer()
-
-                    Button {
-                        editorState.showingPromptPreview = true
-                    } label: {
-                        Label("Preview Full Prompt", systemImage: "eye")
-                            .font(Typography.caption)
-                    }
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
-                    .help("Preview the complete system prompt that the LLM receives, with this guidance inserted into the template")
+                Button {
+                    editorState.showingPromptPreview = true
+                } label: {
+                    Label("Preview Full Prompt", systemImage: "eye")
+                        .font(Typography.caption)
                 }
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                .help("Preview the complete system prompt that the LLM receives, with this guidance inserted into the template")
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.top, Spacing.s)
+            .infoTipHoverScope()
 
             TextEditor(text: $editorState.rolePrompt)
                 .font(Typography.termBase)
@@ -55,13 +51,16 @@ struct RoleEditorPromptTab: View {
                 .padding(.horizontal, Spacing.standard)
                 .padding(.bottom, Spacing.s)
 
-            VStack(alignment: .leading, spacing: 2) {
-                MonoLabel(text: "Meeting Guidance", marker: true)
-                Text("In team meetings this replaces the Role Guidance above as **{roleGuidance}** of the meeting template. Leave it empty to reuse the Role Guidance. Meeting turns hold no artifact, Supervisor or teammate tools, so name none here.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Meeting Guidance")
+                InfoTip(
+                    "In team meetings this replaces the Role Guidance above as **{roleGuidance}** of the meeting template. Leave it empty to reuse the Role Guidance. Meeting turns hold no artifact, Supervisor or teammate tools, so name none here.",
+                    accessibilityLabel: "About meeting guidance"
+                )
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, Spacing.standard)
+            .infoTipHoverScope()
 
             TextEditor(text: $editorState.meetingGuidance)
                 .font(Typography.termBase)

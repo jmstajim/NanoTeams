@@ -42,12 +42,17 @@ extension LLMExecutionService {
         return ToolCallingModeResolver.resolve(preference: preference, providerSupport: support)
     }
 
-    /// `config` with its mode resolved — the shape every caller that holds a config wants.
+    /// `config` with its served model (when server-chosen) and tool-calling mode resolved — the
+    /// shape every caller that holds a config wants. When another server answers on a server-chosen
+    /// provider's address, returns `config` untouched without probing tool calling so the request
+    /// path surfaces the foreign-server error.
     func withResolvedToolCallingMode(
         _ config: LLMConfig, stepKey: TaskStepKey? = nil
     ) async -> LLMConfig {
-        var resolved = config
-        resolved.toolCallingMode = await resolveToolCallingMode(config: config, stepKey: stepKey)
+        guard case .resolved(var resolved) = await resolveServedModel(config: config) else {
+            return config
+        }
+        resolved.toolCallingMode = await resolveToolCallingMode(config: resolved, stepKey: stepKey)
         return resolved
     }
 
@@ -86,14 +91,31 @@ extension LLMExecutionService {
             return SlottedLLMConfig(config: globalConfig, slot: .global)
         }
 
+        let resolvedProvider = override.provider ?? globalConfig.provider
+        let resolvedBaseURL = override.baseURLString ?? globalConfig.baseURLString
+        let effectiveURLForComparison = override.baseURLString
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? globalConfig.baseURLString
+        let overrideModelIsBlank = override.modelName?
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        let pointsAtDifferentServer = resolvedProvider != globalConfig.provider
+            || effectiveURLForComparison.normalizedBaseURL != globalConfig.baseURLString.normalizedBaseURL
+        let resolvedModelName: String
+        if overrideModelIsBlank, resolvedProvider.modelChosenByServer, pointsAtDifferentServer {
+            resolvedModelName = ""
+        } else {
+            resolvedModelName = override.modelName ?? globalConfig.modelName
+        }
+
         let config = LLMConfig(
             // Override provider wins when set (the override URL may point at a
             // different provider's server); otherwise the global provider
             // flows through — hardcoding `.lmStudio` here would silently talk
             // the wrong wire format after a global provider switch.
-            provider: override.provider ?? globalConfig.provider,
-            baseURLString: override.baseURLString ?? globalConfig.baseURLString,
-            modelName: override.modelName ?? globalConfig.modelName,
+            provider: resolvedProvider,
+            baseURLString: resolvedBaseURL,
+            modelName: resolvedModelName,
             // The override carries no sampling params (LM Studio owns those),
             // but the global value must survive — dropping it here would let a
             // URL-only override silently reset an explicitly-set temperature.
@@ -104,7 +126,8 @@ extension LLMExecutionService {
             keepAliveSeconds: globalConfig.keepAliveSeconds,
             // Copied, not resolved — the override may name a different model, and the caller
             // re-resolves the mode for it once the config is final.
-            toolCallingMode: globalConfig.toolCallingMode
+            toolCallingMode: globalConfig.toolCallingMode,
+            allowsServedModelFallback: globalConfig.allowsServedModelFallback
         )
         return SlottedLLMConfig(config: config, slot: .roleOverride)
     }
@@ -278,11 +301,28 @@ extension LLMExecutionService {
     /// see `supersededRunnerStrip` for why. The resolver cannot derive it (it sees the role
     /// and the team, never the RUN's statuses), so the caller computes it, the same way it
     /// computes `humanPresent`.
+    /// Whether image analysis (`analyze_image`) can run for `config`: either the separate
+    /// `Settings → Vision` override is configured, or `config`'s own model supports vision.
+    func isVisionAvailable(
+        for config: LLMConfig,
+        client: (any LLMClient)? = nil,
+        stepKey: TaskStepKey?
+    ) async -> Bool {
+        if delegate?.visionLLMConfig != nil { return true }
+        return await mainModelSeesImages(
+            config: config, client: client ?? clientFactory(), stepKey: stepKey)
+    }
+
     func toolSchemas(
         for role: Role, team: Team? = nil, humanPresent: Bool, workSuperseded: Bool = false,
-        mcpTools: MCPResolvedTools? = nil
+        mcpTools: MCPResolvedTools? = nil, mainModelSupportsVision: Bool? = nil
     ) -> [ToolSchema] {
-        guard let env = toolResolutionEnvironment(humanPresent: humanPresent, mcpTools: mcpTools)
+        let roleOverride = team?.findRole(byIdentifier: role.baseID)?.llmOverride
+        guard let env = toolResolutionEnvironment(
+            humanPresent: humanPresent,
+            mcpTools: mcpTools,
+            roleOverride: roleOverride,
+            mainModelSupportsVision: mainModelSupportsVision)
         else { return [] }
         // Schema-build is the earliest and most universal detection point for
         // an orphan-coordinator (`reportOrphanCoordinatorIfNeeded` throttles
@@ -298,7 +338,9 @@ extension LLMExecutionService {
                 isVisionConfigured: env.isVisionConfigured,
                 approval: env.approval,
                 autovisorTeamPolicy: env.autovisorTeamPolicy,
-                mcpTools: env.mcpTools
+                mcpTools: env.mcpTools,
+                macOSPolicy: env.macOSPolicy,
+                exploratorySearchEnabled: env.exploratorySearchEnabled
             ),
             workSuperseded: workSuperseded)
     }
@@ -309,9 +351,14 @@ extension LLMExecutionService {
     /// `resolveToolSchemas(forDefinition:…)` for the full rationale.
     func toolSchemas(
         forDefinition roleDefinition: TeamRoleDefinition, team: Team? = nil, humanPresent: Bool,
-        workSuperseded: Bool = false, mcpTools: MCPResolvedTools? = nil
+        workSuperseded: Bool = false, mcpTools: MCPResolvedTools? = nil,
+        mainModelSupportsVision: Bool? = nil
     ) -> [ToolSchema] {
-        guard let env = toolResolutionEnvironment(humanPresent: humanPresent, mcpTools: mcpTools)
+        guard let env = toolResolutionEnvironment(
+            humanPresent: humanPresent,
+            mcpTools: mcpTools,
+            roleOverride: roleDefinition.llmOverride,
+            mainModelSupportsVision: mainModelSupportsVision)
         else { return [] }
         reportOrphanCoordinatorIfNeeded(team: team)
         return Self.supersededRunnerStrip(
@@ -323,7 +370,9 @@ extension LLMExecutionService {
                 isVisionConfigured: env.isVisionConfigured,
                 approval: env.approval,
                 autovisorTeamPolicy: env.autovisorTeamPolicy,
-                mcpTools: env.mcpTools
+                mcpTools: env.mcpTools,
+                macOSPolicy: env.macOSPolicy,
+                exploratorySearchEnabled: env.exploratorySearchEnabled
             ),
             workSuperseded: workSuperseded)
     }
@@ -377,10 +426,28 @@ extension LLMExecutionService {
     /// `ApprovalPresence`. Both gates spelled this inline until 2026-09-07; the resolver
     /// did not read it at all, which is how `bash` shipped to runs where every call was
     /// refused (KNOWN_ISSUES B3).
-    func approvalHumanPresent(task: NTMSTask, supervisorMode: SupervisorMode) -> Bool {
-        ApprovalPresence.humanPresent(
+    func approvalHumanPresent(
+        task: NTMSTask,
+        step: StepExecution? = nil,
+        supervisorMode: SupervisorMode
+    ) -> Bool {
+        let isAutovisorTask = resolveTeam(task: task)?.templateID == AutovisorConstants.teamTemplateID
+        let isAutovisorInteractivePass: Bool
+        if isAutovisorTask {
+            let candidateStep = step
+                ?? task.runs.last?.steps.first(where: { $0.status == .running })
+                ?? task.runs.last?.steps.first
+            isAutovisorInteractivePass = ApprovalPresence.isAutovisorInteractiveStep(
+                step: candidateStep,
+                hasQueuedSupervisorMessage: delegate?.hasQueuedHumanMessage(forTaskID: task.id) ?? false
+            )
+        } else {
+            isAutovisorInteractivePass = false
+        }
+        return ApprovalPresence.humanPresent(
             supervisorMode: supervisorMode,
-            underAutovisor: underAutovisorForApproval(task: task)
+            underAutovisor: underAutovisorForApproval(task: task),
+            isAutovisorInteractivePass: isAutovisorInteractivePass
         )
     }
 
@@ -403,20 +470,35 @@ extension LLMExecutionService {
     /// "read it here", which is what every surface that resolves a schema and nothing else
     /// wants.
     private func toolResolutionEnvironment(
-        humanPresent: Bool, mcpTools: MCPResolvedTools? = nil
+        humanPresent: Bool,
+        mcpTools: MCPResolvedTools? = nil,
+        roleOverride: LLMOverride? = nil,
+        mainModelSupportsVision: Bool? = nil
     ) -> (
         allTeams: [Team],
         selectedScheme: String?,
         isVisionConfigured: Bool,
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy,
-        mcpTools: MCPResolvedTools
+        mcpTools: MCPResolvedTools,
+        macOSPolicy: MacOSIntegrationPolicy,
+        exploratorySearchEnabled: Bool
     )? {
         guard let delegate else { return nil }
+        let visionAvailable: Bool
+        if delegate.visionLLMConfig != nil {
+            visionAvailable = true
+        } else if let mainModelSupportsVision {
+            visionAvailable = mainModelSupportsVision
+        } else {
+            let effective = Self.buildEffectiveConfig(
+                globalConfig: delegate.globalLLMConfig, roleOverride: roleOverride)
+            visionAvailable = cachedMainModelSeesImages(config: effective) == true
+        }
         return (
             allTeams: delegate.snapshot?.workFolder.teams ?? [],
             selectedScheme: delegate.snapshot?.workFolder.settings.selectedScheme,
-            isVisionConfigured: delegate.visionLLMConfig != nil,
+            isVisionConfigured: visionAvailable,
             // The same two policies the gates evaluate against — one source, no drift.
             approval: ToolApprovalAvailability(
                 bashMode: delegate.bashPolicy.mode,
@@ -427,7 +509,9 @@ extension LLMExecutionService {
             // step, and the wire is append-only, so re-reading it per iteration would
             // rewrite a prompt the server has already cached. Drift is reported on the one
             // call that hits it instead (`ToolUnavailabilityReason.mcpToolChanged`).
-            mcpTools: mcpTools ?? resolvedMCPTools(humanPresent: humanPresent)
+            mcpTools: mcpTools ?? resolvedMCPTools(humanPresent: humanPresent),
+            macOSPolicy: delegate.macOSIntegrationsPolicy,
+            exploratorySearchEnabled: delegate.exploratorySearchEnabled
         )
     }
 
@@ -457,7 +541,9 @@ extension LLMExecutionService {
         isVisionConfigured: Bool = false,
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy = .unrestricted,
-        mcpTools: MCPResolvedTools = .empty
+        mcpTools: MCPResolvedTools = .empty,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
+        exploratorySearchEnabled: Bool = true
     ) -> [ToolSchema] {
         // 1. Find role definition — findRole handles id, systemRoleID, and name (custom roles
         // created via Role.fromDefinition carry the role's name, not its id, in `.custom(id:)`).
@@ -473,7 +559,9 @@ extension LLMExecutionService {
                 isVisionConfigured: isVisionConfigured,
                 approval: approval,
                 autovisorTeamPolicy: autovisorTeamPolicy,
-                mcpTools: mcpTools
+                mcpTools: mcpTools,
+                macOSPolicy: macOSPolicy,
+                exploratorySearchEnabled: exploratorySearchEnabled
             )
         }
 
@@ -494,7 +582,9 @@ extension LLMExecutionService {
             isVisionConfigured: isVisionConfigured,
             approval: approval,
             autovisorTeamPolicy: autovisorTeamPolicy,
-            mcpTools: mcpTools
+            mcpTools: mcpTools,
+            macOSPolicy: macOSPolicy,
+            exploratorySearchEnabled: exploratorySearchEnabled
         )
     }
 
@@ -516,7 +606,9 @@ extension LLMExecutionService {
         isVisionConfigured: Bool = false,
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy = .unrestricted,
-        mcpTools: MCPResolvedTools = .empty
+        mcpTools: MCPResolvedTools = .empty,
+        macOSPolicy: MacOSIntegrationPolicy = .default,
+        exploratorySearchEnabled: Bool = true
     ) -> [ToolSchema] {
         resolveToolSchemasCore(
             allowedIDs: Set(roleDefinition.toolIDs),
@@ -533,7 +625,9 @@ extension LLMExecutionService {
             isVisionConfigured: isVisionConfigured,
             approval: approval,
             autovisorTeamPolicy: autovisorTeamPolicy,
-            mcpTools: mcpTools
+            mcpTools: mcpTools,
+            macOSPolicy: macOSPolicy,
+            exploratorySearchEnabled: exploratorySearchEnabled
         )
     }
 
@@ -550,7 +644,9 @@ extension LLMExecutionService {
         isVisionConfigured: Bool,
         approval: ToolApprovalAvailability,
         autovisorTeamPolicy: AutovisorTeamPolicy,
-        mcpTools: MCPResolvedTools
+        mcpTools: MCPResolvedTools,
+        macOSPolicy: MacOSIntegrationPolicy,
+        exploratorySearchEnabled: Bool
     ) -> [ToolSchema] {
 
         // 3. Build the candidate set from the LIVE handler registry — the
@@ -617,6 +713,11 @@ extension LLMExecutionService {
             allowedTools.removeAll { $0.name == tn.askTeammate }
         }
 
+        // 3.0d Native macOS integration tools (`macos_calendar`, `macos_reminders`, `macos_contacts`)
+        // NEVER come from stored `toolIDs` — they are auto-injected in step 8c exclusively for
+        // Autovisor, driven live by `MacOSIntegrationPolicy` (no double toggle in Role Editor).
+        allowedTools.removeAll { ToolNames.macOSIntegrationTools.contains($0.name) }
+
         // 3.1 Dynamic filtering based on project settings
         if selectedScheme == nil {
             allowedTools.removeAll { $0.name == tn.runXcodebuild || $0.name == tn.runXcodetests }
@@ -661,6 +762,13 @@ extension LLMExecutionService {
         if let idx = allowedTools.firstIndex(where: { $0.name == tn.createManagedTask }) {
             allowedTools[idx] = CreateManagedTaskTool.buildSchema(
                 allTeams: allTeams, policy: autovisorTeamPolicy)
+        }
+
+        // 3.3b Omit `exploratory` from `search`'s schema when exploratory search is disabled so
+        // segment 0 does not advertise an off-by-settings parameter (T7 / KF5 / R4.1.1).
+        if !exploratorySearchEnabled,
+           let idx = allowedTools.firstIndex(where: { $0.name == tn.search }) {
+            allowedTools[idx] = SearchTool.buildSchema(exploratoryEnabled: false)
         }
 
         // 4. Auto-inject ask_supervisor for non-producing, non-observer roles —
@@ -821,8 +929,17 @@ extension LLMExecutionService {
         // fire. Residual: team == nil AND a `.custom` role identity would still take
         // the generic custom fallback, but the manager's runtime step role is always
         // the builtin `.autovisor`, and with no team the step fails at the engine.
-        if team?.templateID == AutovisorConstants.teamTemplateID || isAutovisorManagerRole {
+        let isAutovisor = team?.templateID == AutovisorConstants.teamTemplateID || isAutovisorManagerRole
+        if isAutovisor {
             allowedTools.removeAll { ToolNames.supervisorAskTools.contains($0.name) }
+            // On interactive passes initiated by a Supervisor message (`humanPresent == true`),
+            // dynamically inject ONLY `ask_supervisor_form` (step 4-bis already ran above, so
+            // plain `ask_supervisor` is never auto-paired). Background/scheduled passes keep
+            // both tools stripped so unattended runs can never park on an absent Supervisor.
+            if approval.humanPresent,
+               let formTool = allTools.first(where: { $0.name == tn.askSupervisorForm }) {
+                allowedTools.append(formTool)
+            }
         }
 
         // 8b. Ask Supervisor mode Off — the explicit-`toolIDs` half of step 4's rule: a
@@ -833,6 +950,17 @@ extension LLMExecutionService {
         // human, exactly as under `.manual` — see the `SupervisorMode` contract.
         if !askSupervisorAllowed {
             allowedTools.removeAll { ToolNames.supervisorAskTools.contains($0.name) }
+        }
+
+        // 8c. Native macOS integrations (Autovisor only), appended at the tail before MCP tools
+        // in deterministic order so turning an integration on/off does not shift prior built-ins.
+        if isAutovisor {
+            let macOSSchemas = [
+                MacOSCalendarTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
+                MacOSRemindersTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
+                MacOSContactsTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
+            ].compactMap { $0 }
+            allowedTools.append(contentsOf: macOSSchemas)
         }
 
         // 9. External MCP tools, appended after every built-in one.

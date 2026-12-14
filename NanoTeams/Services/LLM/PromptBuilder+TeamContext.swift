@@ -17,8 +17,10 @@ nonisolated extension PromptBuilder {
                 guard let team = team else { return nil }
                 return team.rolesProducing(artifactName: artifactName).first?.name
             }
-            if !producers.isEmpty {
-                parts.append("You work after \(producers.joined(separator: ", "))")
+            var seenProducers = Set<String>()
+            let uniqueProducers = producers.filter { seenProducers.insert($0).inserted }
+            if !uniqueProducers.isEmpty {
+                parts.append("You work after \(uniqueProducers.joined(separator: ", "))")
             }
             parts.append("Receives: \(required.joined(separator: ", "))")
         }

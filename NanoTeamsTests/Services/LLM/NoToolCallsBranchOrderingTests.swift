@@ -1855,4 +1855,72 @@ final class NoToolCallsBranchOrderingTests: XCTestCase {
         }
         XCTAssertTrue(messages.isEmpty, "a completed step must not also be nudged")
     }
+
+    func testDriftEscalationQuestion_isAnchoredAndDropsLastTurn() {
+        let question = LLMExecutionService.driftEscalationQuestion(
+            roleName: "Software Engineer", thousandsOfCharacters: 12)
+        XCTAssertFalse(question.lowercased().contains("last turn"),
+                       "R3.8.4: escalation question must stay anchored across replayed turns: \(question)")
+        XCTAssertTrue(question.contains("in the second response"), question)
+    }
+
+    func testTokensOnly_threadsModeAndAllowedToolNames_inNativeMode() async {
+        var messages: [ChatMessage] = []
+        let stop = await service._testHandleNoToolCalls(
+            stepID: stepID,
+            assistantContent: "<|foo|>",
+            sawHarmonyMarker: false,
+            task: task,
+            roleDefinition: nil,
+            conversationMessages: &messages,
+            allowedToolNames: [ToolNames.readFile],
+            toolCallingMode: .native)
+        guard case .continueLoop = stop else { return XCTFail("Expected .continueLoop, got \(stop)") }
+        let retry = messages.last?.content ?? ""
+        XCTAssertEqual(
+            retry,
+            NoToolTurnNudges.tokensOnly(allowedToolNames: [ToolNames.readFile], mode: .native))
+        XCTAssertFalse(retry.contains("<|...|>"), "native tokensOnly must omit Harmony markers: \(retry)")
+        XCTAssertFalse(retry.contains("<|call|>"), "native tokensOnly must omit Harmony envelope: \(retry)")
+        XCTAssertTrue(retry.contains("`read_file`"), "must thread allowedToolNames: \(retry)")
+    }
+
+    func testRevisionArtifacts_threadsModeIntoNudge() async {
+        let role = makeProducingRole(artifactName: "Code Review")
+        mockDelegate.taskToMutate?.runs[0].steps[0].revisionComment = "Fix section 2"
+
+        var nativeMessages: [ChatMessage] = []
+        _ = await service._testHandleNoToolCalls(
+            stepID: stepID,
+            assistantContent: "I will revise it.",
+            sawHarmonyMarker: false,
+            task: mockDelegate.taskToMutate!,
+            roleDefinition: role,
+            conversationMessages: &nativeMessages,
+            allowedToolNames: [ToolNames.createArtifact],
+            toolCallingMode: .native)
+        let nativeRetry = nativeMessages.last?.content ?? ""
+        XCTAssertEqual(
+            nativeRetry,
+            NoToolTurnNudges.revisionArtifacts(
+                allowedToolNames: [ToolNames.createArtifact], mode: .native))
+        XCTAssertFalse(nativeRetry.contains("<|call|>"), nativeRetry)
+
+        var ptMessages: [ChatMessage] = []
+        _ = await service._testHandleNoToolCalls(
+            stepID: stepID,
+            assistantContent: "I will revise it.",
+            sawHarmonyMarker: false,
+            task: mockDelegate.taskToMutate!,
+            roleDefinition: role,
+            conversationMessages: &ptMessages,
+            allowedToolNames: [ToolNames.createArtifact],
+            toolCallingMode: .promptTaught)
+        let ptRetry = ptMessages.last?.content ?? ""
+        XCTAssertEqual(
+            ptRetry,
+            NoToolTurnNudges.revisionArtifacts(
+                allowedToolNames: [ToolNames.createArtifact], mode: .promptTaught))
+        XCTAssertTrue(ptRetry.contains("<|call|>"), ptRetry)
+    }
 }

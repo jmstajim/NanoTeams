@@ -26,6 +26,10 @@ nonisolated enum StepMessagingService {
     /// - Parameter origin: who is resolving the park — see ``SupervisorAnswerOrigin``. It names
     ///   the badge, the appended turn's attribution and its marker in one value, so the three
     ///   cannot be set to a combination that has no meaning.
+    /// - Parameter isFeedback: `true` when routed from `correctRole` Branch A (revision/correction
+    ///   feedback applied to a parked step). Explicit rather than prefix-sniffed so a user's
+    ///   ordinary chat message beginning with `"Supervisor Feedback: "` keeps `.supervisorMessage`
+    ///   semantics (clip/attachment extraction + unsolicited information boundary).
     @discardableResult
     static func answerSupervisorQuestion(
         stepID: String,
@@ -35,6 +39,7 @@ nonisolated enum StepMessagingService {
         submission: SupervisorInquirySubmission? = nil,
         author: String? = nil,
         keepingPause: Bool = false,
+        isFeedback: Bool = false,
         in task: inout NTMSTask
     ) -> Bool {
         guard let location = task.locateStepInLatestRun(stepID: stepID) else { return false }
@@ -87,18 +92,47 @@ nonisolated enum StepMessagingService {
         // the wire replay sends. Only a truly empty answer (no text, no attachments,
         // nothing delivered) skips the append.
         if task.runs[location.runIndex].steps[location.stepIndex].supervisorAnswerPendingDelivery {
-            let recorded = clean.isEmpty
-                ? (task.runs[location.runIndex].steps[location.stepIndex].effectiveSupervisorAnswer ?? "")
+            let currentStep = task.runs[location.runIndex].steps[location.stepIndex]
+            // An Autovisor `wait_for_events` idle park is NOT a question the model asked:
+            // continuing from it is a direct Supervisor utterance (`.supervisorMessage`, or
+            // `.supervisorFeedback` when routed from `correctRole` Branch A). Recording it as
+            // `.supervisorMessage` keeps its feed rendering, transcript label, information
+            // boundary, and pairing with later `ask_supervisor_form` calls identical to a
+            // mid-run queued message. The `activeSupervisorQuestionID == nil` guard ensures a
+            // genuine unanswered ask always receives a `resolvesSupervisorAsk` turn.
+            let isIdlePark = origin != .questionnaireRequest
+                && currentStep.supervisorQuestion?
+                .trimmingCharacters(in: .whitespacesAndNewlines) == AutovisorConstants.idleParkQuestion
+                && currentStep.supervisorInquiry == nil
+                && currentStep.activeSupervisorQuestionID == nil
+            // For idle parks, record `effectiveSupervisorAnswer` even when text is non-empty so
+            // any structured `attachmentPaths` are preserved inside the bubble (no escalation
+            // card merges `supervisorAnswerAttachmentPaths` for idle parks).
+            let recorded = (clean.isEmpty || isIdlePark)
+                ? (currentStep.effectiveSupervisorAnswer ?? "")
                 : clean
+            let messageContext: MessageSourceContext
+            let messageContent: String
+            if isIdlePark && isFeedback && attachmentPaths.isEmpty {
+                messageContext = .supervisorFeedback
+                messageContent = "\(MessageSourceContext.supervisorFeedbackPrefix)\(MessageSourceContext.rawFeedback(recorded))"
+            } else if isIdlePark {
+                messageContext = .supervisorMessage
+                let body = isFeedback ? MessageSourceContext.rawFeedback(recorded) : recorded
+                messageContent = "\(MessageSourceContext.supervisorMessagePrefix)\(body)"
+            } else {
+                messageContext = origin.messageContext
+                messageContent = "\(origin.messageContentPrefix)\(recorded)"
+            }
             // `role` stays `.user` for every origin, the app's own directive included: the
             // feed drops `.system` turns unconditionally (`ActivityFeedBuilder`, debug mode
             // too), so "system" is carried by the CONTEXT here, never by the wire role — a
             // `.system` turn would render nowhere at all.
             let answerMessage = LLMMessage(
                 role: .user,
-                content: "\(origin.messageContentPrefix)\(recorded)",
+                content: messageContent,
                 sourceRole: origin.messageSourceRole,
-                sourceContext: origin.messageContext,
+                sourceContext: messageContext,
                 authorLabel: (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil,
                 // On the turn, not only on the step: the step's flag is overwritten by the
                 // next answer, and a step's cards and `task_log` read each answer by its own.

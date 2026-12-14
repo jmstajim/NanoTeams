@@ -724,6 +724,7 @@ final class MCPServerManager {
                 status: status(of: config, connection: connection),
                 standing: standing(of: config, connection: connection),
                 approvalMode: config.approvalMode,
+                judgeEnabled: config.judgeEnabled,
                 judgeStrictness: config.judgeStrictness,
                 isTrusted: config.isTrusted,
                 tools: connection.map { tools(of: $0, under: config) } ?? [],
@@ -782,6 +783,7 @@ final class MCPServerManager {
             let pinState = MCPPinState(liveHash: descriptor.pinHash, pin: pin)
             let runsUnattended = MCPPermissionService.runsUnattended(
                 approvalMode: config.approvalMode,
+                judgeEnabled: config.judgeEnabled,
                 serverTrusted: config.isTrusted,
                 annotations: descriptor.annotations,
                 pin: pin,

@@ -57,6 +57,7 @@ extension StoreConfiguration {
         static let globalContext = UserDefaultsKeys.globalContext
         static let roleConcurrencyMode = UserDefaultsKeys.roleConcurrencyMode
         static let bashMode = UserDefaultsKeys.bashMode
+        static let bashJudgeEnabled = UserDefaultsKeys.bashJudgeEnabled
         static let bashRestrictionLevel = UserDefaultsKeys.bashRestrictionLevel
         static let bashAllowRules = UserDefaultsKeys.bashAllowRules
         static let bashAskRules = UserDefaultsKeys.bashAskRules
@@ -67,6 +68,7 @@ extension StoreConfiguration {
         static let bashJudgeModel = UserDefaultsKeys.bashJudgeModel
         static let bashJudgeLLMOverride = UserDefaultsKeys.bashJudgeLLMOverride
         static let computerUseMode = UserDefaultsKeys.computerUseMode
+        static let computerUseJudgeEnabled = UserDefaultsKeys.computerUseJudgeEnabled
         static let computerUseRestrictionLevel = UserDefaultsKeys.computerUseRestrictionLevel
         static let computerUseTargetAppAllowlist = UserDefaultsKeys.computerUseTargetAppAllowlist
         static let computerUseBlockedTypingPatterns = UserDefaultsKeys.computerUseBlockedTypingPatterns
@@ -75,6 +77,8 @@ extension StoreConfiguration {
         static let computerUseGateFirstCaptureOnly = UserDefaultsKeys.computerUseGateFirstCaptureOnly
         static let computerUseJudgeLLMOverride = UserDefaultsKeys.computerUseJudgeLLMOverride
         static let mcpJudgeLLMOverride = UserDefaultsKeys.mcpJudgeLLMOverride
+        static let macOSIntegrationsPolicy = UserDefaultsKeys.macOSIntegrationsPolicy
+        static let macOSJudgeLLMOverride = UserDefaultsKeys.macOSJudgeLLMOverride
         static let externalAgentsEnabled = UserDefaultsKeys.externalAgentsEnabled
         static let externalAgentsPort = UserDefaultsKeys.externalAgentsPort
         static let acknowledgedBetaFeatures = UserDefaultsKeys.acknowledgedBetaFeatures
@@ -86,6 +90,7 @@ extension StoreConfiguration {
         static let bashJudgeLLMOverrideNewerProvider = UserDefaultsKeys.bashJudgeLLMOverrideNewerProvider
         static let computerUseJudgeLLMOverrideNewerProvider = UserDefaultsKeys.computerUseJudgeLLMOverrideNewerProvider
         static let mcpJudgeLLMOverrideNewerProvider = UserDefaultsKeys.mcpJudgeLLMOverrideNewerProvider
+        static let macOSJudgeLLMOverrideNewerProvider = UserDefaultsKeys.macOSJudgeLLMOverrideNewerProvider
     }
 
     // MARK: - Slots split for NanoTeams 2.0.0 (`OlderReleaseSlotStorage`, DEBTS Q-20)
@@ -112,10 +117,15 @@ extension StoreConfiguration {
             shared: Keys.computerUseJudgeLLMOverride, side: Keys.computerUseJudgeLLMOverrideNewerProvider)
         static let mcpJudgeOverride = OlderReleaseSlotStorage.BlobSlotKeys(
             shared: Keys.mcpJudgeLLMOverride, side: Keys.mcpJudgeLLMOverrideNewerProvider)
+        static let macOSJudgeOverride = OlderReleaseSlotStorage.BlobSlotKeys(
+            shared: Keys.macOSJudgeLLMOverride, side: Keys.macOSJudgeLLMOverrideNewerProvider)
 
         static let providerSlots = [global, vision]
         /// The blob slots that hold one value — not the exclusion set, whose places hold members.
-        static let blobSlots = [benchmarkTarget, teamGenOverride, bashJudgeOverride, computerUseJudgeOverride, mcpJudgeOverride]
+        static let blobSlots = [
+            benchmarkTarget, teamGenOverride, bashJudgeOverride, computerUseJudgeOverride,
+            mcpJudgeOverride, macOSJudgeOverride,
+        ]
         static let sideKeys = providerSlots.map(\.side) + (blobSlots + [benchmarkExclusions]).map(\.side)
     }
 }

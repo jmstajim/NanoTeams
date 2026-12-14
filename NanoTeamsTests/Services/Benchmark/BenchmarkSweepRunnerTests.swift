@@ -831,6 +831,171 @@ final class BenchmarkSweepRunnerTests: XCTestCase, @unchecked Sendable {
             $0.provider == .ollama
         }, "\(discovery.chatModelCalls)")
     }
+
+    // MARK: - Splash served-model resolution (single run vs sweep)
+
+    func testSingleRunOnSplash_resolvesServedModelBeforePrepare_updatesTargetAndSettings() async throws {
+        let served = try XCTUnwrap(ServedModel(names: ["org/live:Q4"], contextLength: 131_072))
+        let client = SplashBenchmarkClient(reading: .served(served))
+        let sut = makeSut(client: client)
+        let target = BenchmarkTarget(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL, modelName: "org/stale:Q4")
+
+        sut.measureOne(target)
+        await waitUntil("single splash run finishes") { !sut.isMeasuring }
+
+        XCTAssertEqual(client.servedProbes, 1, "prefetched reading avoids a duplicate GET /v1/models")
+        XCTAssertEqual(client.streamedConfigs.first?.modelName, "org/live:Q4")
+        XCTAssertEqual(client.streamedConfigs.first?.allowsServedModelFallback, false)
+        XCTAssertEqual(sut.entries.first?.target.modelName, "org/live:Q4")
+        XCTAssertEqual(settings.adopted.count, 1)
+        XCTAssertEqual(settings.adopted.first?.model, served)
+        XCTAssertEqual(history.loadRuns().first?.modelName, "org/live:Q4")
+    }
+
+    func testSingleRunOnSplash_refusesForeignServer_andRefusesBlankOnUnknown() async {
+        let foreignClient = SplashBenchmarkClient(reading: .foreignServer)
+        let foreignSut = makeSut(client: foreignClient)
+        foreignSut.measureOne(BenchmarkTarget(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL, modelName: "org/stale:Q4"))
+        await waitUntil("foreign splash run finishes") { !foreignSut.isMeasuring }
+
+        guard case .failed(let message) = foreignSut.entries.first?.state else {
+            return XCTFail("expected .failed, got \(String(describing: foreignSut.entries.first?.state))")
+        }
+        XCTAssertTrue(message.contains("not as Splash"), message)
+        XCTAssertTrue(foreignClient.streamedConfigs.isEmpty)
+        XCTAssertTrue(settings.adopted.isEmpty)
+
+        let unknownClient = SplashBenchmarkClient(reading: .unknown)
+        let unknownSut = makeSut(client: unknownClient)
+        unknownSut.measureOne(BenchmarkTarget(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL, modelName: ""))
+        await waitUntil("blank unknown splash run finishes") { !unknownSut.isMeasuring }
+
+        guard case .failed = unknownSut.entries.first?.state else {
+            return XCTFail("expected .failed for blank target on .unknown, got \(String(describing: unknownSut.entries.first?.state))")
+        }
+        XCTAssertTrue(unknownClient.streamedConfigs.isEmpty)
+    }
+
+    func testMultiModelSweepOnSplash_keepsStrictTargetRefusal() async throws {
+        let splashURL = LLMProvider.splash.defaultBaseURL
+        settings.knownEndpoints[.splash] = [splashURL]
+        discovery.outcomes[LLMProvider.lmStudio.defaultBaseURL.normalizedBaseURL] = .answered(["lms-m"])
+        discovery.outcomes[LLMProvider.ollama.defaultBaseURL.normalizedBaseURL] = .answered([])
+        discovery.outcomes[splashURL.normalizedBaseURL] = .answered(["org/scanned:Q4"])
+
+        let restarted = try XCTUnwrap(ServedModel(names: ["org/restarted:Q4"], contextLength: 131_072))
+        let client = SplashBenchmarkClient(reading: .served(restarted))
+        let sut = makeSut(client: client)
+        await sut.scan()
+        XCTAssertEqual(sut.entries.count, 2)
+
+        sut.startSweep()
+        await waitUntil("multi-model sweep finishes") { !sut.isMeasuring }
+
+        let splashEntry = try XCTUnwrap(sut.entries.first { $0.target.provider == .splash })
+        guard case .failed(let reason) = splashEntry.state else {
+            return XCTFail("expected strict refusal in multi-model sweep, got \(splashEntry.state)")
+        }
+        XCTAssertTrue(reason.contains("org/scanned:Q4"), reason)
+        XCTAssertTrue(settings.adopted.isEmpty)
+    }
+
+    /// A 1-entry planned sweep (Splash-only machine where LM Studio & Ollama are absent) MUST keep
+    /// strict refusal on both `startSweep()` and `resumeSweep()`, never conflating `entries.count == 1`
+    /// with `measureOne(_:)`.
+    func testSingleEntryPlannedSweepOnSplash_keepsStrictTargetRefusal_onStartAndResume() async throws {
+        let splashURL = LLMProvider.splash.defaultBaseURL
+        settings.knownEndpoints[.splash] = [splashURL]
+        discovery.outcomes[LLMProvider.lmStudio.defaultBaseURL.normalizedBaseURL] = .answered([])
+        discovery.outcomes[LLMProvider.ollama.defaultBaseURL.normalizedBaseURL] = .answered([])
+        discovery.outcomes[splashURL.normalizedBaseURL] = .answered(["org/scanned:Q4"])
+
+        let restarted = try XCTUnwrap(ServedModel(names: ["org/restarted:Q4"], contextLength: 131_072))
+        let client = SplashBenchmarkClient(reading: .served(restarted))
+        let sut = makeSut(client: client)
+        await sut.scan()
+        XCTAssertEqual(sut.entries.count, 1)
+
+        sut.startSweep()
+        await waitUntil("single-entry planned sweep finishes") { !sut.isMeasuring }
+
+        guard case .failed(let reason) = sut.entries.first?.state else {
+            return XCTFail("expected strict refusal in 1-entry sweep, got \(String(describing: sut.entries.first?.state))")
+        }
+        XCTAssertTrue(reason.contains("org/scanned:Q4"), reason)
+        XCTAssertEqual(sut.entries.first?.target.modelName, "org/scanned:Q4")
+        XCTAssertTrue(settings.adopted.isEmpty)
+        XCTAssertTrue(client.streamedConfigs.isEmpty)
+
+        // Same contract on `resumeSweep()` after stopping a 1-entry sweep before completion,
+        // and cancelling during `BenchmarkResidencyPreparer.prepare` skips rather than failing.
+        let entered = expectation(description: "resume entered served probe")
+        let gate = AsyncStream<Void>.makeStream()
+        final class OnceFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            func take() -> Bool {
+                lock.withLock {
+                    guard !fired else { return false }
+                    fired = true
+                    return true
+                }
+            }
+        }
+        let once = OnceFlag()
+        let resumeClient = SplashBenchmarkClient(reading: .served(restarted)) {
+            if once.take() {
+                entered.fulfill()
+                for await _ in gate.stream { break }
+            }
+        }
+        let resumeSut = makeSut(client: resumeClient)
+        await resumeSut.scan()
+        XCTAssertEqual(resumeSut.entries.count, 1)
+
+        resumeSut.startSweep()
+        await fulfillment(of: [entered], timeout: 2)
+        resumeSut.cancel()
+        gate.continuation.finish()
+        await waitUntil("cancelled 1-entry sweep stops") { !resumeSut.isMeasuring }
+        XCTAssertTrue(resumeSut.canResume)
+
+        resumeSut.resumeSweep()
+        await waitUntil("resumed 1-entry sweep finishes") { !resumeSut.isMeasuring }
+
+        guard case .failed(let resumeReason) = resumeSut.entries.first?.state else {
+            return XCTFail("expected strict refusal on resumed 1-entry sweep, got \(String(describing: resumeSut.entries.first?.state))")
+        }
+        XCTAssertTrue(resumeReason.contains("org/scanned:Q4"), resumeReason)
+        XCTAssertEqual(resumeSut.entries.first?.target.modelName, "org/scanned:Q4")
+        XCTAssertTrue(settings.adopted.isEmpty)
+        XCTAssertTrue(resumeClient.streamedConfigs.isEmpty)
+    }
+
+    func testSingleRunOnSplash_cancelledDuringServedModelProbe_skipsWithoutAdoptingOrFailing() async throws {
+        let entered = expectation(description: "entered servedModel probe")
+        let gate = AsyncStream<Void>.makeStream()
+        let served = try XCTUnwrap(ServedModel(names: ["org/live:Q4"], contextLength: 131_072))
+        let client = SplashBenchmarkClient(reading: .served(served)) {
+            entered.fulfill()
+            for await _ in gate.stream { break }
+        }
+        let sut = makeSut(client: client)
+        sut.measureOne(BenchmarkTarget(
+            provider: .splash, baseURLString: LLMProvider.splash.defaultBaseURL, modelName: "org/stale:Q4"))
+        await fulfillment(of: [entered], timeout: 2)
+        sut.cancel()
+        gate.continuation.finish()
+        await waitUntil("cancelled splash run finishes") { !sut.isMeasuring }
+
+        XCTAssertEqual(sut.entries.first?.state, .skipped)
+        XCTAssertEqual(sut.runner.phase, .idle)
+        XCTAssertTrue(settings.adopted.isEmpty)
+        XCTAssertTrue(client.streamedConfigs.isEmpty)
+    }
 }
 
 // MARK: - Doubles
@@ -896,6 +1061,7 @@ private final class FakeSweepSettings: BenchmarkSweepSettings {
     /// `StoreConfiguration` (it is written to the sweep's own memory, which `knownLLMEndpoints`
     /// reads first).
     private(set) var confirmed: [(url: String, provider: LLMProvider)] = []
+    private(set) var adopted: [(model: ServedModel, url: String, provider: LLMProvider)] = []
     var sweepConfirmed: [LLMProvider: String] = [:]
 
     func benchmarkConfig(for target: BenchmarkTarget) -> LLMConfig {
@@ -915,6 +1081,49 @@ private final class FakeSweepSettings: BenchmarkSweepSettings {
     func sweepConfirmedEndpoint(for provider: LLMProvider) -> String? {
         sweepConfirmed[provider]
     }
+
+    func adoptBenchmarkServedModel(_ served: ServedModel, baseURL: String, provider: LLMProvider) {
+        adopted.append((served, baseURL, provider))
+    }
+}
+
+private final class SplashBenchmarkClient: LLMClient, @unchecked Sendable {
+    private let lock = NSLock()
+    let reading: ServedModelReading
+    let onServedProbe: (@Sendable () async -> Void)?
+    private var _servedProbes = 0
+    private var _streamedConfigs: [LLMConfig] = []
+
+    init(reading: ServedModelReading, onServedProbe: (@Sendable () async -> Void)? = nil) {
+        self.reading = reading
+        self.onServedProbe = onServedProbe
+    }
+
+    var servedProbes: Int { lock.withLock { _servedProbes } }
+    var streamedConfigs: [LLMConfig] { lock.withLock { _streamedConfigs } }
+
+    func servedModel(config: LLMConfig) async -> ServedModelReading {
+        guard config.provider.modelChosenByServer else { return .unknown }
+        lock.withLock { _servedProbes += 1 }
+        if let onServedProbe { await onServedProbe() }
+        return reading
+    }
+
+    func streamChat(
+        config: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _streamedConfigs.append(config) }
+        return AsyncThrowingStream { continuation in
+            for index in 0..<(BenchmarkWarmUpPolicy.outputCeiling + 4) {
+                continuation.yield(StreamEvent(contentDelta: "t\(index)"))
+            }
+            continuation.yield(StreamEvent(tokenUsage: TokenUsage(inputTokens: 800, outputTokens: 401)))
+            continuation.finish()
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
 }
 
 /// A complete, usable answer every time — enough deltas to satisfy the warm-up policy, then the

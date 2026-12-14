@@ -69,13 +69,41 @@ final class ComputerUseConfigurationTests: XCTestCase {
         XCTAssertEqual(StoreConfiguration(storage: storage).computerUseMode, .manual)
     }
 
+    // MARK: - LLM judge enablement
+
+    func testJudgeEnabled_defaultsToTrue_andFalsePersists() {
+        XCTAssertTrue(config.computerUseJudgeEnabled)
+        XCTAssertTrue(config.computerUsePolicy.judgeEnabled)
+
+        config.computerUseJudgeEnabled = false
+        XCTAssertEqual(storage.object(forKey: UserDefaultsKeys.computerUseJudgeEnabled) as? Bool, false)
+        let fresh = StoreConfiguration(storage: storage)
+        XCTAssertFalse(fresh.computerUseJudgeEnabled)
+        XCTAssertFalse(fresh.computerUsePolicy.judgeEnabled)
+    }
+
+    func testJudgeEnabled_resetToDefaults_returnsTrue() {
+        config.computerUseJudgeEnabled = false
+        config.resetToDefaults()
+        XCTAssertTrue(config.computerUseJudgeEnabled)
+        XCTAssertEqual(storage.object(forKey: UserDefaultsKeys.computerUseJudgeEnabled) as? Bool, true)
+        XCTAssertTrue(StoreConfiguration(storage: storage).computerUseJudgeEnabled)
+    }
+
     // MARK: - Safety (restriction level)
 
-    func testRestrictionLevel_storedOff_isHonoredAcrossRelaunch() {
-        config.computerUseRestrictionLevel = .off
+    func testRestrictionLevel_storedValue_isHonoredAcrossRelaunch() {
+        config.computerUseRestrictionLevel = .strict
         let fresh = StoreConfiguration(storage: storage)
-        XCTAssertEqual(fresh.computerUseRestrictionLevel, .off)
-        XCTAssertEqual(fresh.computerUsePolicy.restrictionLevel, .off)
+        XCTAssertEqual(fresh.computerUseRestrictionLevel, .strict)
+        XCTAssertEqual(fresh.computerUsePolicy.restrictionLevel, .strict)
+    }
+
+    func testRestrictionLevel_legacyOff_fallsBackToStandardWithoutAlteringJudgeEnabled() {
+        storage.set("off", forKey: UserDefaultsKeys.computerUseRestrictionLevel)
+        let fresh = StoreConfiguration(storage: storage)
+        XCTAssertEqual(fresh.computerUseRestrictionLevel, .standard)
+        XCTAssertTrue(fresh.computerUseJudgeEnabled)
     }
 
     func testRestrictionLevel_unknownRawValue_fallsBackToStandard() {
@@ -85,8 +113,18 @@ final class ComputerUseConfigurationTests: XCTestCase {
     }
 
     func testRestrictionLevel_resetToDefaults_returnsStandard() {
-        config.computerUseRestrictionLevel = .off
+        config.computerUseRestrictionLevel = .strict
         config.resetToDefaults()
         XCTAssertEqual(config.computerUseRestrictionLevel, .standard)
+    }
+
+    // MARK: - Settings view visibility helpers
+
+    func testSettingsView_showsJudgeCard_andShowsJudgeDetails() {
+        for mode in ComputerUseMode.allCases {
+            XCTAssertEqual(ComputerUseSettingsView.showsJudgeCard(mode: mode), mode == .auto)
+            XCTAssertEqual(ComputerUseSettingsView.showsJudgeDetails(mode: mode, judgeEnabled: true), mode == .auto)
+            XCTAssertFalse(ComputerUseSettingsView.showsJudgeDetails(mode: mode, judgeEnabled: false))
+        }
     }
 }

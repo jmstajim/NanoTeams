@@ -3,6 +3,8 @@ import SwiftUI
 /// 5-tier corner radius system — near-sharp (a terminal is a grid of cells).
 /// Progression: 1 → 2 → 2 → 3 → 4.
 nonisolated enum CornerRadius {
+    /// Tile radius (0pt) — crisp square tiling pane perimeters, split borders, and full-width rows
+    static let tile: CGFloat = 0
     /// Accent radius (1pt) — decorative accent bars, thin edge strips
     static let accent: CGFloat = 1
     /// Micro radius (2pt) — graph labels, tiny inline pills

@@ -93,4 +93,87 @@ final class ComputerUseHandlersTests: XCTestCase {
         XCTAssertEqual(dx, 0)
         XCTAssertEqual(dy, 0)
     }
+
+    // MARK: - T3 & T26 strict validation & schema parity
+
+    func testScreenCaptureSchema_targetIsOptional() {
+        XCTAssertEqual(ScreenCaptureTool.schema.parameters.required ?? [], [])
+    }
+
+    func testUIClick_unknownButton_refusesInsteadOfDefaultingToLeft() async {
+        let middle = await UIClickTool().handle(context: ctx, args: ["x": 10, "y": 20, "button": "middle"])
+        XCTAssertTrue(middle.isError, middle.outputJSON)
+        XCTAssertNil(middle.signal)
+        XCTAssertTrue(middle.outputJSON.contains("INVALID_ARGS"), middle.outputJSON)
+        XCTAssertTrue(middle.outputJSON.contains("left, right"), middle.outputJSON)
+
+        let paddedRight = await UIClickTool().handle(context: ctx, args: ["x": 10, "y": 20, "button": " RIGHT "])
+        guard case .click(_, _, let button, _, _)? = action(paddedRight) else {
+            return XCTFail("expected .click, got \(paddedRight.outputJSON)")
+        }
+        XCTAssertEqual(button, "right")
+    }
+
+    func testUITypeAndUIKey_distinguishEmptyFromMissing_andIgnoreRawInput() async {
+        let missingType = await UITypeTool().handle(context: ctx, args: [:])
+        XCTAssertTrue(missingType.isError)
+        XCTAssertTrue(missingType.outputJSON.contains("Missing required argument: text"), missingType.outputJSON)
+
+        let emptyType = await UITypeTool().handle(context: ctx, args: ["text": ""])
+        XCTAssertTrue(emptyType.isError)
+        XCTAssertTrue(emptyType.outputJSON.contains("must not be empty"), emptyType.outputJSON)
+        XCTAssertFalse(emptyType.outputJSON.contains("Missing required"), emptyType.outputJSON)
+
+        let rawType = await UITypeTool().handle(context: ctx, args: [ToolRuntime.rawInputKey: "hello"])
+        XCTAssertTrue(rawType.isError)
+        XCTAssertNil(rawType.signal)
+
+        let missingKey = await UIKeyTool().handle(context: ctx, args: [:])
+        XCTAssertTrue(missingKey.isError)
+        XCTAssertTrue(missingKey.outputJSON.contains("Missing required argument: keys"), missingKey.outputJSON)
+
+        let emptyKey = await UIKeyTool().handle(context: ctx, args: ["keys": ""])
+        XCTAssertTrue(emptyKey.isError)
+        XCTAssertTrue(emptyKey.outputJSON.contains("must not be empty"), emptyKey.outputJSON)
+        XCTAssertFalse(emptyKey.outputJSON.contains("Missing required"), emptyKey.outputJSON)
+
+        let rawKey = await UIKeyTool().handle(context: ctx, args: [ToolRuntime.rawInputKey: "return"])
+        XCTAssertTrue(rawKey.isError)
+        XCTAssertNil(rawKey.signal)
+    }
+
+    func testUIClick_nonStringButton_refusesWithTypeDetail() async {
+        let numeric = await UIClickTool().handle(context: ctx, args: ["x": 10, "y": 20, "button": 123])
+        XCTAssertTrue(numeric.isError, numeric.outputJSON)
+        XCTAssertNil(numeric.signal)
+        XCTAssertTrue(numeric.outputJSON.contains("INVALID_ARGS"), numeric.outputJSON)
+        XCTAssertTrue(numeric.outputJSON.contains("must be a string"), numeric.outputJSON)
+        XCTAssertTrue(numeric.outputJSON.contains("button"), numeric.outputJSON)
+
+        XCTAssertThrowsError(
+            try ComputerUseArguments.action(
+                canonicalName: ToolNames.uiClick,
+                args: ["x": 10, "y": 20, "button": true])
+        ) { error in
+            let message = (error as? ToolArgumentError)?.localizedDescription ?? ""
+            XCTAssertTrue(message.contains("button"), message)
+            XCTAssertTrue(message.contains("must be a string"), message)
+        }
+    }
+
+    func testUITypeAndUIKey_nonStringValues_refuseWithTypeDetail() async {
+        let numericType = await UITypeTool().handle(context: ctx, args: ["text": 42])
+        XCTAssertTrue(numericType.isError, numericType.outputJSON)
+        XCTAssertNil(numericType.signal)
+        XCTAssertTrue(numericType.outputJSON.contains("INVALID_ARGS"), numericType.outputJSON)
+        XCTAssertTrue(numericType.outputJSON.contains("must be a string"), numericType.outputJSON)
+        XCTAssertFalse(numericType.outputJSON.contains("Missing required"), numericType.outputJSON)
+
+        let arrayKeys = await UIKeyTool().handle(context: ctx, args: ["keys": ["return"]])
+        XCTAssertTrue(arrayKeys.isError, arrayKeys.outputJSON)
+        XCTAssertNil(arrayKeys.signal)
+        XCTAssertTrue(arrayKeys.outputJSON.contains("INVALID_ARGS"), arrayKeys.outputJSON)
+        XCTAssertTrue(arrayKeys.outputJSON.contains("must be a string"), arrayKeys.outputJSON)
+        XCTAssertFalse(arrayKeys.outputJSON.contains("Missing required"), arrayKeys.outputJSON)
+    }
 }

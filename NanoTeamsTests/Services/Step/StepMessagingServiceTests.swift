@@ -273,4 +273,360 @@ final class StepMessagingServiceTests: XCTestCase {
 
         XCTAssertEqual(task.runs[0].steps[0].supervisorCommentForNext, unicodeComment)
     }
+
+    // MARK: - Autovisor Idle Park (wait_for_events)
+
+    private func createIdleParkedAutovisorTask(
+        question: String = AutovisorConstants.idleParkQuestion
+    ) -> (task: NTMSTask, stepID: String) {
+        var task = NTMSTask(id: 1, title: "Autovisor", supervisorTask: "Assist")
+        let step = StepExecution(
+            id: Role.autovisor.baseID,
+            role: .autovisor,
+            title: "Autovisor",
+            status: .needsSupervisorInput,
+            needsSupervisorInput: true,
+            supervisorQuestion: question
+        )
+        task.runs = [Run(id: 0, steps: [step])]
+        return (task, step.id)
+    }
+
+    /// Continuing from `wait_for_events` (`idleParkQuestion`) is a direct Supervisor message,
+    /// not an answer to a question the model asked.
+    ///
+    /// RED: drop the `isIdlePark` branch in `StepMessagingService.answerSupervisorQuestion`
+    /// → `sourceContext` reverts to `.supervisorAnswer` with `Supervisor answer: ` prefix.
+    func testAnswerSupervisorQuestion_idlePark_recordsSupervisorMessage() {
+        var (task, stepID) = createIdleParkedAutovisorTask(
+            question: " \(AutovisorConstants.idleParkQuestion)\n"
+        )
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: "что у меня дальше?", in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let step = task.runs[0].steps[0]
+        XCTAssertEqual(step.supervisorAnswer, "что у меня дальше?")
+        XCTAssertTrue(step.supervisorAnswerPendingDelivery)
+        XCTAssertFalse(step.needsSupervisorInput)
+        XCTAssertEqual(step.status, .pending)
+        XCTAssertEqual(step.llmConversation.count, 1)
+        let msg = step.llmConversation[0]
+        XCTAssertEqual(msg.sourceRole, .supervisor)
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        XCTAssertEqual(msg.content, MessageSourceContext.supervisorMessagePrefix + "что у меня дальше?")
+        XCTAssertEqual(msg.displayContent, "что у меня дальше?")
+        XCTAssertEqual(msg.isFromAutomatedSupervisor, false)
+        XCTAssertNil(msg.sourceContextDisplayLabel)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkWithTextAndAttachments_embedsAttachmentSection() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let paths = [".nanoteams/tasks/1/attachments/shot.png"]
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: "check this", attachmentPaths: paths, in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        XCTAssertEqual(parsed.text, "check this")
+        XCTAssertEqual(parsed.paths, paths)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkAttachmentsOnly_survivesEmptyMessageFilter() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let paths = [".nanoteams/tasks/1/attachments/shot.png"]
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: "   ", attachmentPaths: paths, in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        XCTAssertNil(parsed.text)
+        XCTAssertEqual(parsed.paths, paths)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkAutomated_recordsAuthorAndFlag() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID,
+            answer: "Check inbox.",
+            origin: .automated,
+            author: "Claude Code",
+            in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        XCTAssertEqual(msg.authorLabel, "Claude Code")
+        XCTAssertEqual(msg.isFromAutomatedSupervisor, true)
+        XCTAssertEqual(msg.sourceContextDisplayLabel, "Claude Code")
+    }
+
+    func testAnswerSupervisorQuestion_idleParkCorrectRoleFeedback_recordsSupervisorFeedbackWithoutDoublePrefix() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let quoted = "focus on calendar\n\n## Attached Files\n- TAIL_MUST_SURVIVE.md"
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID,
+            answer: MessageSourceContext.supervisorFeedbackPrefix + quoted,
+            isFeedback: true,
+            in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorFeedback)
+        XCTAssertEqual(msg.sourceContext?.carriesUnsolicitedInformation, false)
+        XCTAssertEqual(msg.sourceContext?.mayEmbedAttachmentMarkers, false)
+        XCTAssertEqual(msg.content, MessageSourceContext.supervisorFeedbackPrefix + quoted)
+        XCTAssertEqual(msg.displayContent, quoted)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkFeedbackWithAttachments_stripsFeedbackMarkerAndKeepsPaths() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let paths = [".nanoteams/tasks/1/attachments/doc.pdf"]
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID,
+            answer: MessageSourceContext.supervisorFeedbackPrefix + "see file",
+            attachmentPaths: paths,
+            isFeedback: true,
+            in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        XCTAssertEqual(parsed.text, "see file",
+                       "wire feedback marker must not leak into display text when routed as .supervisorMessage")
+        XCTAssertEqual(parsed.paths, paths)
+    }
+
+    @MainActor
+    func testAnswerSupervisorQuestion_idleParkChatStartingWithFeedbackPrefixAndClip_staysSupervisorMessage() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let built = AnswerTextBuilder.build(
+            text: MessageSourceContext.supervisorFeedbackPrefix + "check this snippet",
+            clips: ["let x = 1"]
+        )
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID,
+            answer: built.answer,
+            attachmentPaths: [],
+            in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage,
+                       "ordinary chat message must not be re-tagged .supervisorFeedback by prefix sniffing")
+        XCTAssertEqual(msg.sourceContext?.carriesUnsolicitedInformation, true)
+        let inputs = ActivityFeedBuilder.bubbleDisplayInputs(
+            raw: msg.displayContent,
+            isSupervisorMessage: msg.sourceContext?.mayEmbedAttachmentMarkers == true
+        )
+        XCTAssertEqual(inputs.text, MessageSourceContext.supervisorFeedbackPrefix + "check this snippet")
+        XCTAssertEqual(inputs.clippedTexts, ["let x = 1"])
+    }
+
+    @MainActor
+    func testAnswerSupervisorQuestion_idleParkEmbeddedFileBinaryAndClip_roundTripsThroughFeedAndTranscript() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ntms-idle-embed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let noteURL = tmpDir.appendingPathComponent("notes.txt")
+        try "meeting notes body".write(to: noteURL, atomically: true, encoding: .utf8)
+        let imageURL = tmpDir.appendingPathComponent("shot.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imageURL)
+
+        let staged = [
+            try StagedAttachment(url: noteURL, stagedRelativePath: "tasks/1/attachments/notes.txt"),
+            try StagedAttachment(url: imageURL, stagedRelativePath: "tasks/1/attachments/shot.png"),
+        ]
+        let built = AnswerTextBuilder.build(
+            text: "Review these",
+            clips: ["clipped fragment"],
+            attachments: staged,
+            embedFiles: true
+        )
+        XCTAssertTrue(built.failedFiles.isEmpty)
+
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let finalPaths = staged.map(\.stagedRelativePath)
+        XCTAssertTrue(StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID,
+            answer: built.answer,
+            attachmentPaths: finalPaths,
+            in: &task
+        ))
+
+        let step = task.runs[0].steps[0]
+        let msg = try XCTUnwrap(step.llmConversation.first)
+        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+
+        let snapshot = TeamActivityFeedView.StreamingSnapshot(
+            isStreaming: false, content: nil, thinking: nil, processingStatus: nil,
+            hasStreamActivity: false, isStreamingToolCall: false, isCompacting: false
+        )
+        let resolved = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snapshot)
+        XCTAssertEqual(resolved.contentForBubble, "Review these")
+        XCTAssertEqual(resolved.attachmentPaths, finalPaths)
+        XCTAssertEqual(resolved.clippedTexts, ["clipped fragment"])
+
+        let items = ActivityFeedBuilder.buildTimelineItems(
+            steps: [step], run: nil, stepArtifactContentCache: [:],
+            debugModeEnabled: false, isStreaming: { _ in false }
+        )
+        let transcript = ConversationTranscriptRenderer.render(
+            items: items, pending: [], teamRoles: [], isChatMode: true,
+            generatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+        )
+        XCTAssertTrue(transcript.contains("Review these"))
+        XCTAssertTrue(transcript.contains("tasks/1/attachments/notes.txt"))
+        XCTAssertTrue(transcript.contains("tasks/1/attachments/shot.png"))
+        XCTAssertTrue(transcript.contains("clipped fragment"))
+        XCTAssertFalse(transcript.contains("## Attached File:"))
+        XCTAssertFalse(transcript.contains("## Attached Files"))
+    }
+
+    func testLastSupervisorAskResolution_idleParkContinuation_doesNotReturnStaleQuestionnaireRequest() {
+        var task = NTMSTask(id: 1, title: "Autovisor", supervisorTask: "Assist")
+        let ask = StepToolCall(
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            name: ToolNames.askSupervisor,
+            argumentsJSON: #"{"question":"Pick one?"}"#
+        )
+        let step = StepExecution(
+            id: Role.autovisor.baseID,
+            role: .autovisor,
+            title: "Autovisor",
+            status: .needsSupervisorInput,
+            toolCalls: [ask],
+            needsSupervisorInput: true,
+            supervisorQuestion: "Pick one?"
+        )
+        task.runs = [Run(id: 0, steps: [step])]
+
+        XCTAssertTrue(StepMessagingService.answerSupervisorQuestion(
+            stepID: step.id,
+            answer: SupervisorQuestionnaireRequest.directive,
+            origin: .questionnaireRequest,
+            in: &task
+        ))
+        XCTAssertEqual(task.runs[0].steps[0].lastSupervisorAskResolution, .questionnaireRequest)
+
+        // A queued mid-run `.supervisorMessage` while `supervisorQuestion` is still the ask
+        // must keep `.questionnaireRequest` describing `step.supervisorAnswer`.
+        task.runs[0].steps[0].llmConversation.append(LLMMessage(
+            role: .user,
+            content: MessageSourceContext.supervisorMessagePrefix + "by the way",
+            sourceRole: .supervisor,
+            sourceContext: .supervisorMessage
+        ))
+        XCTAssertEqual(task.runs[0].steps[0].lastSupervisorAskResolution, .questionnaireRequest)
+
+        // Once the step re-parks on `wait_for_events` and receives a human continuation,
+        // `lastSupervisorAskResolution` must no longer report the superseded directive.
+        task.runs[0].steps[0].supervisorQuestion = AutovisorConstants.idleParkQuestion
+        task.runs[0].steps[0].supervisorAnswer = nil
+        task.runs[0].steps[0].needsSupervisorInput = true
+        task.runs[0].steps[0].status = .needsSupervisorInput
+
+        XCTAssertTrue(StepMessagingService.answerSupervisorQuestion(
+            stepID: step.id,
+            answer: "что у меня дальше?",
+            in: &task
+        ))
+        XCTAssertNil(task.runs[0].steps[0].lastSupervisorAskResolution)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkEmptyWithoutAttachments_skipsAppend() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: " \n ", attachmentPaths: [], in: &task
+        )
+
+        XCTAssertTrue(applied)
+        XCTAssertTrue(task.runs[0].steps[0].llmConversation.isEmpty)
+        XCTAssertFalse(task.runs[0].steps[0].supervisorAnswerPendingDelivery)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkWithActiveAskCall_keepsSupervisorAnswerToResolveAsk() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        let ask = StepToolCall(
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            name: ToolNames.askSupervisor,
+            argumentsJSON: #"{"question":"Proceed?"}"#
+        )
+        task.runs[0].steps[0].toolCalls = [ask]
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: "Yes", in: &task
+        )
+
+        XCTAssertTrue(applied)
+        let msg = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(msg.sourceContext, .supervisorAnswer)
+        XCTAssertNil(task.runs[0].steps[0].activeSupervisorQuestionID)
+    }
+
+    func testAnswerSupervisorQuestion_idleParkWithOpenInquiry_keepsSupervisorAnswer() {
+        var (task, stepID) = createIdleParkedAutovisorTask()
+        task.runs[0].steps[0].supervisorInquiry = SupervisorInquiry(
+            headline: "Pick slot",
+            questions: [
+                SupervisorInquiryQuestion(
+                    id: "q1",
+                    prompt: "When?",
+                    kind: .singleChoice,
+                    options: [SupervisorInquiryOption(id: "a", label: "Today")]
+                ),
+            ]
+        )
+
+        let applied = StepMessagingService.answerSupervisorQuestion(
+            stepID: stepID, answer: "Today", in: &task
+        )
+
+        XCTAssertTrue(applied)
+        XCTAssertEqual(task.runs[0].steps[0].llmConversation[0].sourceContext, .supervisorAnswer)
+    }
+
+    func testAnswerSupervisorQuestion_realEscalationAndQuestionnaireRequest_keepOriginContext() {
+        var (escalationTask, escID) = createIdleParkedAutovisorTask(
+            question: "Role Autovisor emitted 3 consecutive refusal messages. Please advise."
+        )
+        StepMessagingService.answerSupervisorQuestion(
+            stepID: escID, answer: "Retry once.", in: &escalationTask
+        )
+        XCTAssertEqual(
+            escalationTask.runs[0].steps[0].llmConversation[0].sourceContext,
+            .supervisorAnswer
+        )
+
+        var (directiveTask, dirID) = createIdleParkedAutovisorTask()
+        StepMessagingService.answerSupervisorQuestion(
+            stepID: dirID, answer: "Re-ask as form.", origin: .questionnaireRequest, in: &directiveTask
+        )
+        let directiveMsg = directiveTask.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(directiveMsg.sourceContext, .questionnaireRequest)
+        XCTAssertNil(directiveMsg.sourceRole)
+    }
 }

@@ -100,7 +100,7 @@ nonisolated struct CallMarkerStrategy: ToolCallParsingStrategy {
                     in: tail, from: idx, endMarker: Self.endMarker)
                 {
                     if let call = ToolCallParsingHelpers.parseToolCallFromJSON(rawBody, knownNames: knownNames)
-                        ?? ToolCallParsingHelpers.parseAfterRepairAndRewalk(rawBody)
+                        ?? ToolCallParsingHelpers.parseAfterRepairAndRewalk(rawBody, knownNames: knownNames)
                     {
                         results.append(call)
                     }

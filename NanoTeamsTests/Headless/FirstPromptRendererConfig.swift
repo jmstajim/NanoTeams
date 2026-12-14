@@ -111,6 +111,10 @@ struct FirstPromptRendererConfig: Codable {
     /// memberwise initializer keeps every existing call site.
     var provider: LLMProvider? = nil
 
+    /// Mirrors `StoreConfiguration.effectiveMacOSIntegrationsPolicy` for offline Autovisor
+    /// renders. Default `.default` (off) keeps existing call sites and JSON configs unchanged.
+    var macOSPolicy: MacOSIntegrationPolicy? = nil
+
     // MARK: - Resolved helpers
 
     var resolvedKind: RenderKind { kind ?? .step }
@@ -128,6 +132,7 @@ struct FirstPromptRendererConfig: Codable {
     var resolvedVisionConfigured: Bool { visionConfigured ?? false }
     var resolvedComputerUseMode: ComputerUseMode { computerUseMode ?? .manual }
     var resolvedBashMode: BashExecutionMode { bashMode ?? BashConstants.defaultMode }
+    var resolvedMacOSPolicy: MacOSIntegrationPolicy { macOSPolicy ?? .default }
 }
 
 // MARK: - Render kind

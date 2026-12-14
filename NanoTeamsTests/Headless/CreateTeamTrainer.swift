@@ -12,25 +12,38 @@ final class CreateTeamTrainer {
     typealias Generator = @Sendable (String, LLMConfig, Double?) async -> TeamGenerationService.GenerationOutcome
 
     private let config: CreateTeamTrainerConfig
+    private let client: (any LLMClient)?
     private let generator: Generator
 
     init(
         config: CreateTeamTrainerConfig,
-        generator: @escaping Generator = { task, llm, deadline in
-            await TeamGenerationService.generateWithDiagnostics(
-                taskDescription: task, config: llm, firstContentDeadlineSeconds: deadline
-            )
-        }
+        client: (any LLMClient)? = nil,
+        generator: Generator? = nil
     ) {
         self.config = config
-        self.generator = generator
+        if let generator {
+            self.client = client
+            self.generator = generator
+        } else {
+            let resolvedClient = client ?? LLMClientRouter()
+            self.client = resolvedClient
+            self.generator = { task, llm, deadline in
+                await TeamGenerationService.generateWithDiagnostics(
+                    taskDescription: task, config: llm, client: resolvedClient,
+                    firstContentDeadlineSeconds: deadline
+                )
+            }
+        }
     }
 
     func run() async throws -> TrainerRunResult {
         let corpus = try loadCorpus()
         print("[TRAINER] Loaded \(corpus.cases.count) case(s) from \(config.corpusPath)")
 
-        let llmConfig = config.toLLMConfig()
+        var llmConfig = config.toLLMConfig()
+        if llmConfig.provider.modelChosenByServer, let client {
+            llmConfig = try await client.resolvingServedModel(for: llmConfig)
+        }
         let timeout = config.resolvedTimeout
 
         var caseResults: [TrainerCaseResult] = []
@@ -46,7 +59,7 @@ final class CreateTeamTrainer {
         let runResult = TrainerRunResult(
             startedAt: runStart,
             durationSeconds: Date().timeIntervalSince(runStart),
-            model: config.resolvedModel,
+            model: llmConfig.modelName,
             baseURL: config.resolvedBaseURL,
             cases: caseResults
         )

@@ -348,4 +348,26 @@ final class BashHandlersTests: XCTestCase {
             args: ["command": "echo 'x: Operation not permitted' >&2; exit 1"])
         XCTAssertTrue((meta(r.outputJSON)?["warnings"] as? [String] ?? []).isEmpty)
     }
+
+    // MARK: - T3 bash_output strict action enum validation
+
+    func testBashOutput_unknownAction_refusesInsteadOfSilentlyReading() async {
+        let start = await makeTool().handle(
+            context: context(), args: ["command": "sleep 5", "run_in_background": true])
+        guard let commandID = successData(start.outputJSON)?["command_id"] as? String else {
+            return XCTFail("expected a command_id")
+        }
+
+        for bad in ["kill", "terminate", ""] {
+            let r = await BashOutputTool().handle(
+                context: context(), args: ["command_id": commandID, "action": bad])
+            XCTAssertTrue(r.isError, "action '\(bad)' must be refused, not silently read: \(r.outputJSON)")
+            XCTAssertTrue(r.outputJSON.contains("INVALID_ARGS"), r.outputJSON)
+        }
+
+        let trimmedStop = await BashOutputTool().handle(
+            context: context(), args: ["command_id": commandID, "action": "  STOP  "])
+        XCTAssertFalse(trimmedStop.isError, trimmedStop.outputJSON)
+        XCTAssertEqual(successData(trimmedStop.outputJSON)?["status"] as? String, "stopped")
+    }
 }

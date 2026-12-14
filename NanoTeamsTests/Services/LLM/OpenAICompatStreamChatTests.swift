@@ -385,7 +385,7 @@ final class OpenAICompatStreamChatTests: XCTestCase {
         let records = try NetworkLogTestReading.strictRecords(at: logURL)
         let errorRecord = try XCTUnwrap(records.last)
         XCTAssertEqual(errorRecord.direction, .response)
-        XCTAssertEqual(errorRecord.statusCode, 0)
+        XCTAssertEqual(errorRecord.statusCode, 500)
         XCTAssertNotNil(errorRecord.errorMessage)
     }
 

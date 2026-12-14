@@ -9,7 +9,7 @@ import SwiftUI
 // Why a popover and not a `Menu`: SwiftUI's `Menu` exposes no will-open callback,
 // and AppKit snapshots its content when it opens — a fetch that lands mid-open
 // cannot repaint it, and an animating `NTMSLoader` cannot live in a menu item at
-// all. `Button` + `.popover(isPresented:)` gives an exact open event that also
+// all. `Button` + `.terminalPopover(isPresented:)` gives an exact open event that also
 // fires for keyboard and VoiceOver activation. Same shape as the sibling
 // `PrefixCacheStatusIndicator` in this row and as `SkillsPickerButton`.
 
@@ -30,7 +30,10 @@ struct ModelQuickPicker: View {
     /// of the list and would shift the row the user is aiming at.
     @State private var renderedOrder: [String] = []
     @State private var searchText = ""
-    @State private var contentHeight: CGFloat = .infinity
+    @State private var contentHeight: CGFloat? = nil
+    @State private var isCollapsedHovered = false
+    @State private var isRefreshHovered = false
+    @State private var hoveredRowName: String? = nil
 
     struct Endpoint: Equatable {
         let url: String
@@ -43,7 +46,7 @@ struct ModelQuickPicker: View {
 
     private var displayModel: String {
         let trimmed = config.llmModelName.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "—" : trimmed.uppercased()
+        return trimmed.isEmpty ? "—" : trimmed
     }
 
     var body: some View {
@@ -53,14 +56,23 @@ struct ModelQuickPicker: View {
             .help(config.llmModelName.isEmpty ? "Switch model" : config.llmModelName)
             .accessibilityLabel("Model: \(displayModel)")
             .accessibilityHint("Opens the model list")
-            .popover(isPresented: $isPresented, arrowEdge: .top) { popoverBody }
+            .terminalPopover(isPresented: $isPresented, arrowEdge: .top) {
+                popoverBody
+            }
             .task(id: config.llmEndpointGeneration) {
                 // Pre-warm only, so the FIRST open paints instantly. Keyed on the
                 // commit generation, never on the live URL — the Settings URL field
                 // writes that on every keystroke, which would fire one request per
                 // typed character against half-typed hosts.
+                let endpoint = liveEndpoint
                 await modelCatalog.loadIfNeeded(
-                    url: liveEndpoint.url, provider: liveEndpoint.provider)
+                    url: endpoint.url, provider: endpoint.provider)
+                if endpoint.provider.modelChosenByServer {
+                    _ = await monitor.checkNow()
+                    if let served = monitor.servedModel(baseURL: endpoint.url, provider: endpoint.provider) {
+                        config.adoptServedModel(served, baseURL: endpoint.url, provider: endpoint.provider)
+                    }
+                }
             }
             .onChange(of: liveEndpoint) { _, _ in
                 // The endpoint moved out from under an open popover — Settings is a
@@ -73,17 +85,21 @@ struct ModelQuickPicker: View {
     private var collapsedLabel: some View {
         HStack(spacing: Spacing.xxs) {
             Text(displayModel)
-                .font(Typography.term2xs)
-                .tracking(Typography.labelTracking)
-                .foregroundStyle(Colors.textSecondary)
+                .font(Typography.termXs)
+                .foregroundStyle(isCollapsedHovered ? Colors.textPrimary : Colors.textSecondary)
+                .monospacedDigit()
                 .lineLimit(1)
                 .truncationMode(.head)
             Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(Colors.textQuaternary)
+                .font(Typography.term2xs.weight(.semibold))
+                .foregroundStyle(Colors.textSecondary)
                 .accessibilityHidden(true)
         }
+        .padding(.horizontal, Spacing.xs)
+        .padding(.vertical, Spacing.xxs)
+        .background(isCollapsedHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
         .contentShape(Rectangle())
+        .onHover { isCollapsedHovered = $0 }
     }
 
     // MARK: Open / refresh
@@ -92,7 +108,7 @@ struct ModelQuickPicker: View {
         let endpoint = liveEndpoint
         pinned = endpoint
         searchText = ""
-        contentHeight = .infinity
+        contentHeight = nil
         renderedOrder = modelCatalog.models(for: endpoint.url, provider: endpoint.provider)
         isPresented = true
         refresh(endpoint)
@@ -111,7 +127,14 @@ struct ModelQuickPicker: View {
             // turn it red — that is the probe's job.
             if reachedServer { monitor.noteReachable() }
         }
-        Task { await monitor.checkNow() }
+        Task {
+            _ = await monitor.checkNow()
+            if endpoint.provider.modelChosenByServer,
+               let served = monitor.servedModel(baseURL: endpoint.url, provider: endpoint.provider)
+            {
+                config.adoptServedModel(served, baseURL: endpoint.url, provider: endpoint.provider)
+            }
+        }
     }
 
     private func pick(_ model: String) {
@@ -160,15 +183,16 @@ struct ModelQuickPicker: View {
     // MARK: Popover
 
     private var popoverBody: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xsPlus) {
             header
             TerminalDivider()
             searchField
             content
             footer
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(width: 320)
+        .fontDesign(.monospaced)
         .onChange(of: freshModels) { _, arrived in
             // Seed the freeze the first time a list actually lands while we are on
             // screen. Opening with a cold cache (first open of a session, after a
@@ -185,18 +209,28 @@ struct ModelQuickPicker: View {
             MonoLabel(text: "Models", size: .xs)
             Spacer(minLength: Spacing.xs)
             if isFetchingModels {
-                NTMSLoader(font: Typography.term2xs, color: Colors.accent)
+                NTMSLoader(font: Typography.term2xs, color: Colors.accent, allowGlitch: false)
             }
             Button {
                 if let pinned { refresh(pinned) }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
+                    .foregroundStyle(
+                        isRefreshHovered && !isFetchingModels
+                            ? Colors.textPrimary
+                            : Colors.textSecondary
+                    )
+                    .frame(width: 22, height: 22)
+                    .background(
+                        isRefreshHovered && !isFetchingModels ? Colors.surfaceHover : Color.clear,
+                        ignoresSafeAreaEdges: []
+                    )
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isFetchingModels)
+            .onHover { isRefreshHovered = $0 }
             .help("Re-request the model list")
             .accessibilityLabel("Refresh model list")
         }
@@ -210,7 +244,7 @@ struct ModelQuickPicker: View {
             .inputSurface(.field) {
                 Image(systemName: "magnifyingglass")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .accessibilityHidden(true)
             }
     }
@@ -219,18 +253,20 @@ struct ModelQuickPicker: View {
     private var content: some View {
         let visible = ModelQuickPickerLogic.filter(rows, query: searchText)
         if !visible.isEmpty {
+            let targetHeight = contentHeight ?? CGFloat(visible.count) * 28
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(visible) { row in
                         rowView(row)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                    if abs(newHeight - contentHeight) > 1 { contentHeight = newHeight }
+                    guard newHeight.isFinite, newHeight > 0 else { return }
+                    if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, 320))
+            .frame(height: min(max(targetHeight, 28), 320))
         } else if !rows.isEmpty {
             message("No models match “\(searchText)”.")
         } else if let placeholder = ModelQuickPickerLogic.placeholder(
@@ -243,7 +279,7 @@ struct ModelQuickPicker: View {
         ) {
             if placeholder == .loading {
                 HStack(spacing: Spacing.xs) {
-                    NTMSLoader(.small)
+                    NTMSLoader(.small, allowGlitch: false)
                     message(ModelQuickPickerLogic.message(for: placeholder))
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -258,7 +294,7 @@ struct ModelQuickPicker: View {
     private var footer: some View {
         if monitor.isChecking {
             HStack(spacing: Spacing.xs) {
-                NTMSLoader(font: Typography.term2xs, color: Colors.accent)
+                NTMSLoader(font: Typography.term2xs, color: Colors.accent, allowGlitch: false)
                 Text("Checking server…")
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
@@ -282,7 +318,7 @@ struct ModelQuickPicker: View {
         Button { pick(row.name) } label: {
             HStack(spacing: Spacing.xs) {
                 Text(row.name)
-                    .font(Typography.termBase)
+                    .font(Typography.termSm)
                     .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
                     // Middle, not head as the collapsed label uses: in a LIST the
@@ -303,12 +339,28 @@ struct ModelQuickPicker: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.vertical, Spacing.xxs)
-            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, Spacing.xsPlus)
+            .padding(.horizontal, Spacing.s)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                row.isSelected
+                    ? Colors.accentTint
+                    : (hoveredRowName == row.name ? Colors.surfaceHover : Color.clear),
+                ignoresSafeAreaEdges: []
+            )
+            .overlay(alignment: .leading) {
+                if row.isSelected {
+                    Rectangle()
+                        .fill(Colors.accent)
+                        .frame(width: 2)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered in
+            hoveredRowName = isHovered ? row.name : (hoveredRowName == row.name ? nil : hoveredRowName)
+        }
         .help(row.name)
         .accessibilityAddTraits(row.isSelected ? [.isSelected] : [])
     }

@@ -16,9 +16,9 @@ struct RoleEditorGeneralTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 SettingsCard(header: "Identity") {
-                    VStack(alignment: .leading, spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.s) {
                         HStack(spacing: Spacing.m) {
                             IconPickerButton(
                                 selectedIcon: $editorState.roleIcon,
@@ -43,7 +43,7 @@ struct RoleEditorGeneralTab: View {
                         // reading that would not expect a shell to run at all, and the honest
                         // reassurance is the mechanism (the sandbox blocks its writes), not a
                         // tool list that goes stale on the next admission.
-                        footer: "When enabled, the role first explores the work folder and records "
+                        info: "When enabled, the role first explores the work folder and records "
                             + "what it found with update_scratchpad; implementation then starts "
                             + "from those notes. Nothing in that stretch can change your files — "
                             + "bash included, which runs there with sandbox writes blocked. Costs "
@@ -54,7 +54,7 @@ struct RoleEditorGeneralTab: View {
                     }
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -72,7 +72,9 @@ private struct ColorPaletteRow: View {
             Text(label)
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)
-                .frame(width: 80, alignment: .leading)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 88, alignment: .leading)
 
             ScrollView(.horizontal) {
                 HStack(spacing: Spacing.xs) {
@@ -95,12 +97,12 @@ private struct ColorPaletteRow: View {
         return Button {
             selectedHex = item.hex
         } label: {
-            RoundedRectangle.squircle(CornerRadius.small)
+            Rectangle()
                 .fill(fillColor)
                 .frame(width: 20, height: 20)
                 .overlay {
                     if isWhite {
-                        RoundedRectangle.squircle(CornerRadius.small).strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                        Rectangle().strokeBorder(Colors.borderSubtle, lineWidth: 1)
                     }
                 }
                 .overlay {
@@ -110,6 +112,7 @@ private struct ColorPaletteRow: View {
                             .foregroundStyle(isLight ? Colors.textPrimary : Colors.textOnAccent)
                     }
                 }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(item.name)
@@ -125,5 +128,7 @@ private struct ColorPaletteRow: View {
         roleIconBackground: "#F6F1EB"
     )
     RoleEditorGeneralTab(editorState: $state, isEditingSupervisor: false)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
         .frame(width: 500, height: 400)
 }

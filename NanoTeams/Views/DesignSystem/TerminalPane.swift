@@ -1,116 +1,151 @@
 import SwiftUI
 
+// MARK: - TilingPaneBar
+
+/// Compact 28pt flat Phosphor Tiling pane header bar with 1pt bottom hairline.
+// periphery:ignore - used in #Preview macro below
+struct TilingPaneBar<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Text(title.uppercased())
+                .font(Typography.termXs)
+                .fontWeight(.semibold)
+                .tracking(Typography.labelTracking)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isHeader)
+
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .monospacedDigit()
+            }
+
+            Spacer(minLength: Spacing.xs)
+
+            trailing()
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: Spacing.paneHeaderHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Colors.surfaceCard)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Colors.borderSubtle)
+                .frame(height: Spacing.hairline)
+        }
+    }
+}
+
 // MARK: - TerminalPane
 
-/// A titled box-drawing pane — the design's primary container. A `surfaceCard`
-/// fill + 1px hairline border, with the title "cut into" the top border in the
-/// `┤ TITLE ├` convention. Without a title it's a plain bordered card.
+/// Flat Phosphor Tiling pane — floating uppercase eyebrow header above a `surfaceCard`
+/// box with softened 1pt hairline border (`0pt` corners, zero drop shadow).
 struct TerminalPane<Content: View>: View {
     var title: String?
-    /// Tint the cut-in title with the accent.
+    /// Tint the header strip with the accent.
     var titleAccent: Bool = false
-    /// A trailing control rendered on the title line (e.g. a Badge / count).
+    /// Emphasize perimeter border when focused.
+    var isFocused: Bool = false
+    /// A trailing control rendered on the header line (e.g. a Badge / count / action).
     var headerTrailing: AnyView?
+    /// Optional click-only `InfoTip` copy placed beside the header title (revealed on header hover).
+    var info: String? = nil
     /// Fill — defaults to the card surface; pass `.clear` for a border-only frame.
     var fill: Color = Colors.surfaceCard
     var contentPadding: CGFloat = Spacing.m
+    var horizontalContentPadding: CGFloat? = nil
     @ViewBuilder var content: () -> Content
-
-    /// The title label's and the trailing control's heights, read so the content can clear a
-    /// chip taller than its label — see `trailingOverhang`. On a text-only chip
-    /// `trailingHeight` stays 0, so the inset does too.
-    @State private var titleHeight: CGFloat = 0
-    @State private var trailingHeight: CGFloat = 0
 
     init(
         title: String? = nil,
         titleAccent: Bool = false,
+        isFocused: Bool = false,
         fill: Color = Colors.surfaceCard,
         contentPadding: CGFloat = Spacing.m,
+        horizontalContentPadding: CGFloat? = nil,
         headerTrailing: AnyView? = nil,
+        info: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.titleAccent = titleAccent
+        self.isFocused = isFocused
         self.fill = fill
         self.contentPadding = contentPadding
+        self.horizontalContentPadding = horizontalContentPadding
         self.headerTrailing = headerTrailing
+        self.info = info
         self.content = content
     }
 
-    /// How much further than the bare label the chip reaches into the content. The chip sits on
-    /// the border by its CENTRE, so a trailing control taller than the label (a pill button —
-    /// Add agent, Copy) grows it equally up and down, and only the lower half is in the
-    /// content's way. A text-only chip — or a trailing control no taller than the label — adds
-    /// nothing, so the gap under the title is the same on every pane (2026-11-08: the first line
-    /// of the AGENTS card touched its Add agent pill).
+    /// Preserved layout metric helper (`TerminalPaneTitleInsetTests`).
     nonisolated static func trailingOverhang(titleHeight: CGFloat, trailingHeight: CGFloat) -> CGFloat {
         max(0, trailingHeight - titleHeight) / 2
     }
 
-    /// Lifts the bare 10 pt label so it straddles the top border.
-    private static var labelLift: CGFloat { 6 }
-
-    private var overhang: CGFloat {
-        Self.trailingOverhang(titleHeight: titleHeight, trailingHeight: trailingHeight)
-    }
-
     var body: some View {
-        content()
-            .padding(contentPadding)
-            .padding(.top, overhang)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(fill, in: RoundedRectangle.squircle(CornerRadius.medium))
-            .overlay(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-            )
-            .overlay(alignment: .topLeading) {
-                if let title {
-                    // `labelLift` centres the 10 pt label on the top edge; a taller chip is
-                    // lifted by its overhang as well, so its label stays on the line instead of
-                    // hanging below it. (`alignmentGuide(.top)` to the chip's centre was tried
-                    // first and left the chip's TOP on the border in the rendered preview.)
-                    titleChip(title)
-                        .padding(.leading, Spacing.m)
-                        .offset(y: -Self.labelLift - overhang)
-                }
-            }
-    }
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            if let title {
+                HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.xs) {
+                        Text(title.uppercased())
+                            .font(Typography.termXs)
+                            .fontWeight(.semibold)
+                            .tracking(Typography.labelTracking)
+                            .foregroundStyle(titleAccent ? Colors.accent : Colors.textSecondary)
+                            .lineLimit(1)
+                            .accessibilityLabel(title)
+                            .accessibilityAddTraits(.isHeader)
 
-    // Accessibility is applied per-element rather than by combining the chip:
-    // `.accessibilityElement(children: .combine)` flattens descendants and DROPS
-    // their actions, so an interactive `headerTrailing` (e.g. an `InfoTip`) would
-    // be unreachable to VoiceOver and Full Keyboard Access. The label stays on the
-    // title `Text` — dropping it would leave the UPPERCASED string as the spoken
-    // label for every pane in the app.
-    private func titleChip(_ title: String) -> some View {
-        HStack(spacing: 3) {
-            Text("┤")
-                .foregroundStyle(Colors.borderSubtle)
-                .accessibilityHidden(true)
-            HStack(spacing: Spacing.xs) {
-                Text(title.uppercased())
-                    .fontWeight(.medium)
-                    .tracking(Typography.labelTracking)
-                    .foregroundStyle(titleAccent ? Colors.accent : Colors.textTertiary)
-                    .accessibilityLabel(title)
-                    .accessibilityAddTraits(.isHeader)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleHeight = $0 }
-                if let headerTrailing {
-                    headerTrailing
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { trailingHeight = $0 }
+                        if let info, !info.isEmpty {
+                            InfoTip(info, accessibilityLabel: "About \(title)")
+                        }
+                    }
+
+                    Spacer(minLength: Spacing.xs)
+
+                    if let headerTrailing {
+                        headerTrailing
+                    }
                 }
+                .padding(.horizontal, Spacing.xxs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Scoped strictly to the floating header row so `NSScrollView` editors inside
+                // `content()` never re-render when the cursor hovers over a card header.
+                .infoTipHoverScope()
             }
-            Text("├")
-                .foregroundStyle(Colors.borderSubtle)
-                .accessibilityHidden(true)
+
+            content()
+                .padding(.horizontal, horizontalContentPadding ?? contentPadding)
+                .padding(.vertical, contentPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(fill)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isFocused ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55),
+                            lineWidth: Spacing.hairline
+                        )
+                )
         }
-        .font(Typography.term2xs)
-        // The page background behind the chip masks the border line, so the
-        // title reads as cut into the top edge (panes sit on `surfacePrimary`).
-        .padding(.horizontal, 4)
-        .background(Colors.surfacePrimary)
     }
 }
 
@@ -145,26 +180,18 @@ struct DotGridBackground: View {
 
 // MARK: - TerminalDivider
 
-/// A 1px hairline `borderSubtle` rule — the DS replacement for native `Divider()`.
-/// The native control derives from `.tertiary` opacity, which produces a slightly
-/// different hue than the rest of the terminal chrome; this primitive locks
-/// every separator to the same token used for card outlines and rule labels
-/// (`Colors.borderSubtle`), so panes, list rows and section separators read as
-/// the same line.
-///
-/// Use inside view hierarchies (between rows, after sheet headers, etc.). Do NOT
-/// use inside `Menu { ... }` blocks — native `Divider()` there is real menu
-/// chrome and a `Rectangle` won't render as a menu separator.
+/// A 1px hairline rule — the DS replacement for native `Divider()`.
 struct TerminalDivider: View {
     enum Axis { case horizontal, vertical }
     var axis: Axis = .horizontal
+    var strong: Bool = false
 
     var body: some View {
         Rectangle()
-            .fill(Colors.borderSubtle)
+            .fill(strong ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55))
             .frame(
-                width: axis == .vertical ? 1 : nil,
-                height: axis == .horizontal ? 1 : nil
+                width: axis == .vertical ? Spacing.hairline : nil,
+                height: axis == .horizontal ? Spacing.hairline : nil
             )
             .accessibilityHidden(true)
     }
@@ -172,11 +199,17 @@ struct TerminalDivider: View {
 
 #Preview("TerminalPane") {
     VStack(spacing: Spacing.l) {
+        TilingPaneBar(title: "Watchtower", subtitle: "2 needs you") {
+            Text("23:42")
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
+        }
         TerminalPane(title: "Activity feed", headerTrailing: AnyView(
-            Text("RUN #4").foregroundStyle(Colors.textTertiary)
+            Text("RUN #4").font(Typography.termXs).foregroundStyle(Colors.textSecondary).monospacedDigit()
         )) {
             VStack(alignment: .leading, spacing: Spacing.s) {
-                Text("$ read_file Calculator.swift → ok").font(Typography.termSm)
+                Text("read_file Calculator.swift → ok").font(Typography.termSm)
                 Text("engineer is working…").font(Typography.termSm).foregroundStyle(Colors.accent)
             }
         }
@@ -187,4 +220,5 @@ struct TerminalDivider: View {
     .padding(Spacing.xl)
     .frame(width: 420)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

@@ -1,8 +1,9 @@
 import Foundation
 
 /// Per-folder read/write grants for the `bash` Seatbelt sandbox. `SeatbeltSandbox`
-/// enforces them and the judge is told the confinement; the table is the single
-/// source of truth for both.
+/// enforces them while `sandboxEnabled == true`, and the judge is only told about
+/// this confinement while the sandbox is active; when `sandboxEnabled == false`,
+/// these permissions are neither enforced nor surfaced to the judge.
 ///
 /// The defaults reproduce the prior hardcoded profile exactly: reads broad,
 /// writes confined to the work folder + temp dirs, credential reads blocked,

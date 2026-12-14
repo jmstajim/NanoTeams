@@ -658,6 +658,10 @@ final class ChangeRequestHandlerFlowTests: XCTestCase {
         XCTAssertTrue(reply.succeeded, "got: \(reply.text)")
         XCTAssertTrue(reply.text.uppercased().contains("TIED VOTE"),
                       "the model must learn the change carried on a tie, not a majority; got: \(reply.text)")
+        XCTAssertTrue(reply.text.contains("superseded"),
+                      "a tied auto-approval must warn that the requester's output is superseded: \(reply.text)")
+        XCTAssertTrue(reply.text.contains("build runners are withheld"),
+                      "a tied auto-approval must warn that build runners are withheld: \(reply.text)")
         XCTAssertEqual(latestRun.changeRequests[0].status, .approved)
 
         guard let targetStep = latestRun.steps.first(where: { $0.id == targetRoleID }) else {

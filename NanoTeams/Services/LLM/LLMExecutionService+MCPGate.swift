@@ -227,6 +227,7 @@ extension LLMExecutionService {
     ) -> MCPPermissionDecision {
         MCPPermissionService.evaluate(
             approvalMode: current.approvalMode,
+            judgeEnabled: current.judgeEnabled,
             serverTrusted: current.serverTrusted,
             annotations: called.descriptor.annotations,
             pin: MCPToolPin(
@@ -275,6 +276,7 @@ extension LLMExecutionService {
             argumentsJSON: call.argumentsJSON, toolName: name, entry: called)
         else { return nil }
         if current.approvalMode == .auto {
+            guard current.judgeEnabled else { return nil }
             let judgeCall = MCPJudgeCall(
                 entry: current, outgoing: outgoing, priorServerNames: priorServerNames)
             let override = delegate?.mcpJudgeOverride

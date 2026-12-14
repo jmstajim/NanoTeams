@@ -45,9 +45,12 @@ final class MeetingCoordinatorTests: XCTestCase {
         XCTAssertTrue(excluded.contains(TN.uiType))
         XCTAssertTrue(excluded.contains(TN.uiKey))
         XCTAssertTrue(excluded.contains(TN.uiScroll))
-        // 29 until 2026-09-06; `conclude_meeting` left the set when it became the
-        // coordinator's real meeting tool (granted by `speakerTools`, not stripped).
-        XCTAssertEqual(excluded.count, 29)
+        // Native macOS integration tools (Autovisor only) — never available in a meeting turn.
+        XCTAssertTrue(excluded.contains(TN.macOSCalendar))
+        XCTAssertTrue(excluded.contains(TN.macOSReminders))
+        XCTAssertTrue(excluded.contains(TN.macOSContacts))
+        // 29 + 3 native macOS tools = 32.
+        XCTAssertEqual(excluded.count, 32)
     }
 
     // MARK: - filterMeetingTools

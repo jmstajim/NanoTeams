@@ -235,8 +235,14 @@ final class ToolErrorNotePolicyTests: XCTestCase {
         let direction = try XCTUnwrap(ToolErrorNotePolicy.direction(for: envelope, allowedToolNames: []))
 
         XCTAssertTrue(direction.contains("src/foo.swift"), "got: \(direction)")
-        XCTAssertTrue(direction.lowercased().contains("exactly"), "got: \(direction)")
+        XCTAssertTrue(direction.contains("neighbouring line"), "got: \(direction)")
         XCTAssertTrue(direction.contains("re-read the region"), "got: \(direction)")
+        XCTAssertFalse(
+            direction.contains("character for character"),
+            "R1.8.6 forbids telling the model to copy whitespace byte-for-byte: \(direction)")
+        XCTAssertFalse(
+            direction.contains("whitespace, indentation"),
+            "R1.8.6 forbids telling the model to copy whitespace byte-for-byte: \(direction)")
         XCTAssertFalse(
             direction.lowercased().contains("content changed"),
             "must not falsely claim the file changed, got: \(direction)")
@@ -552,7 +558,8 @@ final class ToolErrorNotePolicyTests: XCTestCase {
 
         let direction = try XCTUnwrap(ToolErrorNotePolicy.direction(for: envelope, allowedToolNames: []))
 
-        XCTAssertTrue(direction.contains("Do NOT retry this command"), "got: \(direction)")
+        XCTAssertTrue(direction.contains("Do not retry this command"), "got: \(direction)")
+        XCTAssertFalse(direction.contains("Do NOT"), "R4.3.2 forbids ALL-CAPS emphasis: \(direction)")
         XCTAssertTrue(
             direction.contains("the block is set by policy, not by your arguments"),
             "got: \(direction)")
@@ -614,7 +621,8 @@ final class ToolErrorNotePolicyTests: XCTestCase {
             for held: Set<String> in [[ToolNames.bash], [ToolNames.bash, ToolNames.askSupervisor],
                                       [ToolNames.bash, ToolNames.waitForEvents, ToolNames.askSupervisor]] {
                 let direction = try XCTUnwrap(ToolErrorNotePolicy.direction(for: envelope, allowedToolNames: held))
-                XCTAssertTrue(direction.contains("Do NOT retry"), direction)
+                XCTAssertTrue(direction.contains("Do not retry"), direction)
+                XCTAssertFalse(direction.contains("Do NOT"), "R4.3.2 forbids ALL-CAPS emphasis: \(direction)")
                 XCTAssertFalse(direction.contains("ask_supervisor"), "no channel: \(direction)")
                 XCTAssertFalse(direction.contains("wait_for_events"), "no channel: \(direction)")
                 XCTAssertFalse(direction.lowercased().contains("supervisor"), direction)
@@ -623,13 +631,25 @@ final class ToolErrorNotePolicyTests: XCTestCase {
         }
     }
 
-    /// The gate's UPPERCASE `ToolErrorCode` and the executor's lowercase literal are one arm.
+    /// The gate's UPPERCASE `ToolErrorCode` and the executor's lowercase literal are one arm;
+    /// when the gate's envelope already says "take a different step", the direction omits the
+    /// duplicate sentence (R1.2.2 / R4.3.2), while an envelope without it still receives it.
     func testApprovalUnavailable_bothSpellingsReachTheSameArm() throws {
         let fromGate = try XCTUnwrap(ToolErrorNotePolicy.direction(
             for: Self.gateApprovalUnavailable, allowedToolNames: [ToolNames.askSupervisor]))
         let fromExecutor = try XCTUnwrap(ToolErrorNotePolicy.direction(
             for: Self.executorApprovalUnavailable, allowedToolNames: [ToolNames.askSupervisor]))
-        XCTAssertEqual(fromGate, fromExecutor)
+        XCTAssertFalse(fromGate.contains("Take a different step."),
+                       "gate message already says 'take a different step': \(fromGate)")
+        XCTAssertTrue(fromExecutor.contains("Take a different step."),
+                      "executor message lacks 'take a different step': \(fromExecutor)")
+        let plainGate = ToolExecutionResult(
+            toolName: "bash", argumentsJSON: #"{"command":"python3 test.py"}"#,
+            outputJSON: makeErrorEnvelope(code: .approvalUnavailable, message: "No human in this run."),
+            isError: true)
+        XCTAssertEqual(
+            ToolErrorNotePolicy.direction(for: plainGate, allowedToolNames: [ToolNames.askSupervisor]),
+            fromExecutor)
     }
 
     /// The precondition envelopes used to carry their own "ask the supervisor whether to
@@ -867,13 +887,30 @@ final class ToolErrorNotePolicyTests: XCTestCase {
             for: mcpEnvelope(code: .mcpDenied),
             allowedToolNames: [ToolNames.askSupervisor]))
         XCTAssertTrue(direction.contains("declined"), direction)
+        XCTAssertFalse(direction.contains("a person reviewed it"),
+                       "R1.8.5: Auto judge may have declined, not only a person: \(direction)")
+        XCTAssertTrue(direction.contains("Auto judge"), direction)
         XCTAssertTrue(direction.contains(ToolNames.askSupervisor), direction)
 
         let noChannel = try XCTUnwrap(ToolErrorNotePolicy.direction(
             for: mcpEnvelope(code: .mcpDenied),
             allowedToolNames: []))
         XCTAssertTrue(noChannel.contains("declined"), noChannel)
+        XCTAssertFalse(noChannel.contains("a person reviewed it"), noChannel)
         XCTAssertFalse(noChannel.contains(ToolNames.askSupervisor), noChannel)
+    }
+
+    /// `default:` stays silent when the envelope already carries a machine-copyable `next` hint
+    /// (matching `INVALID_ARGS`, R1.4.2 / R3.5.3) so generic advice never overwrites the recency slot.
+    func testDefault_withNextHint_returnsNil() {
+        let envelope = ToolExecutionResult(
+            toolName: ToolNames.readFile,
+            argumentsJSON: #"{"path":"missing.md"}"#,
+            outputJSON: #"{"ok":false,"error":{"code":"FILE_NOT_FOUND","message":"File not found."},"next":{"tool":"list_files","args":{"path":"."},"reason":"List files to verify the path."}}"#,
+            isError: true)
+        XCTAssertNil(
+            ToolErrorNotePolicy.direction(for: envelope, allowedToolNames: [ToolNames.readFile, ToolNames.listFiles]),
+            "an error carrying a structured `next` hint must not append the generic fallback note")
     }
 
     /// When the Auto judge itself fails closed (transport failure, unparseable reply, or

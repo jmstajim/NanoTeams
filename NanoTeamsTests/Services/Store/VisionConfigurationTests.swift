@@ -47,6 +47,30 @@ final class VisionConfigurationTests: XCTestCase {
         XCTAssertNil(config.visionLLMConfig)
     }
 
+    func testEnabled_onSplashWithBlankModel_isConfiguredWheneverURLIsPresent() {
+        config.llmProvider = .splash
+        config.llmBaseURLString = "http://127.0.0.1:8000"
+        config.llmModelName = ""
+        config.visionEnabled = true
+        config.visionModelName = ""
+        XCTAssertTrue(config.isVisionConfigured)
+        XCTAssertEqual(config.visionLLMConfig?.provider, .splash)
+        XCTAssertEqual(config.visionLLMConfig?.baseURLString, "http://127.0.0.1:8000")
+        XCTAssertEqual(config.visionLLMConfig?.modelName, "")
+
+        config.llmBaseURLString = "   "
+        XCTAssertFalse(config.isVisionConfigured)
+        XCTAssertNil(config.visionLLMConfig)
+
+        config.llmProvider = .lmStudio
+        config.llmModelName = ""
+        config.visionProvider = .splash
+        config.visionBaseURLString = "http://127.0.0.1:8001"
+        XCTAssertTrue(config.isVisionConfigured)
+        XCTAssertEqual(config.visionLLMConfig?.provider, .splash)
+        XCTAssertEqual(config.visionLLMConfig?.baseURLString, "http://127.0.0.1:8001")
+    }
+
     /// Use global model: `visionModelName` is empty, but the global model
     /// is set. Pre-fix this returned `false` and broke vision.
     func testEnabled_visionEmpty_globalSet_isConfigured() {
@@ -280,6 +304,296 @@ final class VisionConfigurationTests: XCTestCase {
         XCTAssertTrue(config.visionEnabled)
         let reloaded = StoreConfiguration(storage: storage)
         XCTAssertTrue(reloaded.visionEnabled)
+    }
+
+    // MARK: - Native main-model vision availability (`isVisionAvailable`)
+
+    func testIsVisionAvailable_splashServedVisionTrue_keepsVisionConfiguredFalse_andAvailableTrue() throws {
+        config.llmProvider = .splash
+        config.llmBaseURLString = "http://127.0.0.1:8000"
+        config.llmModelName = ""
+        config.visionEnabled = false
+
+        let visionServed = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4", "local"], contextLength: 65_536, vision: true))
+        config.adoptServedModel(visionServed, baseURL: "http://127.0.0.1:8000/", provider: .splash)
+
+        XCTAssertFalse(config.isVisionConfigured, "separate Vision override remains off")
+        XCTAssertNil(config.visionLLMConfig)
+        XCTAssertTrue(config.isVisionAvailable, "native Splash vision satisfies availability")
+
+        // Alias works too.
+        config.llmModelName = "local"
+        XCTAssertTrue(config.isVisionAvailable)
+
+        // Restart onto a text-only model flips availability back off.
+        let textServed = try XCTUnwrap(
+            ServedModel(names: ["org/text:Q4"], contextLength: 65_536, vision: false))
+        config.adoptServedModel(textServed, baseURL: "http://127.0.0.1:8000", provider: .splash)
+        XCTAssertFalse(config.isVisionAvailable)
+
+        // Switching to a different provider does not leak Splash's verdict.
+        config.adoptServedModel(visionServed, baseURL: "http://127.0.0.1:8000", provider: .splash)
+        XCTAssertTrue(config.isVisionAvailable)
+        config.llmProvider = .lmStudio
+        config.llmBaseURLString = "http://127.0.0.1:1234"
+        config.llmModelName = "org/vlm:Q4"
+        XCTAssertFalse(config.isVisionAvailable)
+    }
+
+    func testIsVisionAvailable_respectsRoleOverrides_andResetsOnResetToDefaults() throws {
+        config.llmProvider = .lmStudio
+        config.llmBaseURLString = "http://127.0.0.1:1234"
+        config.llmModelName = "text-only"
+        config.visionEnabled = false
+
+        let roleVisionConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "Qwen-VL")
+        config.noteModelVisionSupport(true, for: roleVisionConfig)
+
+        XCTAssertFalse(config.isVisionAvailable)
+        XCTAssertTrue(config.isVisionAvailable(for: LLMOverride(modelName: "qwen-vl")))
+
+        // Endpoint-only Splash role override reads the served model's vision flag for that server.
+        let splashVision = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true))
+        config.noteServedModelVision(splashVision, baseURL: "http://127.0.0.1:8001", provider: .splash)
+        XCTAssertTrue(config.isVisionAvailable(
+            for: LLMOverride(baseURLString: "http://127.0.0.1:8001", provider: .splash)))
+
+        // Reset clears transient observed verdicts.
+        config.resetToDefaults()
+        config.visionEnabled = false
+        XCTAssertFalse(config.isVisionAvailable(for: LLMOverride(modelName: "qwen-vl")))
+    }
+
+    func testToolSchemas_keepsAnalyzeImageWhenCachedMainModelSupportsVision_andRespectsRoleOverride() async throws {
+        let service = LLMExecutionService(repository: NTMSRepository())
+        let delegate = MockLLMExecutionDelegate()
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = LLMConfig(
+            provider: .splash, baseURLString: "http://127.0.0.1:8000", modelName: "org/vlm:Q4")
+        service.attach(delegate: delegate)
+        service.noteServedModel(
+            try XCTUnwrap(ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true)),
+            baseURLString: "http://127.0.0.1:8000")
+
+        let globalRole = TeamRoleDefinition(
+            id: UUID().uuidString,
+            name: "Global Role",
+            prompt: "p",
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: [])
+        )
+        let textOverrideRole = TeamRoleDefinition(
+            id: UUID().uuidString,
+            name: "Text Override Role",
+            prompt: "p",
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: []),
+            llmOverride: LLMOverride(
+                baseURLString: "http://127.0.0.1:1234", modelName: "text-only", provider: .lmStudio)
+        )
+        let team = Team(
+            name: "T", roles: [globalRole, textOverrideRole], artifacts: [],
+            settings: TeamSettings(), graphLayout: TeamGraphLayout()
+        )
+
+        let globalSchemas = service.toolSchemas(
+            forDefinition: globalRole, team: team, humanPresent: true)
+        XCTAssertTrue(globalSchemas.contains { $0.name == ToolNames.analyzeImage })
+
+        let overrideSchemas = service.toolSchemas(
+            forDefinition: textOverrideRole, team: team, humanPresent: true)
+        XCTAssertFalse(overrideSchemas.contains { $0.name == ToolNames.analyzeImage })
+    }
+
+    func testOrchestrator_mirrorsVisionProbeToConfiguration_andExposesResolveAndCachedAvailability() async {
+        let client = ServedModelStubClient()
+        client.visionAnswer = true
+        let service = LLMExecutionService(repository: NTMSRepository(), clientFactory: { client })
+        config.llmProvider = .lmStudio
+        config.llmBaseURLString = "http://127.0.0.1:1234"
+        config.llmModelName = "qwen-vl"
+        config.visionEnabled = false
+
+        let store = TestOrchestrator.make(llmExecutionService: service, configuration: config)
+        XCTAssertFalse(store.configuration.isVisionAvailable)
+        XCTAssertFalse(store.cachedVisionAvailable(for: nil))
+
+        let resolved = await store.resolveVisionAvailability(for: store.globalLLMConfig)
+        XCTAssertTrue(resolved)
+        XCTAssertTrue(store.configuration.isVisionAvailable, "onModelVisionObserved must update StoreConfiguration")
+        XCTAssertTrue(store.cachedVisionAvailable(for: nil))
+        XCTAssertEqual(client.visionProbes, 1)
+    }
+
+    func testAdoptServedModel_syncsRestartVisionFlipIntoOrchestratorExecutionServiceAndCachedAvailability() async throws {
+        let base = "http://127.0.0.1:8000"
+        let client = ServedModelStubClient()
+        let service = LLMExecutionService(repository: NTMSRepository(), clientFactory: { client })
+        config.llmProvider = .splash
+        config.llmBaseURLString = base
+        config.llmModelName = "org/vlm:Q4"
+        config.visionEnabled = false
+
+        let store = TestOrchestrator.make(llmExecutionService: service, configuration: config)
+        let role = TeamRoleDefinition(
+            id: UUID().uuidString, name: "Worker", prompt: "p",
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage],
+            usePlanningPhase: false, dependencies: RoleDependencies())
+
+        let visionServed = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: true))
+        store.configuration.adoptServedModel(visionServed, baseURL: base, provider: .splash)
+        XCTAssertTrue(store.configuration.isVisionAvailable)
+        XCTAssertTrue(store.cachedVisionAvailable(for: nil))
+        XCTAssertEqual(service.mainModelVisionCache["\(base)|org/vlm:Q4"], true)
+        XCTAssertTrue(service.toolSchemas(forDefinition: role, humanPresent: true)
+            .contains { $0.name == ToolNames.analyzeImage })
+
+        // Simulate Settings-card refresh after Splash restarts under the SAME name with vision: false.
+        let textRestart = try XCTUnwrap(
+            ServedModel(names: ["org/vlm:Q4"], contextLength: 65_536, vision: false))
+        store.configuration.adoptServedModel(textRestart, baseURL: base, provider: .splash)
+        XCTAssertFalse(store.configuration.isVisionAvailable)
+        XCTAssertFalse(store.cachedVisionAvailable(for: nil), "stale true must not outlive fresh false")
+        XCTAssertEqual(service.mainModelVisionCache["\(base)|org/vlm:Q4"], false)
+        XCTAssertFalse(service.toolSchemas(forDefinition: role, humanPresent: true)
+            .contains { $0.name == ToolNames.analyzeImage })
+
+        // Direct execution-service update to false must also beat a stale true in configuration.
+        store.configuration.noteServedModelVision(visionServed, baseURL: base, provider: .splash)
+        service.noteServedModel(textRestart, baseURLString: base)
+        XCTAssertFalse(store.cachedVisionAvailable(for: nil),
+                       "explicit false in execution cache must not be masked by || with configuration")
+
+        // Standalone orchestrator `resolveServedModel` (without AppDependencyWiring.wire) updates config.
+        client.served = visionServed
+        _ = try await store.resolveServedModel(for: store.globalLLMConfig)
+        XCTAssertTrue(store.configuration.isVisionAvailable)
+        XCTAssertTrue(store.cachedVisionAvailable(for: nil))
+    }
+
+    func testNoteModelVisionSupport_replacesPriorSplashServerEntry_andSameModelCasingEntry() {
+        let splashBase = "http://127.0.0.1:8000"
+        config.llmProvider = .splash
+        config.llmBaseURLString = splashBase
+        config.llmModelName = ""
+        config.visionEnabled = false
+
+        config.noteModelVisionSupport(
+            true,
+            for: LLMConfig(provider: .splash, baseURLString: splashBase, modelName: "org/old-vlm:Q4"))
+        config.noteModelVisionSupport(
+            false,
+            for: LLMConfig(provider: .splash, baseURLString: splashBase, modelName: "org/new-text:Q4"))
+        let splashEntries = config.observedModelVisionSupport.filter {
+            $0.key.provider == .splash && $0.key.normalizedBase == splashBase
+        }
+        XCTAssertEqual(splashEntries.count, 1, "single-model Splash server must not retain conflicting entries")
+        XCTAssertFalse(config.isVisionAvailable)
+
+        let lmsBase = "http://127.0.0.1:1234"
+        config.llmProvider = .lmStudio
+        config.llmBaseURLString = lmsBase
+        config.llmModelName = "QWEN-VL"
+        config.noteModelVisionSupport(
+            true,
+            for: LLMConfig(provider: .lmStudio, baseURLString: lmsBase, modelName: "Qwen-VL"))
+        config.noteModelVisionSupport(
+            false,
+            for: LLMConfig(provider: .lmStudio, baseURLString: lmsBase, modelName: "qwen-vl"))
+        let lmsEntries = config.observedModelVisionSupport.filter {
+            $0.key.provider == .lmStudio && $0.key.normalizedBase == lmsBase
+        }
+        XCTAssertEqual(lmsEntries.count, 1, "casing-equivalent entries must replace rather than conflict")
+        XCTAssertFalse(config.isVisionAvailable)
+    }
+
+    func testStaleSplashRoleOverride_readsCurrentServedVisionInConfigurationAndToolSchemas() throws {
+        let base = "http://127.0.0.1:8000"
+        config.llmProvider = .splash
+        config.llmBaseURLString = base
+        config.llmModelName = "org/new-vlm:Q4"
+        config.visionEnabled = false
+
+        let staleOverride = LLMOverride(modelName: "org/old-vlm:Q4")
+        let visionServed = try XCTUnwrap(
+            ServedModel(names: ["org/new-vlm:Q4"], contextLength: 65_536, vision: true))
+        config.adoptServedModel(visionServed, baseURL: base, provider: .splash)
+        XCTAssertTrue(config.isVisionAvailable(for: staleOverride),
+                      "stale Splash role override auto-resolves to current served model")
+
+        let service = LLMExecutionService(repository: NTMSRepository())
+        let delegate = MockLLMExecutionDelegate()
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = LLMConfig(
+            provider: .splash, baseURLString: base, modelName: "org/new-vlm:Q4")
+        service.attach(delegate: delegate)
+        service.noteServedModel(visionServed, baseURLString: base)
+
+        let staleConfig = LLMConfig(
+            provider: .splash, baseURLString: base, modelName: "org/old-vlm:Q4",
+            allowsServedModelFallback: true)
+        let strictConfig = LLMConfig(
+            provider: .splash, baseURLString: base, modelName: "org/old-vlm:Q4",
+            allowsServedModelFallback: false)
+        XCTAssertEqual(service.cachedMainModelSeesImages(config: staleConfig), true)
+        XCTAssertNil(service.cachedMainModelSeesImages(config: strictConfig))
+
+        let staleRole = TeamRoleDefinition(
+            id: UUID().uuidString, name: "Stale Role", prompt: "p",
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: staleOverride)
+        XCTAssertTrue(service.toolSchemas(forDefinition: staleRole, humanPresent: true)
+            .contains { $0.name == ToolNames.analyzeImage })
+
+        let textServed = try XCTUnwrap(
+            ServedModel(names: ["org/new-text:Q4"], contextLength: 65_536, vision: false))
+        config.adoptServedModel(textServed, baseURL: base, provider: .splash)
+        service.noteServedModel(textServed, baseURLString: base)
+        XCTAssertFalse(config.isVisionAvailable(for: staleOverride))
+        XCTAssertEqual(service.cachedMainModelSeesImages(config: staleConfig), false)
+        XCTAssertFalse(service.toolSchemas(forDefinition: staleRole, humanPresent: true)
+            .contains { $0.name == ToolNames.analyzeImage })
+    }
+
+    func testCachedMainModelSeesImages_lmStudioMatchesCaseAndWhitespace() {
+        let base = "http://127.0.0.1:1234"
+        let service = LLMExecutionService(repository: NTMSRepository())
+        let delegate = MockLLMExecutionDelegate()
+        delegate.visionLLMConfig = nil
+        delegate.globalLLMConfig = LLMConfig(
+            provider: .lmStudio, baseURLString: base, modelName: "text-only")
+        service.attach(delegate: delegate)
+        service.mainModelVisionCache["\(base)|Qwen-VL"] = true
+
+        XCTAssertEqual(
+            service.cachedMainModelSeesImages(
+                config: LLMConfig(provider: .lmStudio, baseURLString: base, modelName: "qwen-vl")),
+            true)
+        XCTAssertEqual(
+            service.cachedMainModelSeesImages(
+                config: LLMConfig(provider: .lmStudio, baseURLString: base + "/", modelName: " Qwen-VL ")),
+            true)
+        XCTAssertNil(
+            service.cachedMainModelSeesImages(
+                config: LLMConfig(provider: .lmStudio, baseURLString: base, modelName: "")))
+        XCTAssertNil(
+            service.cachedMainModelSeesImages(
+                config: LLMConfig(provider: .lmStudio, baseURLString: base, modelName: "other")))
+
+        let role = TeamRoleDefinition(
+            id: UUID().uuidString, name: "Case Role", prompt: "p",
+            toolIDs: [ToolNames.readFile, ToolNames.analyzeImage],
+            usePlanningPhase: false, dependencies: RoleDependencies(),
+            llmOverride: LLMOverride(modelName: "qwen-vl"))
+        XCTAssertTrue(service.toolSchemas(forDefinition: role, humanPresent: true)
+            .contains { $0.name == ToolNames.analyzeImage })
     }
 }
 

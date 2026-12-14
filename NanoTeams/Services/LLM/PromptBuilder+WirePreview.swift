@@ -46,6 +46,12 @@ nonisolated extension PromptBuilder {
         /// to approve. Default `.empty` — a preview surface that has not been handed a
         /// catalogue has none, and renders the bytes this app rendered before MCP existed.
         let mcpTools: MCPResolvedTools
+        /// Native macOS integrations policy (Autovisor only) — mirrors
+        /// `StoreConfiguration.effectiveMacOSIntegrationsPolicy` so the Autovisor
+        /// wire preview reflects enabled Calendar / Reminders / Contacts tools
+        /// byte-for-byte with runtime. Default `.default` (off) keeps existing
+        /// call sites compiling and unchanged.
+        let macOSPolicy: MacOSIntegrationPolicy
         let globalContext: String
         /// `.meeting` kind only: preview the prompt the **coordinator** would
         /// see at turn 1 (mid- and late-meeting branches are runtime-dynamic
@@ -79,6 +85,7 @@ nonisolated extension PromptBuilder {
             isVisionConfigured: Bool,
             approval: ToolApprovalAvailability,
             mcpTools: MCPResolvedTools = .empty,
+            macOSPolicy: MacOSIntegrationPolicy = .default,
             globalContext: String,
             isCoordinator: Bool = false,
             agentInstructions: AgentInstructionsSnapshot? = nil,
@@ -94,6 +101,7 @@ nonisolated extension PromptBuilder {
             self.isVisionConfigured = isVisionConfigured
             self.approval = approval
             self.mcpTools = mcpTools
+            self.macOSPolicy = macOSPolicy
             self.globalContext = globalContext
             self.isCoordinator = isCoordinator
             self.agentInstructions = agentInstructions
@@ -535,7 +543,8 @@ nonisolated extension PromptBuilder {
             // Autovisor Manager role's create_managed_task preview stays
             // byte-identical to the wire when generation is disabled for the folder.
             autovisorTeamPolicy: inputs.workFolder.map { AutovisorTeamPolicy(settings: $0.settings) } ?? .unrestricted,
-            mcpTools: inputs.mcpTools
+            mcpTools: inputs.mcpTools,
+            macOSPolicy: inputs.macOSPolicy
         )
     }
 

@@ -13,20 +13,20 @@ struct LLMErrorHandlingCard: View {
         SettingsCard(
             header: "Network & Error Handling"
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 LLMStepperSettingsRow(
                     title: "Request Timeout (s)",
                     value: $config.llmRequestTimeoutSeconds,
                     range: 0...86_400,
                     step: timeoutStep(for: config.llmRequestTimeoutSeconds),
-                    caption: "0 = no timeout (wait indefinitely). Increase for reasoning/MoE models with long first-token latency."
+                    info: "0 = no timeout (wait indefinitely). Increase for reasoning/MoE models with long first-token latency."
                 )
 
                 LLMStepperSettingsRow(
                     title: "Error Retries",
                     value: $config.maxLLMRetries,
                     range: 0...1000,
-                    caption: "Retries re-issue the call on server errors. 0 = unlimited."
+                    info: "Retries re-issue the call on server errors. 0 = unlimited."
                 )
 
                 SettingsToggleRow(
@@ -41,7 +41,7 @@ struct LLMErrorHandlingCard: View {
                     range: AppDefaults.autoCompactBudgetPercentRange.lowerBound
                         ... AppDefaults.autoCompactBudgetPercentRange.upperBound,
                     step: 5,
-                    caption: "Summarises a role's conversation once it fills this share of "
+                    info: "Summarises a role's conversation once it fills this share of "
                         + "the model's window; system prompt, task brief and Supervisor turns "
                         + "stay verbatim."
                 )

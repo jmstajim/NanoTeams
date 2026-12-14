@@ -220,4 +220,154 @@ final class TeammateConsultationExtendedTests: XCTestCase {
             status: .pending
         )
     }
+
+    // MARK: - Transient Stream Retry (P1.5)
+
+    @MainActor
+    func testHandleTeammateConsultation_transientErrorRecoversOnRetry() async {
+        let (service, delegate, task) = makeConsultationHarness()
+        defer { _ = delegate }
+        let client = ScriptedConsultationRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(503, "warming up")),
+            .success("Use structured concurrency."),
+        ])
+
+        let reply = await service.handleTeammateConsultation(
+            stepID: "team_swe",
+            consultedRoleID: "team_pm",
+            question: "Should we batch?",
+            context: nil,
+            requestingRole: .softwareEngineer,
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: client,
+            config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
+        )
+
+        XCTAssertTrue(reply.succeeded, "transient error should recover on retry: \(reply.text)")
+        XCTAssertEqual(reply.text, "Use structured concurrency.")
+        XCTAssertEqual(client.callCount, 2)
+    }
+
+    @MainActor
+    func testHandleTeammateConsultation_persistentTransientErrorCapsAtTwoRetries() async {
+        let (service, delegate, task) = makeConsultationHarness()
+        defer { _ = delegate }
+        let client = ScriptedConsultationRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .failure(LLMClientError.badHTTPStatus(503, "down")),
+            .success("too late"),
+        ])
+
+        let reply = await service.handleTeammateConsultation(
+            stepID: "team_swe",
+            consultedRoleID: "team_pm",
+            question: "Should we batch?",
+            context: nil,
+            requestingRole: .softwareEngineer,
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: client,
+            config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
+        )
+
+        XCTAssertFalse(reply.succeeded)
+        XCTAssertEqual(client.callCount, 3, "initial attempt + 2 retries max")
+    }
+
+    @MainActor
+    func testHandleTeammateConsultation_permanentErrorDoesNotRetry() async {
+        let (service, delegate, task) = makeConsultationHarness()
+        defer { _ = delegate }
+        let client = ScriptedConsultationRetryClient(outcomes: [
+            .failure(LLMClientError.badHTTPStatus(404, "model_not_found")),
+            .success("should not run"),
+        ])
+
+        let reply = await service.handleTeammateConsultation(
+            stepID: "team_swe",
+            consultedRoleID: "team_pm",
+            question: "Should we batch?",
+            context: nil,
+            requestingRole: .softwareEngineer,
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: client,
+            config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
+        )
+
+        XCTAssertFalse(reply.succeeded)
+        XCTAssertEqual(client.callCount, 1, "permanent 404 must not retry")
+    }
+
+    @MainActor
+    private func makeConsultationHarness() -> (LLMExecutionService, MockLLMExecutionDelegate, NTMSTask) {
+        let service = LLMExecutionService(repository: NTMSRepository())
+        service.retryDelaySeconds = 0
+        let delegate = MockLLMExecutionDelegate()
+        let pm = TeamRoleDefinition(
+            id: "team_pm", name: "Product Manager", prompt: "p",
+            toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(), systemRoleID: "productManager")
+        let swe = TeamRoleDefinition(
+            id: "team_swe", name: "Software Engineer", prompt: "p",
+            toolIDs: [ToolNames.askTeammate], usePlanningPhase: false,
+            dependencies: RoleDependencies(), systemRoleID: "softwareEngineer")
+        let team = Team(
+            name: "ConsultTeam", roles: [pm, swe], artifacts: [],
+            settings: .default, graphLayout: TeamGraphLayout())
+        let step = StepExecution(id: "team_swe", role: .softwareEngineer, title: "SWE", status: .running)
+        var task = NTMSTask(id: 77, title: "T", supervisorTask: "b", runs: [Run(id: 0, steps: [step])])
+        task.preferredTeamID = team.id
+        delegate.taskToMutate = task
+        delegate.snapshot = WorkFolderContext(
+            projection: WorkFolderProjection(
+                state: WorkFolderState(name: "T", activeTeamID: team.id),
+                settings: .defaults, teams: [team]),
+            tasksIndex: TasksIndex(), toolDefinitions: [],
+            activeTaskID: task.id, activeTask: task)
+        service.attach(delegate: delegate)
+        service._testRegisterStepTask(stepID: "team_swe", taskID: task.id)
+        return (service, delegate, task)
+    }
+}
+
+private final class ScriptedConsultationRetryClient: LLMClient, @unchecked Sendable {
+    enum Outcome {
+        case success(String)
+        case failure(Error)
+    }
+
+    private let lock = NSLock()
+    private var _callCount = 0
+    var callCount: Int { lock.withLock { _callCount } }
+    private let outcomes: [Outcome]
+
+    init(outcomes: [Outcome]) { self.outcomes = outcomes }
+
+    func streamChat(
+        config _: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        let outcome: Outcome = lock.withLock {
+            let idx = min(_callCount, outcomes.count - 1)
+            _callCount += 1
+            return outcomes[idx]
+        }
+        return AsyncThrowingStream { continuation in
+            switch outcome {
+            case .success(let text):
+                continuation.yield(StreamEvent(contentDelta: text))
+                continuation.finish()
+            case .failure(let error):
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
 }

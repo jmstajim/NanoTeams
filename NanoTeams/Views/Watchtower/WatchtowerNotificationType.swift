@@ -36,6 +36,16 @@ nonisolated enum WatchtowerNotificationType {
     case mcpApprovalNeeded(
         stepID: String, taskID: Int, toolName: String, serverName: String, role: Role,
         createdAt: Date)
+    /// A native macOS integration call (Calendar, Reminders, Contacts — Autovisor only)
+    /// is HELD awaiting Supervisor approval.
+    case macOSApprovalNeeded(
+        stepID: String, taskID: Int, integrationName: String, action: String, role: Role,
+        createdAt: Date)
+    /// A computer-use action (screen capture, click, typing, key press, scroll)
+    /// is HELD awaiting Supervisor approval.
+    case computerUseApprovalNeeded(
+        stepID: String, taskID: Int, actionSummary: String, targetApp: String?, role: Role,
+        createdAt: Date)
 
     func icon(isChatMode: Bool) -> String {
         switch self {
@@ -46,6 +56,8 @@ nonisolated enum WatchtowerNotificationType {
         case .timedOut: return "clock.badge.exclamationmark"
         case .bashApprovalNeeded: return "terminal"
         case .mcpApprovalNeeded: return "server.rack"
+        case .macOSApprovalNeeded: return "macwindow"
+        case .computerUseApprovalNeeded: return "cursorarrow.rays"
         }
     }
 
@@ -56,7 +68,9 @@ nonisolated enum WatchtowerNotificationType {
         case .failed: return Colors.error
         case .taskDone: return Colors.success
         case .timedOut: return Colors.warning
-        case .bashApprovalNeeded, .mcpApprovalNeeded: return Colors.warning
+        case .bashApprovalNeeded, .mcpApprovalNeeded, .macOSApprovalNeeded,
+             .computerUseApprovalNeeded:
+            return Colors.warning
         }
     }
 
@@ -76,6 +90,13 @@ nonisolated enum WatchtowerNotificationType {
             return "\(role.displayName) wants to run a command"
         case .mcpApprovalNeeded(_, _, let toolName, let serverName, let role, _):
             return "\(role.displayName) wants to call \(toolName) on \(serverName)"
+        case .macOSApprovalNeeded(_, _, let integrationName, let action, let role, _):
+            return "\(role.displayName) wants to run \(action) on \(integrationName)"
+        case .computerUseApprovalNeeded(_, _, _, let targetApp, let role, _):
+            if let targetApp, !targetApp.isEmpty {
+                return "\(role.displayName) wants to control \(targetApp)"
+            }
+            return "\(role.displayName) wants to control the screen"
         }
     }
 
@@ -86,7 +107,9 @@ nonisolated enum WatchtowerNotificationType {
     var requiresAction: Bool {
         switch self {
         case .supervisorInput, .acceptance, .taskDone: return true
-        case .failed, .timedOut, .bashApprovalNeeded, .mcpApprovalNeeded: return false
+        case .failed, .timedOut, .bashApprovalNeeded, .mcpApprovalNeeded, .macOSApprovalNeeded,
+             .computerUseApprovalNeeded:
+            return false
         }
     }
 
@@ -100,7 +123,9 @@ nonisolated enum WatchtowerNotificationType {
     var needsAttention: Bool {
         switch self {
         case .supervisorInput, .acceptance, .taskDone, .failed, .timedOut,
-             .bashApprovalNeeded, .mcpApprovalNeeded: return true
+             .bashApprovalNeeded, .mcpApprovalNeeded, .macOSApprovalNeeded,
+             .computerUseApprovalNeeded:
+            return true
         }
     }
 
@@ -133,6 +158,10 @@ nonisolated enum WatchtowerNotificationType {
         // Never the call key: it carries the raw arguments document and a \u{1}.
         case .mcpApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
             return "mcp::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
+        case .macOSApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
+            return "macos::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
+        case .computerUseApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
+            return "computer_use::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
         }
     }
 }
@@ -174,7 +203,9 @@ nonisolated extension Run {
         task: NTMSTask,
         teamRoles: [TeamRoleDefinition],
         bashApprovals: [BashApprovalRequest] = [],
-        mcpApprovals: [MCPApprovalRequest] = []
+        mcpApprovals: [MCPApprovalRequest] = [],
+        macOSApprovals: [MacOSApprovalRequest] = [],
+        computerUseApprovals: [ComputerUseApprovalRequest] = []
     ) -> [WatchtowerNotificationType] {
         var notifications: [WatchtowerNotificationType] = []
         var seenStepIDs: Set<String> = []
@@ -197,6 +228,30 @@ nonisolated extension Run {
             notifications.append(.mcpApprovalNeeded(
                 stepID: req.stepID, taskID: req.taskID, toolName: req.toolTitle,
                 serverName: req.serverDisplayName, role: role, createdAt: req.createdAt))
+        }
+
+        // Held native macOS integration calls (Autovisor only).
+        if !macOSApprovals.isEmpty {
+            let roleByStepID = Dictionary(steps.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
+            for req in macOSApprovals where req.taskID == task.id {
+                let role = roleByStepID[req.stepID] ?? Role.fromID(req.stepID)
+                notifications.append(.macOSApprovalNeeded(
+                    stepID: req.stepID, taskID: req.taskID,
+                    integrationName: req.integration.displayName, action: req.action,
+                    role: role, createdAt: req.createdAt))
+            }
+        }
+
+        // Held computer-use actions (cross-task discoverable; screenshot + decision card live in the task feed).
+        if !computerUseApprovals.isEmpty {
+            let roleByStepID = Dictionary(steps.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
+            for req in computerUseApprovals where req.taskID == task.id {
+                let role = roleByStepID[req.stepID] ?? Role.fromID(req.stepID)
+                notifications.append(.computerUseApprovalNeeded(
+                    stepID: req.stepID, taskID: req.taskID,
+                    actionSummary: req.actionSummary, targetApp: req.targetApp,
+                    role: role, createdAt: req.createdAt))
+            }
         }
 
         // One producer for all three surfaces, so the banner, the composer chip and the

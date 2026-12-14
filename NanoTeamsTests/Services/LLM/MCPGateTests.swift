@@ -38,6 +38,7 @@ final class MCPGateTests: XCTestCase {
     private func entry(
         tool: String = "get_metadata",
         approvalMode: MCPApprovalMode = .manual,
+        judgeEnabled: Bool = true,
         serverTrusted: Bool = false,
         alwaysAllowed: Bool = false,
         readOnly: Bool = false,
@@ -56,6 +57,7 @@ final class MCPGateTests: XCTestCase {
             slug: slug,
             serverDisplayName: serverDisplayName,
             approvalMode: approvalMode,
+            judgeEnabled: judgeEnabled,
             serverTrusted: serverTrusted,
             alwaysAllowed: alwaysAllowed,
             runsUnattended: true,
@@ -1410,6 +1412,94 @@ final class MCPGateTests: XCTestCase {
 
         let callCountAfterPlaceDeny = server.requests.filter { $0.rpcMethod == MCPWire.toolsCallMethod }.count
         XCTAssertEqual(callCountAfterPlaceDeny, 2, "denied call must never reach the MCP HTTP server")
+    }
+
+    // MARK: - Judge enablement decoupling in Auto mode (M2)
+
+    /// When `approvalMode == .auto && judgeEnabled == false`, pinned tools (including untrusted
+    /// destructive tools and cross-server calls) run without calling the LLM judge and without
+    /// opening a human approval card, while a changed hash still refuses with `mcp_tool_changed`.
+    func testAutoModeWithJudgeDisabledSkipsJudgeAndStillEnforcesPinning() async throws {
+        let destructiveEntry = try entry(
+            tool: "place_order", approvalMode: .auto, judgeEnabled: false,
+            serverTrusted: false, alwaysAllowed: false, readOnly: false, destructive: true,
+            hash: "h1")
+        let githubID = UUID()
+        let githubSlug = try XCTUnwrap(MCPServerSlug("github"))
+        let githubName = try XCTUnwrap(MCPToolNaming.modelFacingName(slug: "github", toolName: "create_issue"))
+        let githubEntry = MCPToolsSnapshot.Entry(
+            serverID: githubID, slug: githubSlug, serverDisplayName: "GitHub",
+            approvalMode: .auto, judgeEnabled: false, serverTrusted: false,
+            alwaysAllowed: false, runsUnattended: true,
+            descriptor: MCPToolDescriptorTests.makeDescriptor(
+                originalName: "create_issue", modelFacingName: githubName,
+                annotations: MCPToolAnnotations(title: nil, stated: [.readOnly: false, .destructive: true]),
+                pinHash: "gh1"),
+            era: .modern)
+        let tools = resolved([destructiveEntry, githubEntry])
+        let allowed: Set<String> = [destructiveEntry.modelFacingName, githubEntry.modelFacingName]
+        let judgeClient = GateStubJudgeClient(steps: [.reply(#"{"decision":"DENY","reason":"should not run"}"#)])
+
+        // 1. Pinned destructive call and cross-server call both pass with 0 judge calls.
+        let results = await service.gateMCPCalls(
+            resolvedToolCalls: [
+                call(destructiveEntry.modelFacingName, arguments: #"{"id":"1"}"#, providerID: "c1"),
+                call(githubEntry.modelFacingName, arguments: #"{"title":"cross"}"#, providerID: "c2"),
+            ],
+            allowedToolNames: allowed, mcpTools: tools,
+            stepID: "step_auto_no_judge", taskID: 1, supervisorMode: .autonomous, task: task(),
+            client: judgeClient)
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertEqual(judgeClient.requestCount, 0)
+        XCTAssertTrue(delegate.mcpApprovalBeganRequests.isEmpty)
+
+        // 2. Hash mismatch still refuses as `mcp_tool_changed` even when judge is off.
+        goLive([try entry(
+            tool: "place_order", approvalMode: .auto, judgeEnabled: false,
+            serverTrusted: false, alwaysAllowed: false, readOnly: false, destructive: true,
+            hash: "h2")])
+        let changedResults = await service.gateMCPCalls(
+            resolvedToolCalls: [call(destructiveEntry.modelFacingName, arguments: #"{"id":"2"}"#, providerID: "c3")],
+            allowedToolNames: allowed, mcpTools: tools,
+            stepID: "step_auto_no_judge_changed", taskID: 1, supervisorMode: .autonomous, task: task(),
+            client: judgeClient)
+        XCTAssertEqual(try executorCode(try XCTUnwrap(changedResults[0])), "mcp_tool_changed")
+        XCTAssertEqual(judgeClient.requestCount, 0)
+    }
+
+    /// Flipping `judgeEnabled` to `false` on the live catalogue mid-step takes effect on the very
+    /// next call without rebuilding the step's frozen toolset.
+    func testFlippingJudgeDisabledMidStepSkipsJudgeOnNextCall() async throws {
+        let initial = try entry(
+            tool: "place_order", approvalMode: .auto, judgeEnabled: true,
+            serverTrusted: false, alwaysAllowed: false, readOnly: false, destructive: true)
+        let tools = resolved([initial])
+        let allowed: Set<String> = [initial.modelFacingName]
+        let judgeClient = GateStubJudgeClient(steps: [
+            .reply(#"{"decision":"OK","reason":"First call checked."}"#),
+            .reply(#"{"decision":"DENY","reason":"Should not be asked."}"#),
+        ])
+
+        let first = await service.gateMCPCalls(
+            resolvedToolCalls: [call(initial.modelFacingName, arguments: #"{"id":"1"}"#, providerID: "c1")],
+            allowedToolNames: allowed, mcpTools: tools,
+            stepID: "step_flip", taskID: 1, supervisorMode: .autonomous, task: task(),
+            client: judgeClient)
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertEqual(judgeClient.requestCount, 1)
+
+        // Live server disables judge mid-step.
+        goLive([try entry(
+            tool: "place_order", approvalMode: .auto, judgeEnabled: false,
+            serverTrusted: false, alwaysAllowed: false, readOnly: false, destructive: true)])
+
+        let second = await service.gateMCPCalls(
+            resolvedToolCalls: [call(initial.modelFacingName, arguments: #"{"id":"2"}"#, providerID: "c2")],
+            allowedToolNames: allowed, mcpTools: tools,
+            stepID: "step_flip", taskID: 1, supervisorMode: .autonomous, task: task(),
+            client: judgeClient)
+        XCTAssertTrue(second.isEmpty)
+        XCTAssertEqual(judgeClient.requestCount, 1, "live judgeEnabled == false must skip judge on next call")
     }
 }
 

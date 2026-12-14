@@ -356,8 +356,7 @@ final class AskCallIndexTests: XCTestCase {
             "NanoTeams/Domain/ChatMessage.swift: self.toolCalls = toolCalls",
             "NanoTeams/Domain/ChatMessage.swift: case toolCalls = \"tool_calls\"",
             "NanoTeams/Domain/ChatMessage.swift: toolCalls = try container.decodeIfPresent([ChatToolCall].self, forKey: .toolCalls)",
-            "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = accumulator.finalize()",
-            "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = HarmonyToolCallParser()",
+            "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = resolution.toolCalls.map { call in",
             // Wire DECODERS of a provider's native `tool_calls` chunk (Ollama `/api/chat`,
             // the OpenAI-shaped `/v1/chat/completions`) — a different type, read once per chunk and
             // folded into `ToolCallAccumulator`; nothing here touches a step's record.

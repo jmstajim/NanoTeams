@@ -16,7 +16,7 @@ nonisolated enum JSONUtilities {
     /// - Returns: A JSON string, or "{}" if serialization fails.
     static func jsonStringForToolArgs(_ dict: [String: Any]) -> String {
         if dict.isEmpty { return "{}" }
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]),
            let s = String(data: data, encoding: .utf8)
         {
             return s

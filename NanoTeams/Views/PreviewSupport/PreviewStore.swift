@@ -132,16 +132,15 @@ enum PreviewStore {
     }
 
     /// A catalog whose every server, asked what it serves, answers `served` — the reading a
-    /// model field's `.task` asks for (`ModelCatalog.loadModelField`), so a canvas can show the
-    /// served-model row under a field that names another model — and, asked for a model's load
-    /// details (Model Details), answers `details`. Still reaches nothing.
+    /// model field's `.task` asks for (`ModelCatalog.loadModelField`) to auto-select Splash's
+    /// served model — and, asked for a model's load details (Model Details), answers `details`.
+    /// Still reaches nothing.
     // periphery:ignore - used in #Preview macros
     static func catalog(serving served: ServedModel?, details: ModelLoadDetails? = nil) -> ModelCatalog {
         ModelCatalog(clientFactory: { InertLLMClient(served: served, details: details) })
     }
 
-    /// The model a Splash server on the owner's machine serves (measured 2026-11-30): the name
-    /// length the served-model row has to carry.
+    /// The model a Splash server on the owner's machine serves (measured 2026-11-30).
     // periphery:ignore - used in #Preview macros
     static let servedSplashModel = ServedModel(
         names: ["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"], contextLength: 131_072)!
@@ -161,9 +160,40 @@ enum PreviewStore {
     static func embeddingCatalog() -> EmbeddingModelCatalog {
         EmbeddingModelCatalog(clientFactory: { _ in InertLLMClient() })
     }
+
+    /// A `BenchmarkSweepRunner` that reaches nothing.
+    // periphery:ignore - used in #Preview macros
+    static func benchmarkSweepRunner(store: NTMSOrchestrator) -> BenchmarkSweepRunner {
+        let history = BenchmarkHistoryStore(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("nanoteams-preview-benchmarks", isDirectory: true))
+        return BenchmarkSweepRunner(
+            runner: GenerationBenchmarkRunner(
+                client: InertLLMClient(),
+                probe: InertServerProvenanceProbe(),
+                store: history,
+                isBusy: { [weak store] in store?.hasRunningTasks ?? false }),
+            history: history,
+            discovery: InertBenchmarkModelDiscovery(),
+            isBusy: { [weak store] in store?.hasRunningTasks ?? false },
+            settings: store.configuration)
+    }
 }
 
 // MARK: - Inert Seams
+
+/// A `ServerProvenanceProbe` that reaches nothing.
+nonisolated struct InertServerProvenanceProbe: ServerProvenanceProbe {
+    func serverProvenance(config: LLMConfig) async -> ServerProvenance { ServerProvenance() }
+    func probeServingEngine(config: LLMConfig) async -> ServerProvenance.Engine? { nil }
+}
+
+/// A `BenchmarkModelDiscovering` that reaches nothing.
+@MainActor
+struct InertBenchmarkModelDiscovery: BenchmarkModelDiscovering {
+    func chatModels(on server: BenchmarkServer) async -> BenchmarkDiscoveryOutcome { .answered([]) }
+    func isAnswering(_ server: BenchmarkServer) async -> Bool { false }
+}
 
 /// An `EmbeddingClient` that reaches nothing.
 ///
@@ -212,8 +242,8 @@ nonisolated final class PreviewConfigurationStorage: ConfigurationStorage, @unch
 /// for a load that never happened is the failure mode `LLMClientRouter` was split up to end.
 nonisolated struct InertLLMClient: LLMClient {
     /// What a server that chooses its model answers it serves — `nil`, the default, is "nothing
-    /// learned". Set by a canvas that shows the served-model row (`PreviewStore.catalog(serving:)`);
-    /// a fixed value, so the client still reaches nothing.
+    /// learned". Set by a canvas via `PreviewStore.catalog(serving:)`; a fixed value, so the
+    /// client still reaches nothing.
     var served: ServedModel?
     /// What `modelLoadDetails` answers — `nil`, the default, is "the server told nothing". A
     /// fixed value, set by a canvas showing Model Details (`PreviewStore.catalog(serving:details:)`).

@@ -139,7 +139,7 @@ struct InputSurfaceStyle<Leading: View, Trailing: View>: ViewModifier {
     let trailing: Trailing
 
     func body(content: Content) -> some View {
-        HStack(alignment: .top, spacing: Spacing.xs) {
+        HStack(alignment: density == .field ? .center : .top, spacing: density == .field ? Spacing.s : Spacing.xs) {
             leading
             content
                 // A `TextEditor` otherwise paints the system list background over the fill. A no-op

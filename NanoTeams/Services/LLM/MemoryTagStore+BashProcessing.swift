@@ -11,6 +11,10 @@ nonisolated extension MemoryTagStore {
         guard !result.isError else { return .passthrough }
 
         let tag = nextTag(.shell)
-        return .tagged(content: taggedEnvelope(tag: tag, wrapping: result.outputJSON), tag: tag)
+        // Strict alphabetical key order (R4.2.4 / REC.3): content, tag.
+        let content = parseJSON(result.outputJSON) != nil
+            ? result.outputJSON
+            : jsonEscape(result.outputJSON)
+        return .tagged(content: "{\"content\":\(content),\"tag\":\"\(tag)\"}", tag: tag)
     }
 }

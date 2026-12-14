@@ -120,6 +120,15 @@ protocol LLMStateDelegate: TaskMutationDelegate {
     func clearAllMCPApprovalRequests()
     /// Dedicated model/endpoint override for the MCP Auto judge and MCP "Ask AI" card advice.
     var mcpJudgeOverride: LLMOverride? { get }
+    /// Effective native macOS integration policy (Autovisor only), including any judge override.
+    var macOSIntegrationsPolicy: MacOSIntegrationPolicy { get }
+    /// Platform adapters backing `macos_calendar`, `macos_reminders`, and `macos_contacts`.
+    var macOSAdapters: MacOSSystemAdapters { get }
+    /// Published by the macOS gate when it begins / ends HOLDING one call for Supervisor approval.
+    func macOSApprovalDidBegin(_ request: MacOSApprovalRequest)
+    func macOSApprovalDidEnd(taskID: Int, stepID: String, callKey: String, createdAt: Date)
+    /// Drops EVERY published macOS approval card (all tasks) on full execution teardown.
+    func clearAllMacOSApprovalRequests()
     /// Computer-use control policy (mode, restriction, target-app allowlist, blocked patterns).
     /// Consumed by the computer-use permission gate.
     var computerUsePolicy: ComputerUsePolicy { get }
@@ -383,10 +392,18 @@ protocol LLMStateDelegate: TaskMutationDelegate {
     /// silently forget.
     func persistAutovisorMemory(_ text: String) async -> Bool
 
+    /// Whether a non-automated Supervisor message is currently queued for `taskID`.
+    /// Used by `ApprovalPresence` to mark an Autovisor pass interactive before the queue drains.
+    func hasQueuedHumanMessage(forTaskID taskID: Int) -> Bool
+
     /// Loads a task into memory (if needed) and returns it, for `task_status`
     /// inspection. Background folder tasks aren't necessarily in `loadedTasks`, so
     /// the plain `loadedTask(_:)` read isn't enough for the manager to inspect them.
     func autovisorLoadTask(_ taskID: Int) async -> NTMSTask?
+
+    /// Why `task` stands paused (including a live engine `pausedIterationLimit` when
+    /// no `.paused` step exists yet), matching External Autovisor's `task_status`.
+    func autovisorPauseReason(of task: NTMSTask) -> AutovisorPauseReason?
 
     /// Re-renders the task's `conversation_log.md` (the "what the user sees" side of
     /// the audit pair vs `network_log.json`) for the task's current run. Fire-and-forget,
@@ -452,6 +469,15 @@ extension LLMStateDelegate {
     func updateContextFill(stepID _: String, taskID _: Int, fill _: ContextFill) {}
 
     func setContextCompacting(stepID _: String, taskID _: Int, _: Bool) {}
+
+    func autovisorPauseReason(of task: NTMSTask) -> AutovisorPauseReason? {
+        AutovisorPauseReason.resolve(
+            run: task.runs.last,
+            taskStatus: task.status,
+            isPaused: task.derivedStatusFromActiveRun() == .paused,
+            liveIterationLimitPause: false
+        )
+    }
 }
 
 // MARK: - LLMStreamingDelegate
@@ -559,6 +585,13 @@ typealias LLMExecutionDelegate = LLMStateDelegate & LLMStreamingDelegate & LLMMe
 
 extension LLMStateDelegate {
     var mcpJudgeOverride: LLMOverride? { nil }
+    var macOSIntegrationsPolicy: MacOSIntegrationPolicy { .default }
+    var macOSAdapters: MacOSSystemAdapters { .inert }
+
+    func macOSApprovalDidBegin(_: MacOSApprovalRequest) {}
+    func macOSApprovalDidEnd(taskID _: Int, stepID _: String, callKey _: String, createdAt _: Date) {}
+    func clearAllMacOSApprovalRequests() {}
+    func hasQueuedHumanMessage(forTaskID _: Int) -> Bool { false }
 
     func performAutovisorAction(
         _ action: AutovisorAction,

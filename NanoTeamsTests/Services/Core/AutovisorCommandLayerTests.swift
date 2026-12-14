@@ -7,13 +7,23 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
     // MARK: - 1. JSONSchema minimum / maximum & allSchemas byte pin
 
     func testJSONSchema_minimumAndMaximum_encodeOnlyWhenPresent_andEnforceViolations() throws {
-        // Every built-in schema in `ToolHandlerRegistry.allSchemas` has nil minimum/maximum
-        // and must encode without `"minimum"` or `"maximum"` keys.
+        // An integer property with nil minimum/maximum (including built-in unbounded properties
+        // such as `read_lines.end_line`, which keeps -1/0 EOF sentinels per R1.8.4) must encode
+        // without `"minimum"` or `"maximum"` keys.
         let encoder = JSONCoderFactory.makePersistenceEncoder()
-        let encodedAll = try encoder.encode(ToolHandlerRegistry.allSchemas)
-        let encodedAllString = try XCTUnwrap(String(data: encodedAll, encoding: .utf8))
-        XCTAssertFalse(encodedAllString.contains("\"minimum\""))
-        XCTAssertFalse(encodedAllString.contains("\"maximum\""))
+        let unboundedSchema = JSONSchema.object(
+            properties: ["count": JSONSchema.integer("Unbounded count.")],
+            required: []
+        )
+        let encodedUnbounded = try encoder.encode(unboundedSchema)
+        let encodedUnboundedString = try XCTUnwrap(String(data: encodedUnbounded, encoding: .utf8))
+        XCTAssertFalse(encodedUnboundedString.contains("\"minimum\""))
+        XCTAssertFalse(encodedUnboundedString.contains("\"maximum\""))
+
+        let readLinesEndLine = try XCTUnwrap(ReadLinesTool.schema.parameters.properties?["end_line"])
+        let encodedEndLine = try XCTUnwrap(String(data: try encoder.encode(readLinesEndLine), encoding: .utf8))
+        XCTAssertFalse(encodedEndLine.contains("\"minimum\""))
+        XCTAssertFalse(encodedEndLine.contains("\"maximum\""))
 
         // When minimum / maximum ARE set, they encode and round-trip, and `argumentTypeViolations`
         // enforces them on integer arguments.

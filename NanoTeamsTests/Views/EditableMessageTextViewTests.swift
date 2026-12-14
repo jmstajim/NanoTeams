@@ -975,6 +975,67 @@ final class EditableMessageTextViewTests: XCTestCase {
         XCTAssertEqual((scrollView.documentView as? EditableNSTextView)?.isInputLocked, true)
     }
 
+    // MARK: - Overflow height snapping
+
+    /// An arbitrary ceiling (e.g. `140pt` with `4pt` top inset and `16pt` mono line height)
+    /// must snap down to `topInset + wholeLines * lineHeight` (`132pt`, 8 complete lines) so
+    /// the 9th line starts outside the scroll viewport instead of shearing mid-glyph.
+    func testSnappedOverflowHeight_roundsDownToWholeLinesPlusTopInset() {
+        let snapped = EditableMessageTextView.snappedOverflowHeight(
+            maxHeight: 140,
+            minLineCount: 3,
+            lineHeight: 16,
+            topInset: 4
+        )
+        XCTAssertEqual(snapped, 132, accuracy: 0.01)
+    }
+
+    func testSnappedOverflowHeight_nonFiniteReturnsUnchanged() {
+        XCTAssertEqual(
+            EditableMessageTextView.snappedOverflowHeight(
+                maxHeight: .infinity,
+                minLineCount: 1,
+                lineHeight: 16,
+                topInset: 4
+            ),
+            .infinity
+        )
+    }
+
+    func testSizeThatFits_overflowingText_snapsToWholeLineBoundary() throws {
+        let text = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let textBinding = MutableBoxBinding(initial: text)
+        let focusBinding = MutableBoxBinding(initial: false)
+        let ceiling: CGFloat = 140
+        let view = EditableMessageTextView(
+            text: textBinding.binding,
+            isFocused: focusBinding.binding,
+            placeholder: "",
+            maxHeight: ceiling,
+            minLineCount: 3,
+            autofocusOnAppear: false,
+            onReturnKey: { _, _ in false }
+        )
+        let coordinator = view.makeCoordinator()
+        let scrollView = view.testHooks_makeNSView(coordinator: coordinator)
+        let textView = try XCTUnwrap(scrollView.documentView as? EditableNSTextView)
+        let font = try XCTUnwrap(textView.font)
+        let lineHeight = try XCTUnwrap(textView.layoutManager?.defaultLineHeight(for: font))
+        let topInset = textView.textContainerInset.height
+
+        let fitted = try XCTUnwrap(
+            view.testHooks_sizeThatFits(
+                ProposedViewSize(width: 260, height: nil),
+                nsView: scrollView,
+                coordinator: coordinator
+            )
+        )
+
+        XCTAssertLessThanOrEqual(fitted.height, ceiling)
+        let expectedLines = floor((ceiling - topInset) / lineHeight)
+        XCTAssertEqual(fitted.height, topInset + floor(lineHeight * expectedLines), accuracy: 0.01)
+    }
+
     // MARK: - Test fixtures
 
     private func makeStandaloneTextView(initialText: String) -> NSTextView {

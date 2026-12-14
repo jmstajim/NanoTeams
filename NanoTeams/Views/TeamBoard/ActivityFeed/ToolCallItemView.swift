@@ -27,14 +27,7 @@ struct ToolCallItemView: View {
     private var roleName: String { roleLabelOverride ?? roleDefinition?.name ?? role.displayName }
     private var tintColor: Color { roleDefinition?.resolvedTintColor ?? role.tintColor }
 
-    private var statusColor: Color {
-        if call.resultJSON == nil || call.isAnalyzing || call.isGeneratingTeam { return Colors.info }
-        return call.isError == true ? Colors.error : Colors.success
-    }
-
     // MARK: - Body
-
-    private static let noHeaderLeading: CGFloat = ActivityCardTokens.contentColumnLeading
 
     var body: some View {
         // Derived ONCE per body pass. `canonicalName` / `isExploratorySearch` /
@@ -49,39 +42,46 @@ struct ToolCallItemView: View {
     @ViewBuilder
     private func content(model: ToolCallCardModel) -> some View {
         if showHeader {
-            HStack(alignment: .top, spacing: ActivityCardTokens.cardPadding) {
-                ActivityFeedRoleAvatar(role: role, roleDefinition: roleDefinition, onTap: onAvatarTap)
-
-                VStack(alignment: .leading, spacing: ActivityCardTokens.contentSpacing) {
-                    HStack(spacing: Spacing.s) {
-                        roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
-                        Spacer()
-                        Text(call.createdAt.formatted(date: .omitted, time: .shortened))
-                            .font(Typography.term2xs)
-                            .lineLimit(1)
-                            .foregroundStyle(Colors.textTertiary)
-                    }
-                    toolCard(model)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                HStack(spacing: Spacing.xs) {
+                    ActivityFeedRoleAvatar(
+                        role: role,
+                        roleDefinition: roleDefinition,
+                        size: 14,
+                        onTap: onAvatarTap
+                    )
+                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
+                    Spacer()
+                    Text(call.createdAt.formatted(date: .omitted, time: .shortened))
+                        .font(Typography.term2xs.monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(Colors.textSecondary)
                 }
+                toolCard(model)
             }
         } else {
             toolCard(model)
-                .padding(.leading, Self.noHeaderLeading)
         }
     }
 
     // MARK: - Tool Card
 
     private func toolCard(_ model: ToolCallCardModel) -> some View {
-        VStack(alignment: .leading, spacing: ActivityCardTokens.contentSpacing) {
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
             HStack(spacing: Spacing.xs) {
-                // Terminal command line: `$ tool args → ok/error`
-                Text("$")
-                    .font(Typography.termXs)
-                    .foregroundStyle(Colors.textQuaternary)
+                // Terminal command line: `$ tool args`. While in flight, a gray spinner
+                // occupies the `$` cell (identical MonoCell width → zero horizontal shift);
+                // the tool name carries semantic status color (gray / green / red) with no
+                // trailing `→ ok` / `→ error` indicator.
+                StatusGlyph(
+                    glyph: "$",
+                    color: model.status.leadingGlyphColor,
+                    animatesWork: model.status.isInFlight,
+                    font: Typography.termXs
+                )
                 Text(model.canonicalName)
                     .font(Typography.termXs.weight(.medium))
-                    .foregroundStyle(statusColor)
+                    .foregroundStyle(model.status.color)
                     .lineLimit(1)
                 if model.isExploratorySearch && !call.isExploratorySearchDisabled {
                     Image(systemName: "binoculars")
@@ -92,12 +92,11 @@ struct ToolCallItemView: View {
                 if !model.argumentSummary.isEmpty {
                     Text(model.argumentSummary)
                         .font(Typography.termXs)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: Spacing.xs)
-                resultIndicator
             }
 
             if let summary = model.customSummary {
@@ -109,41 +108,46 @@ struct ToolCallItemView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            openWindow(value: ActivityDetailWindow.toolCall(
-                id: call.id,
-                toolName: model.canonicalName,
-                argumentsJSON: call.argumentsJSON,
-                resultJSON: call.resultJSON,
-                isError: call.isError == true,
-                createdAt: call.createdAt
-            ))
+            openToolDetail(model)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(model.status.accessibilityStatusText)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Opens full tool call arguments and result")
+        .accessibilityAction {
+            openToolDetail(model)
         }
     }
 
-    /// `→ ok` / `→ error`, and deliberately nothing more.
-    ///
-    /// The card carried the failure REASON inline for one build. It read as diagnosis and
-    /// was not: every arm of `ToolErrorNotePolicy` that still speaks is a CONSTANT keyed on
-    /// the error code, so a role stuck on one rejection produced a column of identical red
-    /// paragraphs. A constant does not earn permanent screen space — the reason is one tap
-    /// away, in full and selectable, via `ActivityDetailWindow.toolCall` below.
-    ///
-    /// This is not the `system: retry` row returning by another route either: that row was
-    /// removed because it restated the envelope to the MODEL, an argument about context cost
-    /// that this view never touched.
-    @ViewBuilder
-    private var resultIndicator: some View {
-        if call.resultJSON == nil || call.isAnalyzing || call.isGeneratingTeam {
-            NTMSLoader(font: Typography.termXs, color: Colors.info)
-        } else {
-            HStack(spacing: 2) {
-                Text("→").foregroundStyle(Colors.textTertiary)
-                Text(call.isError == true ? "error" : "ok").foregroundStyle(statusColor)
-            }
-            .font(Typography.termXs)
+    private func openToolDetail(_ model: ToolCallCardModel) {
+        openWindow(value: ActivityDetailWindow.toolCall(
+            id: call.id,
+            toolName: model.canonicalName,
+            argumentsJSON: call.argumentsJSON,
+            resultJSON: call.resultJSON,
+            isError: call.isError == true,
+            createdAt: call.createdAt
+        ))
+    }
+
+}
+
+// MARK: - Status Colors
+
+extension ToolCallCardModel.Status {
+    /// Theme-calibrated status ink for tool names (in-flight gray / success green / error red).
+    var color: Color {
+        switch self {
+        case .inFlight: Colors.toolPending
+        case .success: Colors.toolSuccess
+        case .error: Colors.toolError
         }
     }
 
+    /// Ink for the leading `$` / spinner cell: gray spinner when running, quiet `$` once finished.
+    var leadingGlyphColor: Color {
+        isInFlight ? Colors.toolPending : Colors.textTertiary
+    }
 }
 
 // MARK: - Custom Summary
@@ -209,7 +213,7 @@ private struct ToolWaitCaptionLabel: View {
                     .font(Typography.term2xs)
                     .lineLimit(1)
             }
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .accessibilityLabel(caption)
         }
     }
@@ -251,51 +255,139 @@ extension ToolCallItemView: Equatable {
 
 // MARK: - Preview
 
-#Preview("Variants") {
-    VStack(spacing: 16) {
-        ToolCallItemView(
-            call: StepToolCall(
-                name: "read_file",
-                argumentsJSON: "{\"path\": \"Sources/Sorting.swift\"}",
-                resultJSON: "{\"content\": \"import Foundation\"}",
-                isError: false
+#if DEBUG
+// periphery:ignore - used in #Preview macros below
+private struct ToolCallStatusPreviewGallery: View {
+    private static let sampleGroup: TeamActivityFeedView.ToolCallGroup = {
+        let now = Date(timeIntervalSince1970: 1_794_178_400)
+        let first = ActivityFeedBuilder.TaggedItem(
+            item: .toolCall(
+                call: StepToolCall(
+                    createdAt: now,
+                    name: "search",
+                    argumentsJSON: "{\"query\": \"spawnLoot(\"}",
+                    resultJSON: "{\"matches\": []}",
+                    isError: false
+                ),
+                role: .softwareEngineer,
+                stepID: "swe",
+                originTaskID: 1
             ),
-            role: .softwareEngineer,
-            roleDefinition: nil,
-            showHeader: true,
-            teamRoles: []
+            showSectionHeader: false,
+            boundary: nil
         )
-        ToolCallItemView(
-            call: StepToolCall(
-                name: "write_file",
-                argumentsJSON: "{\"path\": \"Sources/Sorting.swift\", \"content\": \"...\"}",
-                resultJSON: "{\"error\": \"Permission denied\"}",
-                isError: true
+        let second = ActivityFeedBuilder.TaggedItem(
+            item: .toolCall(
+                call: StepToolCall(
+                    createdAt: now.addingTimeInterval(2),
+                    name: "read_lines",
+                    argumentsJSON: "{\"path\": \"game/js/entities.js\", \"start_line\": 455, \"end_line\": 495}",
+                    resultJSON: "{\"content\": \"...\"}",
+                    isError: false
+                ),
+                role: .softwareEngineer,
+                stepID: "swe",
+                originTaskID: 1
             ),
-            role: .softwareEngineer,
-            roleDefinition: nil,
-            showHeader: false,
-            teamRoles: []
+            showSectionHeader: false,
+            boundary: nil
         )
-        ToolCallItemView(
-            call: StepToolCall(
-                name: "run_xcodebuild",
-                argumentsJSON: "{\"action\": \"build\"}",
-                resultJSON: nil,
-                isError: nil
-            ),
+        return TeamActivityFeedView.ToolCallGroup(
+            id: "preview-tool-group",
+            firstItem: first,
+            items: [first, second],
             role: .softwareEngineer,
-            roleDefinition: nil,
-            showHeader: true,
-            teamRoles: []
+            stepID: "swe",
+            originTaskID: 1,
+            createdAt: now,
+            toolSummary: "search · read_lines"
         )
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ToolCallGroupRow(
+                group: Self.sampleGroup,
+                roleDefinition: nil,
+                showHeader: true,
+                roleLabelOverride: nil,
+                roleTeamSuffix: nil,
+                onAvatarTap: nil,
+                isExpanded: false,
+                onToggle: {}
+            ) {
+                EmptyView()
+            }
+            ToolCallItemView(
+                call: StepToolCall(
+                    name: "search",
+                    argumentsJSON: "{\"query\": \"spawnLoot(\", \"paths\": [\"game/js\"]}",
+                    resultJSON: "{\"matches\": []}",
+                    isError: false
+                ),
+                role: .softwareEngineer,
+                roleDefinition: nil,
+                showHeader: false,
+                teamRoles: []
+            )
+            ToolCallItemView(
+                call: StepToolCall(
+                    name: "read_lines",
+                    argumentsJSON: "{\"path\": \"game/js/entities.js\", \"start_line\": 455, \"end_line\": 495}",
+                    resultJSON: "{\"content\": \"...\"}",
+                    isError: false
+                ),
+                role: .softwareEngineer,
+                roleDefinition: nil,
+                showHeader: false,
+                teamRoles: []
+            )
+            ToolCallItemView(
+                call: StepToolCall(
+                    name: "write_file",
+                    argumentsJSON: "{\"path\": \"Sources/Sorting.swift\", \"content\": \"...\"}",
+                    resultJSON: "{\"error\": \"Permission denied\"}",
+                    isError: true
+                ),
+                role: .softwareEngineer,
+                roleDefinition: nil,
+                showHeader: false,
+                teamRoles: []
+            )
+            ToolCallItemView(
+                call: StepToolCall(
+                    name: "run_xcodebuild",
+                    argumentsJSON: "{\"action\": \"build\"}",
+                    resultJSON: nil,
+                    isError: nil
+                ),
+                role: .softwareEngineer,
+                roleDefinition: nil,
+                showHeader: false,
+                teamRoles: []
+            )
+        }
+        .padding()
+        .frame(width: 500)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
-    .padding()
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
+}
+
+#Preview("Variants — Dark") {
+    let _ = PreviewFixtures.applyTheme(.terminal)
+    ToolCallStatusPreviewGallery()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Variants — Blush") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    ToolCallStatusPreviewGallery()
+        .preferredColorScheme(.light)
 }
 
 #Preview("Collaboration variants") {
+    let _ = PreviewFixtures.applyTheme(.terminal)
     VStack(spacing: 16) {
         ToolCallItemView(
             call: StepToolCall(
@@ -337,4 +429,7 @@ extension ToolCallItemView: Equatable {
     .padding()
     .frame(width: 520)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .preferredColorScheme(.dark)
 }
+#endif

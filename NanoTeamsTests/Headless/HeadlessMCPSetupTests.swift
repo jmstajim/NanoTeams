@@ -248,6 +248,28 @@ final class HeadlessMCPSetupTests: XCTestCase {
         }
     }
 
+    func testJudgeEnabledDecodesAndDefaultsToTrueWhenOmitted() throws {
+        var omitted = server()
+        omitted.approvalMode = .auto
+        omitted.judgeEnabled = nil
+        let omittedConfig = try XCTUnwrap(HeadlessMCPSetup.makeConfig(omitted))
+        XCTAssertTrue(omittedConfig.judgeEnabled)
+
+        for flag in [true, false] {
+            var explicit = server()
+            explicit.approvalMode = .auto
+            explicit.judgeEnabled = flag
+
+            let decoded = config(servers: [explicit])
+            XCTAssertEqual(decoded.mcpServers?.first?.judgeEnabled, flag)
+
+            let subDirectory = directory.appendingPathComponent("judge-\(flag)", isDirectory: true)
+            let prepared = try XCTUnwrap(HeadlessMCPSetup.prepare(config: decoded, directory: subDirectory))
+            let stored = try XCTUnwrap(prepared.catalogueStore.servers.first)
+            XCTAssertEqual(stored.judgeEnabled, flag)
+        }
+    }
+
     func testGrantConfiguredServersAddsAllToolsGrantToEveryRoleIdempotently() throws {
         var team = try XCTUnwrap(Team.defaultTeams.first { $0.templateID == "assistant" })
         XCTAssertTrue(team.roles.contains(where: \.isSupervisor))

@@ -73,7 +73,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
     /// file in the answer's format, then tried a tool that does not exist. The step's last write
     /// (create_artifact) is much later than the answer.
     private func seedAnsweredStep(taskID: Int) async throws {
-        let base = Date(timeIntervalSince1970: 1_799_971_200)
+        let base = Date(timeIntervalSince1970: 1_800_050_400)
         let seeded = await sut.mutateTask(taskID: taskID) { task in
             let ask = StepToolCall(
                 createdAt: base.addingTimeInterval(1),
@@ -187,7 +187,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         revisionComment: String? = nil,
         revisionCommentAuthor: String? = nil
     ) async throws {
-        let base = Date(timeIntervalSince1970: 1_799_971_200)
+        let base = Date(timeIntervalSince1970: 1_800_050_400)
         let seeded = await sut.mutateTask(taskID: taskID) { task in
             var step = StepExecution(
                 id: "engineer",
@@ -210,7 +210,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
 
     private func unlabelledAnswerTurn() -> LLMMessage {
         LLMMessage(
-            createdAt: Date(timeIntervalSince1970: 1_799_971_202),
+            createdAt: Date(timeIntervalSince1970: 1_800_050_402),
             role: .user,
             content: "\(MessageSourceContext.supervisorAnswerPrefix)Use labelled lines.",
             sourceRole: .supervisor,
@@ -250,7 +250,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
 
     private func answerTurn(_ text: String, at offset: TimeInterval, automated: Bool) -> LLMMessage {
         LLMMessage(
-            createdAt: Date(timeIntervalSince1970: 1_799_971_200 + offset),
+            createdAt: Date(timeIntervalSince1970: 1_800_050_400 + offset),
             role: .user,
             content: "\(MessageSourceContext.supervisorAnswerPrefix)\(text)",
             sourceRole: .supervisor,
@@ -282,7 +282,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         let folderID = try await openReadyExternalFolder()
         let taskID = try await createAgentTask()
         try await seedStep(taskID: taskID, turns: [LLMMessage(
-            createdAt: Date(timeIntervalSince1970: 1_799_971_204),
+            createdAt: Date(timeIntervalSince1970: 1_800_050_404),
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "Add a benchmark.",
             sourceRole: .supervisor,
@@ -303,7 +303,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         let folderID = try await openReadyExternalFolder()
         let taskID = try await createAgentTask()
         try await seedStep(taskID: taskID, stepMessages: [StepMessage(
-            createdAt: Date(timeIntervalSince1970: 1_799_971_210),
+            createdAt: Date(timeIntervalSince1970: 1_800_050_410),
             role: .supervisor,
             content: MessageSourceContext.supervisorMessagePrefix + "retry with SQLite",
             authorLabel: "Claude Code",
@@ -325,9 +325,9 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         let feedback = MessageSourceContext.supervisorFeedbackPrefix + "Use SQLite"
         try await seedStep(
             taskID: taskID,
-            stepMessages: [StepMessage(createdAt: Date(timeIntervalSince1970: 1_799_971_210), role: .supervisor, content: feedback)],
+            stepMessages: [StepMessage(createdAt: Date(timeIntervalSince1970: 1_800_050_410), role: .supervisor, content: feedback)],
             turns: [LLMMessage(
-                createdAt: Date(timeIntervalSince1970: 1_799_971_211),
+                createdAt: Date(timeIntervalSince1970: 1_800_050_411),
                 role: .user,
                 content: feedback,
                 sourceRole: .supervisor,
@@ -357,7 +357,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         try await seedStep(
             taskID: taskID,
             stepMessages: [StepMessage(
-                createdAt: Date(timeIntervalSince1970: 1_799_971_210),
+                createdAt: Date(timeIntervalSince1970: 1_800_050_410),
                 role: .supervisor,
                 content: MessageSourceContext.supervisorFeedbackPrefix + "Use SQLite"
             )],
@@ -382,7 +382,7 @@ final class ExternalAutovisorLiveCheckRegressionTests: NTMSOrchestratorTestBase,
         try await seedStep(
             taskID: taskID,
             stepMessages: [StepMessage(
-                createdAt: Date(timeIntervalSince1970: 1_799_971_210),
+                createdAt: Date(timeIntervalSince1970: 1_800_050_410),
                 role: .supervisor,
                 content: "Supervisor Comment: Keep it short"
             )]

@@ -17,22 +17,15 @@ struct ExploratorySearchWatcherDebounceCard: View {
         SettingsCard(
             header: "Update Delay"
         ) {
-            VStack(spacing: 0) {
-                SettingsStepperRow(
-                    title: "Update delay (seconds)",
-                    icon: "clock",
-                    value: intBinding,
-                    range: lower...upper,
-                    step: 1,
-                    zeroLabel: nil
-                )
-                Text("How long the watcher waits after a file change before rebuilding the index. Applied on next folder open.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SettingsLayout.toggleIconSize + Spacing.m)
-                    .padding(.bottom, Spacing.s)
-            }
+            SettingsStepperRow(
+                title: "Update delay (seconds)",
+                icon: "clock",
+                value: intBinding,
+                range: lower...upper,
+                step: 1,
+                zeroLabel: nil,
+                info: "How long the watcher waits after a file change before rebuilding the index. Applied on next folder open."
+            )
         }
     }
 }

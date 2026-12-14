@@ -62,13 +62,14 @@ nonisolated enum NoToolTurnNudges {
     }
 
     /// runtime-prompt
-    static func missingToolName(allowedToolNames: Set<String>) -> String {
+    static func missingToolName(allowedToolNames: Set<String>, mode: ToolCallingMode = .promptTaught) -> String {
+        if mode == .native { return missingToolNameNative(allowedToolNames: allowedToolNames) }
         // Examples filtered to the role's schema — an illustration naming a tool it doesn't
         // have teaches a vocabulary the runtime rejects. The `name` slot of the envelope was
         // the one place that was NOT filtered: it came from schema-blind shape inference, so a
         // producing role in the planning phase could be shown `create_artifact`, which that
         // phase withholds (R3.3.5, R3.8.3).
-        """
+        return """
         The turn immediately before this note carried a tool call whose JSON parsed \
         but was missing the top-level `name` field, so no tool was identified and \
         nothing ran. The top-level `name` is the tool id\(examplesClause(allowedToolNames: allowedToolNames)); a `name` inside \
@@ -79,11 +80,12 @@ nonisolated enum NoToolTurnNudges {
     }
 
     /// runtime-prompt
-    static func toolNameInsideArguments(allowedToolNames: Set<String>) -> String {
+    static func toolNameInsideArguments(allowedToolNames: Set<String>, mode: ToolCallingMode = .promptTaught) -> String {
+        if mode == .native { return toolNameInsideArgumentsNative(allowedToolNames: allowedToolNames) }
         // The id the model wrote is deliberately NOT echoed: it names no registered tool, and
         // a nudge that repeats it teaches a vocabulary the runtime rejects (R3.8.3). The feed
         // card carries it for the human.
-        """
+        return """
         The turn immediately before this note put the tool id inside `arguments`, \
         where it is read as a parameter, and the id it carried names no tool this \
         role can call — so nothing ran. The top-level `name` is the tool id\(examplesClause(allowedToolNames: allowedToolNames)). \
@@ -94,8 +96,9 @@ nonisolated enum NoToolTurnNudges {
 
     /// runtime-prompt
     static func malformedJSON(
-        defect: String, allowedToolNames: Set<String>, failingToolName: String? = nil
+        defect: String, allowedToolNames: Set<String>, failingToolName: String? = nil, mode: ToolCallingMode = .promptTaught
     ) -> String {
+        if mode == .native { return malformedJSONNative(defect: defect, allowedToolNames: allowedToolNames, failingToolName: failingToolName) }
         // Anchored to this note's own position, never to the reader's present: the note is
         // never retired, and "your previous turn" is false the moment one more turn follows it
         // (R3.8.4).
@@ -123,7 +126,8 @@ nonisolated enum NoToolTurnNudges {
     }
 
     /// runtime-prompt
-    static func noCallEnvelope(allowedToolNames: Set<String>) -> String {
+    static func noCallEnvelope(allowedToolNames: Set<String>, mode: ToolCallingMode = .promptTaught) -> String {
+        if mode == .native { return noCallEnvelopeNative(allowedToolNames: allowedToolNames) }
         // Names the shape the model ACTUALLY emits: gpt-oss reaches for the channel form and
         // may never emit `<|call|>` in a whole pass, so a nudge teaching only the canonical
         // form describes a syntax the model isn't using while saying nothing about the one it
@@ -144,10 +148,13 @@ nonisolated enum NoToolTurnNudges {
     }
 
     /// runtime-prompt
-    static func tokensOnly() -> String {
-        // The turn this describes reaches the model EMPTY — that is the branch condition — so
-        // "your previous response" names nothing it can look at. The state is the anchor.
-        "This step received no usable content: the last reply was only model-internal tokens (<|...|>). Emit a tool call or a completion message."
+    static func tokensOnly(
+        allowedToolNames: Set<String> = [], mode: ToolCallingMode = .promptTaught
+    ) -> String {
+        if mode == .native { return tokensOnlyNative(allowedToolNames: allowedToolNames) }
+        return "The turn immediately before this note contained only model-internal tokens "
+            + "(<|...|>) and no usable tool call, so nothing ran. Emit a tool call."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames)
     }
 
     /// runtime-prompt
@@ -216,11 +223,12 @@ nonisolated enum NoToolTurnNudges {
     }
 
     /// runtime-prompt
-    static func unrecognisedSentinel(sentinel: String, allowedToolNames: Set<String>) -> String {
+    static func unrecognisedSentinel(sentinel: String, allowedToolNames: Set<String>, mode: ToolCallingMode = .promptTaught) -> String {
+        if mode == .native { return unrecognisedSentinelNative(sentinel: sentinel, allowedToolNames: allowedToolNames) }
         // Names the form by OUR literal rather than quoting the model's bytes: a nudge is never
         // retired, so a quoted attempt rides the prefix of every later request and re-seeds the
         // loop it was meant to break (R3.8.3, R3.8.4).
-        """
+        return """
         The turn immediately before this note opened a tool call with `\(sentinel)`, \
         which is not the call sentinel — so nothing ran and nothing was recorded. The \
         sentinel is `<|call|>`, closing `>` included, with the payload's `{` next.\
@@ -236,9 +244,66 @@ nonisolated enum NoToolTurnNudges {
     /// is what Rule 2 exists to stop being the argument, and this text was invisible to its
     /// value scan while it was an inline literal. A role without the tool now gets the
     /// instruction with no id, which Rule 5 allows and `tool_not_authorized` ping-pong does not.
-    static func revisionArtifacts(allowedToolNames: Set<String>) -> String {
-        allowedToolNames.contains(ToolNames.createArtifact)
+    static func revisionArtifacts(
+        allowedToolNames: Set<String>, mode: ToolCallingMode = .promptTaught
+    ) -> String {
+        let hasCreateArtifact = allowedToolNames.contains(ToolNames.createArtifact)
+        let base = hasCreateArtifact
             ? "Address the supervisor's feedback and submit updated artifacts via create_artifact."
             : "Address the supervisor's feedback and submit the updated deliverables."
+        let shapeTools: Set<String> = hasCreateArtifact ? [ToolNames.createArtifact] : allowedToolNames
+        let shape = mode == .promptTaught
+            ? LLMExecutionService.callShapeClause(allowedToolNames: shapeTools, mode: .promptTaught)
+            : ""
+        return base + shape
+    }
+
+    // MARK: - Native-mode nudge builders (no Harmony syntax)
+
+    private static func missingToolNameNative(allowedToolNames: Set<String>) -> String {
+        "The turn immediately before this note wrote a tool-call JSON object as text without a "
+            + "tool name, so nothing ran and nothing was recorded. Make a native tool call"
+            + "\(examplesClause(allowedToolNames: allowedToolNames)) instead of writing call syntax as text."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+    }
+
+    private static func toolNameInsideArgumentsNative(allowedToolNames: Set<String>) -> String {
+        "The turn immediately before this note wrote a tool-call JSON object as text with an "
+            + "unrecognised tool name inside `arguments`, so nothing ran and nothing was recorded. "
+            + "Make a native tool call\(examplesClause(allowedToolNames: allowedToolNames)) instead "
+            + "of writing call syntax as text."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+    }
+
+    private static func malformedJSONNative(
+        defect: String, allowedToolNames: Set<String>, failingToolName: String?
+    ) -> String {
+        let subject = failingToolName.map { "The call to `\($0)`" } ?? "The tool call"
+        return "\(subject) in the turn immediately before this note was written as text with "
+            + "malformed JSON (\(defect)), so nothing ran and nothing was recorded. Make a native "
+            + "tool call instead of writing call syntax as text."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+    }
+
+    private static func noCallEnvelopeNative(allowedToolNames: Set<String>) -> String {
+        "The turn immediately before this note wrote tool-call framing as text without calling a "
+            + "tool, so nothing ran and nothing was recorded. Make a native tool call instead of "
+            + "writing call syntax as text."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+    }
+
+    private static func unrecognisedSentinelNative(
+        sentinel: String, allowedToolNames: Set<String>
+    ) -> String {
+        return "The turn immediately before this note wrote tool-call text beginning with `\(sentinel)`, "
+            + "so nothing ran and nothing was recorded. Make a native tool call instead of writing "
+            + "call syntax as text."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+    }
+
+    private static func tokensOnlyNative(allowedToolNames: Set<String>) -> String {
+        "The turn immediately before this note contained only model-internal tokens and no "
+            + "usable tool call, so nothing ran. Make a native tool call."
+            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
     }
 }

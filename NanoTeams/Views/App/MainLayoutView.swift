@@ -1,4 +1,9 @@
+import AppKit
 import SwiftUI
+
+nonisolated extension Notification.Name {
+    static let toggleSidebar = Notification.Name("toggleSidebar")
+}
 
 // MARK: - Main Layout View
 
@@ -11,6 +16,7 @@ struct MainLayoutView: View {
 
     @State private var selectedItem: NavigationItem? = .watchtower
     @State private var isPresentingCommandPalette = false
+    @State private var isSidebarVisible = true
     @State private var taskState = TaskManagementState()
 
     // MARK: - Navigation Item
@@ -55,6 +61,8 @@ struct MainLayoutView: View {
         // timeout on whichever line the solver gave up at. Two expressions solve
         // independently (CLAUDE.md #10, same failure mode as large array literals).
         mainContent
+            .modifier(SidebarToggleShortcut(isSidebarVisible: $isSidebarVisible))
+            .modifier(MainWindowMinSizeModifier())
             // Keyed on a revision `Int`, not on the map: an `onChange` key is
             // evaluated on EVERY body pass, and this one used to build a T-entry
             // dictionary over the whole (append-only) task index to answer, in the
@@ -95,23 +103,30 @@ struct MainLayoutView: View {
 
     private var mainContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                // Custom flat sidebar — replaces NavigationSplitView's native column
-                // (whose vibrancy material can't be removed with a SwiftUI background).
-                // The trailing hairline is NOT drawn here. `SidebarView` draws it, byte for byte
-                // the same rectangle on the same edge, and the scroll indicator's knob now rides
-                // ON that line — so the line and the thing that has to line up with it belong to
-                // one file. Two copies of it stood here until 2026-08-23.
-                SidebarView(taskState: taskState, selectedItem: $selectedItem)
-                    .frame(width: WindowLayout.sidebarIdealWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(Colors.surfaceBackground.ignoresSafeArea())
+            SidebarSplitLayout(
+                minSidebarWidth: WindowLayout.sidebarMinWidth,
+                idealSidebarWidth: WindowLayout.sidebarIdealWidth
+            ) {
+                if isSidebarVisible {
+                    // Custom flat sidebar — replaces NavigationSplitView's native column
+                    // (whose vibrancy material can't be removed with a SwiftUI background).
+                    // The trailing hairline is NOT drawn here. `SidebarView` draws it, byte for byte
+                    // the same rectangle on the same edge, and the scroll indicator's knob now rides
+                    // ON that line — so the line and the thing that has to line up with it belong to
+                    // one file. Two copies of it stood here until 2026-08-23.
+                    SidebarView(taskState: taskState, selectedItem: $selectedItem)
+                        .frame(maxHeight: .infinity)
+                        .clipped()
+                        .background(Colors.surfaceBackground.ignoresSafeArea())
+                }
 
                 // Detail in a NavigationStack so detail toolbars / titles still work.
                 NavigationStack {
                     detailView
                 }
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -119,10 +134,15 @@ struct MainLayoutView: View {
             // including the sidebar — single source of truth for live LLM /
             // run state). Reads model/URL from its own `config` environment so a
             // model switch re-evaluates only the bar, not this whole layout.
-            TerminalStatusBar()
+            TerminalStatusBar(onOpenCommandPalette: { isPresentingCommandPalette = true })
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Colors.surfacePrimary)
+        .frame(
+            minWidth: WindowLayout.mainMinWidth,
+            maxWidth: .infinity,
+            minHeight: WindowLayout.mainMinHeight,
+            maxHeight: .infinity
+        )
+        .background(Colors.surfacePrimary.ignoresSafeArea())
         .toggleStyle(.terminal)
         .sheet(isPresented: $isPresentingCommandPalette) {
             CommandPaletteView(
@@ -342,7 +362,8 @@ struct MainLayoutView: View {
         let notifications = WatchtowerInboxBuilder.build(
             [.init(task: task, teamRoles: store.resolvedTeam(for: task).roles)],
             bashApprovals: Array(store.bashApprovalRequests.values),
-            mcpApprovals: Array(store.mcpApprovalRequests.values)
+            mcpApprovals: Array(store.mcpApprovalRequests.values),
+            macOSApprovals: Array(store.macOSApprovalRequests.values)
         )
         for notification in notifications where predicate(notification.type) {
             config.dismissNotification(workFolderID: workFolderID, key: notification.dismissKey)
@@ -406,9 +427,94 @@ struct MainLayoutView: View {
     }
 }
 
-// MARK: - Preview
+// MARK: - Previews
 
-#Preview {
+#Preview("Full Window — Watchtower (All Clear, Dark)") {
+    PreviewMainWindowHost(
+        scenario: .watchtowerAllClear,
+        theme: .terminal,
+        width: 980,
+        height: 720
+    )
+}
+
+#Preview("Full Window — Watchtower (Needs You, Blush)") {
+    PreviewMainWindowHost(
+        scenario: .watchtowerNeedsYou,
+        theme: .blush,
+        width: 980,
+        height: 720
+    )
+}
+
+#Preview("Full Window — Watchtower (760×700 Narrow, Blush)") {
+    PreviewMainWindowHost(
+        scenario: .watchtowerNeedsYou,
+        theme: .blush,
+        width: WindowLayout.mainDefaultWidth,
+        height: WindowLayout.mainDefaultHeight
+    )
+}
+
+#Preview("Full Window — Team Board (Split, Dark)") {
+    PreviewMainWindowHost(
+        scenario: .teamBoardSplit,
+        theme: .terminal,
+        selectsActiveTask: true,
+        width: 1040,
+        height: 720
+    )
+}
+
+#Preview("Full Window — Team Board (Split, Blush)") {
+    PreviewMainWindowHost(
+        scenario: .teamBoardSplit,
+        theme: .blush,
+        selectsActiveTask: true,
+        width: 1040,
+        height: 720
+    )
+}
+
+#Preview("Min Width (440pt) — Team Board (Blush)") {
+    PreviewMainWindowHost(
+        scenario: .teamBoardSplit,
+        theme: .blush,
+        selectsActiveTask: true,
+        width: WindowLayout.mainMinWidth,
+        height: 820
+    )
+}
+
+#Preview("Min Width (440pt) — Team Board (Dark)") {
+    PreviewMainWindowHost(
+        scenario: .teamBoardSplit,
+        theme: .terminal,
+        selectsActiveTask: true,
+        width: WindowLayout.mainMinWidth,
+        height: 820
+    )
+}
+
+#Preview("Min Width (440pt) — Watchtower (Blush)") {
+    PreviewMainWindowHost(
+        scenario: .watchtowerAllClear,
+        theme: .blush,
+        width: WindowLayout.mainMinWidth,
+        height: 820
+    )
+}
+
+#Preview("Min Width (440pt) — Watchtower (Dark)") {
+    PreviewMainWindowHost(
+        scenario: .watchtowerNeedsYou,
+        theme: .terminal,
+        width: WindowLayout.mainMinWidth,
+        height: 820
+    )
+}
+
+#Preview("Empty — Cold Launch") {
     @Previewable @State var store = PreviewStore.make()
     MainLayoutView()
         .environment(store)
@@ -417,6 +523,13 @@ struct MainLayoutView: View {
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(FolderAccessManager())
+        .environment(AppUpdateState(config: store.configuration))
+        .environment(LLMStatusMonitor())
+        .environment(PreviewStore.catalog())
+        .environment(PreviewStore.embeddingCatalog())
+        .environment(DictationService())
+        .fontDesign(.monospaced)
+        .tint(Colors.accent)
         .frame(width: 1000, height: 700)
 }
 
@@ -458,5 +571,217 @@ private struct RunStartPanelRefresh: ViewModifier {
         content.onChange(of: initializingRunTaskIDs) {
             QuickCaptureController.shared.refreshPanelIfVisible()
         }
+    }
+}
+
+/// Wires `⌃⌘S` and `.toggleSidebar` notifications to `MainLayoutView`'s custom sidebar
+/// visibility without extending `mainContent`'s type-checker-bound modifier chain.
+private struct SidebarToggleShortcut: ViewModifier {
+    @Binding var isSidebarVisible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Button("Toggle Sidebar") {
+                    toggle()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .hidden()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
+                toggle()
+            }
+    }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : Animations.quick) {
+            isSidebarVisible.toggle()
+        }
+    }
+}
+
+/// Pins the main window's `NSWindow.contentMinSize` to `WindowLayout.mainMinWidth × mainMinHeight`
+/// and clamps any restored narrower session frame up to the minimum on attach.
+private struct MainWindowMinSizeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(
+            WindowMinSizeEnforcer(
+                minSize: NSSize(
+                    width: WindowLayout.mainMinWidth,
+                    height: WindowLayout.mainMinHeight
+                )
+            )
+        )
+    }
+}
+
+/// Invisible `NSViewRepresentable` that enforces `NSWindow.contentMinSize` on the
+/// hosting AppKit window and grows any restored frame that is smaller than `minSize`.
+struct WindowMinSizeEnforcer: NSViewRepresentable {
+    let minSize: NSSize
+
+    func makeNSView(context: Context) -> EnforcerView {
+        let view = EnforcerView()
+        view.minSize = minSize
+        return view
+    }
+
+    func updateNSView(_ nsView: EnforcerView, context: Context) {
+        nsView.minSize = minSize
+        nsView.applyIfAttached()
+    }
+
+    /// Pure lower-bound clamp for restored window content dimensions.
+    nonisolated static func clampedContentSize(_ size: NSSize, minSize: NSSize) -> NSSize {
+        NSSize(
+            width: max(size.width, minSize.width),
+            height: max(size.height, minSize.height)
+        )
+    }
+
+    /// Applies `contentMinSize` to `window` and expands its frame if the restored content
+    /// size is narrower or shorter than `minSize`, preserving the window's top-left corner.
+    static func applyMinimumSize(to window: NSWindow, minSize: NSSize) {
+        if window.contentMinSize != minSize {
+            window.contentMinSize = minSize
+        }
+        let currentContent = window.contentRect(forFrameRect: window.frame).size
+        let clamped = clampedContentSize(currentContent, minSize: minSize)
+        if clamped.width > currentContent.width + 0.5 || clamped.height > currentContent.height + 0.5 {
+            var newFrame = window.frameRect(forContentRect: NSRect(origin: .zero, size: clamped))
+            newFrame.origin.x = window.frame.origin.x
+            newFrame.origin.y = window.frame.maxY - newFrame.height
+            window.setFrame(newFrame, display: true)
+        }
+    }
+
+    final class EnforcerView: NSView {
+        var minSize: NSSize = .zero
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyIfAttached()
+        }
+
+        func applyIfAttached() {
+            guard let window else { return }
+            WindowMinSizeEnforcer.applyMinimumSize(to: window, minSize: minSize)
+        }
+    }
+}
+
+/// Horizontal split for the custom flat sidebar + detail pane.
+///
+/// Gives the sidebar its full `idealSidebarWidth` whenever the detail pane fits beside it,
+/// then compresses the sidebar smoothly down to `minSidebarWidth` before the window hits
+/// its minimum width (avoiding `HStack`'s 50/50 split that crowds the detail pane). When
+/// the sidebar is collapsed (single subview), the detail pane occupies the full width with
+/// zero sidebar floor.
+struct SidebarSplitLayout: Layout {
+    let minSidebarWidth: CGFloat
+    let idealSidebarWidth: CGFloat
+
+    /// Partitions `totalWidth` strictly into `sidebar + detail == max(0, totalWidth)` so
+    /// neither pane ever overflows the window bounds.
+    nonisolated static func columnWidths(
+        totalWidth: CGFloat,
+        hasSidebar: Bool,
+        minSidebarWidth: CGFloat,
+        idealSidebarWidth: CGFloat,
+        detailMinWidth: CGFloat
+    ) -> (sidebar: CGFloat, detail: CGFloat) {
+        let safeTotal = totalWidth.isFinite ? max(0, totalWidth) : 0
+        guard hasSidebar else { return (0, safeTotal) }
+        let safeDetailMin = detailMinWidth.isFinite ? max(0, detailMinWidth) : 0
+        let detailFloor = max(safeDetailMin, WindowLayout.mainMinWidth - minSidebarWidth)
+        let sidebarWidth = min(
+            safeTotal,
+            min(idealSidebarWidth, max(minSidebarWidth, safeTotal - detailFloor))
+        )
+        return (sidebarWidth, max(0, safeTotal - sidebarWidth))
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let hasSidebar = subviews.count >= 2
+        let detail = hasSidebar ? subviews[1] : first
+        let sidebarMin: CGFloat = hasSidebar ? minSidebarWidth : 0
+        let sidebarIdeal: CGFloat = hasSidebar ? idealSidebarWidth : 0
+
+        if let proposedWidth = proposal.width {
+            let resolvedWidth: CGFloat
+            if !proposedWidth.isFinite {
+                resolvedWidth = proposedWidth
+            } else if proposedWidth <= 0 {
+                // Report only the sidebar floor on minimum-size probes so
+                // `MainLayoutView`'s `.frame(minWidth: WindowLayout.mainMinWidth)`
+                // stays the single authoritative window minimum width.
+                resolvedWidth = sidebarMin
+            } else {
+                // Never exceed a concrete positive width proposal — returning wider
+                // than the window makes SwiftUI center-overflow both left & right edges.
+                resolvedWidth = proposedWidth
+            }
+            let resolvedHeight: CGFloat
+            if let proposedHeight = proposal.height {
+                resolvedHeight = proposedHeight
+            } else {
+                let detailSize = detail.sizeThatFits(
+                    ProposedViewSize(width: max(0, resolvedWidth - sidebarIdeal), height: nil)
+                )
+                resolvedHeight = detailSize.height
+            }
+            return CGSize(width: resolvedWidth, height: resolvedHeight)
+        }
+        let detailIdeal = detail.sizeThatFits(.unspecified)
+        return CGSize(
+            width: sidebarIdeal + detailIdeal.width,
+            height: proposal.height ?? detailIdeal.height
+        )
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let first = subviews.first else { return }
+        guard subviews.count >= 2 else {
+            first.place(
+                at: bounds.origin,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+            )
+            return
+        }
+        let sidebar = first
+        let detail = subviews[1]
+        let detailMin = detail.sizeThatFits(
+            ProposedViewSize(width: 0, height: bounds.height)
+        ).width
+        let widths = Self.columnWidths(
+            totalWidth: bounds.width,
+            hasSidebar: true,
+            minSidebarWidth: minSidebarWidth,
+            idealSidebarWidth: idealSidebarWidth,
+            detailMinWidth: detailMin
+        )
+
+        sidebar.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: widths.sidebar, height: bounds.height)
+        )
+        detail.place(
+            at: CGPoint(x: bounds.minX + widths.sidebar, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: widths.detail, height: bounds.height)
+        )
     }
 }

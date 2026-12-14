@@ -58,7 +58,7 @@ final class RunPauseCauseTests: XCTestCase {
         run.pauseCause = .runTimedOut
         XCTAssertFalse(run.latestPauseIsItsTimeout, "a cause with no timeout stamp is not a timeout")
 
-        run.timedOutAt = Date(timeIntervalSince1970: 1_799_971_200)
+        run.timedOutAt = Date(timeIntervalSince1970: 1_800_050_400)
         XCTAssertTrue(run.latestPauseIsItsTimeout)
 
         for cause in Run.PauseCause.allCases where cause != .runTimedOut {
@@ -71,7 +71,7 @@ final class RunPauseCauseTests: XCTestCase {
     /// reading it always had.
     func testARunWithATimeoutStampAndNoCause_readsAsPausedByItsTimeout() {
         var run = Run(id: 0)
-        run.timedOutAt = Date(timeIntervalSince1970: 1_799_971_200)
+        run.timedOutAt = Date(timeIntervalSince1970: 1_800_050_400)
         XCTAssertNil(run.pauseCause)
         XCTAssertTrue(run.latestPauseIsItsTimeout)
     }

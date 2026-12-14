@@ -363,4 +363,103 @@ final class ToolCallLogRecordTests: XCTestCase {
         XCTAssertTrue(json["resultJSON"] == nil || json["resultJSON"] is NSNull)
         XCTAssertTrue(json["errorMessage"] == nil || json["errorMessage"] is NSNull)
     }
+
+    // MARK: - T27: Deferred finalizers log ONE resolved record to tool_calls.jsonl
+
+    @MainActor
+    func testDeferredFinalizers_logResolvedRecordWithRawJSONErrorAndDurationMS() async throws {
+        let fm = FileManager.default
+        let workDir = fm.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .standardizedFileURL
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: workDir) }
+
+        let paths = NTMSPaths(workFolderRoot: workDir)
+        try fm.createDirectory(at: paths.nanoteamsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: paths.internalDir, withIntermediateDirectories: true)
+
+        let service = LLMExecutionService(repository: NTMSRepository())
+        let delegate = MockLLMExecutionDelegate()
+        delegate.workFolderURL = workDir
+        delegate.loggingEnabled = true
+        let task = NTMSTask(
+            id: 7, title: "Log Test", supervisorTask: "Goal",
+            runs: [Run(id: 2, steps: [StepExecution(id: "swe", role: .softwareEngineer, title: "Work", status: .running)])])
+        delegate.taskToMutate = task
+        service.attach(delegate: delegate)
+        service._testRegisterStepTask(stepID: "swe", taskID: task.id)
+
+        // 1. Exploratory search success + failure both log resolved envelopes (never "exploring").
+        delegate.exploratorySearchEnabled = false
+        try "let marker = 1\n".write(
+            to: workDir.appendingPathComponent("Sample.swift"), atomically: true, encoding: .utf8)
+
+        let okPayload = try ExploratorySearchPayload(
+            query: "marker", mode: .substring, paths: nil, fileGlob: nil,
+            contextBefore: 0, contextAfter: 0, maxResults: 10)
+        var convo: [ChatMessage] = []
+        await service.appendExploratorySearchResult(
+            result: ToolExecutionResult(
+                providerID: "c1", toolName: ToolNames.search,
+                argumentsJSON: #"{"query":"marker","exploratory":true}"#,
+                outputJSON: #"{"ok":true,"data":{"status":"exploring"}}"#,
+                isError: false, signal: .exploratorySearch(okPayload)),
+            toolCallID: UUID(), stepID: "swe", taskID: task.id, conversationMessages: &convo)
+
+        let errPayload = try ExploratorySearchPayload(
+            query: "x", mode: .substring, paths: ["/etc/passwd"], fileGlob: nil,
+            contextBefore: 0, contextAfter: 0, maxResults: 10)
+        await service.appendExploratorySearchResult(
+            result: ToolExecutionResult(
+                providerID: "c2", toolName: ToolNames.search,
+                argumentsJSON: #"{"query":"x","paths":["/etc/passwd"],"exploratory":true}"#,
+                outputJSON: #"{"ok":true,"data":{"status":"exploring"}}"#,
+                isError: false, signal: .exploratorySearch(errPayload)),
+            toolCallID: UUID(), stepID: "swe", taskID: task.id, conversationMessages: &convo)
+
+        let resolvedLogURL = paths.toolCallsJSONL(taskID: 7, runID: 2)
+        let lines = try String(contentsOf: resolvedLogURL, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+        XCTAssertEqual(lines.count, 2, "Expected one resolved ToolCallLogRecord per deferred search")
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let records = try lines.map { try decoder.decode(ToolCallLogRecord.self, from: Data($0.utf8)) }
+
+        XCTAssertEqual(records[0].toolName, ToolNames.search)
+        XCTAssertEqual(records[0].taskID, 7)
+        XCTAssertEqual(records[0].runID, 2)
+        XCTAssertEqual(records[0].roleID, "swe")
+        XCTAssertNotNil(records[0].durationMS)
+        XCTAssertNil(records[0].errorMessage)
+        XCTAssertTrue(records[0].resultJSON?.contains("Sample.swift") == true,
+                      "Expected raw resolved envelope, got: \(records[0].resultJSON ?? "nil")")
+        XCTAssertFalse(records[0].resultJSON?.contains("\"status\":\"exploring\"") == true)
+
+        XCTAssertEqual(records[1].toolName, ToolNames.search)
+        XCTAssertNotNil(records[1].durationMS)
+        XCTAssertNotNil(records[1].errorMessage, "Failed deferred search must populate errorMessage")
+        XCTAssertTrue(records[1].resultJSON?.contains("\"ok\":false") == true)
+
+        // 2. Autovisor deferred signal (`list_tasks`) via `appendCollaborationResult` also logs one resolved record.
+        let listTasksResult = ToolExecutionResult(
+            providerID: "c3", toolName: ToolNames.listTasks,
+            argumentsJSON: "{}",
+            outputJSON: #"{"ok":true,"data":{"status":"pending"}}"#,
+            isError: false, signal: .listTasks)
+        _ = await service.appendCollaborationResult(
+            result: listTasksResult, toolCallID: UUID(), roleForMessage: .autovisor,
+            stepID: "swe", task: task, runIndex: 0, stepIndex: 0,
+            client: NativeLMStudioClient(), config: LLMConfig(), networkLogger: nil,
+            conversationMessages: &convo)
+
+        let allLines = try String(contentsOf: resolvedLogURL, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+        XCTAssertEqual(allLines.count, 3, "Expected deferred collaboration signal to append one resolved record")
+        let collabRecord = try decoder.decode(ToolCallLogRecord.self, from: Data(allLines[2].utf8))
+        XCTAssertEqual(collabRecord.toolName, ToolNames.listTasks)
+        XCTAssertNotNil(collabRecord.durationMS)
+        XCTAssertFalse(collabRecord.resultJSON?.contains("\"status\":\"pending\"") == true)
+    }
 }

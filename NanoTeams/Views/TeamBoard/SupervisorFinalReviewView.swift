@@ -102,7 +102,7 @@ struct SupervisorFinalReviewView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(minWidth: 980, minHeight: 640)
+        .frame(minWidth: 680, idealWidth: 980, minHeight: 520, idealHeight: 640)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)
         .onAppear {

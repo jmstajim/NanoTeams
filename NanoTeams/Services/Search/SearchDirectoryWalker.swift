@@ -79,6 +79,8 @@ nonisolated struct SearchDirectoryWalker {
     private let listMode: Bool
     /// In list mode the roster IS the result, so the walk halts one candidate past the cap.
     private let collectTarget: Int
+    /// Excludes the top-level `.nanoteams` directory during unscoped real-work-folder walks.
+    private let skipTopLevelNanoteams: Bool
 
     // MARK: - Walk state
 
@@ -149,7 +151,8 @@ nonisolated struct SearchDirectoryWalker {
         compiledGlob: CompiledGlob?,
         listMode: Bool,
         collectTarget: Int,
-        roots: [Root]
+        roots: [Root],
+        skipTopLevelNanoteams: Bool = false
     ) {
         self.fileManager = fileManager
         self.workFolderRoot = workFolderRoot
@@ -160,6 +163,7 @@ nonisolated struct SearchDirectoryWalker {
         self.compiledGlob = compiledGlob
         self.listMode = listMode
         self.collectTarget = collectTarget
+        self.skipTopLevelNanoteams = skipTopLevelNanoteams
         self.roots = hidden.hidesRoot ? [] : roots
     }
 
@@ -239,6 +243,14 @@ nonisolated struct SearchDirectoryWalker {
 
         guard !WalkSkipRules.shouldSkip(name: entry.name) else { return }
 
+        // Unscoped searches over a real work folder skip top-level `.nanoteams/` bookkeeping
+        // (tasks, run logs, attachments) so code searches don't surface workspace noise; explicit
+        // `paths: [".nanoteams/..."]` and default-storage mode set this flag to `false`.
+        if skipTopLevelNanoteams, parentRelativePath.isEmpty, entry.isDir,
+           entry.name == NTMSPaths.nanoteamsDirName {
+            return
+        }
+
         let itemPath = parentRelativePath.isEmpty
             ? entry.name
             : "\(parentRelativePath)/\(entry.name)"
@@ -251,8 +263,9 @@ nonisolated struct SearchDirectoryWalker {
             return
         }
 
-        // RTFD is a file-bundle directory — treat as a single document.
-        if entry.isDir && entry.name.hasSuffix(".rtfd") {
+        // RTFD is a file-bundle directory — treat as a single document, subject to `file_glob`.
+        if entry.isDir && (entry.name as NSString).pathExtension.lowercased() == "rtfd" {
+            guard compiledGlob?.matches(entry.name) ?? true else { return }
             if admitToRoster(itemPath), !listMode {
                 enqueue(.candidate(url: entry.url, relativePath: itemPath))
             }
@@ -385,7 +398,9 @@ nonisolated struct SearchDirectoryWalker {
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDir) else { return }
         let rel = dir.path.replacingOccurrences(of: workFolderRoot.path + "/", with: "")
-        if isDir.boolValue {
+        // RTFD is a file-bundle directory — treat as a single document even when named in `paths`.
+        let isRTFDBundle = isDir.boolValue && dir.pathExtension.lowercased() == "rtfd"
+        if isDir.boolValue && !isRTFDBundle {
             enterDirectory(at: dir, relativePath: rel == dir.path ? "" : rel)
             return
         }

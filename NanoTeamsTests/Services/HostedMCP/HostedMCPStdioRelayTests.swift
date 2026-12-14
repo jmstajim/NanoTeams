@@ -1461,7 +1461,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
         let opened = LockedLog()
         let opener = NSWorkspaceHostedMCPAppOpener(
             appBundleURL: URL(fileURLWithPath: "/Applications/NanoTeams.app"),
-            runningInstance: { HostedMCPRunningApp(launchedAt: Date(timeIntervalSince1970: 1_762_560_400)) },
+            runningInstance: { HostedMCPRunningApp(launchedAt: Date(timeIntervalSince1970: 1_762_639_600)) },
             openWorkspaceApp: { url, _ in opened.append(url.path) }
         )
         do {
@@ -1469,7 +1469,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
             XCTFail("an opener that sees NanoTeams running must not open another")
         } catch let error as HostedMCPAppOpenerError {
             XCTAssertEqual(error, .alreadyRunning(HostedMCPRunningApp(
-                launchedAt: Date(timeIntervalSince1970: 1_762_560_400))))
+                launchedAt: Date(timeIntervalSince1970: 1_762_639_600))))
         }
         XCTAssertEqual(opened.all, [])
     }
@@ -1479,7 +1479,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
     /// say, so the relay gives an app it cannot date the whole launch window.
     func testOtherRunningApp_excludesItselfAndTheTerminated_andDatesByTheLatest() {
         let me: pid_t = 100
-        let early = Date(timeIntervalSince1970: 1_762_560_400)
+        let early = Date(timeIntervalSince1970: 1_762_639_600)
         let late = early.addingTimeInterval(45)
         func app(_ pid: pid_t, terminated: Bool = false, _ date: Date?) -> HostedMCPListedApp {
             HostedMCPListedApp(processID: pid, isTerminated: terminated, launchDate: date)

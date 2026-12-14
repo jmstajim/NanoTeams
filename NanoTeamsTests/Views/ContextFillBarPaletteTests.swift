@@ -159,32 +159,27 @@ final class ContextFillBarPaletteTests: XCTestCase {
         }
     }
 
-    /// The one seam in the scheme, stated rather than discovered: this design system is
-    /// Monochrome+1 — a neutral ramp, one accent, and terracotta reserved for failure — so in the
-    /// BASE palettes (`terminalDark`, `oledDark`, `lightPaper`) every warm token, `gold` included,
-    /// IS the accent. There is no third hue to be had there, and `comfortable` and `approaching`
-    /// therefore share a colour in 15 of the 50 theme-and-scheme combinations. The bar's LENGTH
-    /// separates them; the themed palettes give them separate hues on top.
-    ///
-    /// What this pins is that `gold` STRICTLY DOMINATES `Colors.warning`, the semantic token the
-    /// bar used until 2026-09-08: it merges with the accent in a subset of the same places, never
-    /// anywhere warning does not, and in fewer of them (15 against 36).
-    ///
-    /// RED: move `approaching` back to `Colors.warning` → the subset still holds but the count
-    /// stops improving, and the second assertion names it.
+    /// Both `warning` and `gold` (the approaching fill tier) must now separate cleanly from
+    /// `accent` across all 50 theme-and-scheme combinations (including `terminalDark`,
+    /// `oledDark`, and `lightPaper`, calibrated so warning/gold carry warm amber/ochre hues
+    /// distinct from the accent).
     func testTheApproachingHueIsStrictlyBetterThanTheSemanticToken() {
         let goldMerges = Set(Self.palettes.filter { deltaE($0.palette.accent, $0.palette.gold) < 2 }.map(\.name))
         let warningMerges = Set(Self.palettes.filter { deltaE($0.palette.accent, $0.palette.warning) < 2 }.map(\.name))
         XCTAssertTrue(
-            goldMerges.isSubset(of: warningMerges),
-            "gold now merges where warning does not: \(goldMerges.subtracting(warningMerges).sorted())")
-        XCTAssertLessThan(
-            goldMerges.count, warningMerges.count,
-            "gold is no better than warning any more — re-measure before choosing the tier hue")
-        XCTAssertFalse(
             goldMerges.isEmpty,
-            "gold separates from the accent everywhere now — the caveat in ContextFillIndicator "
-                + "about the base palettes can be deleted")
+            "gold must separate from accent across all palettes, merged in: \(goldMerges.sorted())")
+        XCTAssertTrue(
+            warningMerges.isEmpty,
+            "warning must separate from accent across all palettes, merged in: \(warningMerges.sorted())")
+        for (name, p) in Self.palettes {
+            XCTAssertGreaterThanOrEqual(
+                deltaE(p.accent, p.warning), Self.distinguishable,
+                "\(name): warning too close to accent")
+            XCTAssertGreaterThanOrEqual(
+                deltaE(p.accent, p.gold), Self.distinguishable,
+                "\(name): gold too close to accent")
+        }
     }
 
     /// Ink on track: the boundary between the lit run and the rest is the reading.

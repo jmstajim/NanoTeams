@@ -138,10 +138,42 @@ final class HeadlessRunner {
         if let bashMode = config.bashMode {
             configuration.bashMode = bashMode
         }
+        // Absent ⇒ fresh-install defaults on `InMemoryConfigurationStorage`:
+        // `bashJudgeEnabled = true`, `bashRestrictionLevel = .standard`, `bashSandboxEnabled = true`.
+        if let bashJudgeEnabled = config.bashJudgeEnabled {
+            configuration.bashJudgeEnabled = bashJudgeEnabled
+        }
+        if let bashRestrictionLevel = config.bashRestrictionLevel {
+            configuration.bashRestrictionLevel = bashRestrictionLevel
+        }
+        if let bashSandboxEnabled = config.bashSandboxEnabled {
+            configuration.bashSandboxEnabled = bashSandboxEnabled
+        }
+        // Absent ⇒ fresh-install defaults on `InMemoryConfigurationStorage`:
+        // `computerUseMode = .manual`, `computerUseJudgeEnabled = true`,
+        // `computerUseRestrictionLevel = .standard`.
+        if let computerUseMode = config.computerUseMode {
+            configuration.computerUseMode = computerUseMode
+        }
+        if let computerUseJudgeEnabled = config.computerUseJudgeEnabled {
+            configuration.computerUseJudgeEnabled = computerUseJudgeEnabled
+        }
+        if let computerUseRestrictionLevel = config.computerUseRestrictionLevel {
+            configuration.computerUseRestrictionLevel = computerUseRestrictionLevel
+        }
         // Absent ⇒ `auto`, the fresh-install default the storage holds — a run then measures
         // whatever the provider reports for the model, which is the production path.
         if let preference = config.toolCallingPreference {
             configuration.toolCallingPreference = preference
+        }
+        if config.macOSIntegrationsEnabled != nil
+            || config.macOSJudgeEnabled != nil
+            || config.macOSJudgeRestrictionLevel != nil {
+            var policy = configuration.macOSIntegrationsPolicy
+            if let enabled = config.macOSIntegrationsEnabled { policy.masterEnabled = enabled }
+            if let judgeEnabled = config.macOSJudgeEnabled { policy.judgeEnabled = judgeEnabled }
+            if let level = config.macOSJudgeRestrictionLevel { policy.judgeRestrictionLevel = level }
+            configuration.macOSIntegrationsPolicy = policy
         }
         // Stated rather than inherited, even though it matches the default: a headless run is
         // a MEASUREMENT, and how many roles it may run at once changes both its wall-clock and
@@ -167,9 +199,19 @@ final class HeadlessRunner {
         let configuration = Self.makeConfiguration(config: config)
         orchestrator = makeOrchestrator(configuration)
         let provider = config.resolvedProvider
+        if provider.modelChosenByServer {
+            switch await orchestrator.llmExecutionService.resolveServedModel(
+                config: configuration.globalLLMConfig)
+            {
+            case .resolved(let resolved):
+                configuration.llmModelName = resolved.modelName
+            case .foreignServer(let message):
+                return errorResult(message, startTime: startTime)
+            }
+        }
 
-        print("[HEADLESS] Provider: \(provider.rawValue) | \(config.resolvedBaseURL) | \(config.resolvedModel)")
-        print("[HEADLESS] Bash mode: \(configuration.bashMode.rawValue) | Computer-use mode: \(configuration.computerUseMode.rawValue) | Tool calling: \(configuration.toolCallingPreference.rawValue) (fresh in-memory configuration; only the config's fields override)")
+        print("[HEADLESS] Provider: \(provider.rawValue) | \(config.resolvedBaseURL) | \(configuration.llmModelName)")
+        print("[HEADLESS] Bash mode: \(configuration.bashMode.rawValue) | bashJudgeEnabled: \(configuration.bashJudgeEnabled) (level: \(configuration.bashRestrictionLevel.rawValue)) | bashSandboxEnabled: \(configuration.bashSandboxEnabled) | Computer-use mode: \(configuration.computerUseMode.rawValue) | computerUseJudgeEnabled: \(configuration.computerUseJudgeEnabled) (level: \(configuration.computerUseRestrictionLevel.rawValue)) | Tool calling: \(configuration.toolCallingPreference.rawValue) (fresh in-memory configuration; only the config's fields override)")
 
         // 4. Open project
         await orchestrator.openWorkFolder(projectURL)
@@ -255,7 +297,7 @@ final class HeadlessRunner {
 
         // 10. Start run
         await orchestrator.startRun(taskID: taskID)
-        print("[HEADLESS] Run started (supervisorMode: autonomous | bash: \(configuration.bashMode.rawValue) | computerUse: \(configuration.computerUseMode.rawValue))")
+        print("[HEADLESS] Run started (supervisorMode: autonomous | bash: \(configuration.bashMode.rawValue) | bashJudgeEnabled: \(configuration.bashJudgeEnabled) | bashSandboxEnabled: \(configuration.bashSandboxEnabled) | computerUse: \(configuration.computerUseMode.rawValue) | computerUseJudgeEnabled: \(configuration.computerUseJudgeEnabled) (level: \(configuration.computerUseRestrictionLevel.rawValue)))")
 
         // 11. Poll for completion
         let result = await pollUntilComplete(taskID: taskID, startTime: startTime)

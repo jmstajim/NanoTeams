@@ -230,4 +230,128 @@ final class ToolArgumentVocabularyTests: XCTestCase {
         XCTAssertTrue(ToolHandlerRegistry.undeclaredArguments(named: "mcp__docs__search").isEmpty)
         XCTAssertNil(ToolArgumentVocabulary.apply(toolName: "mcp__docs__search", args: ["pattern": "x"]))
     }
+
+    // MARK: - Boolean polarity aliases (.booleanAlias)
+
+    func testBooleanAlias_invertsPolarity_andReportsRename() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "ignore_case": .booleanAlias(of: "case_sensitive", invert: true),
+            "case_insensitive": .booleanAlias(of: "case_sensitive", invert: true),
+            "exact_case": .booleanAlias(of: "case_sensitive", invert: false),
+        ]
+        let dec: Set<String> = ["query", "case_sensitive"]
+
+        guard case .applied(let invertedTrue, let notesTrue) = V.apply(
+            toolName: "search", args: ["query": "x", "ignore_case": true], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected applied") }
+        XCTAssertEqual(invertedTrue["case_sensitive"] as? Bool, false)
+        XCTAssertNil(invertedTrue["ignore_case"])
+        XCTAssertEqual(notesTrue.count, 1)
+        XCTAssertTrue(notesTrue[0].contains("`ignore_case` as `case_sensitive`"), notesTrue[0])
+        XCTAssertTrue(V.isNote(notesTrue[0]), notesTrue[0])
+
+        guard case .applied(let invertedStr, _) = V.apply(
+            toolName: "search", args: ["query": "x", "ignore_case": "no"], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected applied") }
+        XCTAssertEqual(invertedStr["case_sensitive"] as? Bool, true, "ignore_case=no -> case_sensitive=true")
+
+        guard case .applied(let nonInverted, let notesPlain) = V.apply(
+            toolName: "search", args: ["query": "x", "exact_case": "yes"], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected applied") }
+        XCTAssertEqual(nonInverted["case_sensitive"] as? Bool, true)
+        XCTAssertFalse(notesPlain[0].contains("Inverted"), notesPlain[0])
+    }
+
+    func testBooleanAlias_uncoercibleValue_isForwardedForTypeGate() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "ignore_case": .booleanAlias(of: "case_sensitive", invert: true),
+        ]
+        guard case .applied(let out, let notes) = V.apply(
+            toolName: "search", args: ["ignore_case": "maybe"],
+            declared: ["case_sensitive"], vocabulary: vocab)
+        else { return XCTFail("expected applied") }
+        XCTAssertEqual(out["case_sensitive"] as? String, "maybe")
+        XCTAssertNil(out["ignore_case"])
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertTrue(notes[0].contains("`ignore_case` as `case_sensitive`"), notes[0])
+    }
+
+    func testBooleanAlias_refusesTargetCollisionAndSiblingCollision() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "ignore_case": .booleanAlias(of: "case_sensitive", invert: true),
+            "case_insensitive": .booleanAlias(of: "case_sensitive", invert: true),
+        ]
+        let dec: Set<String> = ["case_sensitive"]
+
+        guard case .refused(let withTarget) = V.apply(
+            toolName: "search", args: ["case_sensitive": false, "ignore_case": false],
+            declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected refusal") }
+        XCTAssertTrue(withTarget.contains("Send only `case_sensitive`"), withTarget)
+
+        guard case .refused(let twoAliases) = V.apply(
+            toolName: "search", args: ["ignore_case": true, "case_insensitive": false],
+            declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected refusal") }
+        XCTAssertTrue(twoAliases.contains("`case_insensitive` and `ignore_case`"), twoAliases)
+    }
+
+    // MARK: - Multi-target aliases (.aliasMultiple)
+
+    func testAliasMultiple_copiesToAllTargets_andReportsRename() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "context": .aliasMultiple(of: ["context_before", "context_after"]),
+            "C": .aliasMultiple(of: ["context_before", "context_after"]),
+            "B": .alias(of: "context_before"),
+        ]
+        let dec: Set<String> = ["query", "context_before", "context_after"]
+
+        guard case .applied(let out, let notes) = V.apply(
+            toolName: "search", args: ["query": "x", "context": 3], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected applied") }
+        XCTAssertEqual(out["context_before"] as? Int, 3)
+        XCTAssertEqual(out["context_after"] as? Int, 3)
+        XCTAssertNil(out["context"])
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertTrue(notes[0].contains("`context` as `context_before` and `context_after`"), notes[0])
+        XCTAssertTrue(V.isNote(notes[0]), notes[0])
+    }
+
+    func testAliasMultiple_refusesWhenAnyTargetOrSingleAliasOrSiblingMultiAliasPresent() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "context": .aliasMultiple(of: ["context_before", "context_after"]),
+            "C": .aliasMultiple(of: ["context_before", "context_after"]),
+            "B": .alias(of: "context_before"),
+        ]
+        let dec: Set<String> = ["context_before", "context_after"]
+
+        guard case .refused(let withTarget) = V.apply(
+            toolName: "search", args: ["context": 3, "context_after": 1], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected refusal when target already sent") }
+        XCTAssertTrue(withTarget.contains("Send only `context_after`"), withTarget)
+
+        guard case .refused(let withSingle) = V.apply(
+            toolName: "search", args: ["context": 3, "B": 2], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected refusal when single alias for a target already sent") }
+        XCTAssertTrue(withSingle.contains("`B` and `context`"), withSingle)
+
+        guard case .refused(let twoMulti) = V.apply(
+            toolName: "search", args: ["context": 3, "C": 2], declared: dec, vocabulary: vocab)
+        else { return XCTFail("expected refusal when two multi aliases collide") }
+        XCTAssertTrue(twoMulti.contains("`C` and `context`"), twoMulti)
+    }
+
+    func testAliasMultiple_blankOrNull_droppedWithoutNote() throws {
+        let vocab: [String: UndeclaredArgument] = [
+            "context": .aliasMultiple(of: ["context_before", "context_after"]),
+        ]
+        for blank in ["", "  ", NSNull()] as [Any] {
+            guard case .applied(let out, let notes) = V.apply(
+                toolName: "search", args: ["context": blank],
+                declared: ["context_before", "context_after"], vocabulary: vocab)
+            else { return XCTFail("expected applied") }
+            XCTAssertTrue(out.isEmpty)
+            XCTAssertTrue(notes.isEmpty)
+        }
+    }
 }

@@ -49,7 +49,7 @@ final class AppMenuCommandTests: XCTestCase {
     /// Pins the count so adding a case forces a visit to the shortcut table
     /// below (where the collision guard lives).
     func testCommandCount_isPinned() {
-        XCTAssertEqual(AppMenuCommand.allCases.count, 9)
+        XCTAssertEqual(AppMenuCommand.allCases.count, 10)
     }
 
     func testRawValues_areUniqueAndUsedAsIdentity() {
@@ -69,6 +69,7 @@ final class AppMenuCommandTests: XCTestCase {
             .closeWorkFolder: ("w", [.command, .shift]),
             .newTask: ("n", .command),
             .watchtower: ("1", .command),
+            .autovisor: ("2", .command),
             .activeTask: ("3", .command),
             .quickTask: ("0", [.command, .option, .control]),
             .startRun: ("r", .command),
@@ -128,6 +129,7 @@ final class AppMenuCommandTests: XCTestCase {
             .closeWorkFolder: .post(.closeProject),
             .newTask: .post(.createNewTask),
             .watchtower: .post(.navigateToWatchtower),
+            .autovisor: .post(.navigateToAutovisor),
             .activeTask: .post(.navigateToActiveTask),
             .quickTask: .toggleQuickCapture,
             .startRun: .post(.startRun),

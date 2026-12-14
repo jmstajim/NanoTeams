@@ -9,7 +9,7 @@ import SwiftUI
 /// 1:1 with `DesignSystemByClaude/components/core/Badge.jsx`.
 ///
 /// `bordered` adds the DS `Badge.jsx` 1px status-tinted hairline. The run-state
-/// badge sits next to a bracket-outline secondary button and needs it to read as
+/// badge sits next to a bracket secondary button and needs it to read as
 /// a cell; the validation badge stands alone and omits it. Callers attach their
 /// own `.accessibilityLabel` (e.g. "Status: …" vs "Validation: …").
 ///

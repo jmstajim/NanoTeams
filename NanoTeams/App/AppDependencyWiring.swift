@@ -56,18 +56,25 @@ enum AppDependencyWiring {
     /// Weak on the monitor — the App owns it.
     static func llmReachabilityProvider(
         monitor: LLMStatusMonitor,
+        store: NTMSOrchestrator? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) -> @MainActor () async -> LLMReachabilityStatus {
-        { [weak monitor] in
+        var lastSeenGeneration: Int? = store?.configuration.llmEndpointGeneration
+        return { [weak monitor, weak store] in
             guard let monitor else { return LLMReachabilityStatus() }
             let now = now()
+            let currentGeneration = store?.configuration.llmEndpointGeneration
+            let generationMoved = currentGeneration != nil
+                && lastSeenGeneration != nil
+                && currentGeneration != lastSeenGeneration
             if let last = monitor.lastCheckedAt {
-                if now.timeIntervalSince(last) > 30 {
+                if monitor.hasStaleEndpoint || generationMoved || now.timeIntervalSince(last) > 30 {
                     _ = await monitor.checkNow()
                 }
             } else {
                 _ = await monitor.checkNow()
             }
+            lastSeenGeneration = currentGeneration
             return LLMReachabilityStatus(
                 reachable: monitor.lastCheckedAt != nil ? monitor.isReachable : nil,
                 checkedAt: monitor.lastCheckedAt
@@ -75,12 +82,29 @@ enum AppDependencyWiring {
         }
     }
 
-    /// What a change of the polled server's served model invalidates — handed to
+    /// Adopts every non-nil served-model reading into matching persisted settings slots — handed
+    /// to `LLMStatusMonitor.onServedModelRead`. Unlike `onServedModelChange`, this also runs when
+    /// the server still serves the same model as an earlier poll (e.g. after switching
+    /// Splash → LM Studio → Splash with `llmModelName == ""` while no settings window is open).
+    /// Weak on the store: the App owns it.
+    static func servedModelReadHandler(
+        store: NTMSOrchestrator
+    ) -> @MainActor (LLMStatusMonitor.ServedModelReport) -> Void {
+        { [weak store] report in
+            store?.configuration.adoptServedModel(
+                report.model,
+                baseURL: report.endpoint.baseURL,
+                provider: report.endpoint.provider)
+        }
+    }
+
+    /// What a change of the polled server's served model updates — handed to
     /// `LLMStatusMonitor.onServedModelChange`.
     ///
-    /// Every change reaches the execution service, which forgets what it memoized about models
-    /// on that server and records the window the listing states (`noteServedModel`) — the first
-    /// reading included, so the budget surfaces take the monitor's figure from the start. Only a
+    /// Every reading reaches the execution service, which forgets what it memoized about models
+    /// on that server and records the window the listing states (`noteServedModel`), AND updates
+    /// matching persisted settings slots (`StoreConfiguration.adoptServedModel`) — the first
+    /// reading included, so Splash auto-selects its currently served model from launch. Only a
     /// REAL change (`previous` known and different) re-fetches the model pickers' catalogue for
     /// that server, through its own refresh: a server restarted with another model must not go
     /// on offering the old one, while a first reading confirms what was fetched.
@@ -92,6 +116,10 @@ enum AppDependencyWiring {
         { [weak store, weak catalog] change in
             store?.llmExecutionService.noteServedModel(
                 change.current, baseURLString: change.endpoint.baseURL)
+            store?.configuration.adoptServedModel(
+                change.current,
+                baseURL: change.endpoint.baseURL,
+                provider: change.endpoint.provider)
             guard change.previous != nil, let catalog else { return }
             let url = change.endpoint.baseURL
             let provider = change.endpoint.provider
@@ -120,10 +148,20 @@ enum AppDependencyWiring {
         quickCapture.setup(store: store, dictation: dictation)
         // Weak on the store's side — QuickCaptureController owns the strong reference.
         store.quickCaptureFormState = quickCapture.formState
+        store.onQuickCaptureStateChanged = { [weak quickCapture] in
+            quickCapture?.refreshPanelIfVisible()
+        }
         dictation.userSelectedLocalesProvider = dictationLocaleProvider(store: store)
+        // Sync settings, monitor reading, and cached picker catalogues immediately when a step or
+        // tool resolves Splash's served model before the next periodic status-monitor poll runs.
+        store.llmExecutionService.onServedModelObserved = { [weak store, weak statusMonitor] served, baseURL, provider in
+            store?.configuration.adoptServedModel(served, baseURL: baseURL, provider: provider)
+            statusMonitor?.noteServed(served, baseURL: baseURL, provider: provider)
+        }
         // Before the first poll, so its reading is not missed.
+        statusMonitor.onServedModelRead = servedModelReadHandler(store: store)
         statusMonitor.onServedModelChange = servedModelChangeHandler(store: store, catalog: modelCatalog)
         statusMonitor.startMonitoring(endpointProvider: llmEndpointProvider(store: store))
-        store.llmReachability = llmReachabilityProvider(monitor: statusMonitor)
+        store.llmReachability = llmReachabilityProvider(monitor: statusMonitor, store: store)
     }
 }

@@ -30,6 +30,11 @@ nonisolated struct PromptBuilder {
         /// How the step's tools reach the model — decides what the `{toolCalling}` chip
         /// renders. Default `.promptTaught` keeps every existing call site and its bytes.
         let toolCallingMode: ToolCallingMode
+        /// Optional wall-clock date injected into the Autovisor's user turn (never segment 0).
+        /// Default `nil` keeps existing prompt tests and wire previews byte-identical.
+        let autovisorCurrentDate: Date?
+        /// Local timezone paired with `autovisorCurrentDate`.
+        let autovisorTimeZone: TimeZone
 
         init(
             task: NTMSTask,
@@ -43,7 +48,9 @@ nonisolated struct PromptBuilder {
             globalContext: String = "",
             agentInstructions: AgentInstructionsSnapshot? = nil,
             attachedSkills: [ResolvedRoleSkill] = [],
-            toolCallingMode: ToolCallingMode = .promptTaught
+            toolCallingMode: ToolCallingMode = .promptTaught,
+            autovisorCurrentDate: Date? = nil,
+            autovisorTimeZone: TimeZone = .current
         ) {
             self.task = task
             self.step = step
@@ -57,6 +64,8 @@ nonisolated struct PromptBuilder {
             self.agentInstructions = agentInstructions
             self.attachedSkills = attachedSkills
             self.toolCallingMode = toolCallingMode
+            self.autovisorCurrentDate = autovisorCurrentDate
+            self.autovisorTimeZone = autovisorTimeZone
         }
     }
 
@@ -202,10 +211,25 @@ nonisolated struct PromptBuilder {
 
         // 1. Supervisor Task FIRST. The Autovisor renders it as "Supervisor
         //    Goal" — its brief IS its goal (kept in sync with settings.autovisorGoal).
-        let supervisorHeader = context.activeTeam?.templateID == AutovisorConstants.teamTemplateID
-            ? "Supervisor Goal" : "Supervisor Task"
+        let isAutovisor = context.activeTeam?.templateID == AutovisorConstants.teamTemplateID
+        let supervisorHeader = isAutovisor ? "Supervisor Goal" : "Supervisor Task"
         if let supervisorTaskSection = buildSupervisorTaskSection(task: context.task, header: supervisorHeader) {
-            messages.append(ChatMessage(role: .user, content: supervisorTaskSection))
+            let userContent: String
+            if isAutovisor, let now = context.autovisorCurrentDate {
+                userContent = AutovisorClockContext.prepending(
+                    to: supervisorTaskSection,
+                    now: now,
+                    timeZone: context.autovisorTimeZone
+                )
+            } else {
+                userContent = supervisorTaskSection
+            }
+            messages.append(ChatMessage(role: .user, content: userContent))
+        } else if isAutovisor, let now = context.autovisorCurrentDate {
+            messages.append(ChatMessage(
+                role: .user,
+                content: AutovisorClockContext.prepending(to: "", now: now, timeZone: context.autovisorTimeZone)
+            ))
         }
 
         // 2. Required Artifacts (based on role dependencies, with full content)
@@ -259,17 +283,21 @@ nonisolated struct PromptBuilder {
         if hasAnsweredSupervisorQuestion,
            let question = step.supervisorQuestion,
            let answer = step.effectiveSupervisorAnswer {
-            messages.append(ChatMessage(
-                role: .assistant,
-                content: replayedAskSupervisorEnvelope(question: question)))
-            // The marker says a Supervisor spoke. When what unparked the step was the app's
-            // `[ Ask as form ]` directive, nobody did — and the live wire sends that text
-            // bare, inside the ask's tool-result envelope (`+StepLifecycle`), so attaching a
-            // marker here would also make the rebuilt prompt disagree with the one the model
-            // already saw. The text itself stays: the role has to know it was sent back.
-            let prefix = step.lastSupervisorAskResolution == .questionnaireRequest
-                ? "" : MessageSourceContext.supervisorAnswerPrefix
-            messages.append(ChatMessage(role: .user, content: "\(prefix)\(answer)"))
+            if context.toolCallingMode == .native {
+                messages.append(contentsOf: replayedNativeAskSupervisorMessages(question: question, answer: answer))
+            } else {
+                messages.append(ChatMessage(
+                    role: .assistant,
+                    content: replayedAskSupervisorEnvelope(question: question)))
+                // The marker says a Supervisor spoke. When what unparked the step was the app's
+                // `[ Ask as form ]` directive, nobody did — and the live wire sends that text
+                // bare, inside the ask's tool-result envelope (`+StepLifecycle`), so attaching a
+                // marker here would also make the rebuilt prompt disagree with the one the model
+                // already saw. The text itself stays: the role has to know it was sent back.
+                let prefix = step.lastSupervisorAskResolution == .questionnaireRequest
+                    ? "" : MessageSourceContext.supervisorAnswerPrefix
+                messages.append(ChatMessage(role: .user, content: "\(prefix)\(answer)"))
+            }
         } else if let question = step.supervisorQuestion, !question.isEmpty {
             messages.append(ChatMessage(
                 role: .user,
@@ -317,7 +345,7 @@ nonisolated struct PromptBuilder {
             "name": ToolNames.askSupervisor,
             "arguments": ["question": question],
         ]
-        let json = (try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]))
+        let json = (try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys, .withoutEscapingSlashes]))
             .flatMap { String(data: $0, encoding: .utf8) }
             ?? #"{"arguments":{"question":""},"name":"ask_supervisor"}"#
         return "<|call|>\(json)<|end|>"
@@ -422,6 +450,29 @@ nonisolated struct PromptBuilder {
             )
         }
         return parts.joined(separator: "\n")
+    }
+
+    /// Native-mode replay of an answered `ask_supervisor` exchange: structured `tool_calls`
+    /// assistant turn plus matching `.tool` result (`R1.5.3`/`R3.3.1`), never Harmony text.
+    private static func replayedNativeAskSupervisorMessages(
+        question: String, answer: String
+    ) -> [ChatMessage] {
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        let argsJSON = (try? JSONSerialization.data(withJSONObject: ["question": question], options: options))
+            .flatMap { String(data: $0, encoding: .utf8) }
+            ?? #"{"question":""}"#
+        let resultDict: [String: Any] = ["ok": true, "tool": ToolNames.askSupervisor, "response": answer]
+        let resultJSON = (try? JSONSerialization.data(withJSONObject: resultDict, options: options))
+            .flatMap { String(data: $0, encoding: .utf8) }
+            ?? #"{"ok":true,"response":"(response available)","tool":"ask_supervisor"}"#
+        let callID = "replayed_ask_supervisor"
+        return [
+            ChatMessage(
+                role: .assistant,
+                content: "",
+                toolCalls: [ChatToolCall(id: callID, name: ToolNames.askSupervisor, argumentsJSON: argsJSON)]),
+            ChatMessage(role: .tool, content: resultJSON, toolCallID: callID),
+        ]
     }
 
 }

@@ -25,7 +25,9 @@ struct MCPServerStatusCard: View {
         case .manual, .semiAutomatic:
             return config.approvalMode.displayName
         case .auto:
-            return "Auto · \(config.judgeStrictness.displayName)"
+            return config.judgeEnabled
+                ? "Auto · \(config.judgeStrictness.displayName)"
+                : "Auto · No judge"
         }
     }
 
@@ -49,7 +51,7 @@ struct MCPServerStatusCard: View {
             if let reason = row.status.reason {
                 Text(reason)
                     .font(Typography.monoCaption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .textSelection(.enabled)
             }
             if let line = presentation.protocolLine { caption(line) }
@@ -69,7 +71,8 @@ struct MCPServerStatusCard: View {
     private var switches: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             ForEach(presentation.switchRows) { switchRow in
-                let indent = switchRow.isNested ? SettingsLayout.toggleIconSize : 0
+                let titleIndent = 16 + Spacing.s + Spacing.xs
+                let indent: CGFloat = switchRow.isNested ? titleIndent : 0
                 SettingsToggleRow(
                     title: switchRow.title, icon: switchRow.icon,
                     isOn: Binding(
@@ -79,7 +82,7 @@ struct MCPServerStatusCard: View {
                     .opacity(switchRow.waitingNote == nil ? 1 : 0.55)
                 if let note = switchRow.waitingNote {
                     caption(note)
-                        .padding(.leading, indent + Spacing.s)
+                        .padding(.leading, indent + titleIndent)
                 }
             }
         }
@@ -178,6 +181,6 @@ struct MCPServerStatusCard: View {
     private func caption(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
     }
 }

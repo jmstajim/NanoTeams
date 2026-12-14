@@ -14,6 +14,9 @@ struct RoleRowBadgeInputs: Equatable {
     var storage: EffectiveToolset.Storage = .defaultStorage
     var selectedScheme: String? = nil
     var isVisionConfigured: Bool = false
+    /// Per-role vision availability overrides for roles with an `llmOverride` (allows a role on
+    /// a vision model or a text-only override to diverge from the global `isVisionConfigured` flag).
+    var roleVisionAvailability: [String: Bool] = [:]
     /// Preview default: a human present, both families on — the `#Preview`'s reading, never
     /// the runtime's, which `TeamEditorView` computes with `ToolApprovalAvailability.forTeam`.
     var approval: ToolApprovalAvailability = .available
@@ -22,6 +25,9 @@ struct RoleRowBadgeInputs: Equatable {
     /// lets it ride in this `Equatable` struct and serve as the badge memo's key — the
     /// snapshot could do neither, because it carries the invoker.
     var mcpGrants: MCPGrantCatalogue = .empty
+    /// App-level native macOS integrations policy (Calendar / Reminders / Contacts for Autovisor).
+    /// `Hashable`, so changing Settings → Autovisor moves `BadgeFingerprint` and recomputes live.
+    var macOSPolicy: MacOSIntegrationPolicy = .default
 }
 
 /// Precomputed badge models for one role. Handed to the row as a plain value so
@@ -88,8 +94,12 @@ struct RoleListView: View {
                             .font(Typography.termBase.weight(.bold))
                             .foregroundStyle(Colors.accent)
                             .frame(width: 28, height: 28)
-                            .background(Colors.accentTint, in: RoundedRectangle.squircle(CornerRadius.small))
-                            .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+                            .background(Colors.accentTint)
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Add role")
@@ -212,10 +222,11 @@ struct RoleListView: View {
                     allTeams: badgeInputs.allTeams,
                     storage: badgeInputs.storage,
                     selectedScheme: badgeInputs.selectedScheme,
-                    isVisionConfigured: badgeInputs.isVisionConfigured,
+                    isVisionConfigured: badgeInputs.roleVisionAvailability[role.id] ?? badgeInputs.isVisionConfigured,
                     approval: badgeInputs.approval,
                     autovisorTeamPolicy: badgeInputs.autovisorTeamPolicy,
-                    mcpGrants: badgeInputs.mcpGrants
+                    mcpGrants: badgeInputs.mcpGrants,
+                    macOSPolicy: badgeInputs.macOSPolicy
                 ),
                 skills: RoleEditorSkillsPolicy.badge(
                     attachedIDs: role.attachedSkillIDs,
@@ -382,9 +393,10 @@ private struct SelectableRoleRow: View {
                 Button {
                     onAddToGraph()
                 } label: {
-                    Image(systemName: "plus.circle")
+                    Image(systemName: "plus")
                         .font(Typography.termXl)
                         .foregroundStyle(Colors.accent)
+                        .contentShape(Rectangle())
                 }
                 .padding(.leading, Spacing.s)
                 .buttonStyle(.plain)
@@ -392,7 +404,18 @@ private struct SelectableRoleRow: View {
             }
         }
         .padding(.horizontal, Spacing.s)
-        .background(rowBackground, in: RoundedRectangle.squircle(CornerRadius.small))
+        .frame(minHeight: Spacing.barHeight)
+        .background(rowBackground, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(isSelected ? Colors.accent : .clear)
+                .frame(width: 2)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Colors.borderSubtle.opacity(0.55))
+                .frame(height: Spacing.hairline)
+        }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         // Higher-count gesture must come first so SwiftUI gives the double-tap
@@ -409,17 +432,16 @@ private struct RoleListItemView: View {
     let role: TeamRoleDefinition
     let badges: RoleRowBadges?
 
-    @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .caption2) private var badgeIconSize: CGFloat = 10
+    private static let avatarSize: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Spacing.m) {
             // Role icon — bare glyph tinted with what used to be the
             // squircle background. Matches `ActivityFeedRoleAvatar`.
             Image(systemName: role.icon)
-                .font(.system(size: badgeIconSize + 6, weight: .semibold))
+                .font(Typography.termLg)
                 .foregroundStyle(role.resolvedIconBackground)
-                .frame(width: avatarSize, height: avatarSize)
+                .frame(width: Self.avatarSize, height: Self.avatarSize)
 
             // Name + badges on the title line, summary underneath. The badges sit
             // INSIDE the VStack so they align with the name rather than floating
@@ -454,14 +476,14 @@ private struct RoleListItemView: View {
         HStack(spacing: Spacing.s) {
             if role.usePlanningPhase {
                 Image(systemName: "brain.head.profile")
-                    .font(.system(size: badgeIconSize))
+                    .font(Typography.term2xs)
                     .foregroundStyle(Colors.purple)
                     .help("Uses planning phase")
             }
 
             if role.llmOverride != nil {
                 Image(systemName: "cpu")
-                    .font(.system(size: badgeIconSize))
+                    .font(Typography.term2xs)
                     .foregroundStyle(Colors.info)
                     .help("Custom LLM configuration")
             }
@@ -473,7 +495,7 @@ private struct RoleListItemView: View {
             if let tools = badges?.tools, !tools.isSilent {
                 Label("\(tools.count)", systemImage: "wrench")
                     .font(Typography.term2xs.weight(.medium))
-                    .foregroundStyle(tools.needsAttention ? Colors.warning : Colors.textTertiary)
+                    .foregroundStyle(tools.needsAttention ? Colors.warning : Colors.textSecondary)
                     .help(RoleToolBadgePolicy.tooltip(tools))
                     .accessibilityLabel("\(tools.count) tools ship for step execution")
             }
@@ -487,7 +509,7 @@ private struct RoleListItemView: View {
             if let skills = badges?.skills {
                 Label("\(skills.count)", systemImage: "scroll")
                     .font(Typography.term2xs.weight(.medium))
-                    .foregroundStyle(skills.danglingCount > 0 ? Colors.warning : Colors.textTertiary)
+                    .foregroundStyle(skills.danglingCount > 0 ? Colors.warning : Colors.textSecondary)
                     .help(RoleEditorSkillsPolicy.badgeTooltip(skills))
                     .accessibilityLabel("\(skills.count) agent skills attached")
             }
@@ -504,7 +526,7 @@ private struct RoleListItemView: View {
         if !parts.isEmpty {
             Text(parts)
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         }
     }

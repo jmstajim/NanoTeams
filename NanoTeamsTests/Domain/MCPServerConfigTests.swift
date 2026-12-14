@@ -81,6 +81,7 @@ final class MCPServerConfigTests: XCTestCase {
         XCTAssertFalse(config.isEnabled)
         XCTAssertFalse(config.isTrusted)
         XCTAssertEqual(config.approvalMode, .manual)
+        XCTAssertTrue(config.judgeEnabled)
         XCTAssertEqual(config.judgeStrictness, .standard)
     }
 
@@ -214,6 +215,7 @@ final class MCPServerConfigTests: XCTestCase {
         XCTAssertEqual(config.slug.rawValue, "folio")
         XCTAssertFalse(config.isEnabled)
         XCTAssertEqual(config.approvalMode, .manual)
+        XCTAssertTrue(config.judgeEnabled)
         XCTAssertEqual(config.timeouts, .standard)
         XCTAssertEqual(config.effectiveDisplayName, "folio", "a blank name reads as a rendering bug")
 
@@ -222,15 +224,20 @@ final class MCPServerConfigTests: XCTestCase {
     }
 
     func testServerConfigRoundTrips() throws {
-        let config = MCPServerConfig(
-            slug: try XCTUnwrap(MCPServerSlug("trade_room")),
-            displayName: "Trade-Room",
-            transport: .http(MCPHTTPConfig(urlString: "https://x/mcp", authorization: .staticBearer)),
-            isEnabled: true,
-            isTrusted: true,
-            approvalMode: .semiAutomatic)
-        let data = try JSONEncoder().encode(config)
-        XCTAssertEqual(try JSONDecoder().decode(MCPServerConfig.self, from: data), config)
+        for judgeEnabled in [true, false] {
+            let config = MCPServerConfig(
+                slug: try XCTUnwrap(MCPServerSlug("trade_room")),
+                displayName: "Trade-Room",
+                transport: .http(MCPHTTPConfig(urlString: "https://x/mcp", authorization: .staticBearer)),
+                isEnabled: true,
+                isTrusted: true,
+                approvalMode: .semiAutomatic,
+                judgeEnabled: judgeEnabled)
+            let data = try JSONEncoder().encode(config)
+            let decoded = try JSONDecoder().decode(MCPServerConfig.self, from: data)
+            XCTAssertEqual(decoded, config)
+            XCTAssertEqual(decoded.judgeEnabled, judgeEnabled)
+        }
     }
 
     // MARK: - What a connection is built from
@@ -247,7 +254,7 @@ final class MCPServerConfigTests: XCTestCase {
     private static let termFields: Set<String> = ["slug", "transport", "timeouts"]
     /// The fields read per call — a kept connection takes them in place.
     private static let policyFields: Set<String> = [
-        "displayName", "isEnabled", "isTrusted", "approvalMode", "judgeStrictness",
+        "displayName", "isEnabled", "isTrusted", "approvalMode", "judgeEnabled", "judgeStrictness",
     ]
     /// The row's identity: never edited, and what `adopt(_:)` refuses another of.
     private static let identityFields: Set<String> = ["id"]
@@ -271,6 +278,7 @@ final class MCPServerConfigTests: XCTestCase {
         let base = try baseline()
         var edits: [(String, MCPServerConfig)] = []
         var mode = base; mode.approvalMode = .semiAutomatic; edits.append(("approvalMode", mode))
+        var judge = base; judge.judgeEnabled = false; edits.append(("judgeEnabled", judge))
         var strictness = base; strictness.judgeStrictness = .strict; edits.append(("judgeStrictness", strictness))
         var trusted = base; trusted.isTrusted = true; edits.append(("isTrusted", trusted))
         var named = base; named.displayName = "Trade Room (live)"; edits.append(("displayName", named))
@@ -490,7 +498,24 @@ final class MCPServerConfigTests: XCTestCase {
         let decodedUnknown = try JSONCoderFactory.makeDateDecoder()
             .decode(MCPServerConfig.self, from: Data(unknownBoth.utf8))
         XCTAssertEqual(decodedUnknown.approvalMode, .manual)
+        XCTAssertTrue(decodedUnknown.judgeEnabled)
         XCTAssertEqual(decodedUnknown.judgeStrictness, .strict)
+
+        let explicitJudgeOff = """
+        {"id":"\(UUID().uuidString)","slug":"folio","displayName":"Folio",
+         "transport":{"kind":"http","http":{"urlString":"https://folio.test/mcp"}},
+         "isEnabled":true,"approvalMode":"auto","judgeEnabled":false}
+        """
+        let decodedJudgeOff = try JSONCoderFactory.makeDateDecoder()
+            .decode(MCPServerConfig.self, from: Data(explicitJudgeOff.utf8))
+        XCTAssertEqual(decodedJudgeOff.approvalMode, .auto)
+        XCTAssertFalse(decodedJudgeOff.judgeEnabled)
+    }
+
+    func testAutoModeSettingDescriptionCoversJudgeEnabledAndDisabled() {
+        let copy = MCPApprovalMode.auto.settingDescription.lowercased()
+        XCTAssertTrue(copy.contains("judge is enabled"), copy)
+        XCTAssertTrue(copy.contains("when off"), copy)
     }
 
 }

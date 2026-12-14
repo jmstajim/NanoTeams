@@ -17,12 +17,11 @@ struct GenerateTeamLLMOverrideCard: View {
     var body: some View {
         SettingsCard(
             header: "LLM Override",
-            footer: "Use a different LLM only for Generate Team. Empty fields fall back to the global configuration."
+            info: "All Generate Team settings are optional. Use a different LLM only for Generate Team; empty fields fall back to the global configuration."
         ) {
             LLMOverrideEditor(
                 config: config,
                 keyPath: \.teamGenLLMOverride,
-                inheritance: .global,
                 onTokenSaveError: onTokenSaveError,
                 onTokenLoadError: onTokenLoadError)
         }

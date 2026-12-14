@@ -24,12 +24,11 @@ struct BenchmarkRunDetailSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MonoLabel(text: "Run Detail", marker: true)
+                MonoLabel(text: "Run Detail", rule: true)
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -66,6 +65,8 @@ struct BenchmarkRunDetailSheet: View {
             }
         }
         .frame(minWidth: 760, minHeight: 560)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 
     /// Summarised here rather than passed in: the caller holds the same samples, and a summary
@@ -106,6 +107,7 @@ struct BenchmarkRunDetailSheet: View {
                 MonoLabel(text: title.uppercased(), marker: false)
                 InfoTip(help, font: Typography.caption)
             }
+            .infoTipHoverScope()
             content()
         }
     }
@@ -121,6 +123,7 @@ struct BenchmarkRunDetailSheet: View {
                     Text(row.value)
                         .font(Typography.termXs)
                         .foregroundStyle(Colors.textPrimary)
+                        .monospacedDigit()
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -131,7 +134,7 @@ struct BenchmarkRunDetailSheet: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -142,14 +145,15 @@ struct BenchmarkRunDetailSheet: View {
                     Text(title)
                         .font(Typography.caption2)
                         .lineLimit(1)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                 }
             }
             ForEach(Self.sampleRows(for: samples)) { row in
                 GridRow {
                     Text(row.index)
                         .font(Typography.caption)
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
+                        .monospacedDigit()
                     cell(row.promptTokens, dim: row.isVoid)
                     cell(row.outputTokens, dim: row.isVoid)
                     cell(row.ttft, dim: row.isVoid)
@@ -160,7 +164,7 @@ struct BenchmarkRunDetailSheet: View {
                     cell(row.stop, dim: row.isVoid)
                     Text(row.outcome)
                         .font(Typography.caption)
-                        .foregroundStyle(row.isVoid ? Colors.warning : Colors.textTertiary)
+                        .foregroundStyle(row.isVoid ? Colors.warning : Colors.textSecondary)
                         .textSelection(.enabled)
                 }
             }
@@ -173,6 +177,6 @@ struct BenchmarkRunDetailSheet: View {
         Text(text)
             .font(Typography.termXs)
             .monospacedDigit()
-            .foregroundStyle(dim ? Colors.textTertiary : Colors.textPrimary)
+            .foregroundStyle(dim ? Colors.textSecondary : Colors.textPrimary)
     }
 }

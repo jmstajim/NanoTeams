@@ -994,3 +994,171 @@ final class EditFileBlankAnchorCoverageTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let x = 42\nlet y = 2\n")
     }
 }
+
+// MARK: - Tail Pure-Function & Fallback Coverage
+
+@MainActor
+final class UnreachedTailPureHelpersTests: XCTestCase {
+
+    func testIsSameVisionEndpoint_splashUnnotedModelArms() {
+        let svc = LLMExecutionService(repository: NTMSRepository())
+        let base = "http://127.0.0.1:18080"
+        let blankVision = LLMConfig(provider: .splash, baseURLString: base, modelName: "  ")
+        let namedA = LLMConfig(provider: .splash, baseURLString: base, modelName: "qwen-a")
+        let namedB = LLMConfig(provider: .splash, baseURLString: base, modelName: "qwen-b")
+        XCTAssertTrue(svc.isSameVisionEndpoint(blankVision, as: namedA))
+        XCTAssertTrue(svc.isSameVisionEndpoint(namedA, as: blankVision))
+        XCTAssertTrue(svc.isSameVisionEndpoint(namedA, as: namedA))
+        XCTAssertFalse(svc.isSameVisionEndpoint(namedA, as: namedB))
+    }
+
+    func testHarmonyClassifier_registeredToolInsideArguments_andTrackerMalformedJSON() {
+        let issue = ToolCallParsingHelpers.classifyHarmonyCallIssue(
+            in: #"<|call|>{"arguments":{"name":"read_file","path":"a.swift"}}<|end|>"#,
+            knownNames: ["read_file"])
+        XCTAssertEqual(issue, .malformedJSON)
+
+        let id1 = ToolCallTracker.argumentsIdentity(toolName: ToolNames.readFile, forJSON: " {bad ")
+        let id2 = ToolCallTracker.argumentsIdentity(toolName: ToolNames.readFile, forJSON: "{bad")
+        XCTAssertEqual(id1, id2)
+    }
+
+    func testSummarizer_gitStashIndex_gitMergeMissingBranch_bashOutputID() {
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.gitStash,
+                json: #"{"action":"apply","index":2,"message":"wip"}"#),
+            "apply 2 wip")
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.gitMerge,
+                json: #"{"squash":true}"#),
+            "? squash")
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.bashOutput,
+                json: #"{"command_id":"prefix-12345678","action":"stop"}"#),
+            "12345678 stop")
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.createTeam,
+                json: #"{"team_config":"{\"name\":\"Alpha\"}"}"#),
+            "Alpha")
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.createTeam,
+                json: #"{"team_config":"not-json"}"#),
+            "")
+        XCTAssertEqual(
+            ToolCallSummarizer.summarizeArguments(
+                toolName: ToolNames.createTeam,
+                json: #"{"team_config":{"name":""}}"#),
+            "")
+    }
+
+    func testSmallValueGettersAndDefaultImplementations() async throws {
+        // SupervisorQuestionInbox.PendingQuestion.id
+        let step = StepExecution(
+            id: "s1", role: .softwareEngineer, title: "SWE",
+            expectedArtifacts: [], status: .needsSupervisorInput,
+            needsSupervisorInput: true, supervisorQuestion: "Proceed?")
+        let pending = try XCTUnwrap(SupervisorQuestionInbox.pending(taskID: 9, steps: [step]).first)
+        XCTAssertEqual(pending.id, pending.key)
+
+        // InMemorySecureTokenStorage.writeFailure getter & EmptySecureTokenStorage.accountNames
+        let mem = InMemorySecureTokenStorage()
+        XCTAssertNil(mem.writeFailure)
+        XCTAssertEqual(try EmptySecureTokenStorage().accountNames(withPrefix: "mcp."), [])
+
+        // AgentSkillsCatalogue.snapshot getter
+        let cat = AgentSkillsCatalogue(rootPath: "/tmp", scannedAt: Date(), items: [])
+        XCTAssertTrue(cat.snapshot.items.isEmpty)
+
+        // OrchestratorEngineState.retainProjections filters meeting participants and queued roles.
+        let engineState = OrchestratorEngineState()
+        engineState[1] = .running
+        engineState[2] = .paused
+        engineState.setMeetingParticipants(["a"], for: 1)
+        engineState.setMeetingParticipants(["b"], for: 2)
+        engineState.setQueuedRoles(["r1"], for: 1)
+        engineState.setQueuedRoles(["r2"], for: 2)
+        engineState.retainProjections(forTaskIDs: [1])
+        XCTAssertEqual(Array(engineState.activeMeetingParticipants.keys), [1])
+        XCTAssertEqual(Array(engineState.queuedRoleIDs.keys), [1])
+
+        // TeamValidationService.validateDelegationPolicy with duplicate team ID in allTeams.
+        let team = TeamTemplateFactory.codingAssistant()
+        XCTAssertTrue(TeamValidationService.validateDelegationPolicy(team: team, allTeams: [team, team]).isEmpty)
+
+        // LLMExecutionService.resolveToolSchemasCore with duplicate team ID in allTeams.
+        let resolvedSchemas = LLMExecutionService.resolveToolSchemas(
+            for: .softwareEngineer, team: team, allTeams: [team, team], approval: .available)
+        XCTAssertFalse(resolvedSchemas.isEmpty)
+
+        // TaskChangesWarnings.snapshotFailures picks latest of two end-of-round failures.
+        let f1 = RunSnapshotFailure(round: 1, phase: .review, reason: .failed, detail: "a", recordedAt: Date(timeIntervalSince1970: 10))
+        let f2 = RunSnapshotFailure(round: 1, phase: .review, reason: .timedOut, detail: "b", recordedAt: Date(timeIntervalSince1970: 20))
+        let warns = TaskChangesWarnings.snapshotFailures([f1, f2], round: 1, roundIsOpen: false)
+        XCTAssertEqual(warns.count, 1)
+
+        // SearchIndexPlanner.plan & .merge with duplicate file paths in base.files.
+        let dupFile = IndexedFile(path: "A.swift", mTime: Date(timeIntervalSince1970: 10), size: 5)
+        let baseIdx = SearchIndex(
+            generatedAt: Date(timeIntervalSince1970: 10),
+            files: [dupFile, dupFile],
+            vocabulary: [],
+            changedSinceFullBuild: 0)
+        let plan = SearchIndexPlanner.plan(candidates: [], base: baseIdx)
+        let merged = SearchIndexPlanner.merge(
+            base: baseIdx, candidates: [],
+            diff: SearchIndexPlanner.Diff(dirty: [], added: 0, changed: 0, deleted: 1),
+            passes: [], generatedAt: Date(timeIntervalSince1970: 20))
+        XCTAssertNotNil(plan)
+        XCTAssertTrue(merged.files.isEmpty)
+
+        // StoreConfiguration.modelSupportsVision(for:) exact Splash match.
+        let cfg = StoreConfiguration(storage: InMemoryConfigurationStorage())
+        cfg.llmProvider = .splash
+        cfg.llmBaseURLString = "http://127.0.0.1:18080"
+        cfg.noteModelVisionSupport(
+            true,
+            for: LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:18080", modelName: "vl-1"))
+        XCTAssertTrue(cfg.modelSupportsVision(for: LLMOverride(modelName: "vl-1")))
+
+        // Minimal LLMStateDelegate default extension methods via MockLLMExecutionDelegate.
+        let minStub: any LLMStateDelegate = MockLLMExecutionDelegate()
+        await minStub.recordPrefixChainForTasklessCall(
+            owner: .step(taskID: 1, stepID: "s"), config: LLMConfig(), messages: [])
+        minStub.setContextCompacting(stepID: "s", taskID: 1, true)
+    }
+
+    func testComputerUseGate_allowlistMatchesRunningAppBundleAndName() async {
+        let svc = LLMExecutionService(repository: NTMSRepository())
+        let mockDelegate = MockLLMExecutionDelegate()
+        svc.attach(delegate: mockDelegate)
+        let currentApp = NSRunningApplication.current
+        let ownBundle = currentApp.bundleIdentifier ?? "com.jmstajim.NanoTeams"
+        let localized = currentApp.localizedName ?? "NanoTeams"
+        let step = StepExecution(id: "s", role: .softwareEngineer, title: "SWE", expectedArtifacts: [], status: .running)
+        let task = NTMSTask(id: 55, title: "T", supervisorTask: "B", runs: [Run(id: 0, steps: [step])])
+        let call = StepToolCall(
+            name: ToolNames.screenCapture,
+            argumentsJSON: #"{"target":"app:\#(localized)"}"#)
+        let stubClient = UFCScriptedStreamClient([])
+        let cfg = ufcConfig()
+
+        mockDelegate.computerUsePolicy = ComputerUsePolicy(mode: .auto, targetAppAllowlist: [ownBundle])
+        let byBundle = await svc.gateComputerUseCalls(
+            resolvedToolCalls: [call], allowedToolNames: [ToolNames.screenCapture],
+            stepID: "s", taskID: 55, supervisorMode: .manual, task: task,
+            client: stubClient, config: cfg, networkLogger: nil)
+        XCTAssertTrue(byBundle[0]?.isError == true, "self-target screen_capture must still be denied")
+
+        mockDelegate.computerUsePolicy = ComputerUsePolicy(mode: .auto, targetAppAllowlist: [localized])
+        let byName = await svc.gateComputerUseCalls(
+            resolvedToolCalls: [call], allowedToolNames: [ToolNames.screenCapture],
+            stepID: "s", taskID: 55, supervisorMode: .manual, task: task,
+            client: stubClient, config: cfg, networkLogger: nil)
+        XCTAssertTrue(byName[0]?.isError == true, "self-target screen_capture must still be denied")
+    }
+}

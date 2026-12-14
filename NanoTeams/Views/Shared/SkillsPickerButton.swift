@@ -38,7 +38,7 @@ struct SkillsPickerButton: View {
         .buttonStyle(.composerIcon)
         .help("Insert an agent skill or command")
         .accessibilityLabel("Insert agent skill")
-        .popover(isPresented: $isShowing, arrowEdge: .bottom) {
+        .terminalPopover(isPresented: $isShowing, arrowEdge: .bottom) {
             SkillsPickerPopover(
                 snapshot: snapshot,
                 hasProjectRoot: projectRoot != nil,
@@ -127,7 +127,8 @@ private struct SkillsPickerPopover: View {
     let onRefresh: () -> Void
 
     @State private var searchText = ""
-    @State private var contentHeight: CGFloat = .infinity
+    @State private var contentHeight: CGFloat? = nil
+    @State private var hoveredItemID: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
@@ -147,6 +148,7 @@ private struct SkillsPickerPopover: View {
         }
         .padding(Spacing.m)
         .frame(width: 340)
+        .fontDesign(.monospaced)
     }
 
     private var searchField: some View {
@@ -156,7 +158,7 @@ private struct SkillsPickerPopover: View {
             .inputSurface(.field) {
                 Image(systemName: "magnifyingglass")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
     }
 
@@ -183,6 +185,9 @@ private struct SkillsPickerPopover: View {
             if groups.isEmpty {
                 emptyState
             } else {
+                let itemCount = groups.reduce(0) { $0 + $1.items.count }
+                let estimatedHeight = CGFloat(groups.count) * 24 + CGFloat(itemCount) * 40
+                let targetHeight = contentHeight ?? estimatedHeight
                 ScrollView {
                     VStack(alignment: .leading, spacing: Spacing.s) {
                         ForEach(groups, id: \.section) { group in
@@ -193,11 +198,12 @@ private struct SkillsPickerPopover: View {
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                        if abs(newHeight - contentHeight) > 1 { contentHeight = newHeight }
+                        guard newHeight.isFinite, newHeight > 0 else { return }
+                        if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(contentHeight, 400))
+                .frame(height: min(max(targetHeight, 32), 400))
             }
         } else {
             HStack(spacing: Spacing.xs) {
@@ -258,9 +264,16 @@ private struct SkillsPickerPopover: View {
             .padding(.vertical, Spacing.xxs)
             .padding(.horizontal, Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                hoveredItemID == item.id ? Colors.surfaceHover : Color.clear,
+                ignoresSafeAreaEdges: []
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredItemID = hovering ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
+        }
         .help(SkillsPickerLogic.helpText(for: item))
     }
 }

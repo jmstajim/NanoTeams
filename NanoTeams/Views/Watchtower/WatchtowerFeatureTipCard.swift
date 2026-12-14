@@ -19,32 +19,37 @@ struct WatchtowerFeatureTipCard: View {
     // garbage pointer) the moment this view value is copied inside WatchtowerSetupSection's
     // ViewBuilder — the app dies at launch. Crash report 2026-07-02; see the CLAUDE.md
     // gotcha before re-adding Dynamic-Type scaling here.
-    private static let glyphSize: CGFloat = 15
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.xxs) {
-            HStack(spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
                 Image(systemName: icon)
-                    .font(.system(size: Self.glyphSize, weight: .semibold))
+                    .font(Typography.termBase.weight(.semibold))
                     .foregroundStyle(tint)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(Typography.subheadlineSemibold)
+                    .font(Typography.termXs.weight(.semibold))
                     .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
+                Spacer(minLength: Spacing.s)
             }
             .padding(.trailing, Spacing.standard) // keep clear of the dismiss X
+
             Text(description)
-                .font(Typography.caption)
+                .font(Typography.termXs)
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.medium)
-                .fill(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
+        .background(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
+        .overlay(
+            Rectangle()
+                .strokeBorder(
+                    isHovered ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55),
+                    lineWidth: Spacing.hairline
+                )
         )
         .overlay(alignment: .topTrailing) { dismissButton }
         .contentShape(Rectangle())
@@ -67,7 +72,7 @@ struct WatchtowerFeatureTipCard: View {
             onDismiss()
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .semibold))
+                .font(Typography.term2xs.weight(.semibold))
                 .foregroundStyle(Colors.textSecondary)
                 .frame(width: 18, height: 18)
                 .contentShape(Rectangle())
@@ -81,8 +86,8 @@ struct WatchtowerFeatureTipCard: View {
 // MARK: - Preview
 
 #Preview {
-    VStack(spacing: Spacing.m) {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Spacing.m) {
+    VStack(spacing: Spacing.s) {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Spacing.s) {
             WatchtowerFeatureTipCard(
                 icon: "brain.head.profile",
                 title: "LLM",
@@ -117,7 +122,8 @@ struct WatchtowerFeatureTipCard: View {
             )
         }
     }
-    .padding(Spacing.l)
+    .padding(Spacing.m)
     .frame(width: 600)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

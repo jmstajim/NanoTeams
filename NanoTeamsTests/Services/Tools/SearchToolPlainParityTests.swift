@@ -203,10 +203,8 @@ final class SearchToolPlainParityTests: XCTestCase {
         XCTAssertEqual(data["count"] as? Int, 2, "merging lines must not merge the hits")
     }
 
-    /// CR and LF are independent separators in `LineScanner`, so a CRLF file carries an empty
-    /// line between every pair and numbering advances by two. The fold must report the numbers
-    /// the scanner produced — a line number the model cannot hand to `read_lines` unchanged is
-    /// worse than no number.
+    /// CRLF (`\r\n`) is ONE separator in `LineScanner` (matching `TextLines`), so line numbers
+    /// reported by `search` match `read_lines` verbatim with no phantom empty lines between them.
     func testPlain_crlfFile_lineNumbersAndBlanksSurviveTheFold() async throws {
         let url = tempDir.appendingPathComponent("crlf.txt")
         try Data("alpha\r\ntarget\r\nomega\r\n".utf8).write(to: url)
@@ -221,9 +219,21 @@ final class SearchToolPlainParityTests: XCTestCase {
             guard let n = pair.first as? Int, let t = pair.last as? String else { return nil }
             return (n, t)
         })
-        XCTAssertEqual(byNumber[hit ?? 0], "target")
-        XCTAssertEqual(byNumber[(hit ?? 0) - 1], "", "the CR/LF pair leaves an empty line behind")
-        XCTAssertEqual(byNumber[(hit ?? 0) - 2], "alpha")
+        XCTAssertEqual(hit, 2, "CRLF is one separator so target sits on line 2")
+        XCTAssertEqual(byNumber[1], "alpha")
+        XCTAssertEqual(byNumber[2], "target")
+        XCTAssertEqual(byNumber[3], "omega")
+        XCTAssertNil(byNumber[4], "trailing CRLF must not produce a phantom line 4")
+
+        // Cross-tool parity: handing `search`'s line number verbatim to `read_lines` reads the same line.
+        let readLinesTool = ReadLinesTool(resolver: resolver, fileManager: fm, lineLimit: AppDefaults.readFileMaxLines)
+        let readResult = await readLinesTool.handle(
+            context: ctx(),
+            args: ["path": "crlf.txt", "start_line": 2, "end_line": 2, "include_line_numbers": false])
+        XCTAssertFalse(readResult.isError, readResult.outputJSON)
+        let readData = try XCTUnwrap((try parse(readResult.outputJSON))["data"] as? [String: Any])
+        XCTAssertEqual(readData["content"] as? String, "target")
+        XCTAssertEqual(readData["total_lines"] as? Int, 3)
     }
 
     func testPlain_metaHasTruncatedFalseWhenWithinLimits() async throws {
@@ -682,5 +692,133 @@ final class SearchToolPlainParityTests: XCTestCase {
             context: ctx(), args: ["query": "target", "offset": 50])
 
         XCTAssertEqual(try warnings(result.outputJSON), [])
+    }
+
+    // MARK: - T1 / T2 / T3 / T4 / T7 / T8 / T11 / T12 Handler Parity
+
+    func testPlain_caseSensitive_substringAndDefaultCaseInsensitiveRegex() async throws {
+        try write("case.swift", content: "let Alpha = 1\nlet alpha = 2\n")
+
+        let defaultRegex = try await searchData(["query": "alpha", "mode": "regex"])
+        XCTAssertEqual(defaultRegex["count"] as? Int, 2, "regex mode defaults to case-insensitive")
+
+        let sensitiveRegex = try await searchData(["query": "Alpha", "mode": "regex", "case_sensitive": true])
+        XCTAssertEqual(sensitiveRegex["count"] as? Int, 1)
+
+        let sensitiveSub = try await searchData(["query": "Alpha", "case_sensitive": true])
+        XCTAssertEqual(sensitiveSub["count"] as? Int, 1)
+    }
+
+    func testPlain_zeroHits_emitsQueryShapeDiagnostic() async throws {
+        try write("a.swift", content: "hello world\n")
+
+        let result = await makeTool().handle(context: ctx(), args: ["query": "foo|bar"])
+        let notices = try warnings(result.outputJSON)
+        XCTAssertEqual(notices.count, 1)
+        XCTAssertTrue(notices[0].contains("mode: \"regex\""), notices[0])
+    }
+
+    func testPlain_unknownMode_returnsInvalidArgs() async throws {
+        try write("a.swift", content: "hello\n")
+
+        let result = await makeTool().handle(context: ctx(), args: ["query": "hello", "mode": "fuzzy"])
+        XCTAssertTrue(result.isError)
+        let env = try parse(result.outputJSON)
+        let err = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        XCTAssertTrue((err["message"] as? String ?? "").contains("substring, regex"))
+    }
+
+    func testPlain_fileGlob_stripsDoubleStarAndSupportsBracesAndCaseInsensitivity() async throws {
+        try write("sub/App.SWIFT", content: "needle\n")
+        try write("sub/Notes.md", content: "needle\n")
+        try write("sub/Ignore.txt", content: "needle\n")
+
+        let stripped = try await searchData(["query": "needle", "file_glob": "**/*.swift"])
+        XCTAssertEqual(stripped["count"] as? Int, 1)
+
+        let braced = try await searchData(["query": "needle", "file_glob": "*.{swift,md}"])
+        XCTAssertEqual(braced["count"] as? Int, 2)
+
+        let badPathGlob = await makeTool().handle(context: ctx(), args: ["query": "needle", "file_glob": "sub/*.swift"])
+        XCTAssertTrue(badPathGlob.isError)
+        XCTAssertTrue(badPathGlob.outputJSON.contains("paths"), badPathGlob.outputJSON)
+    }
+
+    func testSchema_buildSchemaOmitsExploratoryWhenDisabled() {
+        let enabled = SearchTool.buildSchema(exploratoryEnabled: true)
+        let disabled = SearchTool.buildSchema(exploratoryEnabled: false)
+
+        XCTAssertNotNil(enabled.parameters.properties?["exploratory"])
+        XCTAssertNotNil(SearchTool.schema.parameters.properties?["exploratory"])
+        XCTAssertNil(disabled.parameters.properties?["exploratory"])
+        XCTAssertNotNil(disabled.parameters.properties?["case_sensitive"])
+        XCTAssertNotNil(disabled.parameters.properties?["count_only"])
+        XCTAssertEqual(disabled.parameters.properties?["max_results"]?.minimum, 1)
+        XCTAssertEqual(disabled.parameters.properties?["offset"]?.minimum, 0)
+        XCTAssertEqual(disabled.parameters.properties?["context_before"]?.minimum, 0)
+        XCTAssertEqual(disabled.parameters.properties?["context_after"]?.minimum, 0)
+    }
+
+    func testPlain_countOnly_returnsCountsAndBypassesExploratory() async throws {
+        try write("a.swift", content: "needle\nneedle\n")
+        try write("b.swift", content: "needle\n")
+        try write("c.swift", content: "needle\nneedle\nneedle\n")
+
+        let result = await makeTool().handle(
+            context: ctx(),
+            args: ["query": "needle", "count_only": true, "exploratory": true, "max_results": 2])
+        XCTAssertFalse(result.isError, result.outputJSON)
+        XCTAssertNil(result.signal, "count_only must bypass exploratory search signal")
+        let env = try parse(result.outputJSON)
+        let data = try XCTUnwrap(env["data"] as? [String: Any])
+        XCTAssertEqual((data["matches"] as? [[String: Any]])?.count, 0)
+        XCTAssertEqual(data["total_matches"] as? Int, 6)
+        XCTAssertEqual(data["hit_files"] as? Int, 3)
+        XCTAssertEqual(data["count"] as? Int, 2)
+        XCTAssertEqual(data["has_more"] as? Bool, true)
+        XCTAssertEqual(data["next_offset"] as? Int, 2)
+        let counts = try XCTUnwrap(data["file_counts"] as? [[String: Any]])
+        XCTAssertEqual(counts.map { $0["path"] as? String }, ["a.swift", "b.swift"])
+        XCTAssertEqual(counts.map { $0["count"] as? Int }, [2, 1])
+    }
+
+    func testPlain_regexMode_matchesAlternationInFilenameMatches() async throws {
+        try write("AuthService.swift", content: "unrelated\n")
+        try write("Billing.swift", content: "unrelated\n")
+
+        let data = try await searchData(["query": "Auth|Session", "mode": "regex"])
+        let names = try XCTUnwrap(data["filename_matches"] as? [[String: Any]])
+        XCTAssertEqual(names.map { $0["path"] as? String }, ["AuthService.swift"])
+    }
+
+    func testPlain_pathsNotFound_allMissingErrors_partialMissingWarns() async throws {
+        try write("present.swift", content: "needle\n")
+
+        let allMissing = await makeTool().handle(
+            context: ctx(), args: ["query": "needle", "paths": ["ghost.swift"]])
+        XCTAssertTrue(allMissing.isError)
+        let errEnv = try parse(allMissing.outputJSON)
+        let err = try XCTUnwrap(errEnv["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, ToolErrorCode.fileNotFound.rawValue)
+
+        let partial = await makeTool().handle(
+            context: ctx(), args: ["query": "needle", "paths": ["present.swift", "ghost.swift"]])
+        XCTAssertFalse(partial.isError, partial.outputJSON)
+        let partialWarnings = try warnings(partial.outputJSON)
+        XCTAssertTrue(partialWarnings.contains("path not found: ghost.swift — check the path spelling"),
+                      "\(partialWarnings)")
+    }
+
+    func testPlain_invalidRegex_rethrowsSearchExecutorError() async throws {
+        try write("a.swift", content: "hello\n")
+
+        let result = await makeTool().handle(
+            context: ctx(), args: ["query": "[unclosed", "mode": "regex"])
+        XCTAssertTrue(result.isError, result.outputJSON)
+        let env = try parse(result.outputJSON)
+        let err = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? String, ToolErrorCode.commandFailed.rawValue)
+        XCTAssertTrue((err["message"] as? String ?? "").contains("does not compile"), result.outputJSON)
     }
 }

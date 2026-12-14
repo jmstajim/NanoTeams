@@ -85,8 +85,8 @@ final class ToolRuntimeParallelBatchTests: XCTestCase {
     /// completion order) → the `search` and `list_files` envelopes land under each other's calls.
     func testReadOnlyBatch_mixedFileAndGitReads_stayPaired() async throws {
         try write("alpha.txt", "needle in alpha\n")
-        // Big by WIDTH so it finishes last without tripping `read_file`'s line limit.
-        try write("beta.txt", String(repeating: "p", count: 400_000) + "\nneedle in beta\n")
+        // Large enough to finish last while staying under `read_file`'s line and byte caps (T14).
+        try write("beta.txt", String(repeating: "p", count: 80_000) + "\nneedle in beta\n")
 
         let calls = [
             StepToolCall(name: "search",

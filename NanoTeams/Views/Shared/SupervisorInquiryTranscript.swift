@@ -63,17 +63,18 @@ struct SupervisorInquiryTranscript: View {
             // as well made the questionnaire's questions unreadable next to the plain one's.
             Text("\(number). \(question.prompt)")
                 .font(Typography.termBase)
-                .foregroundStyle(Colors.textTertiary)
+                .monospacedDigit()
+                .foregroundStyle(Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                 StatusGlyph(
                     glyph: stated == nil ? TerminalGlyph.bullet : TerminalGlyph.done,
-                    color: stated == nil ? Colors.textTertiary : Colors.success)
+                    color: stated == nil ? Colors.textSecondary : Colors.success)
                 Text(stated ?? Self.unansweredText)
                     .font(Typography.termBase)
-                    .foregroundStyle(stated == nil ? Colors.textTertiary : Colors.textSecondary)
+                    .foregroundStyle(stated == nil ? Colors.textSecondary : Colors.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
@@ -113,5 +114,6 @@ struct SupervisorInquiryTranscript: View {
         .padding(Spacing.l)
         .frame(width: 460)
         .background(Colors.surfaceCard)
+        .fontDesign(.monospaced)
 }
 #endif

@@ -353,7 +353,7 @@ final class BenchmarkSweepRunner {
     /// and leave them there afterwards — so the checkbox the user would need to put one back would
     /// be gone along with it.
     func startSweep() {
-        start(entries: entries)
+        start(entries: entries, resolveServedModel: false)
     }
 
     /// Picks a stopped sweep back up where it left off, keeping what was already measured.
@@ -368,7 +368,7 @@ final class BenchmarkSweepRunner {
         for index in plan.indices where plan[index].state == .skipped {
             plan[index].state = .pending
         }
-        start(entries: plan)
+        start(entries: plan, resolveServedModel: false)
     }
 
     /// A stopped sweep with something left to measure. `.finished` cannot be resumed — there is
@@ -385,10 +385,10 @@ final class BenchmarkSweepRunner {
 
     /// Measures one model — the Run button. Same loop, same Cancel, plan of length one.
     func measureOne(_ target: BenchmarkTarget) {
-        start(entries: [BenchmarkSweepEntry(target: target)])
+        start(entries: [BenchmarkSweepEntry(target: target)], resolveServedModel: true)
     }
 
-    private func start(entries plan: [BenchmarkSweepEntry]) {
+    private func start(entries plan: [BenchmarkSweepEntry], resolveServedModel: Bool) {
         // Not while a scan is in flight: the scan's own model listings would be running against
         // the server being measured, and its final `rebuildPlan()` would replace the plan out from
         // under the loop that is walking it.
@@ -397,7 +397,7 @@ final class BenchmarkSweepRunner {
         entries = plan
         settledCount = 0
         task = Task { [weak self] in
-            await self?.runLoop()
+            await self?.runLoop(resolveServedModel: resolveServedModel)
             self?.isMeasuring = false
             self?.task = nil
         }
@@ -411,7 +411,7 @@ final class BenchmarkSweepRunner {
 
     // MARK: - The loop
 
-    private func runLoop() async {
+    private func runLoop(resolveServedModel: Bool) async {
         /// Addresses that stopped answering. Entered only on POSITIVE evidence — a question that
         /// went out and came back with nothing — never on a measurement failure alone, since a
         /// model can fail for its own reasons on a perfectly healthy server (CLAUDE.md #92).
@@ -466,7 +466,16 @@ final class BenchmarkSweepRunner {
             let outcome = await runner.run(
                 config: settings.benchmarkConfig(for: target),
                 repeats: settings.benchmarkRepeats,
-                otherServers: otherServers(excluding: target.server))
+                otherServers: otherServers(excluding: target.server),
+                resolveServedModel: resolveServedModel,
+                onServedModelResolved: { [weak self] served, baseURL, provider in
+                    guard let self else { return }
+                    if self.entries.indices.contains(index) {
+                        self.entries[index].target.modelName = served.resolvedModelName(
+                            for: self.entries[index].target.modelName)
+                    }
+                    self.settings.adoptBenchmarkServedModel(served, baseURL: baseURL, provider: provider)
+                })
 
             if let failure = outcome.failure {
                 entries[index].state = .failed(failure)

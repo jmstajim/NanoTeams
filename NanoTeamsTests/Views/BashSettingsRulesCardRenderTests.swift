@@ -66,9 +66,16 @@ final class BashSettingsRulesCardRenderTests: NTMSOrchestratorTestBase, @uncheck
             AXUIElementCreateApplication(getpid()), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     }
 
-    private func renderedTexts(mode: BashExecutionMode, rulesExpanded: Bool) async throws -> [String] {
+    private func renderedTexts(
+        mode: BashExecutionMode,
+        judgeEnabled: Bool = true,
+        sandboxEnabled: Bool = true,
+        rulesExpanded: Bool = false
+    ) async throws -> [String] {
         configuration = StoreConfiguration(storage: InMemoryConfigurationStorage())
         configuration.bashMode = mode
+        configuration.bashJudgeEnabled = judgeEnabled
+        configuration.bashSandboxEnabled = sandboxEnabled
         catalog = ModelCatalog()
         let view = BashSettingsView(customRulesExpanded: rulesExpanded)
             .environment(try XCTUnwrap(configuration))
@@ -82,12 +89,19 @@ final class BashSettingsRulesCardRenderTests: NTMSOrchestratorTestBase, @uncheck
         window.isReleasedWhenClosed = false
         window.contentView = host
         wakeAccessibility()
+        let sentinel: String = if rulesExpanded, mode != .off {
+            "Each rule is a command pattern"
+        } else if mode != .off {
+            "Confine commands in a sandbox"
+        } else {
+            "Shell command execution"
+        }
         var texts: [String] = []
         for _ in 0..<20 {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(50))
             texts = accessibleTexts(of: host)
-            if texts.contains(where: { $0.contains("Each rule is a command pattern") }) { break }
+            if texts.contains(where: { $0.contains(sentinel) }) { break }
         }
         return texts
     }
@@ -111,5 +125,75 @@ final class BashSettingsRulesCardRenderTests: NTMSOrchestratorTestBase, @uncheck
         let texts = try await renderedTexts(mode: .manual, rulesExpanded: false)
         XCTAssertFalse(texts.isEmpty, "anti-vacuum: the view puts something on screen")
         XCTAssertFalse(texts.contains { $0.contains("Each rule is a command pattern") })
+    }
+
+    func testSeparatedCards_bothOn_rendersIndependentJudgeAndSandboxCardsWithoutCoupledCopy() async throws {
+        let texts = try await renderedTexts(mode: .auto, judgeEnabled: true, sandboxEnabled: true)
+        assertNoCoupledCopy(in: texts)
+
+        XCTAssertTrue(texts.contains("LLM Judge"), "\(texts)")
+        XCTAssertTrue(texts.contains("Enable LLM judge"), "\(texts)")
+        XCTAssertTrue(texts.contains("View judge prompt"), "\(texts)")
+        XCTAssertTrue(texts.contains("Applies to Auto verdicts; when enabled, strictness and the model override also apply to “Ask AI” while you approve a command."), "\(texts)")
+
+        XCTAssertTrue(texts.contains("Sandbox"), "\(texts)")
+        XCTAssertTrue(texts.contains("Confine commands in a sandbox"), "\(texts)")
+        XCTAssertTrue(texts.contains("Folder access"), "\(texts)")
+        XCTAssertTrue(texts.contains("Enforced by the Seatbelt sandbox"), "\(texts)")
+    }
+
+    func testSeparatedCards_judgeOnSandboxOff_rendersJudgeDetailsAndHidesFolderAccess() async throws {
+        let texts = try await renderedTexts(mode: .auto, judgeEnabled: true, sandboxEnabled: false)
+        assertNoCoupledCopy(in: texts)
+
+        XCTAssertTrue(texts.contains("Enable LLM judge"))
+        XCTAssertTrue(texts.contains("View judge prompt"))
+        XCTAssertTrue(texts.contains("Confine commands in a sandbox"))
+        XCTAssertTrue(texts.contains("Commands run without Seatbelt confinement — folder access rules are not enforced at runtime."))
+        XCTAssertFalse(texts.contains("Folder access"))
+        XCTAssertFalse(texts.contains("Enforced by the Seatbelt sandbox"))
+    }
+
+    func testSeparatedCards_judgeOffSandboxOn_hidesJudgeDetailsAndRendersFolderAccess() async throws {
+        let texts = try await renderedTexts(mode: .auto, judgeEnabled: false, sandboxEnabled: true)
+        assertNoCoupledCopy(in: texts)
+
+        XCTAssertTrue(texts.contains("Enable LLM judge"))
+        XCTAssertTrue(texts.contains("LLM judge is off — in Auto mode, every command not blocked by a deny rule runs without AI review. Manual and Semi-automatic still ask you, and “Ask AI” stays available using the role's model."))
+        XCTAssertFalse(texts.contains("View judge prompt"))
+
+        XCTAssertTrue(texts.contains("Confine commands in a sandbox"))
+        XCTAssertTrue(texts.contains("Folder access"))
+        XCTAssertTrue(texts.contains("Enforced by the Seatbelt sandbox"))
+    }
+
+    func testSeparatedCards_bothOff_rendersBothTogglesAndOffCaptionsWithoutDetails() async throws {
+        let texts = try await renderedTexts(mode: .manual, judgeEnabled: false, sandboxEnabled: false)
+        assertNoCoupledCopy(in: texts)
+
+        XCTAssertTrue(texts.contains("Enable LLM judge"))
+        XCTAssertTrue(texts.contains("LLM judge is off — in Auto mode, every command not blocked by a deny rule runs without AI review. Manual and Semi-automatic still ask you, and “Ask AI” stays available using the role's model."))
+        XCTAssertFalse(texts.contains("View judge prompt"))
+
+        XCTAssertTrue(texts.contains("Confine commands in a sandbox"))
+        XCTAssertTrue(texts.contains("Commands run without Seatbelt confinement — folder access rules are not enforced at runtime."))
+        XCTAssertFalse(texts.contains("Folder access"))
+        XCTAssertFalse(texts.contains("Enforced by the Seatbelt sandbox"))
+    }
+
+    func testSeparatedCards_modeOff_hidesBothJudgeAndSandboxCards() async throws {
+        let texts = try await renderedTexts(mode: .off, judgeEnabled: true, sandboxEnabled: true)
+        assertNoCoupledCopy(in: texts)
+        XCTAssertTrue(texts.contains("Shell command execution"))
+        XCTAssertFalse(texts.contains("Enable LLM judge"))
+        XCTAssertFalse(texts.contains("Confine commands in a sandbox"))
+        XCTAssertFalse(texts.contains("View judge prompt"))
+        XCTAssertFalse(texts.contains("Folder access"))
+    }
+
+    private func assertNoCoupledCopy(in texts: [String]) {
+        XCTAssertFalse(texts.contains { $0.contains("Judge & Sandbox") }, "\(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("Shared by the sandbox and the judge") }, "\(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("the judge still applies them") }, "\(texts)")
     }
 }

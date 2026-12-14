@@ -5,11 +5,13 @@ struct IconPickerButton: View {
     @Binding var selectedIcon: String
     var iconForeground: Color = Colors.textOnAccent
     var iconBackground: Color = Colors.accent
-    @ScaledMetric(relativeTo: .body) private var buttonSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .body) private var gridItemSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .body) private var popoverWidth: CGFloat = 370
-    @ScaledMetric(relativeTo: .body) private var popoverHeight: CGFloat = 340
+    private let buttonSize: CGFloat = 32
+    private let gridItemSize: CGFloat = 28
+    private let popoverWidth: CGFloat = 370
+    private let popoverHeight: CGFloat = 340
     @State private var showingPicker = false
+    @State private var isTriggerHovered = false
+    @State private var hoveredIcon: String? = nil
 
     static let icons: [String] = [
         // Documents — specs, plans, reports, notes
@@ -46,7 +48,7 @@ struct IconPickerButton: View {
         "person.2.fill", "person.3.fill", "person.crop.circle.fill",
         // Creative & Design
         "paintbrush.pointed.fill", "paintpalette.fill",
-        "photo.fill", "camera.fill", "sparkles", "wand.and.stars",
+        "photo.fill", "camera.fill",
         "theatermasks.fill", "music.note", "film.fill",
         "pencil", "lightbulb.fill", "eye.fill", "eyedropper.full",
         "ruler.fill", "perspective",
@@ -96,31 +98,51 @@ struct IconPickerButton: View {
                 .font(Typography.termLg)
                 .foregroundStyle(iconBackground)
                 .frame(width: buttonSize, height: buttonSize)
+                .background(
+                    isTriggerHovered ? Colors.surfaceHover : Color.clear,
+                    ignoresSafeAreaEdges: []
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $showingPicker) {
+        .onHover { isTriggerHovered = $0 }
+        .help("Choose icon")
+        .accessibilityLabel("Choose icon")
+        .terminalPopover(isPresented: $showingPicker) {
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(gridItemSize), spacing: 6), count: 10), spacing: 6) {
                     ForEach(Self.icons, id: \.self) { icon in
+                        let isSelected = selectedIcon == icon
+                        let isCellHovered = hoveredIcon == icon
                         Button {
                             selectedIcon = icon
                         } label: {
                             Image(systemName: icon)
                                 .font(Typography.caption)
-                                .foregroundStyle(selectedIcon == icon ? iconForeground : Colors.textPrimary)
+                                .foregroundStyle(isSelected ? iconForeground : Colors.textPrimary)
                                 .frame(width: gridItemSize, height: gridItemSize)
                                 .background(
                                     RoundedRectangle.squircle(CornerRadius.small)
-                                        .fill(selectedIcon == icon ? iconBackground : Colors.surfaceCard)
+                                        .fill(
+                                            isSelected
+                                                ? iconBackground
+                                                : (isCellHovered ? Colors.surfaceHover : Colors.surfaceCard)
+                                        )
                                 )
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredIcon = hovering ? icon : (hoveredIcon == icon ? nil : hoveredIcon)
+                        }
+                        .accessibilityLabel(icon)
+                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                     }
                 }
                 .padding(10)
             }
             .frame(width: popoverWidth, height: popoverHeight)
+            .fontDesign(.monospaced)
         }
     }
 }
@@ -137,4 +159,5 @@ struct IconPickerButton: View {
     }
     .padding()
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

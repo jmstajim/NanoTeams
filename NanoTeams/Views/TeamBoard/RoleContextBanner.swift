@@ -1,9 +1,133 @@
 import SwiftUI
 
+// MARK: - Role Pipeline Strip
+
+/// Crisp 1-line horizontal pipeline bar along the top of the Team Board feed:
+/// `ALL | [role.icon + name · status] -> [role.icon + name · status]`
+/// Clicking a role focuses/inspects it; clicking `ALL` or the active role clears the filter.
+struct RolePipelineStrip: View {
+    let roleDefinitions: [TeamRoleDefinition]
+    let roleStatuses: [String: RoleExecutionStatus]
+    @Binding var selectedRoleID: String?
+    var isPaused: Bool = false
+    var meetingParticipants: Set<String> = []
+    var queuedRoles: Set<String> = []
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let pipelineRoles = roleDefinitions.filter { !$0.isSupervisor }
+        let displayedRoles = pipelineRoles.isEmpty ? roleDefinitions : pipelineRoles
+
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                allButton
+
+                Rectangle()
+                    .fill(Colors.borderSubtle)
+                    .frame(width: Spacing.hairline, height: 14)
+                    .padding(.horizontal, Spacing.xs)
+
+                ForEach(Array(displayedRoles.enumerated()), id: \.element.id) { index, roleDef in
+                    if index > 0 {
+                        Text("->")
+                            .font(Typography.term2xs)
+                            .foregroundStyle(Colors.textSecondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, Spacing.xxs)
+                            .accessibilityHidden(true)
+                    }
+
+                    pipelineNode(for: roleDef)
+                }
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xs)
+        }
+        .scrollIndicators(.never)
+        .background(Colors.surfaceBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Colors.borderSubtle)
+                .frame(height: Spacing.hairline)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Role pipeline")
+    }
+
+    private var allButton: some View {
+        let isSelected = selectedRoleID == nil
+        return Button {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                selectedRoleID = nil
+            }
+        } label: {
+            Text("ALL")
+                .font(Typography.term2xs.weight(isSelected ? .semibold : .medium))
+                .tracking(Typography.labelTracking)
+                .lineLimit(1)
+                .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
+                .padding(.horizontal, Spacing.xsPlus)
+                .padding(.vertical, 2)
+                .background(isSelected ? Colors.surfaceCard : .clear)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(isSelected ? Colors.accent : .clear, lineWidth: Spacing.hairline)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private func pipelineNode(for roleDef: TeamRoleDefinition) -> some View {
+        let isSelected = selectedRoleID == roleDef.id
+        let status = roleStatuses[roleDef.id] ?? .idle
+        let inMeeting = meetingParticipants.contains(roleDef.id)
+        let isQueued = queuedRoles.contains(roleDef.id)
+        let statusColor = isQueued ? Colors.neutral : status.displayColor(isInMeeting: inMeeting, isPaused: isPaused)
+        let statusGlyph = isQueued ? TerminalGlyph.queued : status.glyph(isInMeeting: inMeeting, isPaused: isPaused)
+
+        return Button {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                selectedRoleID = isSelected ? nil : roleDef.id
+            }
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: roleDef.icon)
+                    .font(Typography.term2xs.weight(.semibold))
+                    .foregroundStyle(roleDef.resolvedTintColor)
+                Text(roleDef.name)
+                    .font(Typography.termXs.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
+                    .lineLimit(1)
+                StatusGlyph(
+                    glyph: statusGlyph,
+                    color: statusColor,
+                    animatesWork: !isPaused && !inMeeting && !isQueued && status == .working,
+                    font: Typography.term2xs
+                )
+            }
+            .padding(.horizontal, Spacing.xsPlus)
+            .padding(.vertical, 2)
+            .background(isSelected ? Colors.surfaceCard : .clear)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(isSelected ? Colors.accent : .clear, lineWidth: Spacing.hairline)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(roleDef.name), \(isQueued ? "Queued" : status.displayName(isInMeeting: inMeeting, isPaused: isPaused))")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
 // MARK: - Role Context Banner
 
-/// Contextual banner shown at the top of the activity panel when a role is selected.
-/// Composes status pill, artifact badges, consultations disclosure, and scratchpad disclosure.
+/// Compact inline context drawer shown below the pipeline strip when a role is selected.
+/// Preserves the role's SF Symbol icon, status pill, collapsible context (artifacts, consultations, scratchpad),
+/// and Correct / Restart / Deselect controls.
 struct RoleContextBanner: View {
     let roleID: String
     let run: Run?
@@ -18,30 +142,23 @@ struct RoleContextBanner: View {
     var onCorrect: ((String, String) -> Void)? = nil
     let isReadOnly: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showDetails = false
     @State private var showConsultations = false
     @State private var showScratchpad = false
     @State private var isShowingRestartSheet = false
     @State private var restartComment = ""
     @State private var isShowingCorrectSheet = false
     @State private var correctComment = ""
+    @State private var bannerWidth: CGFloat = 0
+
+    /// Below these thresholds the status pill + context summary break onto a clean
+    /// second line instead of clipping `PRODUCING ● WORKING` or `1 art · 2 ask`.
+    private static let wideWithSecondaryMinWidth: CGFloat = 490
+    private static let wideWithoutSecondaryMinWidth: CGFloat = 360
 
     // MARK: - Derived State
 
-    /// The role's execution status, with the `systemRoleID` bridge for the UUID-mismatch
-    /// case (a run whose `roleStatuses` are keyed by a previous generation of role ids).
-    ///
-    /// Iterates the ROSTER and indexes into `roleStatuses`, rather than iterating
-    /// `roleStatuses` and scanning the roster for each key. Two things change:
-    ///
-    ///  - **Cost**: Θ(roles) with O(1) dictionary hits, not Θ(roles²).
-    ///  - **Determinism, which is a fix rather than a speedup.** `Dictionary` iteration
-    ///    order is not a function of its contents, so the old loop returned whichever
-    ///    match it happened to reach first. With two roles sharing a `systemRoleID` —
-    ///    reachable, since ids are name-derived, and the same hazard `RoleRosterIndex`
-    ///    and `Run.stepsByRoleBaseID` both call out — the banner could show a different
-    ///    status on different launches from identical data. Roster order now decides.
-    ///
-    /// Identical to the old answer whenever at most one role carries the `systemRoleID`.
     nonisolated static func resolveStatus(
         roleID: String,
         run: Run?,
@@ -58,7 +175,6 @@ struct RoleContextBanner: View {
         return .idle
     }
 
-    /// The role's most recent step, with the same `systemRoleID` bridge.
     nonisolated static func resolveStep(
         roleID: String,
         run: Run?,
@@ -82,13 +198,6 @@ struct RoleContextBanner: View {
     // MARK: - Body
 
     var body: some View {
-        // Derived ONCE per body pass and threaded down. These were computed properties,
-        // which SwiftUI re-evaluates at every reference: `selectedStep` ran 8-10 times a
-        // pass (each an O(steps) reverse scan returning a whole `StepExecution` copy) and
-        // `roleStatus` four (each capable of the Θ(roles²) fallback). `consultations` was
-        // read twice on adjacent lines alone. The `let`s are only half the fix — the
-        // computed properties are DELETED, because a property is what a sub-view reaches
-        // back for.
         let roleDef = roleDefinitions.first { $0.id == roleID }
         let status = Self.resolveStatus(
             roleID: roleID, run: run, roleDefinitions: roleDefinitions, roleDef: roleDef)
@@ -97,32 +206,50 @@ struct RoleContextBanner: View {
         let consultations = step?.consultations ?? []
         let scratchpad = step?.scratchpad
         let artifacts = step?.artifacts ?? []
+        let hasSecondary = Self.hasSecondaryContent(
+            artifacts: artifacts, consultations: consultations, scratchpad: scratchpad)
 
         VStack(alignment: .leading, spacing: 0) {
-            primaryRow(roleDef: roleDef, roleName: roleName, status: status, step: step)
-                .padding(.horizontal, Spacing.standard)
-                .padding(.top, Spacing.s)
-                .padding(.bottom, Self.hasSecondaryContent(
-                    artifacts: artifacts, consultations: consultations, scratchpad: scratchpad)
-                    ? Spacing.xs : Spacing.s)
+            primaryRow(
+                roleDef: roleDef,
+                roleName: roleName,
+                status: status,
+                step: step,
+                hasSecondary: hasSecondary,
+                artifactCount: artifacts.count,
+                consultationCount: consultations.count,
+                hasScratchpad: !(scratchpad ?? "").isEmpty
+            )
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xs)
 
-            if !artifacts.isEmpty {
-                RoleArtifactBadges(artifacts: artifacts)
-                    .padding(.horizontal, Spacing.standard)
-                    .padding(.bottom, Spacing.s)
-            }
+            if hasSecondary && showDetails {
+                TerminalDivider()
 
-            if !consultations.isEmpty {
-                TerminalDivider().padding(.horizontal, Spacing.s)
-                RoleConsultationsPanel(consultations: consultations, isExpanded: $showConsultations)
-            }
+                if !artifacts.isEmpty {
+                    RoleArtifactBadges(artifacts: artifacts)
+                        .padding(.horizontal, Spacing.s)
+                        .padding(.vertical, Spacing.xs)
+                }
 
-            if let pad = scratchpad, !pad.isEmpty {
-                TerminalDivider().padding(.horizontal, Spacing.s)
-                RoleScratchpadPanel(content: pad, isExpanded: $showScratchpad)
+                if !consultations.isEmpty {
+                    TerminalDivider()
+                    RoleConsultationsPanel(consultations: consultations, isExpanded: $showConsultations)
+                }
+
+                if let pad = scratchpad, !pad.isEmpty {
+                    TerminalDivider()
+                    RoleScratchpadPanel(content: pad, isExpanded: $showScratchpad)
+                }
             }
         }
-        .background(Colors.surfaceCard)
+        .background(Colors.surfaceElevatedSubtle)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs(newWidth - bannerWidth) > 1 {
+                bannerWidth = newWidth
+            }
+        }
         .sheet(isPresented: $isShowingRestartSheet) {
             RestartRoleSheet(
                 roleName: roleDefinitions.roleName(for: roleID),
@@ -149,231 +276,202 @@ struct RoleContextBanner: View {
         roleDef: TeamRoleDefinition?,
         roleName: String,
         status: RoleExecutionStatus,
-        step: StepExecution?
+        step: StepExecution?,
+        hasSecondary: Bool,
+        artifactCount: Int,
+        consultationCount: Int,
+        hasScratchpad: Bool
     ) -> some View {
-        // True when a Correct action makes sense: task paused and the role's step too.
         let canCorrect = isPaused && step?.status == .paused
         let resolvedRole: Role = step?.role ?? roleDef.map(Role.fromDefinition) ?? .custom(id: roleID)
+        let threshold = hasSecondary
+            ? Self.wideWithSecondaryMinWidth
+            : Self.wideWithoutSecondaryMinWidth
+        let stacksMetadata = bannerWidth > 0 && bannerWidth < threshold
+        let statusPill = RoleStatusPill(
+            roleDefinition: roleDef,
+            statusName: isQueued
+                ? "Queued"
+                : status.displayName(isInMeeting: isInMeeting, isPaused: isPaused),
+            statusColor: isQueued
+                ? Colors.neutral
+                : status.displayColor(isInMeeting: isInMeeting, isPaused: isPaused)
+        )
 
-        return HStack(spacing: Spacing.s) {
-            ActivityFeedRoleAvatar(role: resolvedRole, roleDefinition: roleDef, size: 28)
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.s) {
+                ActivityFeedRoleAvatar(role: resolvedRole, roleDefinition: roleDef, size: 16)
 
-            VStack(alignment: .leading, spacing: 1) {
                 Text(roleName)
-                    .font(Typography.subheadlineSemibold)
+                    .font(Typography.termSm.weight(.semibold))
+                    .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
 
-                RoleStatusPill(
-                    roleDefinition: roleDef,
-                    statusName: isQueued
-                        ? "Queued"
-                        : status.displayName(isInMeeting: isInMeeting, isPaused: isPaused),
-                    statusColor: isQueued
-                        ? Colors.neutral
-                        : status.displayColor(isInMeeting: isInMeeting, isPaused: isPaused)
-                )
+                if !stacksMetadata {
+                    statusPill
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if hasSecondary {
+                        contextSummaryButton(
+                            artifactCount: artifactCount,
+                            consultationCount: consultationCount,
+                            hasScratchpad: hasScratchpad
+                        )
+                    }
+                }
+
+                Spacer(minLength: Spacing.xs)
+
+                actionButtons(canCorrect: canCorrect, canRestart: status.canRestart)
             }
 
-            Spacer()
+            if stacksMetadata {
+                HStack(spacing: Spacing.s) {
+                    statusPill
+                        .fixedSize(horizontal: bannerWidth >= 330, vertical: false)
 
-            HStack(spacing: Spacing.xs) {
-                if !isReadOnly, onCorrect != nil, canCorrect {
-                    Button {
-                        isShowingCorrectSheet = true
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward.circle")
-                            .font(Typography.termXs)
-                            .foregroundStyle(Colors.textTertiary)
+                    if hasSecondary {
+                        Spacer(minLength: Spacing.xs)
+                        contextSummaryButton(
+                            artifactCount: artifactCount,
+                            consultationCount: consultationCount,
+                            hasScratchpad: hasScratchpad
+                        )
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .help("Correct role")
-                    .accessibilityLabel("Correct role")
                 }
-
-                if !isReadOnly, onRestart != nil, status.canRestart {
-                    Button {
-                        isShowingRestartSheet = true
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(Typography.termXs)
-                            .foregroundStyle(Colors.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restart role")
-                    .accessibilityLabel("Restart role")
-                }
-
-                Button {
-                    withAnimation {
-                        onDeselect()
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(Typography.termXs)
-                        .foregroundStyle(Colors.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .help("Deselect role (Escape)")
-                .accessibilityLabel("Deselect role")
+                .padding(.leading, bannerWidth >= 360 ? 16 + Spacing.s : 0)
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(roleName), \(status.displayName)")
+        .accessibilityElement(children: .contain)
+    }
+
+    private func contextSummaryButton(
+        artifactCount: Int,
+        consultationCount: Int,
+        hasScratchpad: Bool
+    ) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : Animations.quick) {
+                showDetails.toggle()
+            }
+        } label: {
+            HStack(spacing: Spacing.xxs) {
+                DisclosureChevron(isExpanded: showDetails)
+                Text(contextSummaryLabel(
+                    artifactCount: artifactCount,
+                    consultationCount: consultationCount,
+                    hasScratchpad: hasScratchpad
+                ))
+                .font(Typography.term2xs)
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(Colors.textSecondary)
+            }
+            .padding(.horizontal, Spacing.xs)
+            .padding(.vertical, 1)
+            .background(Colors.surfaceCard)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help(showDetails ? "Collapse role context" : "Expand role artifacts, consultations, and scratchpad")
+    }
+
+    private func actionButtons(canCorrect: Bool, canRestart: Bool) -> some View {
+        HStack(spacing: Spacing.s) {
+            if !isReadOnly, onCorrect != nil, canCorrect {
+                Button {
+                    isShowingCorrectSheet = true
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(Typography.termXs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Correct role")
+                .accessibilityLabel("Correct role")
+            }
+
+            if !isReadOnly, onRestart != nil, canRestart {
+                Button {
+                    isShowingRestartSheet = true
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(Typography.termXs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Restart role")
+                .accessibilityLabel("Restart role")
+            }
+
+            Button {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
+                    onDeselect()
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Deselect role (Escape)")
+            .accessibilityLabel("Deselect role")
+        }
+    }
+
+    private func contextSummaryLabel(
+        artifactCount: Int,
+        consultationCount: Int,
+        hasScratchpad: Bool
+    ) -> String {
+        var parts: [String] = []
+        if artifactCount > 0 { parts.append("\(artifactCount) art") }
+        if consultationCount > 0 { parts.append("\(consultationCount) ask") }
+        if hasScratchpad { parts.append("notes") }
+        return parts.joined(separator: " · ")
     }
 }
 
 // MARK: - Previews
 
-#Preview("Banner — Working") {
+#Preview("Pipeline + Banner") {
+    @Previewable @State var selectedRoleID: String? = Team.default.roles[1].id
     let team = Team.default
-    let pmRole = team.roles.first(where: { $0.name == "Product Manager" })!
-    RoleContextBanner(
-        roleID: pmRole.id,
-        run: Run(id: 0, roleStatuses: [pmRole.id: .working]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        isReadOnly: false
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — Done with Artifacts") {
-    let team = Team.default
-    let sweRole = team.roles.first(where: { $0.name == "Software Engineer" })!
-    let step = StepExecution(
-        id: "preview",
-        role: .softwareEngineer,
-        title: "Software Engineer",
-        expectedArtifacts: ["Engineering Notes"],
-        status: .done,
-        artifacts: [Artifact(name: "Engineering Notes", icon: "doc.text", description: "Implementation details")],
-        consultations: [
-            TeammateConsultation(
-                requestingRole: .softwareEngineer,
-                consultedRole: .techLead,
-                question: "Should I use async/await for the network layer?",
-                response: "Yes, use async/await with structured concurrency.",
-                status: .completed
+    VStack(spacing: 0) {
+        RolePipelineStrip(
+            roleDefinitions: team.roles,
+            roleStatuses: [
+                team.roles[1].id: .done,
+                team.roles[2].id: .working,
+            ],
+            selectedRoleID: $selectedRoleID
+        )
+        if let selectedRoleID {
+            RoleContextBanner(
+                roleID: selectedRoleID,
+                run: Run(id: 0, roleStatuses: [team.roles[1].id: .working]),
+                roleDefinitions: team.roles,
+                onDeselect: {},
+                isReadOnly: false
             )
-        ]
-    )
-    RoleContextBanner(
-        roleID: sweRole.id,
-        run: Run(id: 0, steps: [step], roleStatuses: [sweRole.id: .done]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        onRestart: { _, _ in },
-        isReadOnly: false
-    )
-    .frame(width: 500)
+        }
+    }
+    .frame(width: 560)
     .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — In Meeting") {
-    let team = Team.default
-    let tlRole = team.roles.first(where: { $0.name == "Tech Lead" })!
-    RoleContextBanner(
-        roleID: tlRole.id,
-        run: Run(id: 0, roleStatuses: [tlRole.id: .working]),
-        roleDefinitions: team.roles,
-        isInMeeting: true,
-        onDeselect: {},
-        isReadOnly: false
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — Failed") {
-    let team = Team.default
-    let sweRole = team.roles.first(where: { $0.name == "Software Engineer" })!
-    let step = StepExecution(
-        id: "preview",
-        role: .softwareEngineer,
-        title: "Software Engineer",
-        expectedArtifacts: ["Engineering Notes"],
-        status: .failed,
-        messages: [
-            StepMessage(role: .softwareEngineer, content: "Build failed with 5 errors in AuthenticationService.swift")
-        ]
-    )
-    RoleContextBanner(
-        roleID: sweRole.id,
-        run: Run(id: 0, steps: [step], roleStatuses: [sweRole.id: .failed]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        onRestart: { _, _ in },
-        isReadOnly: false
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — Revision Requested") {
-    let team = Team.default
-    let pmRole = team.roles.first(where: { $0.name == "Product Manager" })!
-    let step = StepExecution(
-        id: "preview",
-        role: .productManager,
-        title: "Product Manager",
-        expectedArtifacts: ["Product Requirements"],
-        status: .done,
-        artifacts: [Artifact(name: "Product Requirements", icon: "doc.text", description: "PRD v1")]
-    )
-    RoleContextBanner(
-        roleID: pmRole.id,
-        run: Run(id: 0, steps: [step], roleStatuses: [pmRole.id: .revisionRequested]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        onRestart: { _, _ in },
-        isReadOnly: false
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — Needs Acceptance") {
-    let team = Team.default
-    let crRole = team.roles.first(where: { $0.name == "Code Reviewer" })!
-    let step = StepExecution(
-        id: "preview",
-        role: .codeReviewer,
-        title: "Code Reviewer",
-        expectedArtifacts: ["Code Review Summary"],
-        status: .needsApproval,
-        artifacts: [Artifact(name: "Code Review Summary", icon: "checkmark.shield", description: "Review summary")]
-    )
-    RoleContextBanner(
-        roleID: crRole.id,
-        run: Run(id: 0, steps: [step], roleStatuses: [crRole.id: .needsAcceptance]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        onRestart: { _, _ in },
-        isReadOnly: false
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
-}
-
-#Preview("Banner — Read-Only (Historical)") {
-    let team = Team.default
-    let pmRole = team.roles.first(where: { $0.name == "Product Manager" })!
-    let step = StepExecution(
-        id: "preview",
-        role: .productManager,
-        title: "Product Manager",
-        expectedArtifacts: ["Product Requirements"],
-        status: .done,
-        artifacts: [Artifact(name: "Product Requirements", icon: "doc.text", description: "PRD")]
-    )
-    RoleContextBanner(
-        roleID: pmRole.id,
-        run: Run(id: 0, steps: [step], roleStatuses: [pmRole.id: .done]),
-        roleDefinitions: team.roles,
-        onDeselect: {},
-        isReadOnly: true
-    )
-    .frame(width: 500)
-    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

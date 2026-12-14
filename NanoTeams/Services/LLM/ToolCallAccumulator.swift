@@ -12,6 +12,43 @@ nonisolated struct ToolCallAccumulator {
         /// `toolCallDeltas` event — O(args) per delta, O(args²) across the stream,
         /// on blobs the doc below measures in hundreds of KB (CLAUDE.md #106).
         var argumentsHash: UInt64 = PromptPrefixFingerprint.fnvOffsetBasis
+        /// Incremental JSON object balance over `arguments`, updated in O(delta) bytes
+        /// inside `absorb`: lets `hasRawDuplicate` skip header-only (`""`) and incomplete
+        /// prefix partials (e.g. two parallel `read_file` calls streaming `{"path":"` at
+        /// the same time) without ever re-parsing the full arguments buffer.
+        var braceDepth: Int = 0
+        var inString: Bool = false
+        var escaped: Bool = false
+        var hasOpenedObject: Bool = false
+
+        var isClosedObject: Bool {
+            hasOpenedObject && braceDepth == 0 && !inString
+        }
+
+        mutating func advanceJSONObjectState(with delta: String) {
+            for byte in delta.utf8 {
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if byte == 0x5C { // '\'
+                        escaped = true
+                    } else if byte == 0x22 { // '"'
+                        inString = false
+                    }
+                } else {
+                    if byte == 0x22 { // '"'
+                        inString = true
+                    } else if byte == 0x7B { // '{'
+                        if braceDepth >= 0 {
+                            braceDepth += 1
+                            hasOpenedObject = true
+                        }
+                    } else if byte == 0x7D { // '}'
+                        braceDepth -= 1
+                    }
+                }
+            }
+        }
     }
 
     private var callsByIndex: [Int: Partial] = [:]
@@ -51,6 +88,7 @@ nonisolated struct ToolCallAccumulator {
             if let args = delta.argumentsDelta, !args.isEmpty {
                 partial.arguments += args
                 partial.argumentsHash = PromptPrefixFingerprint.fold(partial.argumentsHash, args)
+                partial.advanceJSONObjectState(with: args)
             }
 
             callsByIndex[idx] = partial
@@ -69,6 +107,7 @@ nonisolated struct ToolCallAccumulator {
         guard callsByIndex.count >= 2 else { return false }
         var seen: [String: [Int]] = [:]
         for (idx, partial) in callsByIndex {
+            guard partial.isClosedObject else { continue }
             let name = partial.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
             let key = "\(name)\u{1F}\(partial.arguments.utf8.count)\u{1F}\(partial.argumentsHash)"

@@ -199,4 +199,58 @@ final class WatchtowerNotificationTypeTests: XCTestCase {
         let input = WatchtowerNotificationType.supervisorInput(stepID: "eng", question: "Q", role: .softwareEngineer, toolCallID: nil)
         XCTAssertNotEqual(bash.dismissID, input.dismissID)
     }
+
+    // MARK: - computerUseApprovalNeeded
+
+    private func computerUseNotif(
+        stepID: String = "eng", taskID: Int = 7, actionSummary: String = "click at (10, 20)",
+        targetApp: String? = "Finder", role: Role = .softwareEngineer, at: TimeInterval = 100
+    ) -> WatchtowerNotificationType {
+        .computerUseApprovalNeeded(
+            stepID: stepID, taskID: taskID, actionSummary: actionSummary, targetApp: targetApp,
+            role: role, createdAt: Date(timeIntervalSince1970: at))
+    }
+
+    func testComputerUseApprovalNeeded_metadataAndDismissID() {
+        let withApp = computerUseNotif(targetApp: "Finder", at: 100)
+        let withoutApp = computerUseNotif(targetApp: nil, at: 200)
+        XCTAssertSameColor(withApp.color(isChatMode: false), Colors.warning)
+        XCTAssertEqual(withApp.icon(isChatMode: false), "cursorarrow.rays")
+        XCTAssertTrue(withApp.title(isChatMode: false).contains("Finder"))
+        XCTAssertTrue(withoutApp.title(isChatMode: false).contains("screen"))
+        XCTAssertFalse(withApp.requiresAction)
+        XCTAssertTrue(withApp.needsAttention)
+        XCTAssertNotEqual(withApp.dismissID, withoutApp.dismissID)
+        XCTAssertTrue(withApp.dismissID.hasPrefix("computer_use::7::eng::"))
+    }
+
+    @MainActor
+    func testComputerUseApprovalNeeded_inboxBuilderSurfacesMatchingTaskOnly() {
+        let step = StepExecution(id: "eng", role: .softwareEngineer, title: "SWE", status: .running)
+        let run = Run(id: 0, steps: [step], teamID: "t")
+        let task = NTMSTask(id: 7, title: "UI flow", supervisorTask: "check", runs: [run])
+        let matching = ComputerUseApprovalRequest(
+            taskID: 7, stepID: "eng", actionKey: "k1", actionSummary: "click at (10, 20)",
+            targetApp: "Finder", offerAlways: true, screenshotBase64: nil, targetX: nil,
+            targetY: nil, createdAt: Date(timeIntervalSince1970: 100))
+        let foreign = ComputerUseApprovalRequest(
+            taskID: 99, stepID: "eng", actionKey: "k2", actionSummary: "scroll",
+            targetApp: nil, offerAlways: false, screenshotBase64: nil, targetX: nil,
+            targetY: nil, createdAt: Date(timeIntervalSince1970: 100))
+
+        let built = WatchtowerInboxBuilder.build(
+            [.init(task: task, teamRoles: [])],
+            computerUseApprovals: [matching, foreign]
+        )
+        XCTAssertEqual(built.count, 1)
+        if case .computerUseApprovalNeeded(let stepID, let taskID, let summary, let app, let role, _) = built[0].type {
+            XCTAssertEqual(stepID, "eng")
+            XCTAssertEqual(taskID, 7)
+            XCTAssertEqual(summary, "click at (10, 20)")
+            XCTAssertEqual(app, "Finder")
+            XCTAssertEqual(role, .softwareEngineer)
+        } else {
+            XCTFail("Expected computerUseApprovalNeeded notification")
+        }
+    }
 }

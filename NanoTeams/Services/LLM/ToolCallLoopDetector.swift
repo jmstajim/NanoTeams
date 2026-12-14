@@ -294,6 +294,7 @@ nonisolated enum ToolCallLoopDetector {
         guard let last = recentCalls.last, !last.wasSuccessful,
               let code = Self.errorCode(in: last)
         else { return nil }
+        let normalizedCode = code.lowercased()
 
         var trailingRun = 0
         var sawDifferingArguments = false
@@ -302,7 +303,7 @@ nonisolated enum ToolCallLoopDetector {
         for call in recentCalls.reversed() {
             guard !call.wasSuccessful else { break }
             guard call.toolName == last.toolName else { break }
-            guard Self.errorCode(in: call) == code else { break }
+            guard Self.errorCode(in: call)?.lowercased() == normalizedCode else { break }
             guard call.informationEpoch == last.informationEpoch else { break }
             if call.argumentsIdentity != last.argumentsIdentity { sawDifferingArguments = true }
             if Self.errorMessage(in: call) != lastMessage { messagesIdentical = false }
@@ -316,20 +317,33 @@ nonisolated enum ToolCallLoopDetector {
             messagesIdentical: messagesIdentical)
     }
 
-    /// The `error.message` beside the code — the runtime's own description of the fault,
-    /// which is what tells a held fault from a moving one.
+    /// The error message beside the code — the runtime's own description of the fault,
+    /// which is what tells a held fault from a moving one. Handles both nested handler
+    /// envelopes (`{"error":{"code":...,"message":...}}`) and top-level executor
+    /// refusals (`{"error":"approval_unavailable","message":...}`).
     private static func errorMessage(in call: ToolCallTracker.TrackedCall) -> String? {
-        guard let dict = JSONUtilities.parseJSONDictionary(call.resultJSON),
-              let error = dict["error"] as? [String: Any]
-        else { return nil }
-        return error["message"] as? String
+        guard let dict = JSONUtilities.parseJSONDictionary(call.resultJSON) else { return nil }
+        if let error = dict["error"] as? [String: Any] {
+            return error["message"] as? String
+        }
+        if dict["error"] is String {
+            return dict["message"] as? String
+        }
+        return nil
     }
 
-    /// The typed `error.code` out of a tracked call's result envelope, when it carries one.
+    /// The typed error code out of a tracked call's result envelope, when it carries one.
+    /// Reads both nested `error.code` (handler envelopes) and top-level string `error`
+    /// (executor refusals such as `approval_unavailable`, `tool_not_authorized`, `unknown_tool`).
     private static func errorCode(in call: ToolCallTracker.TrackedCall) -> String? {
-        guard let dict = JSONUtilities.parseJSONDictionary(call.resultJSON),
-              let error = dict["error"] as? [String: Any],
-              let code = error["code"] as? String,
+        guard let dict = JSONUtilities.parseJSONDictionary(call.resultJSON) else { return nil }
+        let rawCode: String?
+        if let error = dict["error"] as? [String: Any] {
+            rawCode = error["code"] as? String
+        } else {
+            rawCode = dict["error"] as? String
+        }
+        guard let code = rawCode,
               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return code

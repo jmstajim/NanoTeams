@@ -9,8 +9,8 @@ import XCTest
 final class ToolNamesAllNamesTests: XCTestCase {
 
     func testAllNames_countMatchesToolCount() {
-        // Mirror of DefaultToolSchemasTests.testDefaultToolsCountIs51.
-        XCTAssertEqual(ToolNames.allNames.count, 51)
+        // Mirror of DefaultToolSchemasTests.testDefaultToolsCountIs54.
+        XCTAssertEqual(ToolNames.allNames.count, 54)
     }
 
     func testAllNames_containsRepresentativesFromEachCategory() {
@@ -21,6 +21,7 @@ final class ToolNamesAllNamesTests: XCTestCase {
             ToolNames.createArtifact, ToolNames.analyzeImage, ToolNames.createTeam,
             ToolNames.delegateToTeam, ToolNames.waitForEvents, ToolNames.screenCapture,
             ToolNames.uiClick,
+            ToolNames.macOSCalendar, ToolNames.macOSReminders, ToolNames.macOSContacts,
         ] {
             XCTAssertTrue(ToolNames.allNames.contains(name), "allNames missing \(name)")
         }

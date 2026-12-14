@@ -511,7 +511,8 @@ extension NTMSOrchestrator {
                 submission: submission,
                 author: effectiveAuthor,
                 by: corrector,
-                within: lifecycle
+                within: lifecycle,
+                isFeedback: true
             )
             guard answered, isCurrentFolderLifecycle(lifecycle), taskEngineStates[taskID] == .paused else { return }
             await resumeRun(taskID: taskID, by: corrector)

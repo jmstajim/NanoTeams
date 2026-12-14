@@ -187,4 +187,45 @@ final class OpenAICompatRequestBuilderTests: XCTestCase {
         XCTAssertEqual(request.messages.map(\.role), ["system", "user"])
         XCTAssertTrue(request.messages.first?.content.text.hasPrefix("A\n\nB") == true)
     }
+
+    /// Consecutive text-only `.user` turns merge with `"\n\n"`, while image-bearing `.user`
+    /// turns and synthetic post-`.tool` image turns keep their own boundaries intact.
+    func testNativeTurns_mergeConsecutiveTextOnlyUsers_preservingImageBoundaries() {
+        let image = ImageContent(base64Data: "QQ==", mimeType: "image/png")
+        let request = OpenAICompatLMStudioClient.buildRequest(
+            config: config,
+            messages: [
+                ChatMessage(role: .user, content: "first"),
+                ChatMessage(role: .user, content: "second"),
+                ChatMessage(role: .user, content: "look", imageContent: [image]),
+                ChatMessage(role: .user, content: "after-img-1"),
+                ChatMessage(role: .user, content: "after-img-2"),
+                ChatMessage(role: .assistant, content: nil,
+                            toolCalls: [ChatToolCall(id: "c1", name: "screen_capture", argumentsJSON: "{}")]),
+                ChatMessage(role: .tool, content: "shot", toolCallID: "c1", imageContent: [image]),
+                ChatMessage(role: .user, content: "follow-1"),
+                ChatMessage(role: .user, content: "follow-2"),
+            ],
+            tools: [readFile])
+        let turns = request.messages.filter { $0.role != "system" }
+        XCTAssertEqual(turns.map(\.role), ["user", "user", "user", "assistant", "tool", "user", "user"])
+        XCTAssertEqual(turns[0].content, .text("first\n\nsecond"))
+        XCTAssertEqual(turns[1].content, .parts([.text("look"), .imageURL("data:image/png;base64,QQ==")]))
+        XCTAssertEqual(turns[2].content, .text("after-img-1\n\nafter-img-2"))
+        XCTAssertEqual(turns[5].content, .parts([.imageURL("data:image/png;base64,QQ==")]))
+        XCTAssertEqual(turns[6].content, .text("follow-1\n\nfollow-2"))
+    }
+
+    /// Unpaired `.tool` turns get deterministic index-based fallback IDs so repeated requests
+    /// stay byte-identical for the prefix cache.
+    func testUnpairedToolTurn_usesDeterministicFallbackID() throws {
+        let messages = [
+            ChatMessage(role: .user, content: "go"),
+            ChatMessage(role: .tool, content: "orphan"),
+        ]
+        let first = OpenAICompatLMStudioClient.buildRequest(config: config, messages: messages, tools: [readFile])
+        let second = OpenAICompatLMStudioClient.buildRequest(config: config, messages: messages, tools: [readFile])
+        XCTAssertEqual(first.messages.last?.toolCallID, "unpaired_tool_1")
+        XCTAssertEqual(try encoded(first), try encoded(second))
+    }
 }

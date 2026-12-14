@@ -114,7 +114,7 @@ final class WalkSkipRulesTests: XCTestCase {
     /// assertions fail, because `latest.xcresult` is not the string `xcresult`.
     func testShouldSkip_resultBundles_areSkippedWhateverTheyAreNamed() {
         XCTAssertTrue(WalkSkipRules.shouldSkip(name: "latest.xcresult"))
-        XCTAssertTrue(WalkSkipRules.shouldSkip(name: "Test-NanoTeams-2026.08.21_00-07-32-+0300.xcresult"))
+        XCTAssertTrue(WalkSkipRules.shouldSkip(name: "Test-NanoTeams-2026.08.21_01-07-32-+0300.xcresult"))
         XCTAssertTrue(WalkSkipRules.shouldSkip(name: "Payload.xcappdata"))
         // Case-insensitive: a bundle produced on a case-insensitive volume can arrive spelled
         // either way, and half a rule is worse than none.

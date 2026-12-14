@@ -27,6 +27,8 @@ nonisolated enum Typography {
     static let termXs: Font = term(11)
     /// 12px — dense rows, status bar
     static let termSm: Font = term(12)
+    /// 12.5px medium — sidebar task row titles (step between metadata and nav rows)
+    static let termRow: Font = term(12.5, .medium)
     /// 13px — default cell / body text
     static let termBase: Font = term(13)
     /// 14px medium — emphasized text, pane titles

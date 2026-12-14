@@ -47,7 +47,8 @@ struct BenchmarkRunCard: View {
     var body: some View {
         SettingsCard(
             header: "Run",
-            footer: Self.footer(blockedBy: blockReason)
+            footer: blockReason == nil ? nil : Self.footer(blockedBy: blockReason),
+            info: blockReason == nil ? Self.footer(blockedBy: nil) : nil
         ) {
             if let modePicker { modePicker }
             UnreadableSettingNoticeRow(keptProvider: keptTargetProvider)
@@ -57,13 +58,14 @@ struct BenchmarkRunCard: View {
                 modelName: $target.modelName,
                 availableModels: availableModels,
                 isFetching: isFetchingModels,
+                allowsClear: !target.provider.modelChosenByServer,
                 accessory: AnyView(ModelChipsRow(selectedModelInfo)),
                 onRefresh: onRefreshModels)
             useAppSettingsRow
-            TerminalDivider()
             BenchmarkWorkloadSection(repeats: $repeats, wireConfig: wireConfig)
-            TerminalDivider()
+                .padding(.top, Spacing.xs)
             statusRow
+                .padding(.top, Spacing.xs)
             if let summary { BenchmarkSummaryRows(summary: summary) }
         }
     }
@@ -90,7 +92,20 @@ struct BenchmarkRunCard: View {
     }
 
     private var endpointRow: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
+        let canEditToken = LLMTokenField.canEdit(isEnabled: true, baseURL: target.baseURLString)
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
+                Text("Endpoint")
+                    .font(Typography.caption.weight(.medium))
+                    .foregroundStyle(Colors.textSecondary)
+                if !canEditToken {
+                    InfoTip(
+                        LLMTokenField.inheritedHintTooltip,
+                        accessibilityLabel: "About API token")
+                }
+                Spacer(minLength: 0)
+            }
+            .infoTipHoverScope()
             LLMElevatedTextField(
                 "Endpoint",
                 text: $target.baseURLString,
@@ -112,7 +127,7 @@ struct BenchmarkRunCard: View {
                 endpoint: target.baseURLString,
                 modelName: target.modelName))
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.head)
             Spacer()

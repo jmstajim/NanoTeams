@@ -38,9 +38,9 @@ struct SupervisorEventRow: View {
 
     var body: some View {
         // The glyph sits on the first line's baseline, whichever layout the text takes.
-        HStack(alignment: .firstTextBaseline, spacing: ActivityCardTokens.cardPadding) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
             StatusGlyph(glyph: glyph, color: glyphColor)
-                .frame(width: ActivityCardTokens.avatarSize)
+                .frame(width: 14)
 
             // The first candidate whose ideal width fits wins; when none does the last one is
             // used, which is the one built to compress. `Spacer(minLength: 0)`: the stack's own
@@ -89,7 +89,7 @@ struct SupervisorEventRow: View {
     private var action: some View {
         Text(event.actionText(roleName: roleName))
             .font(Typography.termXs)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             .lineLimit(1)
     }
 
@@ -98,9 +98,9 @@ struct SupervisorEventRow: View {
         // view's environment locale — so a preview renders the 12-hour clock the narrow layouts
         // are sized against, as `MessageBubbleHeader`'s does.
         Text(event.createdAt, format: Date.FormatStyle(date: .omitted, time: .shortened))
-            .font(Typography.term2xs)
+            .font(Typography.term2xs.monospacedDigit())
             .lineLimit(1)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
             // The time keeps its width; the author and the action share what is left.
             .layoutPriority(1)
     }

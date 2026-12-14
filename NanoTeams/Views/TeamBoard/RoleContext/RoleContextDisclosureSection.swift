@@ -9,30 +9,35 @@ struct RoleContextDisclosureSection<Content: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder let content: () -> Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : Animations.quick) {
                     isExpanded.toggle()
                 }
             } label: {
                 HStack(spacing: Spacing.xs) {
                     DisclosureChevron(isExpanded: isExpanded)
                     Image(systemName: icon)
-                        .font(Typography.caption)
+                        .font(Typography.termXs)
                         .foregroundStyle(color)
                     Text(title)
-                        .font(Typography.caption.weight(.medium))
+                        .font(Typography.termXs.weight(.medium))
+                        .foregroundStyle(Colors.textPrimary)
                     if let count {
                         Text("(\(count))")
-                            .font(Typography.caption2)
+                            .font(Typography.term2xs)
+                            .monospacedDigit()
                             .lineLimit(1)
                             .foregroundStyle(Colors.textSecondary)
                     }
                     Spacer()
                 }
-                .padding(.horizontal, Spacing.standard)
-                .padding(.vertical, Spacing.s)
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

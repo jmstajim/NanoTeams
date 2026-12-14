@@ -73,6 +73,13 @@ nonisolated extension OpenAIChatWire {
 
     private static func nativeTurns(_ messages: [ChatMessage]) -> [ChatCompletionRequest.Message] {
         var out: [ChatCompletionRequest.Message] = []
+        var pendingUserParts: [String] = []
+        func flushUser() {
+            guard !pendingUserParts.isEmpty else { return }
+            out.append(.init(role: "user", content: .text(pendingUserParts.joined(separator: "\n\n"))))
+            pendingUserParts = []
+        }
+
         let pairs = NativeToolTurnPairing.pairs(in: messages)
 
         for (index, msg) in messages.enumerated() {
@@ -82,18 +89,25 @@ nonisolated extension OpenAIChatWire {
                 // Already merged into the first message by the caller.
                 continue
             case .user:
-                out.append(.init(role: "user", content: content(text: msg.content ?? "", images: images)))
+                if images.isEmpty {
+                    pendingUserParts.append(msg.content ?? "")
+                } else {
+                    flushUser()
+                    out.append(.init(role: "user", content: content(text: msg.content ?? "", images: images)))
+                }
             case .tool:
+                flushUser()
                 out.append(.init(
                     role: "tool",
                     content: .text(msg.content ?? ""),
-                    toolCallID: pairs[index]?.id ?? msg.toolCallID ?? UUID().uuidString))
+                    toolCallID: pairs[index]?.id ?? msg.toolCallID ?? "unpaired_tool_\(index)"))
                 if !images.isEmpty {
                     out.append(.init(
                         role: "user",
                         content: .parts(images.map { .imageURL(dataURL(for: $0)) })))
                 }
             case .assistant:
+                flushUser()
                 let calls = (msg.toolCalls ?? []).map(ChatCompletionRequest.ToolCall.init)
                 out.append(.init(
                     role: "assistant",
@@ -102,6 +116,7 @@ nonisolated extension OpenAIChatWire {
                     reasoningContent: msg.reasoning))
             }
         }
+        flushUser()
         return out
     }
 

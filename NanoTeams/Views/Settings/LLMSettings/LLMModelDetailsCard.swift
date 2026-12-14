@@ -47,7 +47,7 @@ struct LLMModelDetailsCard: View {
     var body: some View {
         SettingsCard(
             header: "Model Details",
-            footer: footerText
+            info: footerText
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 content
@@ -77,6 +77,8 @@ struct LLMModelDetailsCard: View {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 ForEach(details.fields) { field in
                     detailRow(field)
+                        .padding(.vertical, Spacing.xs)
+                        .frame(minHeight: Spacing.barHeight)
                 }
             }
         } else if isLoading {
@@ -95,6 +97,7 @@ struct LLMModelDetailsCard: View {
             Text(field.value)
                 .font(Typography.termXs)
                 .foregroundStyle(Colors.textPrimary)
+                .monospacedDigit()
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -103,7 +106,7 @@ struct LLMModelDetailsCard: View {
     private func emptyRow(_ text: String) -> some View {
         Text(text)
             .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .foregroundStyle(Colors.textSecondary)
     }
 
     private var trimmedModelName: String {

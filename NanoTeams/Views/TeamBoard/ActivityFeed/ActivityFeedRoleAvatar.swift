@@ -7,8 +7,6 @@ struct ActivityFeedRoleAvatar: View {
     var size: CGFloat = ActivityCardTokens.avatarSize
     var onTap: (() -> Void)? = nil
 
-    @ScaledMetric(relativeTo: .caption) private var iconScale: CGFloat = 1.0
-
     var body: some View {
         let tint = roleDefinition?.resolvedIconBackground ?? role.tintColor
         let icon = roleDefinition?.icon ?? "person"
@@ -16,11 +14,11 @@ struct ActivityFeedRoleAvatar: View {
         // Bare icon avatar — no chrome. Icon is tinted with what used to
         // be the squircle background colour so role identity remains.
         // Glyph size + frame are pinned to DS tokens
-        // (`ActivityCardTokens.avatarIconSize` / `.avatarSize`) so every
+        // (`Typography.termSm` / `ActivityCardTokens.avatarSize`) so every
         // SF Symbol renders at the same point size regardless of its
         // intrinsic metrics.
         let avatar = Image(systemName: icon)
-            .font(.system(size: ActivityCardTokens.avatarIconSize * iconScale, weight: .semibold))
+            .font(Typography.termSm.weight(.semibold))
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(tint)
             .frame(width: size, height: size)

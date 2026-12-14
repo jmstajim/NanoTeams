@@ -894,4 +894,90 @@ final class EditFileWhitespaceToleranceTests: XCTestCase {
         XCTAssertTrue(result.isError)
         XCTAssertTrue(result.outputJSON.contains("more lines (3) than the file (2)"), result.outputJSON)
     }
+
+    // MARK: - T23 write_file, edit_file & delete_file edge cases
+
+    func testEditFile_directoryPath_returnsNotAFileWithListingHint() async throws {
+        let dir = tempDir.appendingPathComponent("subdir", isDirectory: true)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let result = await runEdit(path: "subdir", oldText: "a", newText: "b")
+        XCTAssertTrue(result.isError, result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("NOT_A_FILE"), result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("Path is a directory: subdir"), result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("list_files"), result.outputJSON)
+    }
+
+    func testEditFile_identicalOldAndNewText_returnsInvalidArgsErrorAndSkipsDiskRewrite() async throws {
+        let url = try writeFile("noop.txt", "hello world\n")
+        let beforeInode = (try fileManager.attributesOfItem(atPath: url.path)[.systemFileNumber]) as? NSNumber
+
+        let result = await runEdit(path: "noop.txt", oldText: "hello world", newText: "hello world")
+        XCTAssertTrue(result.isError, result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("INVALID_ARGS"), result.outputJSON)
+        XCTAssertTrue(
+            result.outputJSON.contains(
+                "old_text and new_text are identical — no changes were written; pass different text in new_text to modify the file."
+            ),
+            result.outputJSON)
+
+        let afterInode = (try fileManager.attributesOfItem(atPath: url.path)[.systemFileNumber]) as? NSNumber
+        XCTAssertEqual(beforeInode, afterInode, "identical edit must skip atomic rewrite on disk")
+    }
+
+    func testEditFile_identicalOldAndNewText_onWhitespaceDriftedFile_returnsInvalidArgsError() async throws {
+        _ = try writeFile("pad_noop.js", "let a =  1;\n")
+
+        let result = await runEdit(path: "pad_noop.js", oldText: "let a = 1;", newText: "let a = 1;")
+        XCTAssertTrue(result.isError, result.outputJSON)
+        XCTAssertTrue(result.outputJSON.contains("INVALID_ARGS"), result.outputJSON)
+        XCTAssertTrue(
+            result.outputJSON.contains("old_text and new_text are identical"),
+            result.outputJSON)
+    }
+
+    func testWriteFile_blankDotRootAndDirectory_returnNotAFileWithListingHint() async throws {
+        let dir = tempDir.appendingPathComponent("existing_dir", isDirectory: true)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        for badPath in ["", ".", "/", "existing_dir"] {
+            let payload = try JSONSerialization.data(withJSONObject: ["path": badPath, "content": "hi"])
+            let call = StepToolCall(
+                name: ToolNames.writeFile,
+                argumentsJSON: String(decoding: payload, as: UTF8.self))
+            let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
+            XCTAssertTrue(res.isError, "path=\(badPath): \(res.outputJSON)")
+            XCTAssertTrue(res.outputJSON.contains("NOT_A_FILE"), "path=\(badPath): \(res.outputJSON)")
+            XCTAssertTrue(res.outputJSON.contains("list_files"), "path=\(badPath): \(res.outputJSON)")
+        }
+    }
+
+    func testWriteFile_bodyAlternativesAliases_writeContent() async throws {
+        for (idx, alias) in ["text", "file_content", "source"].enumerated() {
+            let filename = "alias_\(idx).txt"
+            let payload = try JSONSerialization.data(withJSONObject: ["path": filename, alias: "body-\(idx)"])
+            let call = StepToolCall(
+                name: ToolNames.writeFile,
+                argumentsJSON: String(decoding: payload, as: UTF8.self))
+            let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
+            XCTAssertFalse(res.isError, "\(alias): \(res.outputJSON)")
+            XCTAssertEqual(
+                try String(contentsOf: tempDir.appendingPathComponent(filename), encoding: .utf8),
+                "body-\(idx)")
+        }
+    }
+
+    func testDeleteFile_danglingSymlink_isRemovedCleanly() async throws {
+        let linkURL = tempDir.appendingPathComponent("broken_link")
+        try fileManager.createSymbolicLink(
+            atPath: linkURL.path,
+            withDestinationPath: tempDir.appendingPathComponent("missing_target.txt").path)
+        XCTAssertNotNil(try? fileManager.attributesOfItem(atPath: linkURL.path))
+
+        let call = StepToolCall(name: ToolNames.deleteFile, argumentsJSON: #"{"path":"broken_link"}"#)
+        let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
+        XCTAssertFalse(res.isError, "dangling symlink must be deleted: \(res.outputJSON)")
+        XCTAssertTrue(res.outputJSON.contains("\"deleted\":true"), res.outputJSON)
+        XCTAssertNil(try? fileManager.attributesOfItem(atPath: linkURL.path))
+    }
 }

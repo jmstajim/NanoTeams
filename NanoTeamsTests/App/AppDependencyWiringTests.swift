@@ -351,8 +351,11 @@ final class AppDependencyWiringTests: XCTestCase {
     /// The first reading reaches the service — the memos of that server are replaced by what the
     /// listing states — and re-fetches no picker list: it confirms what was fetched.
     /// RED: refresh the catalogue on every reading → each launch re-fetches every model list.
-    func testServedModelChange_firstReading_reachesTheService_andLeavesTheCatalogue() async {
+    func testServedModelChange_firstReading_reachesTheService_adoptsModel_andLeavesTheCatalogue() async {
         await makeSubjects()
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = ""
         let lists = CountingCatalogClient()
         catalog = ModelCatalog(clientFactory: { lists })
         await catalog.loadIfNeeded(url: Self.splash.baseURL, provider: .splash)
@@ -366,13 +369,18 @@ final class AppDependencyWiringTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
 
         XCTAssertEqual(store.llmExecutionService.probedContextLengths, ["http://127.0.0.1:8000|org/a:Q4": 65_536])
+        XCTAssertEqual(store.configuration.llmModelName, "org/a:Q4")
         XCTAssertEqual(lists.fetches, 1, "only the initial load")
     }
 
-    /// A real change re-fetches the picker lists that server had loaded — and only those.
+    /// A real change updates persisted Splash settings and re-fetches the picker lists that server
+    /// had loaded — and only those.
     /// RED: skip the refresh → the picker goes on offering the model the server stopped serving.
-    func testServedModelChange_realChange_refreshesTheLoadedListsOfThatServer() async {
+    func testServedModelChange_realChange_adoptsNewModel_andRefreshesTheLoadedListsOfThatServer() async {
         await makeSubjects()
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = "org/a:Q4"
         let lists = CountingCatalogClient()
         catalog = ModelCatalog(clientFactory: { lists })
         await catalog.loadIfNeeded(url: Self.splash.baseURL, provider: .splash)
@@ -384,19 +392,175 @@ final class AppDependencyWiringTests: XCTestCase {
                       current: ServedModel(names: ["org/b:Q4"], contextLength: nil)!))
         await waitUntil("the Splash list is re-fetched") { lists.fetches == 3 }
 
+        XCTAssertEqual(store.configuration.llmModelName, "org/b:Q4")
         XCTAssertEqual(lists.fetchedURLs, ["http://127.0.0.1:8000", "http://127.0.0.1:1234", "http://127.0.0.1:8000"])
         XCTAssertFalse(catalog.hasLoaded(Self.splash.baseURL, provider: .splash, visionOnly: true),
                        "a list nobody loaded is not fetched on its behalf")
     }
 
-    /// `wire` installs the handler before the first poll.
+    /// `wire` installs both the monitor change handler and the execution service observer before
+    /// the first poll.
     func testWire_installsTheServedModelChangeHandler() async {
         await makeSubjects()
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = "org/old:Q4"
         AppDependencyWiring.wire(store: store, dictation: dictation,
                                  quickCapture: quickCapture, statusMonitor: monitor,
                                  modelCatalog: catalog)
         monitor.stopMonitoring()
+        XCTAssertNotNil(monitor.onServedModelRead)
         XCTAssertNotNil(monitor.onServedModelChange)
+        XCTAssertNotNil(store.llmExecutionService.onServedModelObserved)
+        store.llmExecutionService.onServedModelObserved?(
+            ServedModel(names: ["org/runtime:Q4"], contextLength: nil)!,
+            Self.splash.baseURL,
+            .splash)
+        XCTAssertEqual(store.configuration.llmModelName, "org/runtime:Q4")
+
+        // Round-trip Splash → LM Studio → Splash with blank model (no windows open):
+        // `onServedModelRead` re-adopts the served model even when `onServedModelChange` does not fire.
+        store.configuration.llmModelName = ""
+        monitor.onServedModelRead?(.init(
+            endpoint: Self.splash,
+            model: ServedModel(names: ["org/runtime:Q4"], contextLength: 65_536)!))
+        XCTAssertEqual(store.configuration.llmModelName, "org/runtime:Q4")
+    }
+
+    /// Switching provider/endpoint within the 30 s freshness window (e.g. LM Studio → Splash with
+    /// no windows open) marks the monitor's cached check stale so `folder_status` immediately
+    /// probes Splash and adopts its served model.
+    func testLLMReachabilityProvider_whenEndpointChangesWithin30s_reprobesAndAdoptsSplashModel() async {
+        await makeSubjects()
+        let session = SplashOrLMStudioSession()
+        let customMonitor = LLMStatusMonitor(session: session)
+        store.configuration.llmProvider = .lmStudio
+        store.configuration.llmBaseURLString = "http://127.0.0.1:1234"
+        customMonitor.onServedModelRead = AppDependencyWiring.servedModelReadHandler(store: store)
+        customMonitor.startMonitoring(endpointProvider: AppDependencyWiring.llmEndpointProvider(store: store))
+        defer { customMonitor.stopMonitoring() }
+
+        customMonitor.noteReachable()
+        guard let t0 = customMonitor.lastCheckedAt else { return XCTFail("noteReachable records the check") }
+        XCTAssertFalse(customMonitor.hasStaleEndpoint)
+
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = ""
+        XCTAssertTrue(customMonitor.hasStaleEndpoint)
+
+        let provider = AppDependencyWiring.llmReachabilityProvider(
+            monitor: customMonitor,
+            now: { t0.addingTimeInterval(5) })
+        let status = await provider()
+        XCTAssertEqual(status.reachable, true)
+        XCTAssertEqual(store.configuration.llmModelName, "org/splash-fresh:Q4")
+        XCTAssertFalse(customMonitor.hasStaleEndpoint)
+
+        // Trailing slash / host casing normalize to the same server (`hasStaleEndpoint == false`).
+        store.configuration.llmBaseURLString = "HTTP://127.0.0.1:8000/"
+        XCTAssertFalse(customMonitor.hasStaleEndpoint)
+    }
+
+    /// Flipping `Splash → LM Studio → Splash` inside the 30 s freshness window WITHOUT an
+    /// intervening probe on LM Studio still moves `llmEndpointGeneration`, so
+    /// `llmReachabilityProvider(monitor:store:)` re-probes Splash immediately and adopts its model.
+    func testLLMReachabilityProvider_whenRoundTripProviderFlipOccursWithin30s_reprobesAndAdopts() async {
+        await makeSubjects()
+        let session = SplashOrLMStudioSession()
+        let customMonitor = LLMStatusMonitor(session: session)
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = ""
+        customMonitor.onServedModelRead = AppDependencyWiring.servedModelReadHandler(store: store)
+        customMonitor.startMonitoring(endpointProvider: AppDependencyWiring.llmEndpointProvider(store: store))
+        defer { customMonitor.stopMonitoring() }
+
+        await waitUntil("initial background poll settles") {
+            session.requests >= 1 && !customMonitor.isChecking && customMonitor.lastCheckedAt != nil
+        }
+        guard let t0 = customMonitor.lastCheckedAt else { return XCTFail("initial poll records check") }
+        let provider = AppDependencyWiring.llmReachabilityProvider(
+            monitor: customMonitor,
+            store: store,
+            now: { t0.addingTimeInterval(5) })
+
+        // Round-trip away and back without polling while on LM Studio; blank remembered model.
+        store.configuration.llmModelName = ""
+        store.configuration.llmProvider = .lmStudio
+        store.configuration.llmProvider = .splash
+        XCTAssertFalse(customMonitor.hasStaleEndpoint, "same endpoint before and after round-trip")
+        XCTAssertEqual(store.configuration.llmModelName, "")
+
+        let probesBefore = session.requests
+        _ = await provider()
+        XCTAssertEqual(session.requests, probesBefore + 1, "generation bump must trigger re-probe")
+        XCTAssertEqual(store.configuration.llmModelName, "org/splash-fresh:Q4")
+
+        // A second call with no further flip stays inside the 30 s freshness cache.
+        _ = await provider()
+        XCTAssertEqual(session.requests, probesBefore + 1, "unchanged generation keeps freshness cache")
+    }
+
+    /// Runtime `onServedModelObserved` forwards the reading into `statusMonitor.noteServed`, so
+    /// `servedReport` updates and any already-loaded `ModelCatalog` list for Splash refreshes
+    /// immediately without waiting for the 120 s poll interval.
+    func testWire_onServedModelObserved_updatesStatusMonitorAndRefreshesLoadedCatalog() async throws {
+        await makeSubjects()
+        store.configuration.llmProvider = .splash
+        store.configuration.llmBaseURLString = Self.splash.baseURL
+        store.configuration.llmModelName = "org/a:Q4"
+        let lists = CountingCatalogClient()
+        catalog = ModelCatalog(clientFactory: { lists })
+        await catalog.loadIfNeeded(url: Self.splash.baseURL, provider: .splash)
+        XCTAssertEqual(lists.fetches, 1)
+
+        let isolatedMonitor = LLMStatusMonitor(session: FailingProbeSession())
+        AppDependencyWiring.wire(
+            store: store, dictation: dictation, quickCapture: quickCapture,
+            statusMonitor: isolatedMonitor, modelCatalog: catalog)
+        defer { isolatedMonitor.stopMonitoring() }
+        await waitUntil("initial failing poll settles") {
+            isolatedMonitor.lastCheckedAt != nil && !isolatedMonitor.isChecking
+        }
+
+        let modelA = try XCTUnwrap(ServedModel(names: ["org/a:Q4"], contextLength: 65_536))
+        let modelB = try XCTUnwrap(ServedModel(names: ["org/b:Q4"], contextLength: 131_072))
+        store.llmExecutionService.onServedModelObserved?(modelA, Self.splash.baseURL, .splash)
+        XCTAssertEqual(isolatedMonitor.servedModel(baseURL: Self.splash.baseURL, provider: .splash), modelA)
+
+        store.llmExecutionService.onServedModelObserved?(modelB, Self.splash.baseURL, .splash)
+        XCTAssertEqual(isolatedMonitor.servedModel(baseURL: Self.splash.baseURL, provider: .splash), modelB)
+        XCTAssertEqual(store.configuration.llmModelName, "org/b:Q4")
+        await waitUntil("loaded Splash catalog refreshes on runtime model change") { lists.fetches == 2 }
+    }
+}
+
+private final class FailingProbeSession: NetworkSession, @unchecked Sendable {
+    func sessionData(for _: URLRequest) async throws -> (Data, URLResponse) {
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func sessionBytes(for _: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        throw URLError(.cannotConnectToHost)
+    }
+}
+
+private final class SplashOrLMStudioSession: NetworkSession, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _requests = 0
+    var requests: Int { lock.withLock { _requests } }
+
+    func sessionData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { _requests += 1 }
+        let body = #"{"object":"list","data":[{"id":"org/splash-fresh:Q4","owned_by":"splash","context_length":65536}]}"#
+        return (
+            Data(body.utf8),
+            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+
+    func sessionBytes(for _: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        throw URLError(.unsupportedURL)
     }
 }
 

@@ -14,6 +14,35 @@ import Foundation
 /// would hand SwiftUI a fresh box every pass and defeat the structural comparison that
 /// keeps the card off the hot path — paying back the parse this type exists to save.
 nonisolated struct ToolCallCardModel: Equatable {
+    /// Visual + accessibility execution state for a tool-call row.
+    /// Derived once in `make` so leading glyph, status color, and VoiceOver value never drift.
+    nonisolated enum Status: Equatable, Sendable {
+        case inFlight
+        case success
+        case error
+
+        var isInFlight: Bool { self == .inFlight }
+
+        /// VoiceOver status value spoken in place of the removed `→ ok` / `→ error` text.
+        var accessibilityStatusText: String {
+            switch self {
+            case .inFlight: "Running"
+            case .success: "Succeeded"
+            case .error: "Failed"
+            }
+        }
+
+        /// Derives the row status from raw `StepToolCall` state.
+        static func derive(from call: StepToolCall) -> Status {
+            if call.resultJSON == nil || call.isAnalyzing || call.isGeneratingTeam {
+                return .inFlight
+            }
+            return call.isError == true ? .error : .success
+        }
+    }
+
+    /// Execution status driving tool-name color, left-slot spinner, and accessibility value.
+    let status: Status
     /// Display + dispatch name with model-emitted namespace prefixes (`repo_browser.`,
     /// `functions.`) and common aliases stripped.
     let canonicalName: String
@@ -43,6 +72,7 @@ nonisolated struct ToolCallCardModel: Equatable {
             && (arguments.map { optionalBool($0, "exploratory") } ?? false)
 
         return ToolCallCardModel(
+            status: Status.derive(from: call),
             canonicalName: canonical,
             isExploratorySearch: exploratory,
             argumentSummary: hasCustomSummary ? "" : ToolCallSummarizer.cardSummary(

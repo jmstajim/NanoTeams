@@ -27,17 +27,19 @@ struct TaskAutomationSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             SheetHeader(
                 title: "Automation",
-                subtitle: "Repeat this task on a schedule, or limit how long a single run may take",
+                subtitle: "",
                 systemImage: "arrow.triangle.2.circlepath",
-                tintColor: Colors.accent
+                tintColor: Colors.accent,
+                info: "Repeat this task on a schedule, or limit how long a single run may take."
             )
 
-            repeatSection
-            TerminalDivider()
-            timeoutSection
+            VStack(alignment: .leading, spacing: Spacing.m) {
+                repeatSection
+                timeoutSection
+            }
 
             HStack {
                 Button("Cancel") { isPresented = false }
@@ -54,8 +56,10 @@ struct TaskAutomationSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.m)
         .frame(width: SheetLayout.standardWidth)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
     }
 
     // MARK: - Repeat
@@ -99,6 +103,7 @@ struct TaskAutomationSheet: View {
                 .monospacedDigit()
             TerminalStepperButtons(value: intervalMinutesBinding, range: 0...59)
         }
+        .font(Typography.termBase)
     }
 
     private var timeOfDayEditor: some View {
@@ -108,6 +113,7 @@ struct TaskAutomationSheet: View {
                     .foregroundStyle(Colors.textSecondary)
                 TerminalDatePicker(selection: $draft.timeOfDay, components: .hourAndMinute)
             }
+            .font(Typography.termBase)
             HStack(spacing: Spacing.xs) {
                 ForEach(AutomationDraft.weekdayOrder, id: \.self) { wd in
                     Toggle(AutomationDraft.weekdaySymbol(wd), isOn: weekdayBinding(wd))
@@ -118,7 +124,7 @@ struct TaskAutomationSheet: View {
             Text(draft.weekdays.isEmpty ? "Every day" : "Selected days only")
                 .font(Typography.caption2)
                 .lineLimit(1)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         }
     }
 
@@ -133,6 +139,7 @@ struct TaskAutomationSheet: View {
                 .foregroundStyle(Colors.textSecondary)
             TerminalDatePicker(selection: $draft.timeOfDay, components: .hourAndMinute)
         }
+        .font(Typography.termBase)
     }
 
     private var onceEditor: some View {
@@ -143,7 +150,7 @@ struct TaskAutomationSheet: View {
     private var nextRunLabel: some View {
         if let next = draft.previewNextFire() {
             Text("Next run: \(next.formatted(date: .abbreviated, time: .shortened))")
-                .font(Typography.caption)
+                .font(Typography.caption.monospacedDigit())
                 .foregroundStyle(Colors.textSecondary)
         } else {
             Text("This schedule has no upcoming run (the date is in the past).")
@@ -191,11 +198,28 @@ struct TaskAutomationSheet: View {
 
     private var timeoutSection: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            Toggle(isOn: $draft.timeoutEnabled) {
+            // Keep InfoTip as a sibling outside Toggle — TerminalToggleStyle replaces
+            // the subtree via `.accessibilityRepresentation`, which would drop the
+            // button's action for VoiceOver and toggle the switch on click.
+            HStack(spacing: Spacing.xs) {
                 Text("Run timeout")
                     .font(Typography.subheadlineMedium)
+                    .foregroundStyle(Colors.textPrimary)
+                    .layoutPriority(1)
+                    .onTapGesture {
+                        draft.timeoutEnabled.toggle()
+                    }
+                InfoTip(
+                    "If a run lasts longer, it's paused and you're notified.",
+                    accessibilityLabel: "About run timeout"
+                )
+                Spacer(minLength: Spacing.s)
+                Toggle("", isOn: $draft.timeoutEnabled)
+                    .toggleStyle(.terminal)
+                    .labelsHidden()
+                    .accessibilityLabel("Run timeout")
             }
-            .toggleStyle(.terminal)
+            .infoTipHoverScope()
 
             if draft.timeoutEnabled {
                 HStack(spacing: Spacing.m) {
@@ -208,9 +232,7 @@ struct TaskAutomationSheet: View {
                         .monospacedDigit()
                     TerminalStepperButtons(value: timeoutMinutesBinding, range: 0...59)
                 }
-                Text("If a run lasts longer, it's paused and you're notified.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                .font(Typography.termBase)
             }
         }
     }
@@ -355,4 +377,5 @@ struct AutomationDraft {
         isPresented: $isPresented,
         onSave: { _, _ in }
     )
+    .fontDesign(.monospaced)
 }

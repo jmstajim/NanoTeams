@@ -59,31 +59,38 @@ struct RoleEditorDelegationTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.m) {
-                MonoLabel(text: "Delegation", marker: true)
-                    .padding(.horizontal, Spacing.standard)
-                    .padding(.top, Spacing.m)
+                HStack(spacing: Spacing.xs) {
+                    MonoLabel(text: "Delegation")
+                    InfoTip(
+                        "Pick the teams this role may delegate sub-tasks to via the `delegate_to_team` tool. The role's tool loop blocks until the delegated team finishes; final artifacts are returned to the role. Selecting any target (or enabling generated teams) auto-injects the 4-tool delegation pack into the role's LLM schema.",
+                        accessibilityLabel: "About delegation"
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Spacing.standard)
+                .padding(.top, Spacing.m)
+                .infoTipHoverScope()
 
-                Text("Pick the teams this role may delegate sub-tasks to via the `delegate_to_team` tool. The role's tool loop blocks until the delegated team finishes; final artifacts are returned to the role. Selecting any target (or enabling generated teams) auto-injects the 4-tool delegation pack into the role's LLM schema.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .padding(.horizontal, Spacing.standard)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                TerminalDivider()
-                    .padding(.horizontal, Spacing.standard)
-
-                Toggle("Allow generating new teams on the fly", isOn: $editorState.allowDelegationToGeneratedTeams)
-                    .toggleStyle(.terminal)
-                    .padding(.horizontal, Spacing.standard)
-
-                Text("When enabled, the role can pass `team_id: \"generated\"` to spawn a fresh team tailored to the task brief. Otherwise only whitelisted existing teams are valid targets.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .padding(.horizontal, Spacing.standard)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                TerminalDivider()
-                    .padding(.horizontal, Spacing.standard)
+                HStack(spacing: Spacing.xs) {
+                    Text("Allow generating new teams on the fly")
+                        .font(Typography.subheadline)
+                        .foregroundStyle(Colors.textPrimary)
+                        .layoutPriority(1)
+                        .onTapGesture {
+                            editorState.allowDelegationToGeneratedTeams.toggle()
+                        }
+                    InfoTip(
+                        "When enabled, the role can pass `team_id: \"generated\"` to spawn a fresh team tailored to the task brief. Otherwise only whitelisted existing teams are valid targets.",
+                        accessibilityLabel: "About generating new teams"
+                    )
+                    Spacer(minLength: Spacing.s)
+                    Toggle("", isOn: $editorState.allowDelegationToGeneratedTeams)
+                        .toggleStyle(.terminal)
+                        .labelsHidden()
+                        .accessibilityLabel("Allow generating new teams on the fly")
+                }
+                .padding(.horizontal, Spacing.standard)
+                .infoTipHoverScope()
 
                 teamWhitelistSection
 
@@ -166,11 +173,13 @@ struct RoleEditorDelegationTab: View {
             Text("• Per-delegation timeout: \(Int(DelegationConstants.delegationTimeoutSeconds / 60)) minutes.")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
+                .monospacedDigit()
         }
         .padding(Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(Colors.surfaceCard)
+        .background(Colors.surfaceCard)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
         )
     }
 }

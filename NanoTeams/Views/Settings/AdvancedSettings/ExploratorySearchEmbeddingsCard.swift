@@ -59,7 +59,7 @@ struct ExploratorySearchEmbeddingsCard: View {
     var body: some View {
         SettingsCard(
             header: "Semantic Query Expansion",
-            footer: "Embeddings let Exploratory Search surface translations, synonyms, and related terms — computed once after index build, reused on every query."
+            info: "Embeddings let Exploratory Search surface translations, synonyms, and related terms — computed once after index build, reused on every query."
         ) {
             LLMEndpointEditor(
                 baseURL: baseURLBinding,
@@ -87,7 +87,7 @@ struct ExploratorySearchEmbeddingsCard: View {
             } else {
                 Text("Enable Exploratory Search above to build the embedding index using these settings.")
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
         }
         .task(id: config.exploratorySearchEnabled) {
@@ -137,9 +137,10 @@ struct ExploratorySearchEmbeddingsCard: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 28, height: 28)
-                    .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+                    .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .frame(width: 28)
 
             SettingsPillButton(title: "Rebuild Embeddings", icon: "arrow.clockwise") {

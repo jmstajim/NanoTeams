@@ -21,7 +21,7 @@ nonisolated struct ScreenCaptureTool: ToolHandler {
                 "target": JS.string("\"screen\", or an application name / bundle id."),
                 "window_title": JS.string("Substring of the window title to narrow which window."),
             ],
-            required: ["target"]
+            required: []
         )
     )
     static let category: ToolCategory = .computerUse

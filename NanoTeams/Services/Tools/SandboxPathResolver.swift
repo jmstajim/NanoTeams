@@ -471,13 +471,27 @@ nonisolated struct SandboxPathResolver {
             candidate.appendPathComponent(component, isDirectory: false)
         }
 
-        let standardized = candidate.standardizedFileURL
-        guard standardized == workFolderRoot || Self.isWithin(candidate: standardized, container: workFolderRoot) else {
+        let initialStandardized = candidate.standardizedFileURL
+        guard initialStandardized == workFolderRoot
+            || Self.isWithin(candidate: initialStandardized, container: workFolderRoot) else {
             throw SandboxPathError.outsideSandbox(raw)
         }
 
-        if let internalDir, Self.isWithin(candidate: standardized, container: internalDir) {
+        if let internalDir, Self.isWithin(candidate: initialStandardized, container: internalDir) {
             throw SandboxPathError.restrictedPath
+        }
+
+        // If the requested Unicode normalization (NFC vs NFD) misses on disk while the opposite
+        // canonical form exists, resolve to the on-disk form so pre-existing NFD files open cleanly.
+        let standardized: URL
+        if !components.isEmpty,
+           !FileManager.default.fileExists(atPath: initialStandardized.path),
+           let alternate = Self.resolveExistingUnicodeForm(under: workFolderRoot, components: components),
+           alternate == workFolderRoot || Self.isWithin(candidate: alternate, container: workFolderRoot),
+           internalDir.map({ !Self.isWithin(candidate: alternate, container: $0) }) ?? true {
+            standardized = alternate
+        } else {
+            standardized = initialStandardized
         }
 
         // Where the path really lands. Outside the work folder through a link is the same escape
@@ -544,5 +558,38 @@ nonisolated struct SandboxPathResolver {
         let candidateComponents = candidate.standardizedFileURL.pathComponents
         guard candidateComponents.count >= containerComponents.count else { return false }
         return Array(candidateComponents.prefix(containerComponents.count)) == containerComponents
+    }
+
+    /// Walks `components` under `base`, trying the opposite canonical Unicode form (NFC ↔ NFD)
+    /// for any component not found verbatim on disk. Returns `nil` unless every component resolves
+    /// to an existing path on disk.
+    static func resolveExistingUnicodeForm(under base: URL, components: [String]) -> URL? {
+        let fm = FileManager.default
+        var current = base
+        for component in components {
+            let direct = current.appendingPathComponent(component, isDirectory: false)
+            if fm.fileExists(atPath: direct.path) {
+                current = direct
+                continue
+            }
+            let nfc = component.precomposedStringWithCanonicalMapping
+            if !nfc.utf8.elementsEqual(component.utf8) {
+                let candidate = current.appendingPathComponent(nfc, isDirectory: false)
+                if fm.fileExists(atPath: candidate.path) {
+                    current = candidate
+                    continue
+                }
+            }
+            let nfd = component.decomposedStringWithCanonicalMapping
+            if !nfd.utf8.elementsEqual(component.utf8) {
+                let candidate = current.appendingPathComponent(nfd, isDirectory: false)
+                if fm.fileExists(atPath: candidate.path) {
+                    current = candidate
+                    continue
+                }
+            }
+            return nil
+        }
+        return current.standardizedFileURL
     }
 }

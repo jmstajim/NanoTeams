@@ -118,6 +118,25 @@ final class AutovisorTaskStatusArtifactTests: XCTestCase {
                      "An internal (.nanoteams/internal/…) artifact must omit path — read_file can't read it.")
     }
 
+    func testHandleTaskStatus_normalizesNFDArtifactPathToNFC() async throws {
+        let decomposedRel = "tasks/7/runs/0/roles/r/artifact_спраи\u{0306}тная.md"
+        let step = StepExecution(
+            id: "r", role: .codingAgent, title: "R", status: .done,
+            artifacts: [Artifact(name: "Спрайтная", relativePath: decomposedRel)]
+        )
+        let task = NTMSTask(id: 7, title: "T", supervisorTask: "...", runs: [Run(id: 0, steps: [step])])
+        mockDelegate.taskToMutate = task
+
+        let json = await service.handleTaskStatus(taskID: 7)
+        let artifacts = try Self.decodeArtifacts(from: json)
+        let emittedPath = try XCTUnwrap(artifacts.first?.path)
+        let expectedNFC = ".nanoteams/tasks/7/runs/0/roles/r/artifact_спрайтная.md".precomposedStringWithCanonicalMapping
+
+        XCTAssertEqual(Data(emittedPath.utf8), Data(expectedNFC.utf8),
+                       "task_status must emit NFC bytes so models never corrupt combining marks")
+        XCTAssertFalse(emittedPath.unicodeScalars.contains("\u{0306}"))
+    }
+
     // MARK: - Timing / stuck contract
 
     /// A long-silent `.running` role surfaces the timing + stuck contract the manager
@@ -554,11 +573,11 @@ final class AutovisorTaskStatusArtifactTests: XCTestCase {
         let next = try XCTUnwrap(Self.decodeNext(from: json),
                                  "Review with nothing at a per-role gate must carry the close hint")
         XCTAssertEqual(next.suggested_cmd, ToolNames.controlTask)
-        XCTAssertEqual(next.suggested_args?["task_id"], "42",
+        XCTAssertEqual(next.suggested_args?["task_id"], .int(42),
                        "task_id must be copyable verbatim — the model never computes")
         // Round-trip the action spelling through the REAL decoder so "close" can't
         // silently drift from what control_task actually parses.
-        let action = try XCTUnwrap(next.suggested_args?["action"])
+        let action = try XCTUnwrap(next.suggested_args?["action"]?.stringValue)
         XCTAssertEqual(try ControlVerb.parse(action: action, arg: nil).get(), .close,
                        "the suggested action must parse as control_task's close verb")
         XCTAssertNotNil(next.reason, "the hint explains WHY close is the move")
@@ -698,6 +717,49 @@ final class AutovisorTaskStatusArtifactTests: XCTestCase {
         XCTAssertNil(row2.pending_question_count, "0 pending questions must be omitted, never 0 on the wire")
     }
 
+    // MARK: - Live iteration-limit pause parity
+
+    func testHandleTaskStatus_liveIterationLimitPauseWithoutPausedStep_reportsIterationLimit() async throws {
+        // Direct envelope parity with External Autovisor `autovisorPauseReason(of:)`.
+        let step = StepExecution(
+            id: "swe", role: .softwareEngineer, title: "SWE", status: .running)
+        let run = Run(id: 0, steps: [step], roleStatuses: ["swe": .working])
+        let task = NTMSTask(id: 21, title: "T", supervisorTask: "...", status: .running, runs: [run])
+
+        let withoutLive = LLMExecutionService.renderTaskStatusEnvelope(
+            task: task, team: nil, now: Date(), liveIterationLimitPause: false)
+        XCTAssertNil(try Self.decodeStatus(from: withoutLive).pause_reason)
+
+        let withLive = LLMExecutionService.renderTaskStatusEnvelope(
+            task: task, team: nil, now: Date(), liveIterationLimitPause: true)
+        XCTAssertEqual(try Self.decodeStatus(from: withLive).pause_reason, "iteration_limit")
+
+        // End-to-end via real NTMSOrchestrator + live engine pausedIterationLimit.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nt-av-iter-limit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TestOrchestrator.make(
+            configuration: StoreConfiguration(storage: InMemoryConfigurationStorage()))
+        defer { store.llmExecutionService.cancelAllExecutions() }
+        await store.openWorkFolder(tempDir)
+        let created = await store.createTask(title: "IterLimit", supervisorTask: "Work")
+        let createdID = try XCTUnwrap(created)
+        var liveTask = try XCTUnwrap(store.loadedTask(createdID))
+        liveTask.status = .running
+        liveTask.runs = [Run(id: 0, steps: [step], roleStatuses: ["swe": .working])]
+        store.refreshBackgroundTaskInMemory(liveTask)
+        let engine = store.engineForTask(createdID)
+        engine.pausedIterationLimit = 50
+        XCTAssertEqual(store.autovisorPauseReason(of: liveTask), .iterationLimit, "premise")
+
+        let json = await store.llmExecutionService.handleTaskStatus(taskID: createdID)
+        let status = try Self.decodeStatus(from: json)
+        XCTAssertEqual(status.pause_reason, "iteration_limit",
+                       "built-in task_status must report iteration_limit in parity with External Autovisor")
+    }
+
     // MARK: - Helpers
 
     /// Builds a single-run task from `steps`/`roleStatuses`, wires it into the mock, and returns
@@ -744,6 +806,7 @@ final class AutovisorTaskStatusArtifactTests: XCTestCase {
         let steps: [StepRowDTO]
         let stuck: StuckDTO?
         let timed_out: Bool
+        let pause_reason: String?
         let roles_needing_acceptance: [String]?
         let pending_question: String?
         let pending_questions: [PendingQuestionRowDTO]?
@@ -756,7 +819,7 @@ final class AutovisorTaskStatusArtifactTests: XCTestCase {
 
     private struct NextDTO: Decodable {
         let suggested_cmd: String?
-        let suggested_args: [String: String]?
+        let suggested_args: [String: JSONValue]?
         let reason: String?
     }
 

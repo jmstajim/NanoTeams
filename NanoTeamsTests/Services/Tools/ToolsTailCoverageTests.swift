@@ -1298,24 +1298,18 @@ final class ToolsTailBashHandlerTests: XCTestCase {
         XCTAssertEqual(data?["running"] as? Bool, false)
     }
 
-    func testBashOutput_unknownAction_fallsThroughToRead() async throws {
-        // Only "stop" is special; anything else reads. Erroring on an unknown
-        // verb would strand a model that mis-spelled the read default.
+    func testBashOutput_unknownAction_returnsInvalidArgs() async throws {
+        // Unknown actions (e.g. "frobnicate", "kill", "terminate") are rejected with INVALID_ARGS
+        // rather than silently falling through to "read" (T3).
         let id = try await startBackground("echo READ_FALLBACK; sleep 5")
-        var sawOutput = false
-        for _ in 0..<30 {
-            let result = await BashOutputTool().handle(
-                context: context(), args: ["command_id": id, "action": "frobnicate"])
-            XCTAssertFalse(result.isError, "an unknown action must read, not error: \(result.outputJSON)")
-            let data = toolsTailEnvelope(result).data
-            XCTAssertNotEqual(data?["status"] as? String, "stopped")
-            if (data?["output"] as? String ?? "").contains("READ_FALLBACK") {
-                sawOutput = true
-                break
-            }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        XCTAssertTrue(sawOutput, "an unknown action should have behaved as a read")
+        let result = await BashOutputTool().handle(
+            context: context(), args: ["command_id": id, "action": "frobnicate"])
+        XCTAssertTrue(result.isError, "an unknown action must be refused: \(result.outputJSON)")
+        let env = toolsTailEnvelope(result)
+        XCTAssertEqual(env.errorCode, ToolErrorCode.invalidArgs.rawValue, result.outputJSON)
+        let message = env.errorMessage ?? ""
+        XCTAssertTrue(message.contains("must be one of: read, stop; received 'frobnicate'"), result.outputJSON)
+        _ = await BashOutputTool().handle(context: context(), args: ["command_id": id, "action": "stop"])
     }
 
     func testBashOutput_stopTwice_bothReportStopped() async throws {

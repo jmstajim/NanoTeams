@@ -7,6 +7,12 @@ nonisolated enum ComputerUseConstants {
     /// window ordering settles — otherwise the event can race ahead of the raise and land on
     /// whatever window was previously frontmost.
     static let activationSettleMilliseconds = 150
+
+    // MARK: - Policy defaults
+
+    static let defaultMode: ComputerUseMode = .manual
+    static let defaultJudgeEnabled = true
+    static let defaultRestrictionLevel: ComputerUseRestrictionLevel = .standard
 }
 
 // MARK: - Execution Mode
@@ -39,7 +45,7 @@ nonisolated enum ComputerUseMode: String, Codable, CaseIterable, Hashable, Senda
         .off: ("Off", "Computer Use is disabled. Roles cannot see or control the screen."),
         .manual: ("Manual", "You approve every click, keystroke, and key press before it happens — with a preview of the target. Scrolling runs automatically."),
         .semiAutomatic: ("Semi-automatic", "Screenshots and scrolling run automatically — only reading is auto-allowed. You still approve every click, keystroke, and key press."),
-        .auto: ("Auto", "An LLM judge approves or denies each action for you, at the strictness set below."),
+        .auto: ("Auto", "When the LLM judge is enabled, it approves or denies each action for you; when the judge is off, actions not blocked by your restrictions run without review."),
     ]
 
     var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
@@ -47,28 +53,18 @@ nonisolated enum ComputerUseMode: String, Codable, CaseIterable, Hashable, Senda
 }
 
 /// How strict the Auto judge should be when ruling on a computer-use action.
-/// `.off` disables the judge entirely — in Auto mode every action that passes the
-/// hard deny rules (self-guard, out-of-bounds, blocklists, app allowlist) runs
-/// without review. Scoped to Auto: Manual mode always asks the human, regardless
-/// of the stored (hidden) safety level.
+/// Threaded verbatim into the judge's system prompt.
+///
+/// Judge enablement is controlled independently by `ComputerUsePolicy.judgeEnabled`.
 nonisolated enum ComputerUseRestrictionLevel: String, Codable, CaseIterable, Hashable, Sendable {
     // Declaration order = `allCases` order = the Settings segmented picker's
     // left-to-right order (loosest first). Raw values persist by string, so
     // reordering is storage-safe.
-    case off
     case permissive
     case standard
     case strict
 
     private static let metadata: [ComputerUseRestrictionLevel: (displayName: String, description: String, guidance: String)] = [
-        .off: (
-            "Off",
-            "No review — every action runs without the judge. Blocked patterns and the app allowlist still apply.",
-            // Never reaches the judge (`evaluate` step 8 allows before the gate
-            // consults it); non-empty only to satisfy the metadata completeness
-            // contract pinned by `testMetadata_nonEmpty`.
-            "Approve every action."
-        ),
         .permissive: (
             "Permissive",
             "Approves most in-app actions; denies only clearly destructive or dangerous ones.",
@@ -200,7 +196,13 @@ nonisolated enum ComputerUsePermissionDecision: Hashable, Sendable {
 /// IMPORTANT: never carries a credential — `Codable`, could be logged. The judge's LM Studio
 /// token lives only in the Keychain and is resolved at request time.
 nonisolated struct ComputerUsePolicy: Codable, Hashable, Sendable {
+    static let defaultJudgeEnabled = ComputerUseConstants.defaultJudgeEnabled
+
     var mode: ComputerUseMode
+    /// Whether the Auto LLM judge evaluates mutating actions. Independent of
+    /// `restrictionLevel` and the restriction rules (`targetAppAllowlist`,
+    /// `blockedTypingPatterns`, `blockedKeyCombos`). On by default.
+    var judgeEnabled: Bool
     var restrictionLevel: ComputerUseRestrictionLevel
 
     /// Single source of truth for "the feature is on at all" — schema resolution,
@@ -221,9 +223,22 @@ nonisolated struct ComputerUsePolicy: Codable, Hashable, Sendable {
     /// Optional dedicated LLM override for the Auto judge. Token resolved from Keychain by URL.
     var judgeOverride: LLMOverride?
 
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case judgeEnabled
+        case restrictionLevel
+        case targetAppAllowlist
+        case blockedTypingPatterns
+        case blockedKeyCombos
+        case raiseTargetWindowBeforeClick
+        case gateFirstCaptureOnly
+        case judgeOverride
+    }
+
     init(
-        mode: ComputerUseMode = .manual,
-        restrictionLevel: ComputerUseRestrictionLevel = .standard,
+        mode: ComputerUseMode = ComputerUseConstants.defaultMode,
+        judgeEnabled: Bool = ComputerUsePolicy.defaultJudgeEnabled,
+        restrictionLevel: ComputerUseRestrictionLevel = ComputerUseConstants.defaultRestrictionLevel,
         targetAppAllowlist: [String] = [],
         blockedTypingPatterns: [String] = [],
         blockedKeyCombos: [String] = [],
@@ -232,6 +247,7 @@ nonisolated struct ComputerUsePolicy: Codable, Hashable, Sendable {
         judgeOverride: LLMOverride? = nil
     ) {
         self.mode = mode
+        self.judgeEnabled = judgeEnabled
         self.restrictionLevel = restrictionLevel
         self.targetAppAllowlist = targetAppAllowlist
         self.blockedTypingPatterns = blockedTypingPatterns
@@ -244,13 +260,29 @@ nonisolated struct ComputerUsePolicy: Codable, Hashable, Sendable {
     /// Tolerant decoder so a legacy JSON round-trips with safe defaults.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.mode = try c.decodeIfPresent(ComputerUseMode.self, forKey: .mode) ?? .manual
-        self.restrictionLevel = try c.decodeIfPresent(ComputerUseRestrictionLevel.self, forKey: .restrictionLevel) ?? .standard
+        self.mode = try c.decodeIfPresent(ComputerUseMode.self, forKey: .mode) ?? ComputerUseConstants.defaultMode
+        self.judgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .judgeEnabled)
+            ?? ComputerUsePolicy.defaultJudgeEnabled
+        self.restrictionLevel = try c.decodeIfPresent(ComputerUseRestrictionLevel.self, forKey: .restrictionLevel)
+            ?? ComputerUseConstants.defaultRestrictionLevel
         self.targetAppAllowlist = try c.decodeIfPresent([String].self, forKey: .targetAppAllowlist) ?? []
         self.blockedTypingPatterns = try c.decodeIfPresent([String].self, forKey: .blockedTypingPatterns) ?? []
         self.blockedKeyCombos = try c.decodeIfPresent([String].self, forKey: .blockedKeyCombos) ?? []
         self.raiseTargetWindowBeforeClick = try c.decodeIfPresent(Bool.self, forKey: .raiseTargetWindowBeforeClick) ?? true
         self.gateFirstCaptureOnly = try c.decodeIfPresent(Bool.self, forKey: .gateFirstCaptureOnly) ?? true
         self.judgeOverride = try c.decodeIfPresent(LLMOverride.self, forKey: .judgeOverride)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(judgeEnabled, forKey: .judgeEnabled)
+        try c.encode(restrictionLevel, forKey: .restrictionLevel)
+        try c.encode(targetAppAllowlist, forKey: .targetAppAllowlist)
+        try c.encode(blockedTypingPatterns, forKey: .blockedTypingPatterns)
+        try c.encode(blockedKeyCombos, forKey: .blockedKeyCombos)
+        try c.encode(raiseTargetWindowBeforeClick, forKey: .raiseTargetWindowBeforeClick)
+        try c.encode(gateFirstCaptureOnly, forKey: .gateFirstCaptureOnly)
+        try c.encodeIfPresent(judgeOverride, forKey: .judgeOverride)
     }
 }

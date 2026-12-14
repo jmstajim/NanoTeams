@@ -34,6 +34,7 @@ final class MCPGrantCatalogueTests: XCTestCase {
         status: MCPServerStatus = .connected(era: .modern),
         standing: MCPServerStanding? = nil,
         approvalMode: MCPApprovalMode = .manual,
+        judgeEnabled: Bool = true,
         isTrusted: Bool = false,
         tools: [MCPGrantCatalogue.Tool] = [],
         catalogueUnverified: Bool = false,
@@ -47,6 +48,7 @@ final class MCPGrantCatalogueTests: XCTestCase {
             status: status,
             standing: standing,
             approvalMode: approvalMode,
+            judgeEnabled: judgeEnabled,
             isTrusted: isTrusted,
             tools: tools,
             catalogueUnverified: catalogueUnverified,
@@ -437,6 +439,21 @@ final class MCPGrantCatalogueTests: XCTestCase {
         XCTAssertEqual(
             try catalogue().shippedEntries.map(\.modelFacingName),
             ["mcp__folio__get_screenshot"])
+    }
+
+    func testShippedEntriesThreadJudgeEnabledFromServer() throws {
+        let catalogue = MCPGrantCatalogue(servers: [
+            try Self.makeServer(
+                slug: "folio", id: Self.folioID, approvalMode: .auto, judgeEnabled: false,
+                tools: [try Self.makeTool(slug: "folio", tool: "get_screenshot", runsUnattended: true)]),
+            try Self.makeServer(
+                slug: "trade_room", id: Self.investID, approvalMode: .auto, judgeEnabled: true,
+                tools: [try Self.makeTool(slug: "trade_room", tool: "get_quote", runsUnattended: true)]),
+        ])
+        let bySlug = Dictionary(
+            uniqueKeysWithValues: catalogue.shippedEntries.map { ($0.slug.rawValue, $0) })
+        XCTAssertEqual(bySlug["folio"]?.judgeEnabled, false)
+        XCTAssertEqual(bySlug["trade_room"]?.judgeEnabled, true)
     }
 
     /// Each shipped entry carries the era its OWN server's session speaks — a legacy server's are

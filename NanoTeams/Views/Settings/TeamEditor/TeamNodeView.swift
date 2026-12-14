@@ -42,7 +42,7 @@ struct TeamNodeView: View {
                 // Input artifacts (required)
                 if !dependencies.requiredArtifacts.isEmpty {
                     HStack(alignment: .top, spacing: Spacing.xxs) {
-                        Image(systemName: "arrow.down.circle")
+                        Image(systemName: "arrow.down")
                             .font(Typography.term2xs)
                             .foregroundStyle(Colors.info)
                             .padding(.top, 1)
@@ -61,7 +61,7 @@ struct TeamNodeView: View {
                 // Output artifacts (produces)
                 if !dependencies.producesArtifacts.isEmpty {
                     HStack(alignment: .top, spacing: Spacing.xxs) {
-                        Image(systemName: "arrow.up.circle")
+                        Image(systemName: "arrow.up")
                             .font(Typography.term2xs)
                             .foregroundStyle(Colors.artifact)
                             .padding(.top, 1)
@@ -73,20 +73,15 @@ struct TeamNodeView: View {
                     }
                 }
             }
-            .padding(.horizontal, CornerRadius.small)
+            .padding(.horizontal, Spacing.xs)
             .padding(.vertical, Spacing.xs)
             .frame(maxWidth: Self.nodeMaxWidth, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(backgroundColor)
-            )
+            .background(backgroundColor)
             .overlay(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .stroke(borderColor, lineWidth: isSelected ? 2 : 1)
+                Rectangle()
+                    .strokeBorder(borderColor, lineWidth: isSelected ? 2 : 1)
             )
-            .shadow(isDragging ? .elevated : .card)
-            .scaleEffect(isDragging ? 1.05 : 1.0)
             // Reports its own size outward; the layout here consumes no geometry, which is
             // what makes `onGeometryChange` the right tool and `GeometryReader` the wrong one
             // (CLAUDE.md #19 — the reader takes the layout over greedily to answer a question
@@ -145,8 +140,8 @@ struct TeamNodeView: View {
                 }
             }
         }
-        .animationWithReduceMotion(.spring(response: 0.3), value: isDragging)
-        .animationWithReduceMotion(.easeInOut(duration: 0.2), value: isSelected)
+        .animationWithReduceMotion(Animations.quick, value: isDragging)
+        .animationWithReduceMotion(Animations.quick, value: isSelected)
         .accessibilityHint("Double-tap to edit, drag to reposition")
     }
 

@@ -436,7 +436,8 @@ nonisolated private func encodeToJSON<T: Encodable>(_ value: T) -> String {
 /// shape advertises a safety it did not have. `stableJSONString` already guards this way.
 nonisolated func encodeArgsToJSON(_ args: [String: Any]) -> String {
     guard JSONSerialization.isValidJSONObject(args),
-          let data = try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]),
+          let data = try? JSONSerialization.data(
+              withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes]),
           let str = String(data: data, encoding: .utf8)
     else {
         return "{}"

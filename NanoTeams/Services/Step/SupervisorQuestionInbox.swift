@@ -195,16 +195,22 @@ nonisolated enum SupervisorQuestionInbox {
         let storedHeadline = step.supervisorQuestion?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        guard let lastCall = lastAskCall else {
+        // When Autovisor parks on `wait_for_events` (`idleParkQuestion`) after having previously
+        // called `ask_supervisor_form` earlier in the same run, `lastAskCall` points at that
+        // already-answered form. Take the escalation/idle branch so `paired` resolves to the
+        // latest assistant turn (`atOrBefore: nil`) instead of freezing on the older form turn.
+        let isIdlePark = step.needsSupervisorInput && storedHeadline == AutovisorConstants.idleParkQuestion
+
+        guard !isIdlePark, let lastCall = lastAskCall else {
             // Escalation branch: `setNeedsSupervisorInput` from a drift / refusal-loop /
-            // parse-failure cap, or the Autovisor's idle park. No tool call, so the text
+            // parse-failure cap, or the Autovisor's idle park. No active ask call, so the text
             // lives only on `step.supervisorQuestion`, and the pairing is the last assistant
-            // turn — the one that triggered the cap.
+            // turn — the one that triggered the cap or preceded `wait_for_events`.
             return PendingQuestion(
                 key: TaskStepKey(taskID: taskID, stepID: step.id),
                 role: step.role,
                 headline: storedHeadline.isEmpty ? escalationFallbackQuestion : storedHeadline,
-                inquiry: step.supervisorInquiry,
+                inquiry: isIdlePark ? nil : step.supervisorInquiry,
                 paired: paired(in: step, atOrBefore: nil),
                 askCallID: step.activeSupervisorQuestionID,
                 askedAt: step.updatedAt

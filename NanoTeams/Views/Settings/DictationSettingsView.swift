@@ -11,14 +11,14 @@ struct DictationSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 if #available(macOS 26, iOS 26, visionOS 26, *) {
                     modernContent
                 } else {
                     unsupportedCard
                 }
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -36,7 +36,7 @@ struct DictationSettingsView: View {
     private var privacyCard: some View {
         SettingsCard(
             header: "Privacy",
-            footer: "All dictation runs entirely on your Mac using Apple's on-device speech recognition. No audio or transcripts leave your device."
+            info: "All dictation runs entirely on your Mac using Apple's on-device speech recognition. No audio or transcripts leave your device."
         ) {
             SettingsItemHeader(
                 icon: "checkmark.shield",
@@ -77,7 +77,7 @@ private struct DictationLanguagesCard: View {
     var body: some View {
         SettingsCard(
             header: "Languages",
-            footer: "Pick which on-device models load when dictation starts. Apple's recognizer is multilingual — selecting a language biases recognition toward it but doesn't hard-filter other languages out of the audio. Uninstalled models must be downloaded once before they can be used. The active session runs at most 3 models in parallel."
+            info: "Pick which on-device models load when dictation starts. Apple's recognizer is multilingual — selecting a language biases recognition toward it but doesn't hard-filter other languages out of the audio. Uninstalled models must be downloaded once before they can be used. The active session runs at most 3 models in parallel."
         ) {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 if let message = lastErrorMessage {
@@ -304,11 +304,9 @@ private struct LanguageRow: View {
             trailingAction
         }
         .padding(.horizontal, Spacing.s)
-        .padding(.vertical, Spacing.s)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.small)
-                .fill(isHovered ? Colors.surfaceHover : Color.clear)
-        )
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: Spacing.barHeight)
+        .background(isHovered ? Colors.surfaceHover : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture(perform: tapAction)
         .trackHover($isHovered)
@@ -316,9 +314,10 @@ private struct LanguageRow: View {
     }
 
     private var checkbox: some View {
-        Image(systemName: isSelected ? "checkmark.square" : "square")
-            .font(Typography.termLg)
-            .foregroundStyle(isSelected ? Colors.accent : Colors.textTertiary)
+        Text(isSelected ? "[x]" : "[ ]")
+            .font(Typography.choiceMark)
+            .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -342,7 +341,7 @@ private struct LanguageRow: View {
                     NTMSLoader(.small)
                     SettingsPillButton(
                         title: "Cancel",
-                        icon: "xmark.circle",
+                        icon: "xmark",
                         isDestructive: true,
                         action: onCancelDownload
                     )
@@ -350,7 +349,7 @@ private struct LanguageRow: View {
             } else {
                 SettingsPillButton(
                     title: "Download",
-                    icon: "arrow.down.circle",
+                    icon: "arrow.down",
                     action: onDownload
                 )
             }
@@ -364,19 +363,19 @@ private struct LanguageRow: View {
                     NTMSLoader(.small)
                     SettingsPillButton(
                         title: "Cancel",
-                        icon: "xmark.circle",
+                        icon: "xmark",
                         isDestructive: true,
                         action: onCancelDownload
                     )
                 }
             } else {
-                SettingsPillButton(title: "Downloading…", icon: "arrow.down.circle", isLoading: true, action: {})
+                SettingsPillButton(title: "Downloading…", icon: "arrow.down", isLoading: true, action: {})
                     .disabled(true)
             }
         case .unsupported:
             Text("Unsupported")
                 .font(Typography.caption)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
         @unknown default:
             EmptyView()
         }
@@ -401,9 +400,9 @@ private struct LanguageRow: View {
     private var statusColor: Color {
         switch model.status {
         case .installed: return isSelected ? Colors.success : Colors.textSecondary
-        case .supported, .downloading: return Colors.textTertiary
-        case .unsupported: return Colors.textTertiary
-        @unknown default: return Colors.textTertiary
+        case .supported, .downloading: return Colors.textSecondary
+        case .unsupported: return Colors.textSecondary
+        @unknown default: return Colors.textSecondary
         }
     }
 }
@@ -411,8 +410,10 @@ private struct LanguageRow: View {
 // MARK: - Preview
 
 #Preview {
-    @Previewable @State var config = StoreConfiguration()
+    @Previewable @State var config = PreviewStore.configuration()
     DictationSettingsView()
         .environment(config)
+        .fontDesign(.monospaced)
+        .background(Colors.surfacePrimary)
         .frame(width: 700, height: 700)
 }

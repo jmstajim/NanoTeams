@@ -23,7 +23,7 @@ final class WorkFolderInstanceLockTests: XCTestCase {
     }
 
     func testSecondHolder_isRefusedNamingTheFirst() throws {
-        let since = Date(timeIntervalSince1970: 1_762_560_400)
+        let since = Date(timeIntervalSince1970: 1_762_639_600)
         let first = try WorkFolderInstanceLock.acquire(workFolderRoot: folder, processID: 4242, now: since)
         defer { first.release() }
 

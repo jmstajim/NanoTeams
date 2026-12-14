@@ -27,8 +27,8 @@ nonisolated enum BashExecutionMode: String, Codable, CaseIterable, Hashable {
     private static let metadata: [BashExecutionMode: (displayName: String, description: String)] = [
         .off: ("Off", "The bash tool is disabled. Roles cannot run shell commands."),
         .manual: ("Manual", "You approve every command before it runs — read-only commands and ones you allowed before included. Only deny rules block silently."),
-        .semiAutomatic: ("Semi-automatic", "You approve each command that isn't read-only or already allowed. When one is waiting, “Ask AI” gives you the judge's verdict — but you still decide."),
-        .auto: ("Auto", "An LLM judge approves or denies each command for you, at the strictness set below."),
+        .semiAutomatic: ("Semi-automatic", "You approve each command that isn't read-only or already allowed. When one is waiting, “Ask AI” gives you an AI verdict — but you still decide."),
+        .auto: ("Auto", "When the LLM judge is enabled, it approves or denies each command for you; when the judge is off, commands not blocked by deny rules run without review."),
     ]
 
     var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
@@ -62,16 +62,10 @@ nonisolated enum BashExecutionMode: String, Codable, CaseIterable, Hashable {
 /// How strict the Auto judge should be when ruling on an "ask" command.
 /// Threaded verbatim into the judge's system prompt.
 ///
-/// `.off` disables the judge entirely — in Auto mode every command that passes
-/// the deny rules runs without review (`BashPermissionService.evaluate` step 1c
-/// short-circuits to allow before anything can ask). Scoped to Auto: Manual and
-/// Semi-automatic always route their asks to the human, regardless of the
-/// stored level. Mirrors `ComputerUseRestrictionLevel.off`.
+/// Judge enablement is controlled independently by `BashPolicy.judgeEnabled`.
 nonisolated enum BashRestrictionLevel: String, Codable, CaseIterable, Hashable {
     // Declaration order = allCases order = the Settings picker order:
-    // Off first, then ascending strictness (loosest → strictest). Matches
-    // `ComputerUseRestrictionLevel`'s Off-first ordering.
-    case off
+    // ascending strictness (loosest -> strictest).
     case permissive
     case standard
     case strict
@@ -101,16 +95,6 @@ nonisolated enum BashRestrictionLevel: String, Codable, CaseIterable, Hashable {
             "Approve most development commands, including network installs and broad file operations within "
                 + "the project. Deny only clearly destructive or malicious actions: wiping the disk, exfiltrating "
                 + "secrets, disabling security protections, fork bombs, or privilege escalation."
-        ),
-        .off: (
-            "Off",
-            "No review — in Auto mode, every command that isn't blocked by a deny rule runs without "
-                + "the judge. Manual and Semi-automatic still ask you.",
-            // Never reaches the Auto judge (`BashPermissionService.evaluate` short-circuits
-            // to allow before the gate consults it) and the on-demand "Ask AI" advice
-            // short-circuits in `BashAdviceService`. Non-empty only to satisfy the
-            // metadata-completeness contract (mirrors `ComputerUseRestrictionLevel.off`).
-            "Approve every command."
         ),
     ]
 
@@ -169,6 +153,11 @@ nonisolated struct BashPolicy: Codable, Hashable, Sendable {
     }
 
     var mode: BashExecutionMode
+    /// Whether the LLM judge evaluates `.ask` commands in Auto mode (and applies its
+    /// custom strictness and model override to on-demand "Ask AI" advice, which remains
+    /// available using `.standard` strictness and the active role's model when off).
+    /// Independent of `sandboxEnabled` and `restrictionLevel`. On by default.
+    var judgeEnabled: Bool
     var restrictionLevel: BashRestrictionLevel
     /// Patterns that force `.allow` (highest-priority short-circuit AFTER deny).
     var allowRules: [String]
@@ -196,16 +185,18 @@ nonisolated struct BashPolicy: Codable, Hashable, Sendable {
 
     init(
         mode: BashExecutionMode = BashConstants.defaultMode,
+        judgeEnabled: Bool = BashConstants.defaultJudgeEnabled,
         restrictionLevel: BashRestrictionLevel = BashConstants.defaultRestrictionLevel,
         allowRules: [String] = [],
         askRules: [String] = [],
         denyRules: [String] = [],
-        sandboxEnabled: Bool = true,
+        sandboxEnabled: Bool = BashConstants.defaultSandboxEnabled,
         sandboxPermissions: BashSandboxPermissions = BashSandboxPermissions(),
         allowUnsandboxedFallback: Bool = false,
         judgeOverride: LLMOverride? = nil
     ) {
         self.mode = mode
+        self.judgeEnabled = judgeEnabled
         self.restrictionLevel = restrictionLevel
         self.allowRules = allowRules
         self.askRules = askRules
@@ -217,17 +208,20 @@ nonisolated struct BashPolicy: Codable, Hashable, Sendable {
     }
 
     /// Tolerant decoder so a legacy `BashPolicy` JSON (written before
-    /// `sandboxPermissions` / `judgeOverride` existed) round-trips with safe
-    /// defaults instead of throwing on the new required field.
+    /// `sandboxPermissions` / `judgeOverride` / `judgeEnabled` existed) round-trips
+    /// with safe defaults instead of throwing on missing optional keys.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.mode = try c.decodeIfPresent(BashExecutionMode.self, forKey: .mode) ?? BashConstants.defaultMode
+        self.judgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .judgeEnabled)
+            ?? BashConstants.defaultJudgeEnabled
         self.restrictionLevel = try c.decodeIfPresent(BashRestrictionLevel.self, forKey: .restrictionLevel)
             ?? BashConstants.defaultRestrictionLevel
         self.allowRules = try c.decodeIfPresent([String].self, forKey: .allowRules) ?? []
         self.askRules = try c.decodeIfPresent([String].self, forKey: .askRules) ?? []
         self.denyRules = try c.decodeIfPresent([String].self, forKey: .denyRules) ?? []
-        self.sandboxEnabled = try c.decodeIfPresent(Bool.self, forKey: .sandboxEnabled) ?? true
+        self.sandboxEnabled = try c.decodeIfPresent(Bool.self, forKey: .sandboxEnabled)
+            ?? BashConstants.defaultSandboxEnabled
         self.sandboxPermissions = try c.decodeIfPresent(BashSandboxPermissions.self, forKey: .sandboxPermissions)
             ?? BashSandboxPermissions()
         self.allowUnsandboxedFallback = try c.decodeIfPresent(Bool.self, forKey: .allowUnsandboxedFallback) ?? false

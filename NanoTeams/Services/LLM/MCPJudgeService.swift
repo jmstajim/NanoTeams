@@ -100,7 +100,15 @@ nonisolated enum MCPJudgeService {
             ChatMessage(role: .system, content: systemPrompt(strictness: strictness)),
             ChatMessage(role: .user, content: userPrompt(call: call)),
         ]
-        let verdictConfig = JudgeConfig.forVerdict(config, override: override)
+        let verdictConfig: LLMConfig
+        do {
+            verdictConfig = try await client.resolvingServedModel(
+                for: JudgeConfig.forVerdict(config, override: override))
+        } catch {
+            return JudgeCall.ruling(
+                JudgeCall.failureOutcome(for: error), subject: .mcp, decide: decision(for:))
+        }
+        if Task.isCancelled { return .cancelled }
         let contextLength = await client.modelContextLength(config: verdictConfig) ?? defaultContextWindow
         if Task.isCancelled { return .cancelled }
         let promptTokens = ContextBudgetPolicy.estimateTokens(messages: opening)
@@ -108,7 +116,7 @@ nonisolated enum MCPJudgeService {
             return .decided(Decision(allowed: false, reason: JudgeFailClosedReason.mcpPromptTooLarge))
         }
         let outcome = await JudgeCall.run(
-            opening: opening, config: config, override: override, client: client, logger: logger)
+            opening: opening, config: verdictConfig, override: nil, client: client, logger: logger)
         return JudgeCall.ruling(outcome, subject: .mcp, decide: decision(for:))
     }
 

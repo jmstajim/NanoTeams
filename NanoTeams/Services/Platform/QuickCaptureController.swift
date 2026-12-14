@@ -38,6 +38,9 @@ final class QuickCaptureController {
         didSet {
             if self === Self.shared {
                 store?.messageQueue.controllerFormState = formState
+                store?.onQuickCaptureStateChanged = { [weak self] in
+                    self?.refreshPanelIfVisible()
+                }
             }
         }
     }
@@ -68,6 +71,11 @@ final class QuickCaptureController {
         didSet { storage.set(keepOpenInChat, forKey: UserDefaultsKeys.quickCaptureKeepOpenInChat) }
     }
 
+    /// Last selected Quick Capture addressee (`Tasks` vs `Autovisor`), persisted across launches.
+    var selectedTarget: QuickCaptureTarget {
+        didSet { storage.set(selectedTarget.rawValue, forKey: UserDefaultsKeys.quickCaptureSelectedTarget) }
+    }
+
     /// Where `keepOpenInChat` persists. `UserDefaults.standard` in production; injected in
     /// tests, because that domain is SHARED across parallel XCTest host processes and a write
     /// here reaches every other worker's reads (`DEBTS.md` D-4).
@@ -81,6 +89,8 @@ final class QuickCaptureController {
         storage = store
         let key = UserDefaultsKeys.quickCaptureKeepOpenInChat
         keepOpenInChat = store.object(forKey: key) != nil ? store.bool(forKey: key) : true
+        let targetKey = UserDefaultsKeys.quickCaptureSelectedTarget
+        selectedTarget = store.string(forKey: targetKey).flatMap(QuickCaptureTarget.init(rawValue:)) ?? .tasks
     }
 
     func _testResetStorage() { storage = UserDefaults.standard }
@@ -98,6 +108,9 @@ final class QuickCaptureController {
     private(set) var isPanelVisible = false
     @ObservationIgnored private var panel: QuickCapturePanel?
     @ObservationIgnored var forceNewTaskMode = false
+    /// Suppresses re-entrant `refreshPanelIfVisible()` during an in-flight `submitAnswer()`
+    /// so a failed delivery (e.g. gone step) keeps the user's draft and answer mode intact.
+    @ObservationIgnored var isSubmittingAnswer = false
     @ObservationIgnored private var lastRefreshedTaskID: Int?
     /// `QuickCapturePresentationPolicy.renderIdentity` of the mode the hosting view was
     /// last BUILT with — i.e. what is on screen right now, not what we would resolve now.
@@ -155,12 +168,67 @@ final class QuickCaptureController {
         self.keepOpenInChat = store.object(forKey: key) != nil
             ? store.bool(forKey: key)
             : true
+        let targetKey = UserDefaultsKeys.quickCaptureSelectedTarget
+        self.selectedTarget = store.string(forKey: targetKey)
+            .flatMap(QuickCaptureTarget.init(rawValue:)) ?? .tasks
     }
 
     // MARK: - Panel Lifecycle
 
+    /// Switches Quick Capture between the `Tasks` and `Autovisor` addressees and persists the pick.
+    func selectTarget(_ target: QuickCaptureTarget) {
+        guard selectedTarget != target else { return }
+        selectedTarget = target
+        isSubmittingAnswer = false
+        if target == .autovisor {
+            forceNewTaskMode = false
+            preloadAutovisorTaskIfNeeded()
+        }
+        guard isPanelVisible else { return }
+        let resolvedMode = resolveMode()
+        let needsAnswerMode = QuickCaptureVisualMode(resolvedMode) == .answer
+        applyAnswerModeTransition(needsAnswerMode: needsAnswerMode, resolvedMode: resolvedMode)
+        lastRefreshedTaskID = store?.activeTaskID
+        updatePanelContent(pullKeyBack: true)
+    }
+
+    private func preloadAutovisorTaskIfNeeded() {
+        guard selectedTarget == .autovisor,
+              let store,
+              let managerID = store.autovisorTaskID,
+              store.loadedTask(managerID) == nil
+        else { return }
+        Task { [weak self, weak store] in
+            await store?.ensureTaskLoaded(managerID)
+            self?.refreshPanelIfVisible()
+        }
+    }
+
+    /// Explicit task ID rendered by the overlay for `mode` — removes direct `store.activeTaskID`
+    /// reads from `QuickCaptureFormView` and submission paths.
+    func resolvedTargetTaskID(for mode: QuickCaptureMode) -> Int? {
+        switch mode {
+        case .supervisorAnswer(let session):
+            return session.selected.taskID
+        case .autovisorReady(let taskID, _):
+            return taskID
+        case .autovisorUnavailable:
+            return nil
+        case .taskWorking, .taskInitializing:
+            return selectedTarget == .autovisor ? store?.autovisorTaskID : store?.activeTaskID
+        case .overlay:
+            return nil
+        }
+    }
+
+    private func panelRenderIdentity(for mode: QuickCaptureMode) -> String {
+        let taskToken = resolvedTargetTaskID(for: mode).map(String.init) ?? ""
+        return "\(selectedTarget.rawValue)\u{1F}\(taskToken)\u{1F}\(QuickCapturePresentationPolicy.renderIdentity(of: mode))"
+    }
+
     /// Opens the overlay in new-task mode, bypassing answer/working detection.
     func showNewTask() {
+        selectedTarget = .tasks
         if formState.isInAnswerMode { formState.exitAnswerMode() }
         forceNewTaskMode = true
         NotificationCenter.default.post(name: .navigateToWatchtower, object: nil)
@@ -257,8 +325,8 @@ final class QuickCaptureController {
         // with `isReleasedWhenClosed = false` and `dismissPanel` never nils `panel`, so a reopen
         // re-orders-in the SAME view graph — and under the old `modeChanged` test a second,
         // different supervisor question was "the same mode" and the panel kept showing the first.
-        if isNewPanel
-            || QuickCapturePresentationPolicy.renderIdentity(of: resolvedMode) != lastRenderedIdentity {
+        preloadAutovisorTaskIfNeeded()
+        if isNewPanel || panelRenderIdentity(for: resolvedMode) != lastRenderedIdentity {
             updatePanelContent()
         }
         // Seed the team pin HERE and not only in the form's `.onAppear`, because that
@@ -288,6 +356,7 @@ final class QuickCaptureController {
         panel?.hide()
         isPanelVisible = false
         forceNewTaskMode = false
+        isSubmittingAnswer = false
         // Answer mode saves its draft per task and restores the stashed new-task text.
         // Every OTHER mode keeps what it was holding: a dismiss is neither a submit nor a
         // task switch, and the panel reopens onto the same task.
@@ -311,7 +380,7 @@ final class QuickCaptureController {
     /// navigation INTO a task (sidebar click). Passive refreshes (engine ticks,
     /// status changes, Watchtower nav, close-at observers) use the default.
     func refreshPanelIfVisible(explicitTaskNavigation: Bool = false) {
-        guard isPanelVisible else { return }
+        guard isPanelVisible, !isSubmittingAnswer else { return }
 
         let currentTaskID = store?.activeTaskID
         let previousTaskID = lastRefreshedTaskID
@@ -325,8 +394,9 @@ final class QuickCaptureController {
         //       already X, so taskChanged stays false.
         // Watchtower (currentTaskID == nil) preserves the flag so the new-task
         // form stays visible.
-        if currentTaskID != nil, taskChanged || explicitTaskNavigation {
+        if selectedTarget == .tasks, currentTaskID != nil, taskChanged || explicitTaskNavigation {
             forceNewTaskMode = false
+            isSubmittingAnswer = false
         }
 
         let resolvedMode = resolveMode()
@@ -335,9 +405,8 @@ final class QuickCaptureController {
         // Same comparison as `presentPanelSync`, for the same reason: a second question on
         // the SAME task, or a role handoff inside a running chat team, changes neither the
         // visual mode nor the task id — and both are content the panel prints.
-        let contentChanged =
-            QuickCapturePresentationPolicy.renderIdentity(of: resolvedMode) != lastRenderedIdentity
-        if contentChanged || taskChanged || explicitTaskNavigation {
+        let contentChanged = panelRenderIdentity(for: resolvedMode) != lastRenderedIdentity
+        if contentChanged || (selectedTarget == .tasks && (taskChanged || explicitTaskNavigation)) {
             let needsAnswerMode = newVisualMode == .answer
             applyAnswerModeTransition(
                 needsAnswerMode: needsAnswerMode, resolvedMode: resolvedMode)
@@ -352,6 +421,9 @@ final class QuickCaptureController {
     /// question" is measured against, and once the answer is written the question it was
     /// measured from is gone.
     func resolveMode() -> QuickCaptureMode {
+        if selectedTarget == .autovisor {
+            return resolveAutovisorMode()
+        }
         let activeTask = store?.activeTask
         let engineState: TeamEngineState? = activeTask.flatMap { store?.taskEngineStates[$0.id] }
         let isInitializingRun = activeTask.flatMap {
@@ -368,6 +440,81 @@ final class QuickCaptureController {
         // The coordinator says WHICH questions are waiting; which of them is on screen is the
         // user's, and is applied here so the coordinator stays a pure map from app state.
         return QuickCapturePresentationPolicy.aiming(resolved, at: formState.aimedQuestion)
+    }
+
+    private func resolveAutovisorMode() -> QuickCaptureMode {
+        guard let store, store.hasRealWorkFolder else {
+            return .autovisorUnavailable(reason: .noWorkFolder)
+        }
+        let settings = store.snapshot?.workFolder.settings
+        guard settings?.autovisorEnabled == true else {
+            return .autovisorUnavailable(reason: .disabled)
+        }
+        guard settings?.autovisorDriver != .externalAgent else {
+            return .autovisorUnavailable(reason: .externalAgent)
+        }
+        guard let managerID = store.autovisorTaskID else {
+            return .taskInitializing(isChatMode: true)
+        }
+        let managerTask = store.loadedTask(managerID)
+        let managerTeam = store.resolvedTeam(for: managerTask)
+        let fallbackRoleName = store.autovisorRole?.name ?? "Autovisor"
+        if let managerTask {
+            let waiting = SupervisorQuestionInbox.pending(in: managerTask).map { question in
+                SupervisorAnswerPayload(
+                    stepID: question.stepID,
+                    taskID: managerTask.id,
+                    role: question.role,
+                    roleDefinition: managerTeam.findRole(byIdentifier: question.stepID) ?? store.autovisorRole,
+                    question: question.headline,
+                    inquiry: question.inquiry,
+                    askCallID: question.askCallID,
+                    messageContent: question.paired?.content,
+                    thinking: question.paired?.thinking,
+                    isChatMode: true
+                )
+            }
+            // Idle park (`wait_for_events`) with no open `ask_supervisor_form` questionnaire
+            // renders as ready-to-chat rather than as a blocking question card.
+            if waiting.count == 1,
+               waiting[0].question == AutovisorConstants.idleParkQuestion,
+               waiting[0].inquiry == nil {
+                let lastReply = waiting[0].messageContent ?? Self.latestAssistantContent(in: managerTask)
+                return .autovisorReady(taskID: managerID, lastMessage: lastReply)
+            }
+            if let session = SupervisorAnswerSession(questions: waiting, selectedStepID: nil) {
+                return QuickCapturePresentationPolicy.aiming(
+                    .supervisorAnswer(session: session), at: formState.aimedQuestion)
+            }
+        }
+        if store.taskEngineStates[managerID] == .running {
+            let roleName: String
+            if let managerTask,
+               let workingRoleID = Self.firstRunningStepRoleID(in: managerTask) {
+                let step = managerTask.runs.last?.steps.first { $0.effectiveRoleID == workingRoleID }
+                roleName = managerTeam.findRole(byIdentifier: workingRoleID)?.name
+                    ?? step?.role.displayName ?? fallbackRoleName
+            } else {
+                roleName = fallbackRoleName
+            }
+            return .taskWorking(roleName: roleName, isChatMode: true)
+        }
+        if store.engineState.isInitializingRun(managerID) {
+            return .taskInitializing(isChatMode: true)
+        }
+        return .autovisorReady(
+            taskID: managerID,
+            lastMessage: managerTask.flatMap(Self.latestAssistantContent(in:))
+        )
+    }
+
+    private static func latestAssistantContent(in task: NTMSTask) -> String? {
+        guard let step = task.runs.last?.steps.last else { return nil }
+        for message in step.llmConversation.reversed() where message.role == .assistant {
+            let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
     }
 
     /// The user tapped another question's chip.
@@ -411,71 +558,36 @@ final class QuickCaptureController {
             formState.aimedQuestion = TaskStepKey(
                 taskID: session.selected.taskID, stepID: session.selected.stepID)
         }
+        let targetTaskID = resolvedTargetTaskID(for: resolvedMode)
+        let isChatComposerMode: Bool = {
+            if resolvedMode.liveTaskChatMode == true { return true }
+            if case .autovisorReady = resolvedMode { return true }
+            return false
+        }()
         if needsAnswerMode && !formState.isInAnswerMode {
             if case .supervisorAnswer(let session) = resolvedMode {
                 let payload = session.selected
-                // No capture beforehand. `enterAnswerMode` hands the live bucket over, and the
-                // hand-off decides: content held for this task's CHAT thread belongs to the
-                // question that thread just asked, so it follows and nothing is parked;
-                // content held for another task, or for another ROLE of this one, is parked
-                // under its own branch first.
-                //
-                // The pair this replaces — snapshot the composer, then let `enterAnswerMode`
-                // load it back — only worked while a chat task had exactly one draft key. It
-                // does not: Quest Party is a chat team with five roles.
                 formState.enterAnswerMode(payload: payload)
             }
         } else if !needsAnswerMode && formState.isInAnswerMode {
-            // Symmetric with entry: returning to chat-mode `.taskWorking` for the same task
-            // continues the same thread, so the half-written reply stays in the box instead of
-            // being parked and taken back under another name.
-            if resolvedMode.liveTaskChatMode == true,
-               let taskID = store?.activeTaskID {
+            if isChatComposerMode, let taskID = targetTaskID {
                 formState.leaveAnswerMode(handingFieldsTo: .taskChat(taskID))
             } else {
                 formState.exitAnswerMode()
             }
         } else if needsAnswerMode, case .supervisorAnswer(let session) = resolvedMode {
             let payload = session.selected
-            // Already in answer mode — re-point at the arriving question. `updateAnswerPayload`
-            // parks and takes when that question belongs to another branch, so a task switch and
-            // a role switch inside one task travel the same path.
             formState.updateAnswerPayload(payload)
         } else if case .reassign(_, let to) = QuickCapturePresentationPolicy
             .chatComposerHandoff(
                 liveFieldsOwnerKey: formState.answerFieldsOwnerKey,
                 resolvedMode: resolvedMode,
-                newTaskID: store?.activeTaskID)
+                newTaskID: targetTaskID)
         {
-            // The fourth quadrant — neither entering nor leaving answer mode. Two running chat
-            // tasks share one composer, and nothing above matches a working→working switch, so
-            // the half-typed message for A stayed in the fields the send button now reads
-            // against B. The hand-off reads the live owner itself, so the policy's `from` is
-            // kept only because it is what makes the decision legible where it is TESTED.
             formState.handOffLiveAnswerFields(to: to)
         }
 
-        // Whatever branch ran, an arriving chat-working composer now holds this task's content:
-        // record the claim where the binding happens. First arrival (no owner yet) is the case
-        // that matters — without it the bucket has no owner until an answer mode claims one, and
-        // the hand-off above has nothing to compare against on the very first task switch.
-        //
-        // An UNCLAIMED bucket also loads this task's saved draft. Three of the four ways to
-        // arrive here already did: leaving answer mode restores (the branch above), and a
-        // hand-off from another chat task restores after parking. The fourth — arriving with no
-        // owner at all — did not, and it is the ordinary one: `dismissPanel` in answer mode saves
-        // the draft and releases the bucket, so reopening onto the same task's chat composer,
-        // which binds the very same three fields, showed the user an empty box where their text
-        // had been. Retyping then left two copies, and the next entry into answer mode destroyed
-        // one of them.
-        //
-        // Safe rather than merely convenient: the only two writers that release the bucket
-        // (`exitAnswerMode`, `discardFolderScopedState`) clear its three fields in the same
-        // breath, so unclaimed means provably empty and the load can displace nothing. An owner
-        // that is neither nil nor this task cannot reach here — that is exactly what the
-        // `.reassign` branch above consumes.
-        if resolvedMode.liveTaskChatMode == true,
-           let taskID = store?.activeTaskID {
+        if isChatComposerMode, let taskID = targetTaskID {
             if formState.answerFieldsOwnerKey == nil {
                 formState.restoreAnswerDraftToLiveFields(for: .taskChat(taskID))
             } else {
@@ -547,30 +659,31 @@ final class QuickCaptureController {
         // `.overlay`. `.taskInitializing` is that missing answer, so the placeholder has
         // nothing left to stand in for.
         let currentMode = resolveMode()
+        let currentTargetTaskID = resolvedTargetTaskID(for: currentMode)
 
-        let formView = QuickCaptureFormView(
-            mode: currentMode,
-            formState: formState,
-            onSubmit: submitAction(for: currentMode),
-            onCancel: { [weak self] in self?.cancelDraft() },
-            onSelectQuestion: { [weak self] stepID in self?.selectPendingQuestion(stepID) },
-            onRequestQuestionnaire: { [weak self] in
-                Task { @MainActor in await self?.requestQuestionnaire() }
-            }
-        )
+        let formView = QuickCapturePanelThemeHost {
+            QuickCaptureFormView(
+                mode: currentMode,
+                formState: formState,
+                selectedTarget: selectedTarget,
+                targetTaskID: currentTargetTaskID,
+                onSelectTarget: { [weak self] target in self?.selectTarget(target) },
+                onSubmit: submitAction(for: currentMode),
+                onCancel: { [weak self] in self?.cancelDraft() },
+                onSelectQuestion: { [weak self] stepID in self?.selectPendingQuestion(stepID) },
+                onRequestQuestionnaire: { [weak self] in
+                    Task { @MainActor in await self?.requestQuestionnaire() }
+                }
+            )
+        }
         .environment(store)
         .environment(store.configuration)
         .environment(store.streamingPreviewManager)
         .environment(store.contextFill)
         .environment(dictation)
-        // The panel hosts SwiftUI in a standalone NSHostingView, outside the app's
-        // scene roots — so carry the terminal mono font + toggle style explicitly,
-        // mirroring what NanoTeamsApp applies to each scene.
-        .fontDesign(.monospaced)
-        .toggleStyle(.terminal)
 
-        panel.setContent(formView)
-        lastRenderedIdentity = QuickCapturePresentationPolicy.renderIdentity(of: currentMode)
+        panel.setContent(formView, paintsSurface: false)
+        lastRenderedIdentity = panelRenderIdentity(for: currentMode)
 
         // `setContent` builds a NEW `NSHostingView` and assigns it to `contentView`, which
         // takes the old subtree — and the AppKit first responder with it — out of the
@@ -607,6 +720,8 @@ final class QuickCaptureController {
             }
         case .queueChatMessage:
             return { [weak self] in self?.submitQueuedMessageFromForm() }
+        case .sendAutovisorMessage:
+            return { [weak self] in self?.submitAutovisorMessage() }
         case .disabled:
             return {}
         case .createTask:
@@ -663,6 +778,7 @@ final class QuickCaptureController {
         panel = nil
         isPanelVisible = false
         forceNewTaskMode = false
+        isSubmittingAnswer = false
         lastRefreshedTaskID = nil
         // Nothing is on screen once `panel` is nil, so the rendered identity is nil too. Left
         // over from an earlier test in the same process, an overlay identity made
@@ -670,6 +786,7 @@ final class QuickCaptureController {
         // `QuickCaptureControllerCallbackTests` went red by test ORDER (promote 2026-09-11).
         lastRenderedIdentity = nil
         isTaskSelected = false
+        selectedTarget = .tasks
         store?.messageQueue._testReset()
         fallbackQueue._testReset()
         store = nil

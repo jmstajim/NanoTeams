@@ -9,11 +9,11 @@ extension LLMExecutionService {
     /// all expected artifacts yet" was a claim about the reader's now, re-read on every
     /// later request). Names are quoted verbatim: extensions, prefixes and rewordings cause
     /// name-resolution misses. Registered in `RuntimePromptRegistry`.
-    nonisolated static func missingArtifactsNudge(missing: [String]) -> String {
+    nonisolated static func missingArtifactsNudge(missing: [String], mode: ToolCallingMode = .promptTaught) -> String {
         let quoted = missing.map { "\"\($0)\"" }.joined(separator: ", ")
-        return "The turn immediately before this note called no tool. Missing deliverables as of that turn: \(quoted). Submit each via create_artifact, copying the quoted name exactly as shown."
+        let shape = mode == .promptTaught ? Self.callShapeClause(allowedToolNames: [ToolNames.createArtifact], mode: .promptTaught) : ""
+        return "The turn immediately before this note called no tool. Missing deliverables as of that turn: \(quoted). Submit each via create_artifact, copying the quoted name exactly as shown.\(shape)"
     }
-
 
     /// True when the step has a pending supervisor-feedback revision. Reads the
     /// freshest task from the delegate so mid-iteration mutations are observed.
@@ -135,12 +135,13 @@ extension LLMExecutionService {
             return .continueLoop
         }
 
-        // The server CUT the turn at its output ceiling and no call resolved. Its own shape,
-        // above drift: the drift heuristic measures reasoning length in characters, and a
-        // turn truncated at a few hundred tokens never reaches that threshold while failing
-        // the same way every time (a model reasoning in circles about a tool the schema does
-        // not carry). First → the cut named and one action; second consecutive → escalate.
+        // The server CUT the turn at its output ceiling and no call resolved. Near the context
+        // ceiling we arm compaction instead of appending a nudge into HTTP 400; otherwise: first →
+        // the cut named and one action; second consecutive → escalate.
         if result.serverDoneReason == StreamEvent.lengthDoneReason {
+            if armCeilingCompactionIfNeeded(
+                stepKey: stepKey, result: result, wireIsMidPlanning: wireIsMidPlanning,
+                conversationMessages: conversationMessages) { return .continueLoop }
             if isStepInRevision(stepID: stepID, taskID: task.id) {
                 executionStates[stepKey]?.consecutiveTruncatedTurns = 0
             } else {
@@ -322,7 +323,7 @@ extension LLMExecutionService {
                 let retryMessage = Self.repetitiveNonToolNudge(
                     count: count, allowedToolNames: allowedToolNames,
                     questionnaire: SupervisorQuestionShape.isQuestionnaire(
-                        ModelTokenCleaner.clean(result.assistantContent)))
+                        ModelTokenCleaner.clean(result.assistantContent)), mode: result.toolCallingMode)
                 conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
                 await appendLLMMessage(
                     stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
@@ -376,7 +377,7 @@ extension LLMExecutionService {
                 // the model recovered to a parseable-but-name-missing shape.
                 executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
                 retryMessage = NoToolTurnNudges.missingToolName(
-                    allowedToolNames: allowedToolNames)
+                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
             case .toolNameInsideArguments:
                 // Same class as `.missingToolName` — a shape defect the model corrects on
                 // the next attempt — so the malformed-JSON counter resets rather than
@@ -387,7 +388,7 @@ extension LLMExecutionService {
                 // (R3.8.3). The card carries it for the human.
                 executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
                 retryMessage = NoToolTurnNudges.toolNameInsideArguments(
-                    allowedToolNames: allowedToolNames)
+                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
             case .malformedJSON:
                 // Cap consecutive malformed-JSON retries — some models reproduce the
                 // same broken envelope every iteration (e.g. unescaped `"` inside HTML
@@ -441,7 +442,8 @@ extension LLMExecutionService {
                 // carries the raw buffer, without being shown its own attempt either.
                 retryMessage = NoToolTurnNudges.malformedJSON(
                     defect: defect, allowedToolNames: allowedToolNames,
-                    failingToolName: ToolCallParsingHelpers.intendedToolName(in: envelopeSource))
+                    failingToolName: ToolCallParsingHelpers.intendedToolName(in: envelopeSource, knownNames: knownNames),
+                    mode: result.toolCallingMode)
             case .noCallEnvelope:
                 // Framing without a call: a `<|channel|>` / `<|start|>` envelope whose
                 // recipient is missing or reserved, or whose body is prose. Deliberately
@@ -451,7 +453,7 @@ extension LLMExecutionService {
                 // pass, so a nudge teaching only the canonical form describes a syntax the
                 // model isn't using while saying nothing about the one it is.
                 retryMessage = NoToolTurnNudges.noCallEnvelope(
-                    allowedToolNames: allowedToolNames)
+                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
             case .noEnvelopeAttempt:
                 // Inlined role turn (`<|start|>userhello<|end|>` and similar) —
                 // the model didn't try to call a tool, just emitted a role
@@ -489,7 +491,7 @@ extension LLMExecutionService {
             // The turn this describes reaches the model EMPTY — that is the branch condition
             // (`cleanedContent.isEmpty`) — so "your previous response" names nothing it can
             // look at. The state is the anchor.
-            let retryMessage = NoToolTurnNudges.tokensOnly()
+            let retryMessage = NoToolTurnNudges.tokensOnly(allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
             conversationMessages.append(
                 ChatMessage(role: .user, content: retryMessage)
             )
@@ -633,7 +635,7 @@ extension LLMExecutionService {
             // attempt rides the prefix of every later request and re-seeds the loop it was
             // meant to break (R3.8.3, R3.8.4).
             let nudge = NoToolTurnNudges.unrecognisedSentinel(
-                sentinel: nearMissSentinel, allowedToolNames: allowedToolNames)
+                sentinel: nearMissSentinel, allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
             conversationMessages.append(ChatMessage(role: .user, content: nudge))
             await appendLLMMessage(
                 stepID: stepID, taskID: task.id, role: .user, content: nudge,
@@ -651,7 +653,7 @@ extension LLMExecutionService {
                 }
 
                 if isStepInRevision(stepID: stepID, taskID: task.id) {
-                    let retryMessage = NoToolTurnNudges.revisionArtifacts(allowedToolNames: allowedToolNames)
+                    let retryMessage = NoToolTurnNudges.revisionArtifacts(allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
                     conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
                     await appendLLMMessage(
                         stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
@@ -668,7 +670,7 @@ extension LLMExecutionService {
                 // already-submitted deliverable as missing on every no-tool turn until the
                 // step ended (R3.8.2).
                 let missing = outstandingArtifactNames(stepID: stepID, task: task, fallback: expected)
-                let retryMessage = Self.missingArtifactsNudge(missing: missing)
+                let retryMessage = Self.missingArtifactsNudge(missing: missing, mode: result.toolCallingMode)
                 conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
                 await appendLLMMessage(
                     stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
@@ -686,7 +688,7 @@ extension LLMExecutionService {
         // "Finish Role" ends a step.
         let retryMessage = Self.noToolCallNudge(
             allowedToolNames: allowedToolNames,
-            questionnaire: SupervisorQuestionShape.isQuestionnaire(cleanedContent))
+            questionnaire: SupervisorQuestionShape.isQuestionnaire(cleanedContent), mode: result.toolCallingMode)
         conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
         await appendLLMMessage(
             stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
@@ -1015,7 +1017,7 @@ extension LLMExecutionService {
         """
         Role \(roleName) produced two consecutive long reasoning \
         responses (~\(thousandsOfCharacters)k characters of internal thinking \
-        last turn) without calling any tool. The model is reasoning instead of acting \
+        in the second response) without calling any tool. The model is reasoning instead of acting \
         — advise how to proceed (clarify the task, give an explicit next step, \
         or mark the step failed).
         """
@@ -1066,8 +1068,7 @@ extension LLMExecutionService {
         Role \(roleName) produced 3 consecutive tool calls the server's parser could not \
         read — the model is not producing the call syntax it was trained on, and a \
         correction cannot show it a syntax the app never sees. Restart the role with a \
-        different model, switch the tool-calling setting to prompt-taught for this server, \
-        or mark the step failed and re-plan.
+        different model, or mark the step failed and re-plan.
         """
     }
 
@@ -1264,5 +1265,48 @@ extension LLMExecutionService {
     func reseedMessageLoopRing(stepKey: TaskStepKey, from wire: [ChatMessage]) {
         executionStates[stepKey]?.recentNoToolAssistantContents =
             ConversationRepairService.recentNoToolAssistantContents(in: wire)
+    }
+
+    // MARK: - Context-ceiling truncation guard
+
+    /// Remaining-token margin below which a `length`-cut no-tool turn triggers compaction instead
+    /// of appending `NoToolTurnNudges.outputTruncated` into an HTTP 400 overflow.
+    static let truncationCeilingCompactionMarginTokens = 4_096
+
+    /// Arms a compaction epoch and suppresses the `outputTruncated` nudge when a `length`-cut
+    /// turn has reached the context window ceiling and automatic compaction can run.
+    private func armCeilingCompactionIfNeeded(
+        stepKey: TaskStepKey,
+        result: StreamingResult,
+        wireIsMidPlanning: Bool,
+        conversationMessages: [ChatMessage]
+    ) -> Bool {
+        guard delegate?.autoCompactEnabled ?? false,
+              !wireIsMidPlanning,
+              executionStates[stepKey]?.autoCompactExhausted == false,
+              CompactionPolicy.plan(for: conversationMessages, retainTail: false) != nil,
+              isNearContextCeiling(stepKey: stepKey, result: result)
+        else { return false }
+        executionStates[stepKey]?.consecutiveTruncatedTurns = 0
+        if executionStates[stepKey]?.compactRequested == nil {
+            executionStates[stepKey]?.compactRequested = .budgetExceeded
+        }
+        return true
+    }
+
+    /// True when server-measured `promptTokens + outputTokens` leaves no more than
+    /// `min(truncationCeilingCompactionMarginTokens, window / 4)` tokens in the known window.
+    func isNearContextCeiling(stepKey: TaskStepKey, result: StreamingResult) -> Bool {
+        guard let fill = executionStates[stepKey]?.lastContextFill,
+              let window = fill.window, window > 0
+        else { return false }
+        let promptTokens = result.serverPrefill?.promptTokens
+            ?? result.tokenUsage?.inputTokens
+            ?? executionStates[stepKey]?.lastServerPromptTokens
+            ?? (fill.isEstimate ? nil : fill.promptTokens)
+        guard let promptTokens, promptTokens > 0 else { return false }
+        let outputTokens = max(0, result.tokenUsage?.outputTokens ?? 0)
+        let margin = min(Self.truncationCeilingCompactionMarginTokens, window / 4)
+        return window - (promptTokens + outputTokens) <= margin
     }
 }

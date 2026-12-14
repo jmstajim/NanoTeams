@@ -67,14 +67,17 @@ final class SearchExecutorParallelEquivalenceTests: XCTestCase {
         contextBefore: Int = 0,
         contextAfter: Int = 0,
         paths: [String]? = nil,
-        fileGlob: String? = nil
+        fileGlob: String? = nil,
+        caseSensitive: Bool = false,
+        countOnly: Bool = false
     ) async throws -> SearchExecutorOutput {
         try await SearchExecutor.run(SearchExecutorInput(
             workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
             queries: queries, paths: paths, fileGlob: fileGlob,
             contextBefore: contextBefore, contextAfter: contextAfter,
             maxResults: maxResults, offset: offset,
-            internalDir: internalDir, scanConcurrency: concurrency))
+            internalDir: internalDir, scanConcurrency: concurrency,
+            caseSensitive: caseSensitive, countOnly: countOnly))
     }
 
     /// A tree with one of everything the walk and the scan can trip over.
@@ -177,6 +180,10 @@ final class SearchExecutorParallelEquivalenceTests: XCTestCase {
                        file: file, line: line)
         XCTAssertEqual(serial.filenameMatches.map(\.path), parallel.filenameMatches.map(\.path),
                        "\(label): filename_matches, in order", file: file, line: line)
+        XCTAssertEqual(serial.fileCounts, parallel.fileCounts,
+                       "\(label): fileCounts, in order", file: file, line: line)
+        XCTAssertEqual(serial.hitFiles, parallel.hitFiles,
+                       "\(label): hitFiles", file: file, line: line)
 
         let a = serial.stats
         let b = parallel.stats
@@ -652,5 +659,59 @@ final class SearchExecutorParallelEquivalenceTests: XCTestCase {
         XCTAssertEqual(serial.filenameMatches.count, 30, "anti-vacuum: the roster must be capped")
         XCTAssertTrue(serial.truncated)
         assertIdentical(serial, parallel, "list mode")
+    }
+
+    // MARK: - T1 / T5 / T8 / T14 parallel equivalence
+
+    func testCountOnly_agreesWithSerial() async throws {
+        try seedWideTree(matchesPerFile: 2)
+
+        let serial = try await run(["NEEDLE"], concurrency: 1, maxResults: 15, offset: 5, countOnly: true)
+        let parallel = try await run(["NEEDLE"], concurrency: parallelWidth, maxResults: 15, offset: 5, countOnly: true)
+
+        XCTAssertTrue(serial.matches.isEmpty)
+        XCTAssertGreaterThan(serial.totalMatches ?? 0, 50)
+        XCTAssertGreaterThan(serial.hitFiles ?? 0, 20)
+        assertIdentical(serial, parallel, "count_only")
+    }
+
+    func testCaseSensitive_agreesWithSerial() async throws {
+        try seedWideTree(matchesPerFile: 1)
+        try write("pkg0/sub0/lower.swift", content: "needle lowercase only\n")
+
+        let serial = try await run(["NEEDLE"], concurrency: 1, maxResults: 50, caseSensitive: true)
+        let parallel = try await run(["NEEDLE"], concurrency: parallelWidth, maxResults: 50, caseSensitive: true)
+
+        XCTAssertFalse(serial.matches.contains { $0.path == "pkg0/sub0/lower.swift" })
+        assertIdentical(serial, parallel, "case_sensitive")
+    }
+
+    func testMultiQuerySaturatedBucketWithNonASCII_agreesWithSerial() async throws {
+        for i in 0..<30 {
+            var body = "// комментарий \(i)\n"
+            for line in 0..<6 { body += "ALPHA \(i)_\(line)\n" }
+            if i == 25 { body += "RARE_BETA\n" }
+            try write("pkg\(i % 5)/f\(i).swift", content: body)
+        }
+
+        let serial = try await run(["ALPHA", "RARE_BETA"], concurrency: 1, maxResults: 20)
+        let parallel = try await run(["ALPHA", "RARE_BETA"], concurrency: parallelWidth, maxResults: 20)
+
+        XCTAssertEqual(serial.matches.count, 20)
+        XCTAssertTrue(serial.matches.contains { $0.text == "RARE_BETA" })
+        assertIdentical(serial, parallel, "saturated bucket + non-ASCII")
+    }
+
+    func testLongLineExcerpt_agreesWithSerial() async throws {
+        let pad = String(repeating: "x", count: 800)
+        for i in 0..<24 {
+            try write("pkg\(i % 4)/long\(i).txt", content: "\(pad)NEEDLE_\(i)\(pad)\n")
+        }
+
+        let serial = try await run(["NEEDLE"], concurrency: 1, maxResults: 20)
+        let parallel = try await run(["NEEDLE"], concurrency: parallelWidth, maxResults: 20)
+
+        XCTAssertTrue(serial.warnings.contains(SearchExecutor.longLineExcerptWarning))
+        assertIdentical(serial, parallel, "long line excerpt")
     }
 }

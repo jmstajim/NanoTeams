@@ -225,6 +225,9 @@ nonisolated func extractString(_ args: [String: Any], _ key: String) -> String? 
 /// `Int(1e300)` is a runtime crash, and that literal can arrive straight from
 /// a model's JSON.
 nonisolated private func coerceInt(_ value: Any?) -> Int? {
+    if let num = value as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+        return nil
+    }
     if let intVal = value as? Int {
         return intVal
     }
@@ -271,13 +274,12 @@ nonisolated func requiredInt(_ args: [String: Any], _ key: String) throws -> Int
 /// instead of all, `include_line_numbers` re-adding a gutter the model asked to
 /// drop). Only unambiguous spellings are honored; anything else keeps the
 /// caller's default rather than inventing truthiness for a destructive flag.
-nonisolated private func coerceBool(_ value: Any?) -> Bool? {
-    if let boolVal = value as? Bool {
-        return boolVal
+nonisolated func coerceBool(_ value: Any?) -> Bool? {
+    if let num = value as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+        return num.boolValue
     }
     if let intVal = value as? Int {
         // Exactly 0/1 — an out-of-range int is ambiguous garbage, not a boolean.
-        // (JSON 0/1 already bridges through `as? Bool`; this covers the rest.)
         return intVal == 1 ? true : (intVal == 0 ? false : nil)
     }
     if let stringVal = value as? String {
@@ -327,6 +329,10 @@ nonisolated func argumentTypeViolations(args: [String: Any], schema: JSONSchema)
             } else if let max = property.maximum, intValue > max {
                 violations.append("`\(key)` must be <= \(max); received \(intValue).")
             }
+        case "string":
+            if let violation = stringEnumViolation(key: key, value: value, property: property, received: received) {
+                violations.append(violation)
+            }
         case "array":
             if coerceStringArray(value) == nil, !(value is [Any]) {
                 // "of strings" only when the schema says so. Every built-in tool's array IS
@@ -336,6 +342,8 @@ nonisolated func argumentTypeViolations(args: [String: Any], schema: JSONSchema)
                 // model has to act on.
                 let element = property.items?.type == "string" ? " of strings" : ""
                 violations.append("`\(key)` must be an array\(element); received \(received).")
+            } else if let violation = stringArrayEnumViolation(key: key, value: value, property: property) {
+                violations.append(violation)
             }
         default:
             continue
@@ -388,5 +396,95 @@ nonisolated func requiredStringArray(_ args: [String: Any], _ key: String) throw
             detail: "must be a list of strings; received " + ToolArgumentError.jsonTypeName(of: raw))
     }
     throw ToolArgumentError.missingRequired(key)
+}
+
+// MARK: - Enum Validation & Normalization
+
+nonisolated private func canonicalEnumLookup(_ allowed: [String]) -> [String: String] {
+    var lookup: [String: String] = [:]
+    lookup.reserveCapacity(allowed.count)
+    for item in allowed {
+        let key = item.lowercased()
+        if lookup[key] == nil {
+            lookup[key] = item
+        }
+    }
+    return lookup
+}
+
+nonisolated private func stringEnumViolation(
+    key: String, value: Any, property: JSONSchemaProperty, received: String
+) -> String? {
+    guard let allowed = property.enumValues, !allowed.isEmpty else { return nil }
+    guard let raw = value as? String else {
+        return "`\(key)` must be one of: \(allowed.joined(separator: ", ")); received \(received)."
+    }
+    let lookup = canonicalEnumLookup(allowed)
+    let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard lookup[normalized] != nil else {
+        return "`\(key)` must be one of: \(allowed.joined(separator: ", ")); received '\(raw)'."
+    }
+    return nil
+}
+
+nonisolated private func stringArrayEnumViolation(
+    key: String, value: Any, property: JSONSchemaProperty
+) -> String? {
+    guard property.items?.type == "string",
+          let allowed = property.items?.enumValues, !allowed.isEmpty,
+          let elements = coerceStringArray(value)
+    else { return nil }
+    let lookup = canonicalEnumLookup(allowed)
+    var invalid: [String] = []
+    for elem in elements {
+        let normalized = elem.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lookup[normalized] == nil {
+            invalid.append("'\(elem)'")
+        }
+    }
+    guard !invalid.isEmpty else { return nil }
+    return "`\(key)` elements must be one of: \(allowed.joined(separator: ", ")); received \(invalid.joined(separator: ", "))."
+}
+
+/// Normalizes enum-constrained string (and string-array) arguments to their canonical schema
+/// spelling after `argumentTypeViolations` passes (R1.8.4), so case/whitespace variants such
+/// as `" REGEX "` reach handlers as `"regex"`.
+nonisolated func normalizingEnumArguments(_ args: [String: Any], schema: JSONSchema) -> [String: Any] {
+    guard let properties = schema.properties else { return args }
+    var out = args
+    for (key, property) in properties {
+        guard let value = out[key], !(value is NSNull) else { continue }
+        switch property.type {
+        case "string":
+            guard let allowed = property.enumValues, !allowed.isEmpty,
+                  let raw = value as? String else { continue }
+            let lookup = canonicalEnumLookup(allowed)
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let canonical = lookup[trimmed] {
+                out[key] = canonical
+            }
+        case "array":
+            guard property.items?.type == "string",
+                  let allowed = property.items?.enumValues, !allowed.isEmpty else { continue }
+            let lookup = canonicalEnumLookup(allowed)
+            if let rawList = value as? [String] {
+                var normalizedList: [String] = []
+                normalizedList.reserveCapacity(rawList.count)
+                for elem in rawList {
+                    let trimmed = elem.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    normalizedList.append(lookup[trimmed] ?? elem)
+                }
+                out[key] = normalizedList
+            } else if let raw = value as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let canonical = lookup[trimmed] {
+                    out[key] = canonical
+                }
+            }
+        default:
+            continue
+        }
+    }
+    return out
 }
 

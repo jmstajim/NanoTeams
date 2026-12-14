@@ -175,4 +175,24 @@ final class BashArgumentsTests: XCTestCase {
         XCTAssertEqual(BashArguments.workingDirectory(from: ["working_directory": "   "]), "   ")
         XCTAssertNil(BashArguments.workingDirectory(fromJSON: "not json"))
     }
+
+    // MARK: - T22a aliases & schema minimum
+
+    func testWorkingDirectoryAndBackgroundAliases_resolveAndRefuseTwoSpellings() throws {
+        for key in ["cwd", "workdir", "dir"] {
+            XCTAssertEqual(
+                BashArguments.workingDirectory(fromJSON: "{\"command\":\"pwd\",\"\(key)\":\"sub\"}"),
+                "sub",
+                "\(key) must alias working_directory")
+            XCTAssertTrue(
+                isRefused("{\"command\":\"pwd\",\"working_directory\":\"a\",\"\(key)\":\"b\"}"),
+                "two spellings (\(key) + working_directory) must refuse")
+        }
+
+        let bg = try XCTUnwrap(ToolCallArguments.prepare(
+            rawJSON: #"{"command":"sleep 1","background":true}"#, emittedName: ToolNames.bash).dispatched)
+        XCTAssertEqual(bg.args["run_in_background"] as? Bool, true)
+        XCTAssertTrue(isRefused(#"{"command":"sleep 1","run_in_background":true,"background":false}"#))
+        XCTAssertEqual(BashTool.schema.parameters.properties?["timeout"]?.minimum, 1)
+    }
 }

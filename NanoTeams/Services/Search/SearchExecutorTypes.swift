@@ -38,6 +38,8 @@ nonisolated struct SearchExecutorInput: Sendable {
     /// ordering it must reproduce — a default that varies with the machine's core count cannot
     /// be the baseline in a comparison the machine is one side of.
     let scanConcurrency: Int?
+    let caseSensitive: Bool
+    let countOnly: Bool
 
     init(
         workFolderRoot: URL,
@@ -52,7 +54,9 @@ nonisolated struct SearchExecutorInput: Sendable {
         maxResults: Int = 20,
         offset: Int = 0,
         internalDir: URL? = nil,
-        scanConcurrency: Int? = nil
+        scanConcurrency: Int? = nil,
+        caseSensitive: Bool = false,
+        countOnly: Bool = false
     ) {
         self.workFolderRoot = workFolderRoot
         self.resolver = resolver
@@ -67,6 +71,8 @@ nonisolated struct SearchExecutorInput: Sendable {
         self.offset = offset
         self.internalDir = internalDir
         self.scanConcurrency = scanConcurrency
+        self.caseSensitive = caseSensitive
+        self.countOnly = countOnly
     }
 }
 
@@ -95,11 +101,11 @@ nonisolated enum SearchExecutorError: Error, Equatable, LocalizedError {
     /// the case for diagnostics and never rendered (see `errorDescription`).
     case regexCompileFailed(query: String, message: String)
 
-    /// The supplied `file_glob` failed to compile after escaping. Without
-    /// this throw, the glob would fail-closed on every candidate
-    /// and the envelope would carry zero hits with no signal that the glob
-    /// itself was the problem — see CLAUDE.md "rename complete" review.
+    /// The supplied `file_glob` failed to compile.
     case invalidFileGlob(pattern: String, message: String)
+
+    /// Every explicit `paths` entry resolved inside the sandbox, yet none existed on disk.
+    case pathsNotFound([String])
 
     /// `LocalizedError` conformance — `error.localizedDescription` is what
     /// reaches the envelope's `search_error` field, so it must be readable.
@@ -107,18 +113,16 @@ nonisolated enum SearchExecutorError: Error, Equatable, LocalizedError {
         switch self {
         case .regexCompileFailed(let query, _):
             // The argument's own vocabulary, not `NSRegularExpression`'s localized
-            // compile detail: the model cannot map "ICU error 66" to an argument, and
-            // a token it cannot map is copied into the next call, not repaired
-            // (playbook R1.8.2). `invalidFileGlob` below made the same choice first.
+            // compile detail (playbook R1.8.2).
             return "regex '\(query)' does not compile — check for an unclosed bracket or parenthesis, "
                 + "or send mode: \(SearchMode.substring.rawValue) for a literal search."
         case .invalidFileGlob(let pattern, _):
-            // Corrective glob vocabulary, matching `list_files`'s name_glob
-            // message — NOT the raw NSRegularExpression detail. Surfacing the
-            // compile error taught weaker models nothing (globs aren't regex to
-            // them) and drove self-correction loops. `message` is retained on
-            // the case for diagnostics/Equatable, just not shown to the model.
-            return "file_glob '\(pattern)' is not a valid glob (only * is a wildcard)."
+            // Corrective glob vocabulary — never the raw NSRegularExpression detail (R1.8.2/R1.8.3).
+            return "file_glob '\(pattern)' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b})."
+        case .pathsNotFound(let missing):
+            let joined = missing.joined(separator: ", ")
+            let label = missing.count == 1 ? "Path" : "Paths"
+            return "\(label) not found: \(joined). Check the path spelling, or omit paths to search the work folder."
         }
     }
 }
@@ -152,6 +156,10 @@ nonisolated struct SearchExecutorOutput {
     /// Non-fatal notices for the caller — today, a filename-match list that was cut. Surfaced
     /// through `ToolResultMeta.warnings` so a cap is never silent.
     var warnings: [String]
+    /// Per-file exact match counts (paged) when `count_only: true`.
+    var fileCounts: [SearchFileCount]
+    /// Exact number of files with at least one match when `count_only: true`, else `nil`.
+    var hitFiles: Int?
     /// Work actually performed. Not part of the tool envelope — these exist so performance can
     /// be pinned by WORK done rather than by wall-clock, which is unusable on a parallel,
     /// thermally variable CI runner. A counter pin also catches things a timer structurally
@@ -204,6 +212,8 @@ nonisolated struct SearchExecutorOutput {
         totalMatches: Int? = nil,
         pageCount: Int? = nil,
         warnings: [String] = [],
+        fileCounts: [SearchFileCount] = [],
+        hitFiles: Int? = nil,
         stats: Stats = Stats()
     ) {
         self.matches = matches
@@ -216,6 +226,8 @@ nonisolated struct SearchExecutorOutput {
         // short-circuit branches) stay correct without restating it.
         self.pageCount = pageCount ?? matches.count
         self.warnings = warnings
+        self.fileCounts = fileCounts
+        self.hitFiles = hitFiles
         self.stats = stats
     }
 
@@ -254,17 +266,45 @@ nonisolated struct SearchScanPlan {
     /// so the bytes are read through a verified descriptor and a document extractor is pointed
     /// at the real path (#376).
     let resolver: SandboxPathResolver
+    /// When true, matches exact letter case in both substring and regex modes.
+    let caseSensitive: Bool
+    /// When true, counts every matching line across the full scope without retaining line text.
+    let countOnly: Bool
+
+    init(
+        needles: [LineScanner.CompiledNeedle],
+        regexes: [NSRegularExpression?],
+        contextBefore: Int,
+        contextAfter: Int,
+        perQueryCap: Int,
+        collectBudget: Int,
+        asciiFoldMatchesLocale: Bool,
+        resolver: SandboxPathResolver,
+        caseSensitive: Bool = false,
+        countOnly: Bool = false
+    ) {
+        self.needles = needles
+        self.regexes = regexes
+        self.contextBefore = contextBefore
+        self.contextAfter = contextAfter
+        self.perQueryCap = perQueryCap
+        self.collectBudget = collectBudget
+        self.asciiFoldMatchesLocale = asciiFoldMatchesLocale
+        self.resolver = resolver
+        self.caseSensitive = caseSensitive
+        self.countOnly = countOnly
+    }
 }
 
 /// Everything the walk and the per-file scan ACCUMULATE.
 nonisolated struct SearchScanResults {
     /// Matches bucketed by query index, so the final list can be assembled round-robin.
     var perQueryMatches: [[SearchMatch]]
-    /// Running total across all buckets, maintained on append — this used to be a `reduce` over
-    /// `perQueryMatches` evaluated once per LINE.
+    /// Per-file exact match counts accumulated when `plan.countOnly == true`.
+    var fileCounts: [SearchFileCount] = []
+    /// Running total across all buckets (or total matching lines in `countOnly` mode).
     var totalMatchCount = 0
-    /// Set the first time a bucket refuses a match because it is at `perQueryCap`. Suppresses the
-    /// exact `total_matches`, which would otherwise report "how many we bothered to collect".
+    /// Set when a bucket discards a match past `plan.collectBudget`.
     var perQueryBucketSaturated = false
     /// Files that could not be searched, so the caller can see WHY a match might be missing
     /// instead of reading silence as "nothing matched".
@@ -297,33 +337,41 @@ nonisolated struct SearchScanResults {
         }
     }
 
+    /// Matches guaranteed by Pass-1 fair share (`min(bucket.count, perQueryCap)` summed across
+    /// buckets). Once this reaches `collectBudget`, Pass 1 alone fills the page and probe — no
+    /// later file can displace a Pass-1 slot — so the walk can stop early without starving any
+    /// secondary query.
+    func fairShareCount(_ plan: SearchScanPlan) -> Int {
+        perQueryMatches.reduce(0) { $0 + min($1.count, plan.perQueryCap) }
+    }
+
     /// The page budget is full — stop walking.
     func budgetExhausted(_ plan: SearchScanPlan) -> Bool {
-        totalMatchCount >= plan.collectBudget
+        if plan.countOnly { return false }
+        return fairShareCount(plan) >= plan.collectBudget
     }
 
     /// Whether `candidate` — scanned in isolation, against EMPTY buckets and a zero total — is
     /// the same result the sequential scan would have produced against `self`.
     ///
-    /// The two decisions `scanFile` makes from shared state are the per-query cap
-    /// (`perQueryMatches[q].count < perQueryCap`, checked before every append) and the page
-    /// budget (`totalMatchCount >= collectBudget`, checked before every line). Neither fired
-    /// differently iff the merged totals stay within both limits: below them, a scan started
-    /// from zero takes exactly the branches a scan started from `self` would.
-    ///
-    /// With one query — the plain `search` path — `perQueryCap == collectBudget` and the bucket
-    /// IS the total, so this reduces to the budget test and fails at most once per run: the
-    /// candidate that fills the page. That one is re-scanned in order, which is what makes the
-    /// parallel output byte-identical rather than merely equivalent.
+    /// The two shared-state checks inside `scanFile` are the per-bucket cap
+    /// (`perQueryMatches[q].count < collectBudget`, checked before matching) and the Pass-1
+    /// fair-share early-stop (`fairShareCount >= collectBudget`, checked before every line).
+    /// Neither could have fired differently inside `candidate` iff every merged bucket stays
+    /// `<= collectBudget`, no already-full bucket could have skipped work on scanned lines,
+    /// AND the merged fair share stays strictly `< collectBudget`.
     func canAdopt(_ candidate: SearchScanResults, plan: SearchScanPlan) -> Bool {
-        guard totalMatchCount + candidate.totalMatchCount <= plan.collectBudget else {
-            return false
+        if plan.countOnly { return true }
+        var mergedFairShare = 0
+        for q in perQueryMatches.indices {
+            if perQueryMatches[q].count >= plan.collectBudget, candidate.stats.linesScanned > 0 {
+                return false
+            }
+            let merged = perQueryMatches[q].count + candidate.perQueryMatches[q].count
+            if merged > plan.collectBudget { return false }
+            mergedFairShare += min(merged, plan.perQueryCap)
         }
-        for q in perQueryMatches.indices
-            where perQueryMatches[q].count + candidate.perQueryMatches[q].count > plan.perQueryCap {
-            return false
-        }
-        return true
+        return mergedFairShare < plan.collectBudget
     }
 
     /// Appends one candidate's scan result at its position in the walk.
@@ -331,6 +379,7 @@ nonisolated struct SearchScanResults {
         for q in perQueryMatches.indices {
             perQueryMatches[q].append(contentsOf: candidate.perQueryMatches[q])
         }
+        fileCounts.append(contentsOf: candidate.fileCounts)
         totalMatchCount += candidate.totalMatchCount
         perQueryBucketSaturated = perQueryBucketSaturated || candidate.perQueryBucketSaturated
         skipped.append(contentsOf: candidate.skipped)
@@ -338,4 +387,29 @@ nonisolated struct SearchScanResults {
         noteWarnings(candidate.documentWarnings)
         stats.addScanCounters(candidate.stats)
     }
+}
+
+// MARK: - Strict Mode Parsing & Count-Only Records
+
+nonisolated extension SearchMode {
+    /// Strict parser for `SearchTool` arguments: `nil` defaults to `.substring`, trimmed
+    /// case-insensitive `"substring"` / `"regex"` parse to their cases, and any other string
+    /// returns `nil` so unknown modes are rejected rather than silently downgraded.
+    init?(strict raw: String?) {
+        guard let raw else {
+            self = .substring
+            return
+        }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case Self.substring.rawValue: self = .substring
+        case Self.regex.rawValue: self = .regex
+        default: return nil
+        }
+    }
+}
+
+/// Per-file exact match count returned by `search` when `count_only: true`.
+nonisolated struct SearchFileCount: Codable, Equatable, Sendable {
+    var path: String
+    var count: Int
 }

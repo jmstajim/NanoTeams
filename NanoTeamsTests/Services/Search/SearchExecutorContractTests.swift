@@ -549,11 +549,11 @@ final class SearchExecutorContractTests: XCTestCase {
         XCTAssertEqual(out.totalMatches, 0)
     }
 
-    // MARK: - The per-query cap is a boundary too
+    // MARK: - Multi-query fair share without page starvation (T5)
 
-    /// With N queries each bucket is capped at `ceil(budget / N)`, so one prolific term can be
-    /// cut while the combined page is nowhere near full. That is still a cut, so the exact total
-    /// must be withheld — otherwise it reports "how many we bothered to collect".
+    /// With N queries, each bucket may collect up to `collectBudget` so sparse secondary queries
+    /// never starve the page: 40 hits for `ALPHA` alongside 4 zero-hit queries fills the full
+    /// 30-result page (`truncated: true`, `totalMatches: nil`).
     func testPerQueryCapHit_withholdsTheExactTotal() async throws {
         // 40 matches for one term; the other four terms match nothing.
         try write("many.swift", content: String(repeating: "ALPHA\n", count: 40))
@@ -563,11 +563,43 @@ final class SearchExecutorContractTests: XCTestCase {
             workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
             queries: queries, maxResults: 30, internalDir: internalDir))
 
-        // ceil(31 / 5) = 7, so ALPHA is capped at 7 while the page holds 30.
-        XCTAssertLessThan(out.matches.count, 30, "the page is not full")
-        XCTAssertFalse(out.truncated)
+        XCTAssertEqual(out.matches.count, 30, "sparse sibling queries must not starve a prolific query")
+        XCTAssertTrue(out.truncated, "40 matches > 30 page size must report truncated")
         XCTAssertNil(out.totalMatches,
-                     "a bucket was cut, so 'exact total' would be a lie — got \(String(describing: out.totalMatches))")
+                     "truncated multi-query search must withhold exact total — got \(String(describing: out.totalMatches))")
+    }
+
+    /// When a single prolific query has fewer total hits than `maxResults` and sibling queries
+    /// have zero hits, every match is returned with `truncated: false` and an exact total.
+    func testMultiQuery_prolificTermBelowPageSize_returnsAllMatchesAndExactTotal() async throws {
+        try write("twenty.swift", content: String(repeating: "ALPHA\n", count: 20))
+
+        let queries = ["ALPHA", "zzz_b", "zzz_c", "zzz_d", "zzz_e"]
+        let out = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: queries, maxResults: 30, internalDir: internalDir))
+
+        XCTAssertEqual(out.matches.count, 20)
+        XCTAssertFalse(out.truncated)
+        XCTAssertEqual(out.totalMatches, 20)
+    }
+
+    /// Two-pass assembly: Pass 1 gives every bucket its round-robin fair share (`perQueryCap`)
+    /// so rare secondary hits survive; Pass 2 greedily drains the remaining budget from `q0` on.
+    func testMultiQuery_pass1FairSharePreservesRareTermBeforePass2GreedyFill() async throws {
+        try write("a_prolific.swift", content: String(repeating: "ALPHA\n", count: 30))
+        try write("z_rare.swift", content: "BETA 1\nBETA 2\nBETA 3\n")
+
+        let out = try await SearchExecutor.run(SearchExecutorInput(
+            workFolderRoot: tempDir, resolver: resolver, fileManager: fm,
+            queries: ["ALPHA", "BETA"], maxResults: 10, internalDir: internalDir))
+
+        XCTAssertEqual(out.matches.count, 10)
+        XCTAssertTrue(out.truncated)
+        let betaCount = out.matches.count { $0.text.hasPrefix("BETA") }
+        let alphaCount = out.matches.count { $0.text == "ALPHA" }
+        XCTAssertEqual(betaCount, 3, "Pass-1 fair share must preserve all 3 rare BETA hits")
+        XCTAssertEqual(alphaCount, 7, "Pass-2 greedy fill must complete the 10-hit page with ALPHA")
     }
 
     /// Single query: the cap equals the whole budget, so a complete search still reports a total.

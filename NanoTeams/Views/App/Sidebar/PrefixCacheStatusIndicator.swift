@@ -11,9 +11,12 @@ import SwiftUI
 /// Structural clone of `ExploratorySearchStatusIndicator`: appears when true, vanishes when
 /// false, never touches the banner.
 struct PrefixCacheStatusIndicator: View {
+    var compact: Bool = false
+
     @Environment(NTMSOrchestrator.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingDetail = false
+    @State private var isHovered = false
 
     private var reporter: PrefixCacheReporter { store.prefixCacheReporter }
 
@@ -22,7 +25,7 @@ struct PrefixCacheStatusIndicator: View {
             if reporter.missCount > 0 { pill }
         }
         .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.2),
+            reduceMotion ? nil : Animations.quick,
             value: reporter.missCount > 0)
     }
 
@@ -33,24 +36,36 @@ struct PrefixCacheStatusIndicator: View {
                     .font(Typography.term2xs)
                     .foregroundStyle(Colors.warning)
                     .accessibilityHidden(true)
-                Text("CACHE ×\(reporter.missCount)")
+                Text(compact ? "×\(reporter.missCount)" : "CACHE ×\(reporter.missCount)")
                     .font(Typography.term2xs)
                     .lineLimit(1)
+                    .monospacedDigit()
                     .tracking(Typography.labelTracking)
                     .foregroundStyle(Colors.warning)
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small).fill(Colors.warningTint)
+            .padding(.horizontal, Spacing.xsPlus)
+            .padding(.vertical, Spacing.xxs)
+            .background(Colors.warningTint, ignoresSafeAreaEdges: [])
+            .overlay(
+                Rectangle()
+                    .strokeBorder(
+                        isHovered
+                            ? Colors.warning
+                            : Colors.warning.opacity(DynamicTintOpacity.stroke),
+                        lineWidth: Spacing.hairline
+                    )
             )
-            .contentShape(RoundedRectangle.squircle(CornerRadius.small))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
         .help(Self.tooltip(for: reporter))
         .accessibilityLabel("\(reporter.missCount) prompt cache misses — click for details")
-        .transition(.opacity.combined(with: .scale(scale: 0.95)))
-        .popover(isPresented: $isShowingDetail, arrowEdge: .top) { detail }
+        .transition(.opacity)
+        .terminalPopover(isPresented: $isShowingDetail, arrowEdge: .top) {
+            detail
+        }
     }
 
     private var detail: some View {
@@ -59,11 +74,12 @@ struct PrefixCacheStatusIndicator: View {
                 .font(Typography.term2xs)
                 .lineLimit(1)
                 .tracking(Typography.labelTracking)
-                .foregroundStyle(Colors.textTertiary)
+                .foregroundStyle(Colors.textSecondary)
 
             Text("The model re-processed prompts it should have been able to reuse — about "
                 + "\(PrefixCachePolicy.formatSeconds(reporter.estimatedSecondsLost)) of extra work.")
                 .font(Typography.caption)
+                .monospacedDigit()
                 .foregroundStyle(Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -83,7 +99,7 @@ struct PrefixCacheStatusIndicator: View {
                     .font(Typography.term2xs)
                     .lineLimit(1)
                     .tracking(Typography.labelTracking)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 ForEach(Self.sortedOwners(reporter.countsByOwner), id: \.0) { owner, count in
                     row(label: owner, count: count)
                 }
@@ -91,6 +107,7 @@ struct PrefixCacheStatusIndicator: View {
         }
         .padding(Spacing.standard)
         .frame(width: 320)
+        .fontDesign(.monospaced)
     }
 
     private func row(label: String, count: Int) -> some View {
@@ -102,6 +119,7 @@ struct PrefixCacheStatusIndicator: View {
             Spacer(minLength: Spacing.s)
             Text("×\(count)")
                 .font(Typography.caption)
+                .monospacedDigit()
                 .foregroundStyle(Colors.textSecondary)
         }
     }

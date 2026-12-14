@@ -8,32 +8,25 @@
   <b>Free, open-source AI coding agent &amp; multi-agent teams for macOS<br>— 100% local via Ollama, LM Studio, or Splash, with an autonomous supervisor</b>
 </p>
 
-<p align="center">
-  <a href="https://github.com/jmstajim/NanoTeams/releases/latest"><img src="https://img.shields.io/github/v/release/jmstajim/NanoTeams?label=version" alt="Latest version"></a>
-  <a href="https://github.com/jmstajim/NanoTeams/releases"><img src="https://img.shields.io/github/downloads/jmstajim/NanoTeams/total?label=downloads" alt="Total downloads"></a>
-  <img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="macOS 15 or later">
-  <a href="https://github.com/jmstajim/NanoTeams/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
-</p>
+<p align="center"><a href="https://github.com/jmstajim/NanoTeams/releases/latest" title="Latest version"><img src="https://img.shields.io/github/v/release/jmstajim/NanoTeams?label=version" alt="" height="20"></a>&nbsp;<a href="https://github.com/jmstajim/NanoTeams/releases" title="Total downloads"><img src="https://img.shields.io/github/downloads/jmstajim/NanoTeams/total?label=downloads" alt="" height="20"></a>&nbsp;<img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="" title="macOS 15 or later" height="20">&nbsp;<a href="https://github.com/jmstajim/NanoTeams/blob/main/LICENSE" title="MIT license"><img src="https://img.shields.io/badge/license-MIT-blue" alt="" height="20"></a></p>
+
+<p align="center"><a href="https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip" title="Download NanoTeams for macOS"><img src="https://img.shields.io/badge/Download_for_macOS-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt=""></a></p>
 
 <p align="center">
-  <a href="https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip"><img src="https://img.shields.io/badge/Download_for_macOS-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+  <img src="readme-assets/hero-team-board.png" alt="NanoTeams Team Board running Ultra Team with activity feed, dependency graph, and status bar" width="820">
 </p>
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/124d259d-3e5b-4fbd-b4b2-39dd8458a5ba" alt="NanoTeams: AI coding assistant and multi-agent AI teams for macOS" width="760">
-</p>
+**NanoTeams is a free, open-source, local-first AI coding agent and multi-agent team app for macOS.** It runs 100% on-device through [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), or [Splash](https://github.com/incoai/splash) — no cloud, no API keys, no subscription, no telemetry — letting local models edit files, run git and Xcode, control the screen, and coordinate sandboxed AI roles.
 
-**NanoTeams is a free, open-source, local-first AI coding agent and multi-agent AI team app for macOS.** It runs 100% on-device through [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), or [Splash](https://github.com/incoai/splash) — no cloud, no API keys, no subscription, no telemetry — so the local models you already run can read and edit your files, run git and Xcode, control the screen, and coordinate specialized AI roles inside a sandboxed work folder.
+Chat with the **Coding Assistant** to read and edit files, or let the **Coding Agent** handle small edits itself and delegate larger work to a full team. The same engine drafts documents, plans projects, or runs research, and the **Autovisor** can supervise your folder on its own — or act as an on-device personal assistant with opt-in macOS Calendar, Reminders, and Contacts. Your code and data stay on your Mac unless you connect an MCP server or an external agent ([what each one gets](#privacy--security)).
 
-Chat with the **Coding Assistant** to read and edit your files, or let the **Coding Agent** make small changes itself and hand bigger work to a full team of AI roles. The same engine drafts documents, plans projects, or runs research, and the **Autovisor** can run the whole folder on its own. Your code and ideas stay on your machine unless you connect an MCP tool server or an outside agent yourself ([what each one gets](#privacy--security)).
-
-*Built for Mac developers who run local models in Ollama, LM Studio, or Splash and anyone whose code can't leave the machine — privacy-first, NDA, or air-gapped work.*
+*Built for Mac developers running local models in Ollama, LM Studio, or Splash, and anyone whose code or personal data can't leave the machine — privacy-first, NDA, or air-gapped work.*
 
 **[Download for macOS](https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip)** · free & open-source (MIT) · [Get started](#getting-started) · [All releases](https://github.com/jmstajim/NanoTeams/releases)
 
 ## Why NanoTeams?
 
-The goal is to make local LLMs work as fast and efficiently as possible on real tasks, so NanoTeams treats smaller models as the design constraint. Every request is shaped so your server can reuse the prompt it already processed, which keeps responses fast, and every part of the program compensates for something local models don't do well. It's a native Mac app in pure Swift/SwiftUI with zero third-party dependencies.
+NanoTeams treats smaller local models as the design constraint. Every request is structured for prompt-cache reuse so turns stay fast, and the workflow compensates for where local models struggle. It's a native Mac app in pure Swift/SwiftUI with zero third-party dependencies and a compact, keyboard-first terminal UI.
 
 ## Getting Started
 
@@ -43,94 +36,104 @@ The goal is to make local LLMs work as fast and efficiently as possible on real 
 2. **First launch:** macOS warns that it "can't verify" the app, because it isn't notarized yet. Open **System Settings → Privacy & Security → Open Anyway**.
 3. Start **Ollama** or **LM Studio** with a model that fits your Mac ([what I run](#my-current-stack)), or start a [Splash](#running-on-splash) server.
 4. Launch **NanoTeams**, pick your provider in **Settings → LLM**, and select a work folder (where AI roles read and write files).
-5. Pick a team (**Coding Assistant** is the default), create a task, and describe what you need.
+5. Pick a team (**Coding Assistant** is the default), create a task (`⌘N`, or `⌃⌥⌘0` from any app via Quick Capture), and describe what you need.
 
-<img width="1280" height="1143" alt="NanoTeams: create a new task and select a team" src="https://github.com/user-attachments/assets/2ec90b85-d8ce-43f6-bc0f-57635761dd94" />
-
-## Running on Splash
-
-[Splash](https://github.com/incoai/splash) is Inco AI's open-source inference engine for Apple silicon. It needs an M3 or newer Mac on macOS 26.4 or later with at least 36 GB of unified memory (Inco recommends 48 GB or more). There are two ways to use it:
-
-- **As LM Studio's backend:** install **Splash (Metal)** under LM Studio's **Settings → Runtime → Experimental backends**. LM Studio's [setup guide](https://lmstudio.ai/blog/splash-engine) is written for its separate Bionic app; the regular LM Studio app that NanoTeams connects to offers the same backend.
-- **Directly:** start Splash 1.7.4 or later with `splash serve` (by default at `http://127.0.0.1:8000`) and pick **Splash** in **Settings → LLM**.
-
-A Splash server serves the one model it was started with; restart it to change models. When a setting names another model, NanoTeams tells you which one the server serves and offers **Use this model** under that setting; it never switches on its own, and a role doesn't start on a model the server isn't serving. If you started the server with `--api-key`, add that key as the API token in **Settings → LLM**.
-
-Exploratory Search still needs LM Studio for its embeddings, and the Downloaded Models card can't list or delete Splash's models. Tested live on Splash 1.7.4 with a chat team in both tool-calling modes, plus one benchmark run; a server started with an API key and a restart with another model while a role runs haven't been tested live yet.
+<p align="center">
+  <img src="readme-assets/watchtower-quick-capture.png" alt="NanoTeams Watchtower dashboard with Needs You cards, recent activity, and floating Quick Capture" width="800">
+</p>
 
 ## How does NanoTeams work?
 
-You are the **Supervisor**: you create a task, and a team of AI roles executes it step by step based on artifact dependencies. Take the **FAANG Team**: PM writes requirements → UX researches and designs → Tech Lead plans → Engineer implements → Code Reviewer checks the code → SRE verifies production readiness → TPM writes release notes → you review and accept. Each role can read and write files, use git, build with Xcode, consult other roles, request team meetings, and delegate a sub-task to another team, all inside your work folder's sandbox.
+You are the **Supervisor**: you create a task, and a team of AI roles executes it step by step via artifact dependencies. In **Ultra Team**: Change Planner clarifies the brief → Brief Critic challenges it → Solution Architect and Pragmatic Architect propose competing designs → Spec Critic and Regression Critic audit them → Change Engineer implements → Diff Reviewer reviews the diff → Change Verifier builds and tests → you review and accept. Roles read and write files, run git and Xcode, consult teammates, hold meetings, and delegate sub-tasks inside your work folder's sandbox, while **Graph | Inspector** tracks live progress, artifacts, and tools.
 
-<img width="1280" height="1047" alt="NanoTeams: team graph showing roles and artifact dependencies" src="https://github.com/user-attachments/assets/fd0da67e-212b-4713-b408-579916919ca1" />
+<p align="center">
+  <img src="readme-assets/team-graph-pipeline.png" alt="NanoTeams Settings Teams view showing the Ultra Team artifact dependency graph and configuration" width="800">
+</p>
 
 ## Features
 
 ### Autovisor: Automated Supervisor
-Give the **Autovisor** a goal and a local model runs the folder while you do something else: it creates and schedules tasks, answers the questions roles would ask you, reviews finished work, and closes it, remembering what it learned. A sleep timer (3 hours by default) stops it so it can't run all night. Set its driver to **External Agent (MCP)** and your own coding agent supervises the tasks it creates instead.
+Give the **Autovisor** a goal (including the built-in **Personal Assistant** goal preset, distinct from the **Personal Assistant** chat team) and a local model supervises the folder on its own. It creates and schedules tasks, answers role questions, reviews and closes finished work, and keeps standing notes in one unified memory (separate from durable Work Folder Context). It reads your local clock and timezone, wakes when a managed run times out (respecting manual pauses and validating timeout extensions), and stops after a sleep timer (3 hours by default).
+
+During unattended background passes, interactive Supervisor question tools are stripped and `Ask`-mode macOS actions are withheld unless covered by a standing grant, so background runs never hang. In direct chat with the Autovisor, it can ask interactive multiple-choice forms and request live approvals. Switch its driver to **External Agent (MCP)** to let your own coding agent supervise instead.
+
+**Native macOS Integrations (opt-in, Autovisor-only):** Off by default, the local built-in Autovisor can read and manage **Calendar** events, manage and complete **Reminders**, and read **Contacts** (read-only); worker roles and external agents never receive these tools. Enable them in **Autovisor Setup** (`Read` or `Read & Write` for Calendar and Reminders, with Privacy & Security deep-links; writes ask and deletions stay off by default), or tune the per-action matrix (`Off` / `Ask` / `Allow` / `Auto Judge`), container allowlists, standing grants, and **Auto Judge** (+ **Ask AI**) in **Settings → Autovisor**. Its judge is **fail-closed**: turning off **Enable LLM judge** falls `Auto Judge` actions back to human Supervisor approval (`Ask`), while **Ask AI** stays available on held cards using the global model.
+
+Verified in unit tests; live end-to-end runs against macOS Calendar, Reminders, and Contacts haven't been tested yet.
+
+<p align="center">
+  <img src="readme-assets/autovisor-macos-integrations.png" alt="NanoTeams Autovisor Setup with Built-in Model, Personal Assistant goal, and macOS integrations" width="800">
+</p>
 
 ### External Agents: Claude Code, Codex, or Cursor as the Supervisor (Beta)
-The coding agent you already use writes the brief and supervises, and your local models do the work. Turn on NanoTeams's own MCP server in **Settings → External Agents** (it listens on this Mac only), add an agent, connect it through the local server or the `--mcp-stdio` bridge, and set the Autovisor's driver to **External Agent (MCP)**. The agent creates tasks on the teams you allow, answers their questions, reviews and closes them, and changes only the tasks it created (plus the Work Folder Context, if you allow it).
+Your existing coding agent writes the brief and supervises while local models do the work. Enable NanoTeams's local-only MCP server in **Settings → External Agents**, add an agent, connect via HTTP or `--mcp-stdio`, and set the Autovisor driver to **External Agent (MCP)**. The agent creates tasks on allowed teams, answers their questions, reviews and closes them, and edits only its own tasks (plus Work Folder Context, if allowed).
 
-Tested live with Claude Code using a hand-written configuration. The setup prompt and connection facts on the agent's sheet, Codex, Cursor, VS Code, Gemini CLI, and Claude Desktop haven't been tested yet, and no client has replaced the Work Folder Context live yet.
+Tested live with Claude Code using a hand-written configuration. The setup prompt and connection facts on the agent's sheet, Codex, Cursor, VS Code, Gemini CLI, and Claude Desktop haven't been tested yet, and no client has replaced Work Folder Context live yet.
 
 ### MCP Tool Servers (Beta)
-Give your roles tools, read-only resources, and prompts from Streamable HTTP MCP servers you add in **Settings → MCP Servers** (OAuth and local stdio servers aren't supported, and a work folder's `.mcp.json` is never read). Every item waits for your approval, and one the server later rewrites is withheld until you approve it again. Calls are **manual by default**; Semi-automatic runs the tools you mark Always allow and, on a server you trust, the tools it marks read-only, and Auto hands the rest to an LLM judge that never sees the conversation.
+Add Streamable HTTP MCP servers in **Settings → MCP Servers** for extra tools, read-only resources, and prompts (OAuth and local stdio aren't supported, and `.mcp.json` is never read). SHA-256 pinning is always active: every item waits for your approval, and server-side rewrites are withheld until re-approved. Calls default to **Manual**; **Semi-automatic** runs Always-allow and trusted read-only tools, while **Auto** delegates the rest to an isolated LLM judge that never sees the conversation. Turning off **Enable LLM judge** keeps SHA-256 pinning active and leaves Manual and Semi-automatic asking you (with **Ask AI** still available on held calls using your global model), while pinned tools in Auto run without AI review.
 
 ### Shell Commands (Bash)
-Code-writing roles and every Ultra Team role can run terminal commands, including long-running ones, in a macOS sandbox that keeps changes inside your work folder. It's **manual by default**: each command waits for your **Allow** or **Deny**, with **Ask AI** to explain it, unless you let trusted commands run on their own or hand approval to an LLM judge.
+Code-writing roles and every Ultra Team role can run terminal commands, including long-running ones. **Settings → Bash** separates three independent layers: **Execution** (`Off`, `Manual` by default with **Allow** / **Deny** approval cards, `Semi-automatic` for trusted/read-only commands, and `Auto`), **LLM Judge** (**Enable LLM judge**, strictness, optional judge model override — powers Auto verdicts, and when enabled also applies strictness and the model override to **Ask AI** advice), and **Sandbox** (macOS Seatbelt confinement and folder-access rules). Turning off **Enable LLM judge** keeps Seatbelt confinement, deny rules, and Manual/Semi-automatic prompts active (with **Ask AI** still available using the active role's model), while in `Auto` mode every command not blocked by a deny rule runs without AI review.
 
 ### Computer Use (Screen Control)
-A role can take a screenshot, then click, type, and scroll in other Mac apps, never in NanoTeams itself; an optional allowlist limits which apps it may control. It's **manual by default**: you approve every click, keystroke, and key press with a preview of its target, plus a run's first screenshot (scrolling and later screenshots run on their own), unless you hand approval to an LLM judge.
+Granted by default to **Coding Assistant**, **Personal Assistant**, and **Autovisor** (opt-in per role in Team Editor; requires macOS Screen Recording and Accessibility permissions), Computer Use lets a role take screenshots, click, type, and scroll in other Mac apps — never targeting NanoTeams itself. Modes are `Off`, `Manual` (default), `Semi-automatic`, and `Auto`. In `Manual`, you approve clicks, keystrokes, and key presses with a target preview plus a run's first screenshot (scrolling and later screenshots run automatically), and **Watchtower** surfaces pending approvals under `NEEDS YOU`. The **LLM Judge** card appears only in `Auto` mode (Computer Use approval cards have no `Ask AI` button). In `Auto` with **Enable LLM judge** off, every action not blocked by restrictions runs without AI review, while hard **Restrictions** — never targeting NanoTeams itself, screen bounds, app allowlist, and blocked typing/key patterns — stay enforced.
 
 ### Model Benchmark
-**Settings → Support → Benchmark** measures generation speed, time to first token, and prompt prefill as medians over several samples, for one model or every model on every provider (a sweep that includes Splash hasn't been run live yet). Results build a leaderboard with full run history; a sweep **unloads your models** and takes several minutes per model.
+**Settings → Benchmark** measures generation speed, time to first token, and prompt prefill as medians across samples for one model or every model on every provider (a sweep including Splash hasn't been run live yet). Results build a leaderboard with run history; a sweep **unloads your models** and takes several minutes per model.
 
 ### More features
 
 | Feature | What it does |
 |---------|--------------|
-| **51 Built-in Tools** | Files, terminal, git, Xcode build/test, collaboration, delegation, team generation, artifacts, image analysis, screen control |
-| **AI Team Generation** | A local LLM designs a custom team from a one-line task |
+| **54 Built-in Tools** | Files, terminal, git, Xcode build/test, collaboration, delegation, team generation, artifacts, image analysis, screen control, Autovisor orchestration, native macOS integrations |
+| **AI Team Generation** | Local LLM designs a custom team from a one-line task |
 | **Team Delegation** | A role hands a self-contained job to another team and gets the finished work back |
-| **Team Meetings & Change Requests** | Roles consult each other, hold meetings with voting, and request changes |
-| **Supervisor Questionnaire** | A role asks several questions at once in a form, with the answers it thinks likely |
+| **Team Meetings & Change Requests** | Roles consult teammates, hold meetings with voting, and request changes |
+| **Supervisor Questionnaire** | A role or Autovisor asks several questions at once in an interactive form with recommended options |
 | **Supervisor Message Queue** | Nudge a working role without stopping it |
-| **Scheduled & Recurring Tasks** | Run tasks on a schedule, with a timeout that auto-pauses an overrun |
+| **Scheduled & Recurring Tasks** | Run tasks on a schedule, with timeouts that auto-pause overruns and wake Autovisor |
 | **Per-Role LLM Configuration** | Each role can use its own model, server, and provider |
-| **Native Tool Calling** | On Auto, sends tools on the provider's own `tools` field when the model was trained for tool use, otherwise teaches the format in the prompt; Settings → LLM can force either |
-| **Vision (Image Analysis)** | A separate image-capable model, or your main model if you leave it empty |
-| **Automatic Context Compaction** | Near the context window, a role's conversation is summarized, keeping every Supervisor turn verbatim |
-| **Global Context** | One instruction box every role in every team follows |
-| **Agent Instructions (CLAUDE.md & co.)** | Reads `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, Copilot and Windsurf rules |
+| **Native Tool Calling** | On Auto, uses the provider's native `tools` field when supported, otherwise teaches the format in the prompt; **Settings → LLM** can force either |
+| **Vision (Image Analysis)** | Vision-capable main or role models (including on Splash) inspect images and screenshots directly in chat; text-only models use a separate model if you enable one in **Settings → Vision** |
+| **Automatic Context Compaction** | Near the context limit, summarizes a role's conversation while keeping Supervisor turns verbatim |
+| **Global Context & Agent Instructions** | Shared instruction box for every role, plus auto-pickup of `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, Copilot, and Windsurf rules |
 | **Agent Skills ("/" Picker)** | Type `/` to pull in skills from Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, Windsurf, and OpenCode, plus approved MCP prompts |
-| **✦ Improve Prompt** | Rewrites a rough draft with your local model; undo brings the original back |
+| **Improve Prompt** | Rewrites a rough draft with your local model; undo restores the original |
 | **Documents In & Out** | Reads PDF, DOCX, RTF, XLSX, PPTX, and ODT; exports to PDF, Word, or RTF |
-| **Universal Search** | Keyword search across documents, slides, HTML, source code, and plain text |
-| **Exploratory Search (Semantic)** | On-device search by meaning; opt-in, with embeddings from LM Studio |
-| **Quick Capture** | Global hotkeys create tasks, answer questions, or attach a selection from any app |
+| **Universal & Exploratory Search** | Regex/glob and keyword search (case-insensitive by default, with case-sensitive, match-count, and filename regex options) across code, docs, slides, and HTML, plus opt-in on-device semantic search via LM Studio embeddings |
+| **Quick Capture (`⌃⌥⌘0` / `⌃⌥⌘K`)** | Floating overlay with **Tasks \| Autovisor** tabs to create tasks, answer questions, or message Autovisor from any app, plus **Context Capture (`⌃⌥⌘K`)** for selected text or files |
 | **Private Voice Dictation** | On-device, multilingual, offline (macOS 26+) |
-| **Custom Teams** | Build your own; import and export them as JSON |
-| **Themes** | Multiple built-in color themes |
+| **Compact Terminal UI** | Collapsible sidebar (`⌃⌘S`), bottom status bar with model quick-picker and Command Palette (`⌘K`), `⌘1` Watchtower / `⌘2` Autovisor / `⌘3` Active Task, **Graph \| Inspector**, compact windows down to 440×360 |
+| **Custom Teams** | Build your own teams; import and export them as JSON |
+| **24 Built-in Themes** | 15 dark and 9 light palettes plus **System**, calibrated for WCAG AA text contrast (`≥ 4.5:1`) |
 
-<img width="1280" height="1068" alt="NanoTeams: Themes" src="https://github.com/user-attachments/assets/7391d0d4-f482-4ae2-ac42-5952cda4010a" />
+<p align="center">
+  <img src="readme-assets/themes-showcase.png" alt="NanoTeams Team Board windows shown in Dark, OLED, Blush, and Forest built-in themes" width="800">
+</p>
 
-**[Download NanoTeams](https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip)** — free, about two minutes to your first running team.
+**[Download NanoTeams](https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip)** — free & open-source (MIT) — works with the Ollama, LM Studio, or Splash models you already run.
 
 ## Privacy & Security
 
-NanoTeams never sends your code, files, or prompts off your Mac unless you connect an MCP tool server or turn on **External Agents**. By default, its only outbound call is a once-a-day check for a new version, which you can configure or turn off entirely. There is no telemetry and no account.
+NanoTeams never sends your code, files, or prompts off your Mac unless you connect an MCP server or turn on **External Agents**. By default, its only outbound call is a daily version check, which you can disable. There is no telemetry and no account.
 
-**An MCP tool server** gets a handshake, requests for its tool, resource, and prompt lists (with any token or headers you set), a request for each prompt you pick from the `/` picker, and only the calls that are approved.
+**MCP tool servers** receive a handshake, tool/resource/prompt list requests (with any token or headers you configure), prompts you pick from `/`, and only approved tool calls.
 
-**An external agent** holding one of the External Agents tokens can read:
-- the tasks it creates, in full: deliverables and other artifacts, replies, transcripts (including what you type into them), and the list of files the team wrote, so whatever those roles read can reach it;
-- through `task_changes`, complete diffs of every file changed in the work folder while one of its tasks ran, whoever changed it (the snapshots are kept until you delete the task);
-- in the open folder, every top-level task's title, status, questions, errors, and schedule (yours included), the folder's path, the Autovisor's goal and memory, your Work Folder Context, your models, the teams it may use, and your approval settings, among others.
+**External agents** holding an External Agents token can read:
+- tasks they create in full (artifacts, replies, transcripts including your messages, and written file lists — so anything those roles read can reach the agent);
+- via `task_changes`, complete diffs of every file changed in the work folder while one of their tasks ran (kept until you delete the task);
+- in the open folder, every top-level task's title, status, questions, errors, and schedule, the folder path, Autovisor goal and memory, Work Folder Context, models, allowed teams, and approval settings.
 
-One you allow can also replace your Work Folder Context, which your own tasks' roles read too, and NanoTeams keeps no earlier version of it to restore. If the agent uses a cloud model, it may send any of this to its cloud provider. **Settings → External Agents** and **Settings → MCP Servers** each show their risks and an as-is disclaimer on your first visit.
+An authorized agent can also replace your Work Folder Context (which your own tasks read too) with no prior version kept. If the agent uses a cloud model, any of this may reach its provider. **Settings → External Agents** and **Settings → MCP Servers** display their risks and an as-is disclaimer on first visit.
 
-**Sandbox.** File access is limited to your work folder, and the terminal, screen-control, and MCP tools ask before they act by default. A macOS Seatbelt sandbox keeps `bash` changes inside your folder and away from your credentials and agent tokens; `run_xcodebuild` and `run_xcodetests` run outside it, as the developer toolchain requires, and so do the git tools.
+**Native macOS Integrations.** Calendar, Reminders, and Contacts access is opt-in, off by default, and gated by macOS Privacy & Security permissions. Only the local built-in Autovisor receives these tools (worker roles and external agents never do), and tool calls execute locally. However, anything the Autovisor writes into its standing memory or a managed task brief is readable wherever that memory or task is shared — including by worker roles on that task or an enabled external agent.
+
+**Sandbox & Independent Controls.** File access is limited to your work folder, and terminal, screen-control, and MCP tools ask before acting by default. **LLM Judge** toggles are independent of OS confinement and hard restrictions: turning off an AI judge never turns off Seatbelt sandboxing, deny rules, SHA-256 MCP pinning, or Computer Use restrictions (and for macOS Integrations, turning the judge off fails closed back to `Ask`). A macOS Seatbelt sandbox confines `bash` writes to your work folder and away from credentials and agent tokens; `run_xcodebuild`, `run_xcodetests`, and git tools run outside it as the developer toolchain requires.
+
+<p align="center">
+  <img src="readme-assets/local-security-controls.png" alt="NanoTeams Bash settings showing Execution mode, LLM Judge toggle, and Seatbelt folder access" width="800">
+</p>
 
 ## Built-in Teams
 
@@ -143,29 +146,40 @@ NanoTeams ships with 9 built-in teams. Start with one, then customize it or gene
 | **Personal Assistant** | Conversational AI helper for any task |
 | **FAANG Team** | Full product pipeline: PM → UX → Engineering → Code Review → SRE → Release |
 | **Engineering Team** | Lean pipeline: Tech Lead → Engineer → Code Review → Release |
-| **Ultra Team** | Change pipeline on any stack: a brief and its critique, two competing designs, two adversarial critiques, one writer, diff review, and a verified build |
+| **Ultra Team** | Change pipeline on any stack: brief and critique, two competing designs, two adversarial critiques, one writer, diff review, and verified build |
 | **Startup** | One engineer you direct, minimal process, fast iteration |
 | **Quest Party** | Four specialists build a fantasy world, then the Quest Master runs an interactive adventure where you are the hero |
-| **Discussion Club** | Five distinct personalities debate any topic in a lively multi-agent discussion |
+| **Discussion Club** | Five distinct personalities debate any topic in a multi-agent discussion |
 
 ## How do roles work?
 
 Every role is one of three types:
 
-- **Producing** roles create deliverables (artifacts) and finish once they've submitted them all, like every role in the FAANG, Engineering, Ultra, and Startup teams.
-- **Chat** roles produce no artifacts and talk with you until you pause or close the task, like the Personal Assistant or the Quest Master running your adventure.
-- **Observer** roles don't run on their own; they join team meetings when invited, like four of the Discussion Club's five personalities.
+- **Producing** roles deliver artifacts and finish once submitted (FAANG, Engineering, Ultra, Startup).
+- **Chat** roles produce no artifacts and talk with you until paused or closed (Personal Assistant, Quest Master).
+- **Observer** roles join team meetings when invited (four of Discussion Club's five personalities).
+
+## Running on Splash
+
+[Splash](https://github.com/incoai/splash) is Inco AI's open-source inference engine for Apple silicon (M3 or newer, macOS 26.4+, at least 36 GB unified memory; 48 GB+ recommended). Two ways to use it:
+
+- **Inside LM Studio:** install **Splash (Metal)** under **Settings → Runtime → Experimental backends** (LM Studio's [setup guide](https://lmstudio.ai/blog/splash-engine) mentions Bionic, but regular LM Studio includes the same backend).
+- **Directly:** run Splash 1.7.4+ via `splash serve` (default `http://127.0.0.1:8000`) and select **Splash** in **Settings → LLM**.
+
+A Splash server serves one model until restarted. NanoTeams auto-selects the served model (keeping an explicit matching `--served-model-name` alias) across status checks, Test Connection, Refresh, role steps, one-shot calls, and a single transparent retry on mid-step restarts (`404 model_not_found`), while rejecting a different server on that address. Single benchmarks adopt the served model before starting; multi-model sweeps reject stale names so leaderboard rows stay accurate. Add `--api-key` as the API token in **Settings → LLM** if configured.
+
+Exploratory Search still needs LM Studio for embeddings, and Downloaded Models can't list or delete Splash models. Tested live on Splash 1.7.4 with a chat team in both tool-calling modes plus one benchmark run; a server started with an API key and a restart with another model while a role runs haven't been tested live yet.
 
 ## My Current Stack
 
-My favorite stack right now is **[LM Studio](https://lmstudio.ai)** with the **[Splash](#running-on-splash)** engine, running Inco AI's Splash builds of two Qwen models, each with its own draft model for speculative decoding:
+Right now I run **[LM Studio](https://lmstudio.ai)** with **[Splash](#running-on-splash)** using Inco AI's Splash builds of two Qwen models with draft models for speculative decoding:
 
 | Model | Hugging Face | LM Studio shows |
 |-------|--------------|-----------------|
 | **qwen3.6-35b-a3b-splash** | [incoai/Qwen3.6-35B-A3B-Splash](https://huggingface.co/incoai/Qwen3.6-35B-A3B-Splash) | Vision · Tool use · Reasoning |
 | **qwen3.8-27b-splash** | [incoai/Qwen3.8-27B-Splash](https://huggingface.co/incoai/Qwen3.8-27B-Splash) | Vision · Tool use · Reasoning |
 
-NanoTeams works with any model you can run in Ollama, LM Studio, or Splash, so on a Mac that can't run Splash, pick what fits and let [Model Benchmark](#model-benchmark) tell you which is fastest. If you have a favorite local LLM, [open an issue](https://github.com/jmstajim/NanoTeams/issues) and I'd love to make **NanoTeams** work better with it.
+NanoTeams works with any model in Ollama, LM Studio, or Splash; use [Model Benchmark](#model-benchmark) to compare speeds on your Mac, or [open an issue](https://github.com/jmstajim/NanoTeams/issues) if you'd like better support for a specific model.
 
 ## Build from Source
 
@@ -178,13 +192,16 @@ xcodebuild -project NanoTeams.xcodeproj -scheme NanoTeams -configuration Release
 ## FAQ
 
 ### Is NanoTeams a local, offline alternative to Cursor, Claude Code, Codex, or GitHub Copilot?
-Yes. NanoTeams runs on a local model in Ollama, LM Studio, or Splash with no account, API key, or subscription, and keeps working offline after the first download. It can also work alongside them: through [External Agents](#external-agents-claude-code-codex-or-cursor-as-the-supervisor-beta) (beta), a coding agent such as Claude Code can hand tasks to your local team. It's a native Mac app, not a CLI or a VS Code extension.
+Yes. It runs on local models in Ollama, LM Studio, or Splash with no account, API key, or subscription, and works offline after the first download. It also pairs with them via [External Agents](#external-agents-claude-code-codex-or-cursor-as-the-supervisor-beta) (beta), where an external coding agent such as Claude Code can hand tasks to your local team. It's a native Mac app, not a CLI or VS Code extension.
+
+### Can NanoTeams run autonomously?
+Yes. Turn on the **Autovisor** with a goal and a local model creates, schedules, answers, reviews, and closes tasks across your work folder (with a 3-hour default sleep timer and opt-in macOS Calendar, Reminders, and Contacts), or switch its driver to **External Agent (MCP)** to let an external coding agent such as Claude Code (beta) supervise instead.
 
 ### Is NanoTeams free?
-Yes. It's open-source (MIT), with no subscriptions, no API keys, and no usage limits. You only pay for the hardware your local LLM runs on.
+Yes — open-source (MIT) with no subscriptions, API keys, or usage limits. You only pay for your Mac hardware.
 
 ### Do I need an internet connection?
-No, after the initial download of Ollama, LM Studio, or Splash and a model. An MCP tool server you reach over the network still needs that network.
+No, after downloading Ollama, LM Studio, or Splash and a model. An MCP tool server you reach over the network, or a cloud-backed external agent, still needs that network.
 
 ### Why use NanoTeams instead of a hosted AI assistant?
 Hosted assistants run massive frontier models in the cloud and are excellent at what they do. NanoTeams is for when your code or data can't leave the machine, when you don't want a subscription or per-token bill, or when you want specialized roles and artifact pipelines around whichever local model you prefer.
@@ -195,6 +212,6 @@ For questions, issues, or feature requests, [open an issue](https://github.com/j
 
 ---
 
-**If NanoTeams is useful, [⭐ star the repo](https://github.com/jmstajim/NanoTeams)** — stars are how other local-LLM developers find it. For release notifications without the noise, use **Watch → Custom → Releases**.
+**If NanoTeams is useful, [⭐ star the repo](https://github.com/jmstajim/NanoTeams)** — stars help other local-LLM developers find it. For release notifications only, use **Watch → Custom → Releases**.
 
 **[Download for macOS](https://github.com/jmstajim/NanoTeams/releases/latest/download/NanoTeams.app.zip)** · [Get started](#getting-started) · [All releases](https://github.com/jmstajim/NanoTeams/releases)

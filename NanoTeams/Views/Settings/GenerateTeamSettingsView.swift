@@ -12,17 +12,7 @@ struct GenerateTeamSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.xl) {
-                HStack(spacing: Spacing.s) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(Colors.info)
-                    Text("All settings are optional. Empty fields fall back to the global LLM config and built-in prompt.")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .cardStyle()
-
+            VStack(spacing: Spacing.s) {
                 GenerateTeamLLMOverrideCard(
                     config: config,
                     onTokenSaveError: { error in
@@ -37,7 +27,7 @@ struct GenerateTeamSettingsView: View {
 
                 GenerateTeamDefaultsCard(config: config)
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

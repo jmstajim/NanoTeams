@@ -660,17 +660,13 @@ final class ESearchFileScannerTailTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(reason, "symlink points outside the work folder")
     }
 
-    /// `canAdopt`'s second gate: the PER-QUERY cap, which the budget test above it cannot stand
-    /// in for. A speculative scan sees empty buckets, so it cannot know one is already full —
-    /// and with several queries the total can sit far below the page budget while one bucket
-    /// overflows. Adopting such a candidate makes the parallel page differ from the serial one.
+    /// `canAdopt`'s gates: a speculative scan sees empty buckets, so it must be rejected if
+    /// merging would push any bucket over `collectBudget`, if a bucket is already full and the
+    /// candidate scanned lines, or if the merged Pass-1 fair share reaches `collectBudget`.
+    /// Adopting any of those would let the parallel scan diverge from the sequential one.
     ///
-    /// Driven directly because the executor reaches this arm only on a fixture where a prolific
-    /// term saturates while the page does not, and the equivalence test next door asserts the
-    /// OUTCOME of that repair rather than the decision.
-    ///
-    /// RED: drop the per-query loop from `canAdopt` → the saturating candidate is adopted and
-    /// the first assertion fails.
+    /// RED: drop the per-bucket cap or fair-share check from `canAdopt` → the saturating
+    /// candidate is adopted and the assertions below fail.
     func testCanAdopt_rejectsACandidateThatWouldOverfillOneQuerysBucket() {
         let match = SearchMatch(path: "a.swift", line: 1, text: "ALPHA",
                                 context_before: nil, context_after: nil)
@@ -678,28 +674,51 @@ final class ESearchFileScannerTailTests: XCTestCase, @unchecked Sendable {
             needles: [LineScanner.CompiledNeedle("ALPHA"), LineScanner.CompiledNeedle("BETA")],
             regexes: [nil, nil],
             contextBefore: 0, contextAfter: 0,
-            // Deliberately far apart: the page has ample room, so only the bucket can refuse.
-            perQueryCap: 2, collectBudget: 100,
+            // Two queries, collectBudget = 4, perQueryCap = 2: bucket 0 can hold up to 4 for
+            // Pass-2 greedy fill while Pass-1 fair share saturates only when min(b0,2)+min(b1,2) >= 4.
+            perQueryCap: 2, collectBudget: 4,
             asciiFoldMatchesLocale: LineScanner.asciiFoldMatchesLocale,
             resolver: SandboxPathResolver(workFolderRoot: tempDir))
 
         var accumulated = SearchScanResults(queryCount: 2)
-        accumulated.perQueryMatches[0] = [match, match]
-        accumulated.totalMatchCount = 2
+        accumulated.perQueryMatches[0] = [match, match, match]
+        accumulated.totalMatchCount = 3
 
-        var candidate = SearchScanResults(queryCount: 2)
-        candidate.perQueryMatches[0] = [match]
-        candidate.totalMatchCount = 1
+        var overBucket = SearchScanResults(queryCount: 2)
+        overBucket.perQueryMatches[0] = [match, match]
+        overBucket.totalMatchCount = 2
+        XCTAssertFalse(accumulated.canAdopt(overBucket, plan: plan),
+                       "bucket 0 would hold 5 > collectBudget(4) while fair share is only 2")
 
-        XCTAssertFalse(accumulated.canAdopt(candidate, plan: plan),
-                       "bucket 0 would hold 3 of a 2-match cap while the page holds 3 of 100")
+        // Control: one match in bucket 1 keeps both buckets <= 4 and fair share 2+1 = 3 < 4.
+        var fits = SearchScanResults(queryCount: 2)
+        fits.perQueryMatches[1] = [match]
+        fits.totalMatchCount = 1
+        XCTAssertTrue(accumulated.canAdopt(fits, plan: plan))
 
-        // Control: the same candidate in the OTHER bucket fits, so the refusal is about the cap
-        // and not about the candidate.
-        var otherBucket = SearchScanResults(queryCount: 2)
-        otherBucket.perQueryMatches[1] = [match]
-        otherBucket.totalMatchCount = 1
-        XCTAssertTrue(accumulated.canAdopt(otherBucket, plan: plan))
+        // Fair-share saturation: two matches in bucket 1 reach fair share 2+2 = 4 >= collectBudget.
+        var saturatesFairShare = SearchScanResults(queryCount: 2)
+        saturatesFairShare.perQueryMatches[1] = [match, match]
+        saturatesFairShare.totalMatchCount = 2
+        XCTAssertFalse(accumulated.canAdopt(saturatesFairShare, plan: plan),
+                       "merged fair share 4 >= collectBudget(4) must re-scan sequentially")
+
+        // Already-full bucket with scanned lines must re-scan so skipped-bucket stats stay exact.
+        var fullBucket = SearchScanResults(queryCount: 2)
+        fullBucket.perQueryMatches[0] = [match, match, match, match]
+        fullBucket.totalMatchCount = 4
+        var scannedZeroHit = SearchScanResults(queryCount: 2)
+        scannedZeroHit.stats.linesScanned = 3
+        XCTAssertFalse(fullBucket.canAdopt(scannedZeroHit, plan: plan))
+
+        // count_only walks the entire scope and always adopts.
+        let countPlan = SearchScanPlan(
+            needles: plan.needles, regexes: plan.regexes,
+            contextBefore: 0, contextAfter: 0,
+            perQueryCap: 2, collectBudget: 4,
+            asciiFoldMatchesLocale: plan.asciiFoldMatchesLocale,
+            resolver: plan.resolver, countOnly: true)
+        XCTAssertTrue(accumulated.canAdopt(overBucket, plan: countPlan))
     }
 
     // NOTE — `scanFile`'s "document extractor could not open file" arm is NOT

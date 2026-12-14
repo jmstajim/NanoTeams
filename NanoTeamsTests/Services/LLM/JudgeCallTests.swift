@@ -431,6 +431,56 @@ final class JudgeCallTests: XCTestCase {
         XCTAssertFalse(JudgeFailClosedReason.isFailClosed("Action judge call failed"),
                        "the prefix includes the opening parenthesis the runtime writes")
     }
+
+    // MARK: - P2.3: In-stream content repetition loop abort without maxOutputTokens
+
+    func testContentRepetitionLoop_abortsEarlyAndFailsClosedWithoutMaxOutputTokens() async {
+        let client = JudgeLoopingContentClient(
+            chunk: "Analyzing command safety and checking policy again. ",
+            totalChunks: 50)
+        let outcome = await JudgeCall.run(
+            opening: Self.opening, config: LLMConfig(), override: nil, client: client, logger: nil)
+
+        XCTAssertEqual(outcome, .parsed(.noVerdict), "looping judge content must fail closed as no verdict")
+        XCTAssertNil(client.lastMaxOutputTokens, "judge calls must keep maxOutputTokens == nil (R2.4.1 / R2.5.8)")
+        XCTAssertLessThan(client.yieldedChunks, 50, "loop detector should abort the stream early")
+    }
+}
+
+private final class JudgeLoopingContentClient: LLMClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private let chunk: String
+    private let totalChunks: Int
+    private var _yieldedChunks = 0
+    private var _lastMaxOutputTokens: Int?
+
+    init(chunk: String, totalChunks: Int) {
+        self.chunk = chunk
+        self.totalChunks = totalChunks
+    }
+
+    var yieldedChunks: Int { lock.withLock { _yieldedChunks } }
+    var lastMaxOutputTokens: Int? { lock.withLock { _lastMaxOutputTokens } }
+
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
+
+    func streamChat(
+        config: LLMConfig, messages _: [ChatMessage], tools _: [ToolSchema],
+        logger _: NetworkLogger?, stepID _: String?, roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _lastMaxOutputTokens = config.maxOutputTokens }
+        let chunk = self.chunk
+        let total = self.totalChunks
+        return AsyncThrowingStream(unfolding: { [weak self] in
+            guard let self else { return nil }
+            let emit = self.lock.withLock { () -> Bool in
+                guard self._yieldedChunks < total else { return false }
+                self._yieldedChunks += 1
+                return true
+            }
+            return emit ? StreamEvent(contentDelta: chunk) : nil
+        })
+    }
 }
 
 // MARK: - Test doubles

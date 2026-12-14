@@ -43,7 +43,7 @@ struct ExternalAgentCallDetailBody: View {
                     .font(Typography.termBase)
                     .foregroundStyle(Colors.textSecondary)
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let call):
             ToolCallDetailBody(
@@ -59,11 +59,44 @@ struct ExternalAgentCallDetailBody: View {
                 message: Self.unavailableMessage,
                 systemImage: "exclamationmark.triangle"
             )
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     static let unavailableMessage =
         "The request and response of this call are no longer on disk: its task was deleted, the work folder changed, or the file could not be read."
+}
+
+#Preview("External Call — Loaded & Evicted") {
+    let previewDate = Calendar.current.date(
+        from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
+    ) ?? Date()
+    let sampleCall = ExternalAutovisorFullCall(
+        id: UUID(),
+        arguments: "{\"task_id\":12,\"include_artifacts\":true}",
+        response: "{\"status\":\"running\",\"pending_questions\":0}"
+    )
+    VStack(spacing: 0) {
+        ExternalAgentCallDetailBody(
+            toolName: "task_status",
+            isError: false,
+            createdAt: previewDate,
+            load: { sampleCall }
+        )
+        .frame(height: 300)
+
+        TerminalDivider()
+
+        ExternalAgentCallDetailBody(
+            toolName: "read_artifact",
+            isError: false,
+            createdAt: previewDate,
+            load: { nil }
+        )
+        .frame(height: 220)
+    }
+    .frame(width: 560)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
 }

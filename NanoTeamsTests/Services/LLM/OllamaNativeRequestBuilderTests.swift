@@ -238,4 +238,29 @@ final class OllamaNativeRequestBuilderTests: XCTestCase {
         XCTAssertFalse(json.contains("\"thinking\""), json)
         XCTAssertFalse(json.contains("SECRET-REASONING"), json)
     }
+
+    /// A tool-less follow-up (e.g. compaction summary) over a native transcript that ALREADY
+    /// carries `assistant(toolCalls:)` MUST keep the native wire (no Harmony `<|call|>` re-encoding)
+    /// while omitting `tools` (`nil`, never `[]`).
+    func testNative_toolLessRequestWithNativeHistory_keepsNativeWireAndOmitsTools() throws {
+        let request = OllamaClient.buildRequest(
+            config: config(.native),
+            messages: [
+                ChatMessage(role: .system, content: "S"),
+                ChatMessage(role: .user, content: "go"),
+                ChatMessage(role: .assistant, content: "Reading.",
+                            toolCalls: [ChatToolCall(id: "c1", name: "read_file", argumentsJSON: #"{"path":"A.swift"}"#)]),
+                ChatMessage(role: .tool, content: #"{"ok":true}"#, toolCallID: "c1"),
+                ChatMessage(role: .user, content: "Summarize."),
+            ],
+            tools: [])
+        XCTAssertNil(request.tools, "no tools array when catalog is empty")
+        let turns = nonSystem(request)
+        XCTAssertEqual(turns.map(\.role), ["user", "assistant", "tool", "user"])
+        XCTAssertEqual(turns[1].toolCalls?.map(\.function.name), ["read_file"])
+        XCTAssertEqual(turns[2].toolName, "read_file")
+        let json = try encoded(request)
+        XCTAssertFalse(json.contains("<|call|>"), "must never re-encode native history as Harmony text")
+        XCTAssertFalse(json.contains("\"tools\""), "must omit tools key when empty")
+    }
 }

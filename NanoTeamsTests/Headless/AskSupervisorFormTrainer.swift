@@ -109,6 +109,16 @@ final class AskSupervisorFormTrainer {
         let started = Date()
         let configuration = Self.makeConfiguration(config: config)
         orchestrator = makeOrchestrator(configuration)
+        if configuration.llmProvider.modelChosenByServer {
+            switch await orchestrator.llmExecutionService.resolveServedModel(
+                config: configuration.globalLLMConfig)
+            {
+            case .resolved(let resolved):
+                configuration.llmModelName = resolved.modelName
+            case .foreignServer(let message):
+                throw LLMClientError.providerError(message)
+            }
+        }
 
         let projectURL = URL(fileURLWithPath: config.projectPath)
         await orchestrator.openWorkFolder(projectURL)
@@ -148,7 +158,7 @@ final class AskSupervisorFormTrainer {
         let result = AskSupervisorFormTrainerRunResult(
             provider: config.resolvedProvider.rawValue,
             baseURL: config.resolvedBaseURL,
-            model: config.resolvedModel,
+            model: configuration.llmModelName,
             team: teamName,
             supervisorTask: config.resolvedSupervisorTask,
             taskID: taskID,

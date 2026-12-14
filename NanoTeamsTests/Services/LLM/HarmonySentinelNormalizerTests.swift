@@ -715,4 +715,76 @@ final class HarmonySentinelNormalizerTests: XCTestCase {
         XCTAssertEqual(name, "<|call|")
         XCTAssertFalse(name?.contains("secret") ?? true)
     }
+
+    // MARK: - T0 / R113: ChatML `<tool_call>` unrepaired-sentinel diagnosis & native nudges
+
+    func testUnrepairedSentinel_chatMLFunctionTagAndJSONPayload_nameToolCallSentinel() {
+        let functionTag = "<tool_call>\n<function=list_tasks>\n</function>\n</tool_call>"
+        XCTAssertEqual(HarmonySentinelNormalizer.unrepairedSentinel(in: functionTag), "<tool_call>")
+
+        let chatMLJSON = "<tool_call>\n{\"name\":\"list_tasks\",\"arguments\":{}}\n</tool_call>"
+        XCTAssertEqual(HarmonySentinelNormalizer.unrepairedSentinel(in: chatMLJSON), "<tool_call>")
+    }
+
+    func testUnrepairedSentinel_chatMLProseOrCanonicalCall_staysNil() {
+        XCTAssertNil(HarmonySentinelNormalizer.unrepairedSentinel(
+            in: "Qwen emits <tool_call> tags when trained on ChatML."))
+        XCTAssertNil(HarmonySentinelNormalizer.unrepairedSentinel(
+            in: "<|call|>{\"name\":\"list_tasks\",\"arguments\":{}}<|end|>"))
+    }
+
+    /// P0.8: every `.native` nudge arm must emit zero Harmony syntax tokens (`<|call|>`, `<|end|>`,
+    /// `<|channel|>`) while anchoring on the turn immediately before the note and naming only
+    /// tools inside `allowedToolNames`.
+    func testNativeModeNudges_emitZeroHarmonySyntax_andRespectAllowedTools() {
+        let allowed: Set<String> = [ToolNames.readFile, ToolNames.askSupervisor]
+        let nativeNudges = [
+            NoToolTurnNudges.missingToolName(allowedToolNames: allowed, mode: .native),
+            NoToolTurnNudges.toolNameInsideArguments(allowedToolNames: allowed, mode: .native),
+            NoToolTurnNudges.malformedJSON(defect: "unexpected EOF", allowedToolNames: allowed, failingToolName: ToolNames.readFile, mode: .native),
+            NoToolTurnNudges.noCallEnvelope(allowedToolNames: allowed, mode: .native),
+            NoToolTurnNudges.unrecognisedSentinel(sentinel: "<tool_call>", allowedToolNames: allowed, mode: .native),
+            LLMExecutionService.noToolCallNudge(allowedToolNames: allowed, questionnaire: false, mode: .native),
+            LLMExecutionService.repetitiveNonToolNudge(count: 3, allowedToolNames: allowed, questionnaire: false, mode: .native),
+            LLMExecutionService.missingArtifactsNudge(missing: ["Spec"], mode: .native),
+        ]
+        for nudge in nativeNudges {
+            for token in ["<|call|>", "<|end|>", "<|channel|>", "<|message|>"] {
+                XCTAssertFalse(nudge.contains(token), "Native nudge leaked Harmony token `\(token)`: \(nudge)")
+            }
+            XCTAssertFalse(nudge.contains("Your previous"), nudge)
+            XCTAssertFalse(nudge.contains("Your last"), nudge)
+            XCTAssertFalse(nudge.lowercased().contains("please"), nudge)
+        }
+    }
+
+    /// `#9 §4.2`: in `.promptTaught` mode, non-questionnaire no-tool nudges and
+    /// `missingArtifactsNudge` append `callShapeClause` (`<|call|>...<|end|>`), while the
+    /// `questionnaire: true` + `ask_supervisor_form` arm omits it (preserving the form pin).
+    func testPromptTaughtNoToolNudges_attachCallShapeClause_exceptOnQuestionnaireFormArm() {
+        let withForm: Set<String> = [ToolNames.askSupervisor, ToolNames.askSupervisorForm, ToolNames.readFile]
+
+        let plainNoTool = LLMExecutionService.noToolCallNudge(
+            allowedToolNames: withForm, questionnaire: false, mode: .promptTaught)
+        XCTAssertTrue(plainNoTool.contains("<|call|>"), plainNoTool)
+
+        let formNoTool = LLMExecutionService.noToolCallNudge(
+            allowedToolNames: withForm, questionnaire: true, mode: .promptTaught)
+        XCTAssertTrue(formNoTool.contains(ToolNames.askSupervisorForm), formNoTool)
+        XCTAssertFalse(formNoTool.contains("<|call|>"),
+                       "Questionnaire form arm must not attach a non-form callShapeClause: \(formNoTool)")
+
+        let plainRep = LLMExecutionService.repetitiveNonToolNudge(
+            count: 3, allowedToolNames: withForm, questionnaire: false, mode: .promptTaught)
+        XCTAssertTrue(plainRep.contains("<|call|>"), plainRep)
+
+        let formRep = LLMExecutionService.repetitiveNonToolNudge(
+            count: 3, allowedToolNames: withForm, questionnaire: true, mode: .promptTaught)
+        XCTAssertTrue(formRep.contains(ToolNames.askSupervisorForm), formRep)
+        XCTAssertFalse(formRep.contains("<|call|>"), formRep)
+
+        let missingPrompt = LLMExecutionService.missingArtifactsNudge(
+            missing: ["Spec"], mode: .promptTaught)
+        XCTAssertTrue(missingPrompt.contains("<|call|>"), missingPrompt)
+    }
 }

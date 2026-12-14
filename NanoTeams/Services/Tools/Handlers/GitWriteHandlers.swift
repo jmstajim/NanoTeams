@@ -80,7 +80,7 @@ nonisolated struct GitAddTool: ToolHandler {
                     // git said so before this tool expanded the positives itself, and the
                     // sentence is the same one. A bare `.` over a clean tree is not: nothing to
                     // stage is the whole truth about it.
-                    guard paths.allSatisfy({ $0.trimmingCharacters(in: .whitespaces) == "." })
+                    guard positives.allSatisfy({ $0 == "." })
                     else {
                         return makeErrorResult(
                             toolName: Self.name, args: args,
@@ -397,7 +397,7 @@ nonisolated struct GitStashTool: ToolHandler {
                     "Stash operation to perform.",
                     enumValues: StashAction.allCases.map(\.rawValue)),
                 "message": JS.string(),
-                "index": JS.integer("0-based index into the stash list."),
+                "index": JS.integer("0-based index into the stash list.", minimum: 0),
                 "include_untracked": JS.boolean(),
             ],
             required: ["action"]
@@ -440,7 +440,9 @@ nonisolated struct GitStashTool: ToolHandler {
                     "message", supplied: message != nil, appliesTo: ["push"],
                     toolName: Self.name, args: args) { return rejected }
                 if let rejected = rejectInapplicable(
-                    "include_untracked", supplied: args["include_untracked"] != nil, appliesTo: ["push"],
+                    "include_untracked",
+                    supplied: args["include_untracked"] != nil && !(args["include_untracked"] is NSNull),
+                    appliesTo: ["push"],
                     toolName: Self.name, args: args) { return rejected }
             }
             if !stashIndexVerbs.contains(action),

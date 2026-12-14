@@ -35,22 +35,25 @@ struct ReadOnlyAttachmentGrid: View {
             .map { Clip.derived(text: $0.element, ordinal: $0.offset, seed: clipSeed) }
 
         if !resolvedFiles.isEmpty || !nonEmptyClips.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(spacing: Spacing.s) {
-                    ForEach(nonEmptyClips) { clip in
-                        ClipCell(text: clip.text)
-                    }
-                    ForEach(resolvedFiles, id: \.relativePath) { file in
-                        FileCell(url: file.url, relativePath: file.relativePath, isImage: file.isImage)
-                    }
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 68, maximum: 84), spacing: Spacing.xsPlus)],
+                spacing: Spacing.xsPlus
+            ) {
+                ForEach(nonEmptyClips) { clip in
+                    ClipCell(text: clip.text)
                 }
-                .padding(Spacing.s)
+                ForEach(resolvedFiles, id: \.relativePath) { file in
+                    FileCell(url: file.url, relativePath: file.relativePath, isImage: file.isImage)
+                }
             }
-            .scrollIndicators(.never)
-            .frame(height: 80)
+            .padding(Spacing.s)
             .background(
-                RoundedRectangle.squircle(CornerRadius.small)
+                Rectangle()
                     .fill(Colors.surfaceCard)
+            )
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
             )
         }
     }
@@ -91,7 +94,7 @@ private struct FileCell: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 48, height: 48)
-                .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
+                .clipShape(Rectangle())
                 .onTapGesture { quickLookURL = url }
 
             Text(url.lastPathComponent)
@@ -99,9 +102,9 @@ private struct FileCell: View {
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: 64)
+                .frame(maxWidth: 76)
         }
-        .frame(width: 64)
+        .help(url.lastPathComponent)
         .quickLookPreview($quickLookURL)
         .task {
             if let attachment = try? StagedAttachment(url: url, stagedRelativePath: relativePath) {
@@ -120,20 +123,21 @@ private struct ClipCell: View {
 
     var body: some View {
         let kind = ClipCellPresentation.resolve(text)
+        let title = label(kind: kind)
 
         VStack(spacing: Spacing.xxs) {
             tile(kind: kind)
                 .onTapGesture { isShowingPopover = true }
 
-            Text(label(kind: kind))
+            Text(title)
                 .font(Typography.term2xs)
                 .foregroundStyle(isPlain(kind) ? Colors.textSecondary : Colors.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: 64)
+                .frame(maxWidth: 76)
         }
-        .frame(width: 64)
-        .popover(isPresented: $isShowingPopover) {
+        .help(title)
+        .terminalPopover(isPresented: $isShowingPopover) {
             ClipPopoverContent(text: text)
         }
     }
@@ -148,33 +152,32 @@ private struct ClipCell: View {
                 .frame(width: 48, height: 48)
                 .background(Colors.surfacePrimary)
                 .overlay {
-                    RoundedRectangle.squircle(CornerRadius.micro)
+                    Rectangle()
                         .strokeBorder(Colors.accentBorder, lineWidth: 1)
                 }
-                .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
+                .clipShape(Rectangle())
         case .sourced(_, let body):
             bodyTile(text: body, border: Colors.accentBorder)
         case .plain(let body):
-            bodyTile(text: body, border: Colors.borderSubtle)
+            bodyTile(text: body, border: Colors.borderSubtle.opacity(0.55))
         }
     }
 
     private func bodyTile(text: String, border: Color) -> some View {
-        Text(text)
-            .font(.system(size: 6, weight: .ultraLight))
+        Text(String(text.prefix(16)))
+            .font(Typography.term2xs)
             .foregroundStyle(Colors.textSecondary)
-            .lineLimit(5)
-            .lineSpacing(0)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .lineLimit(1)
+            .fixedSize()
             .padding(Spacing.xs)
-            .frame(width: 48, height: 48)
+            .frame(width: 48, height: 48, alignment: .topLeading)
             .background(Colors.surfacePrimary)
             .overlay {
-                RoundedRectangle.squircle(CornerRadius.micro)
+                Rectangle()
                     .strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
+            .clipShape(Rectangle())
+            .accessibilityHidden(true)
     }
 
     private func label(kind: ClipCellPresentation.Kind) -> String {

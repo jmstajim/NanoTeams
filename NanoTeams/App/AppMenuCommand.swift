@@ -26,6 +26,7 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
     case closeWorkFolder
     case newTask
     case watchtower
+    case autovisor
     case activeTask
     case quickTask
     case startRun
@@ -52,6 +53,7 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
         case .closeWorkFolder: return .post(.closeProject)
         case .newTask: return .post(.createNewTask)
         case .watchtower: return .post(.navigateToWatchtower)
+        case .autovisor: return .post(.navigateToAutovisor)
         case .activeTask: return .post(.navigateToActiveTask)
         case .quickTask: return .toggleQuickCapture
         case .startRun: return .post(.startRun)
@@ -68,6 +70,7 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
         case .closeWorkFolder: return "Close Work Folder"
         case .newTask: return "New Task..."
         case .watchtower: return "Watchtower"
+        case .autovisor: return "Autovisor"
         case .activeTask: return "Active Task"
         case .quickTask: return "Quick Task..."
         case .startRun: return "Start Run..."
@@ -85,6 +88,7 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
         case .closeWorkFolder: return "w"
         case .newTask: return "n"
         case .watchtower: return "1"
+        case .autovisor: return "2"
         case .activeTask: return "3"
         case .quickTask: return "0"
         case .startRun: return "r"
@@ -95,7 +99,7 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
 
     var shortcutModifiers: EventModifiers {
         switch self {
-        case .openWorkFolder, .newTask, .watchtower, .activeTask, .startRun, .resume:
+        case .openWorkFolder, .newTask, .watchtower, .autovisor, .activeTask, .startRun, .resume:
             return .command
         case .closeWorkFolder, .pause:
             return [.command, .shift]

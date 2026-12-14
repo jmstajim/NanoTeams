@@ -117,13 +117,19 @@ struct SupervisorInquiryCard: View {
         } label: {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                    DisclosureChevron(isExpanded: !isCollapsed)
+                    DisclosureChevron(isExpanded: !isCollapsed, color: Colors.textSecondary)
                     Text("\(number). \(question.prompt)")
                         .font(Typography.termBase.weight(.medium))
+                        .monospacedDigit()
                         .foregroundStyle(Colors.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    MonoLabel(text: Self.kindLabel(question.kind), size: .xs)
+                    Text(Self.kindLabel(question.kind).uppercased())
+                        .font(Typography.term2xs.weight(.medium))
+                        .tracking(Typography.labelTracking)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 if isCollapsed {
                     // The pair the composer's own collapsed preview wears one row above this
@@ -213,7 +219,7 @@ struct SupervisorInquiryCard: View {
                     // No `.font` here: the innermost application wins, and this glyph's 10pt
                     // made it the one composer icon smaller than the cell it sits in.
                     Image(systemName: "xmark")
-                        .foregroundStyle(Colors.textTertiary)
+                        .foregroundStyle(Colors.textSecondary)
                 }
                 // The composer's own icon cell, applied by the ONE seam that owns it
                 // (`IconButtonHitAreaPinTests`): a hand-rolled frame here would be a second
@@ -372,6 +378,7 @@ private enum InquiryCardPreview {
     }
     .frame(width: 460, height: 520)
     .background(Colors.surfaceElevated)
+    .fontDesign(.monospaced)
 }
 
 #Preview("Inquiry Card — partly answered") {
@@ -383,5 +390,6 @@ private enum InquiryCardPreview {
     }
     .frame(width: 460, height: 520)
     .background(Colors.surfaceElevated)
+    .fontDesign(.monospaced)
 }
 #endif

@@ -127,10 +127,16 @@ nonisolated extension StepExecution {
     /// paid on the same cadence as the thing that reads it, once per request rather than per
     /// body pass.
     var lastSupervisorAskResolution: MessageSourceContext? {
+        // An idle-park continuation (`wait_for_events`) populates `step.supervisorAnswer` while
+        // appending `.supervisorMessage` or `.supervisorFeedback` instead of `.supervisorAnswer`.
+        // Stopping at that utterance keeps an earlier `[ Ask as form ]` directive from masking
+        // the subsequent human continuation in `PromptBuilder` / `PipelineContext`.
+        let isIdlePark = supervisorQuestion?.trimmingCharacters(in: .whitespacesAndNewlines)
+            == AutovisorConstants.idleParkQuestion
         for message in llmConversation.reversed() {
-            if let context = message.sourceContext, context.resolvesSupervisorAsk {
-                return context
-            }
+            guard let context = message.sourceContext else { continue }
+            if context.resolvesSupervisorAsk { return context }
+            if isIdlePark && context.rendersAsSupervisorUtterance { return nil }
         }
         return nil
     }

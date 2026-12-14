@@ -56,6 +56,8 @@ final class ComputerUseCancellationTests: XCTestCase, @unchecked Sendable {
     private struct PointerRun: Sendable {
         let performed: Bool
         let messageCount: Int
+        let firstRole: MessageRole?
+        let firstContent: String
     }
 
     /// Runs the pointer path inside a task that is guaranteed to be cancelled first when
@@ -75,7 +77,11 @@ final class ComputerUseCancellationTests: XCTestCase, @unchecked Sendable {
                 stepID: "role-1", taskID: 1, capture: capture,
                 conversationMessages: &messages,
                 perform: { _ in performed = true; return "Clicked." })
-            return PointerRun(performed: performed, messageCount: messages.count)
+            return PointerRun(
+                performed: performed,
+                messageCount: messages.count,
+                firstRole: messages.first?.role,
+                firstContent: messages.first?.content ?? "")
         }
         if cancelled { task.cancel() }
         return await task.value
@@ -90,15 +96,17 @@ final class ComputerUseCancellationTests: XCTestCase, @unchecked Sendable {
                        "Pause cancelled the step — the click must not reach the user's machine")
     }
 
-    /// A cancelled step is being torn down, so the finalizer must also append nothing: a tool
-    /// result written here lands in a conversation nobody will ever send, and `finalizeToolResult`
-    /// additionally persists a `[CALL]`/`[RESULT]` pair and rewrites the tool card. Silent return
-    /// is what the capture path already does on `CancellationError`.
-    func testCancelledStep_appendsNoToolResult() async {
+    /// P0.4: a cancelled step must still pair the assistant's `tool_call` in `wireTranscript`
+    /// with a `CANCELLED` `.tool` envelope so resuming the paused step never sends an orphaned
+    /// `tool_call` to the provider — without persisting a red error card or touching the OS.
+    func testCancelledStep_appendsCancelledToolResult_toKeepWirePaired() async {
         let run = await runPointer(cancelled: true)
 
-        XCTAssertEqual(run.messageCount, 0,
-                       "a cancelled step must not commit a tool result")
+        XCTAssertEqual(run.messageCount, 1,
+                       "a cancelled step must pair its tool_call with a CANCELLED .tool message")
+        XCTAssertEqual(run.firstRole, .tool)
+        XCTAssertTrue(run.firstContent.contains("\"CANCELLED\""), "got: \(run.firstContent)")
+        XCTAssertTrue(run.firstContent.contains("\"ok\":false"), "got: \(run.firstContent)")
     }
 
     // MARK: - Anti-vacuity

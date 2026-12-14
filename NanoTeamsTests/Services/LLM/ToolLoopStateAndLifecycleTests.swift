@@ -845,6 +845,34 @@ final class ToolLoopStateLoopWarningCoverageTests: XCTestCase {
         XCTAssertEqual(messages.count, 1, "The wire array is the caller's own")
         XCTAssertTrue(persistedUserTurns.isEmpty, "…but the barrier drops the persisted copy")
     }
+
+    /// P1.1: when the wire ends with an unsent `.tool` message, the loop warning folds into
+    /// that trailing `.tool` message (preserving prefix-cache continuity with zero standalone
+    /// `.user` turn and without marking `carriesErrorDirection`), while still falling back to a
+    /// `.user` turn when the wire does not end with `.tool`.
+    func testLoopWarning_foldsIntoTrailingToolMessage_withoutSettingCarriesErrorDirection() async {
+        recordSixReadOnlyCalls()
+        let toolEnvelope = #"{"ok":true,"data":{"path":"a.swift"}}"#
+        var messages: [ChatMessage] = [
+            ChatMessage(role: .assistant, content: nil, toolCalls: [
+                ChatToolCall(id: "tc1", name: ToolNames.readFile, argumentsJSON: #"{"path":"a.swift"}"#),
+            ]),
+            ChatMessage(role: .tool, content: toolEnvelope, toolCallID: "tc1"),
+        ]
+
+        await service.checkAndInjectLoopWarning(
+            stepID: stepID, taskID: task.id, tracker: tracker,
+            allowedToolNames: [ToolNames.askSupervisor], conversationMessages: &messages)
+
+        XCTAssertEqual(messages.count, 2, "Must fold into trailing .tool rather than appending a standalone .user turn")
+        XCTAssertEqual(messages[1].role, .tool)
+        XCTAssertNil(messages[1].carriesErrorDirection,
+                     "Loop warning must NOT set carriesErrorDirection (keeps ToolErrorNotePolicy invariant intact)")
+        let combined = messages[1].content ?? ""
+        XCTAssertTrue(combined.hasPrefix(toolEnvelope), "Original tool envelope must stay intact: \(combined)")
+        XCTAssertTrue(combined.contains("Loop detected"), "Warning must be appended to trailing .tool: \(combined)")
+        XCTAssertEqual(persistedUserTurns.count, 1, "Human feed persistence is unchanged")
+    }
 }
 
 // MARK: - Queued Supervisor message injection: where the gate actually lives
@@ -1507,5 +1535,80 @@ final class StepLifecycleStartGuardCoverageTests: XCTestCase {
             .legacyConversation)
 
         service.cancelAllExecutions()
+    }
+
+    // MARK: - Wave A: mode-aware nudges, loop warnings, and Autovisor memory nesting
+
+    func testTokensOnlyNudge_anchoredAndModeAware() {
+        let tools: Set<String> = [ToolNames.readFile, ToolNames.createArtifact]
+        let pt = NoToolTurnNudges.tokensOnly(allowedToolNames: tools, mode: .promptTaught)
+        XCTAssertTrue(pt.hasPrefix("The turn immediately before this note"), pt)
+        XCTAssertFalse(pt.contains("the last reply"), pt)
+        XCTAssertFalse(pt.contains("completion message"), pt)
+        XCTAssertTrue(pt.contains("<|call|>"), pt)
+
+        let native = NoToolTurnNudges.tokensOnly(allowedToolNames: tools, mode: .native)
+        XCTAssertTrue(native.hasPrefix("The turn immediately before this note"), native)
+        XCTAssertFalse(native.contains("<|"), "native mode must omit Harmony tokens: \(native)")
+        XCTAssertFalse(native.contains("completion message"), native)
+        XCTAssertTrue(native.contains("For example, call `"), native)
+    }
+
+    func testRevisionArtifactsNudge_modeAwareCallShapeClause() {
+        let tools: Set<String> = [ToolNames.readFile, ToolNames.createArtifact]
+        let pt = NoToolTurnNudges.revisionArtifacts(allowedToolNames: tools, mode: .promptTaught)
+        XCTAssertTrue(pt.contains("create_artifact"), pt)
+        XCTAssertTrue(pt.contains("<|call|>"), pt)
+
+        let native = NoToolTurnNudges.revisionArtifacts(allowedToolNames: tools, mode: .native)
+        XCTAssertTrue(native.contains("create_artifact"), native)
+        XCTAssertFalse(native.contains("<|call|>"), "native mode must stay Harmony-free: \(native)")
+    }
+
+    func testLoopWarningMessage_invalidArgsAndExecuteNowIndependentWriteTools() {
+        let ptInvalid = LLMExecutionService.loopWarningMessage(
+            loopDetection: .repetitiveFailure(tool: ToolNames.editFile, count: 3, errorCode: "INVALID_ARGS"),
+            allowedToolNames: [ToolNames.editFile],
+            mode: .promptTaught)
+        XCTAssertFalse(ptInvalid.contains("in your instructions"), ptInvalid)
+        XCTAssertTrue(ptInvalid.contains("`arguments` object"), ptInvalid)
+
+        let nativeInvalid = LLMExecutionService.loopWarningMessage(
+            loopDetection: .repetitiveFailure(tool: ToolNames.editFile, count: 3, errorCode: "INVALID_ARGS"),
+            allowedToolNames: [ToolNames.editFile],
+            mode: .native)
+        XCTAssertFalse(nativeInvalid.contains("in your instructions"), nativeInvalid)
+        XCTAssertFalse(nativeInvalid.contains("`arguments` object"), nativeInvalid)
+
+        let writeOnly = LLMExecutionService.loopWarningMessage(
+            loopDetection: .repetitivePlanning(count: 3),
+            allowedToolNames: [ToolNames.writeFile])
+        XCTAssertTrue(writeOnly.contains("start with write_file."), writeOnly)
+        XCTAssertFalse(writeOnly.contains("edit_file"), writeOnly)
+
+        let editOnly = LLMExecutionService.loopWarningMessage(
+            loopDetection: .repetitivePlanning(count: 3),
+            allowedToolNames: [ToolNames.editFile])
+        XCTAssertTrue(editOnly.contains("start with edit_file."), editOnly)
+        XCTAssertFalse(editOnly.contains("write_file"), editOnly)
+    }
+
+    func testAutovisorPromptBlock_nestsMemoryHeadingsUnderLevel3AndSanitizesControls() {
+        var settings = ProjectSettings.defaults
+        settings.autovisorMemory = "## Autovisor standing memory\n- Keep \u{202E}clean\u{202C}\n### Tasks\n- Task 1"
+        let wf = WorkFolderProjection(
+            state: WorkFolderState(name: "T"),
+            settings: settings,
+            teams: [])
+        mockDelegate.snapshot = WorkFolderContext(
+            projection: wf, tasksIndex: TasksIndex(), toolDefinitions: [], activeTaskID: nil)
+
+        let block = service.autovisorPromptBlock()
+        XCTAssertTrue(block.hasPrefix("### Current memory\n"), block)
+        XCTAssertTrue(block.contains("#### Autovisor standing memory"), block)
+        XCTAssertTrue(block.contains("##### Tasks"), block)
+        XCTAssertTrue(block.contains("- Keep clean"), block)
+        XCTAssertFalse(block.contains("\n## "), "memory headings must not break out to h2: \(block)")
+        XCTAssertFalse(block.unicodeScalars.contains("\u{202E}"), block)
     }
 }

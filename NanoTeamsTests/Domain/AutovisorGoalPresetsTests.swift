@@ -17,13 +17,90 @@ final class AutovisorGoalPresetsTests: XCTestCase {
 
     // MARK: - Catalog invariants
 
-    func testAll_hasExactlyFivePresets_inPinnedOrder() {
+    private var auditPresets: [AutovisorGoalPresets.Preset] {
+        AutovisorGoalPresets.all.filter { $0.id != "personalAssistant" }
+    }
+
+    func testAll_hasExactlySixPresets_withPersonalAssistantFirst() {
         // Order is product surface — it is the picker grid's order.
         XCTAssertEqual(
             AutovisorGoalPresets.all.map(\.id),
-            ["bugHunter", "testCoverageGuardian", "codeQualityJanitor",
+            ["personalAssistant", "bugHunter", "testCoverageGuardian", "codeQualityJanitor",
              "docsMaintainer", "securityAuditor"]
         )
+        XCTAssertEqual(AutovisorGoalPresets.all.first?.name, "Personal Assistant")
+    }
+
+    func testPersonalAssistantPreset_coversStandingMemoryAndInteractiveTools() {
+        guard let preset = AutovisorGoalPresets.all.first(where: { $0.id == "personalAssistant" }) else {
+            return XCTFail("Missing personalAssistant preset")
+        }
+        XCTAssertTrue(preset.goalText.contains("macos_calendar"))
+        XCTAssertTrue(preset.goalText.contains("macos_reminders"))
+        XCTAssertTrue(preset.goalText.contains("macos_contacts"))
+        XCTAssertTrue(preset.goalText.contains("ask_supervisor_form"))
+        XCTAssertTrue(preset.goalText.contains("update_scratchpad"))
+        XCTAssertTrue(preset.goalText.contains("standing memory"))
+        XCTAssertFalse(preset.goalText.lowercased().contains("personal memory"))
+        XCTAssertFalse(preset.goalText.contains(#"scope: "personal""#))
+        XCTAssertTrue(preset.goalText.contains("wait_for_events"))
+        XCTAssertFalse(preset.goalText.lowercased().contains("human"))
+    }
+
+    func testPersonalAssistantPreset_coversAllSixWorkflowsAndPlaybookHygiene() throws {
+        let preset = try XCTUnwrap(
+            AutovisorGoalPresets.all.first(where: { $0.id == "personalAssistant" }),
+            "Missing personalAssistant preset"
+        )
+        let text = preset.goalText
+        let lower = text.lowercased()
+
+        // 1. User knowledge / standing memory
+        XCTAssertTrue(lower.contains("profile"))
+        XCTAssertTrue(lower.contains("preferences"))
+        XCTAssertTrue(lower.contains("routines"))
+        XCTAssertTrue(lower.contains("key people"))
+        XCTAssertTrue(text.contains("update_scratchpad"))
+        XCTAssertTrue(lower.contains("standing memory"))
+        XCTAssertFalse(text.contains(#"scope: "personal""#))
+        XCTAssertFalse(lower.contains("personal memory"))
+
+        // 2. Merge / sort / update
+        XCTAssertTrue(lower.contains("merging"))
+        XCTAssertTrue(lower.contains("deduplicating"))
+        XCTAssertTrue(lower.contains("updating outdated facts"))
+
+        // 3. Cross-linking connections
+        XCTAssertTrue(lower.contains("link related"))
+        XCTAssertTrue(text.contains("macos_contacts"))
+        XCTAssertTrue(text.contains("macos_calendar"))
+        XCTAssertTrue(text.contains("macos_reminders"))
+        XCTAssertTrue(text.contains("list_tasks"))
+
+        // 4. Schedule / calendar / reminders
+        XCTAssertTrue(text.contains("[Current local time: ...]"))
+        XCTAssertTrue(lower.contains("schedule conflicts"))
+        XCTAssertTrue(lower.contains("overdue"))
+
+        // 5. Dropped-in capture without inventing tasks
+        XCTAssertTrue(lower.contains("dropped-in"))
+        XCTAssertTrue(lower.contains("without inventing unsolicited tasks"))
+
+        // 6. Query answers / choice forms
+        XCTAssertTrue(lower.contains("answer questions directly"))
+        XCTAssertTrue(text.contains("ask_supervisor_form"))
+        XCTAssertTrue(lower.contains("choice card"))
+
+        // Hygiene: zero ALL-CAPS label banners, zero "You are" opener, clean user-authored lint.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(trimmed.hasPrefix("You are"),
+                       "personalAssistant must not open with persona filler 'You are...' (R4.3.3)")
+        let allCapsLabelPattern = try NSRegularExpression(pattern: #"\b[A-Z][A-Z ]{2,}:"#)
+        let range = NSRange(text.startIndex..., in: text)
+        XCTAssertNil(allCapsLabelPattern.firstMatch(in: text, range: range),
+                     "personalAssistant must not carry ALL-CAPS label banners (R1.5.1)")
+        XCTAssertTrue(AutovisorGoalLint.scanUserAuthored(text).isEmpty,
+                      "personalAssistant must pass AutovisorGoalLint.scanUserAuthored cleanly")
     }
 
     func testAll_fieldsNonEmpty() {
@@ -50,7 +127,7 @@ final class AutovisorGoalPresetsTests: XCTestCase {
             "securityAuditor": "reports/security-findings.md",
         ]
         XCTAssertEqual(Set(expected.values).count, expected.count)
-        for preset in AutovisorGoalPresets.all {
+        for preset in auditPresets {
             guard let path = expected[preset.id] else {
                 XCTFail("No expected report path pinned for \(preset.id)")
                 continue
@@ -114,13 +191,13 @@ final class AutovisorGoalPresetsTests: XCTestCase {
     }
 
     func testAll_goalTextForbidsFixing() {
-        for preset in AutovisorGoalPresets.all {
+        for preset in auditPresets {
             XCTAssertTrue(preset.goalText.lowercased().contains("never fix"), preset.id)
         }
     }
 
     func testAll_goalTextCarriesHandoffSafeguards() {
-        for preset in AutovisorGoalPresets.all {
+        for preset in auditPresets {
             // The worker sees ONLY the brief — the entry format + SEV taxonomy
             // must travel into it via the paste-through Report contract.
             XCTAssertTrue(

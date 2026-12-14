@@ -36,7 +36,7 @@ struct WorkFolderSettingsView: View {
 
     private var workFolderContent: some View {
         ScrollView {
-            VStack(spacing: Spacing.xl) {
+            VStack(spacing: Spacing.s) {
                 folderHeaderCard
                 bundledUpdateBlockedCard
                 descriptionCard
@@ -45,7 +45,7 @@ struct WorkFolderSettingsView: View {
                 }
                 dangerCard
             }
-            .padding(Spacing.xl)
+            .padding(Spacing.m)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -116,7 +116,7 @@ struct WorkFolderSettingsView: View {
     // MARK: - Folder Header Card
 
     private var folderHeaderCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        SettingsCard(header: "Work Folder") {
             if let folder = store.workFolderURL {
                 SettingsItemHeader(
                     icon: "folder",
@@ -125,7 +125,7 @@ struct WorkFolderSettingsView: View {
                 )
 
                 HStack(spacing: Spacing.s) {
-                    SettingsPillButton(title: "Reveal in Finder", icon: "arrow.right.circle") {
+                    SettingsPillButton(title: "Reveal in Finder", icon: "arrow.up.right") {
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
                     }
 
@@ -133,7 +133,7 @@ struct WorkFolderSettingsView: View {
                         Task { await openProjectFromPanel() }
                     }
 
-                    SettingsPillButton(title: "Close Work Folder", icon: "xmark.circle", isDestructive: true) {
+                    SettingsPillButton(title: "Close Work Folder", icon: "xmark", isDestructive: true) {
                         if store.hasRunningTasks {
                             isShowingCloseConfirmation = true
                         } else {
@@ -145,6 +145,8 @@ struct WorkFolderSettingsView: View {
                 }
 
                 if !recentProjects.isEmpty {
+                    TerminalDivider()
+
                     VStack(alignment: .leading, spacing: Spacing.xs) {
                         MonoLabel(text: "Recent")
 
@@ -160,10 +162,10 @@ struct WorkFolderSettingsView: View {
                                 HStack(spacing: Spacing.s) {
                                     Image(systemName: "folder")
                                         .font(Typography.caption)
-                                        .foregroundStyle(Colors.textTertiary)
+                                        .foregroundStyle(Colors.textSecondary)
                                     Text(url.lastPathComponent)
                                         .font(Typography.caption)
-                                        .foregroundStyle(url == store.workFolderURL ? Colors.textTertiary : Colors.textSecondary)
+                                        .foregroundStyle(Colors.textSecondary)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -173,7 +175,6 @@ struct WorkFolderSettingsView: View {
                 }
             }
         }
-        .cardStyle()
     }
 
     // MARK: - Blocked Bundled Updates
@@ -188,9 +189,17 @@ struct WorkFolderSettingsView: View {
     @ViewBuilder
     private var bundledUpdateBlockedCard: some View {
         if let message = store.bundledUpdateReport?.durableMessage {
-            SettingsCard(
-                header: "Prompt Updates Blocked"
-            ) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("PROMPT UPDATES BLOCKED")
+                    .font(Typography.termXs)
+                    .fontWeight(.semibold)
+                    .tracking(Typography.labelTracking)
+                    .foregroundStyle(Colors.error)
+                    .lineLimit(1)
+                    .accessibilityLabel("Prompt Updates Blocked")
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, Spacing.xxs)
+
                 HStack(alignment: .top, spacing: Spacing.s) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Colors.error)
@@ -202,11 +211,15 @@ struct WorkFolderSettingsView: View {
                         .textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.s)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small).fill(Colors.errorTint)
+                .padding(.horizontal, Spacing.standard)
+                .padding(.vertical, Spacing.s)
+                .background(Colors.errorTint)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.errorBorder, lineWidth: Spacing.hairline)
                 )
             }
+            .padding(.top, Spacing.xs)
         }
     }
 
@@ -215,7 +228,7 @@ struct WorkFolderSettingsView: View {
     private var descriptionCard: some View {
         SettingsCard(
             header: "Work Folder Context",
-            footer: "Roles read this context on every team whose prompt includes it. Use Generate to build it from your files, or write your own."
+            info: "Roles read this context on every team whose prompt includes it. Use Generate to build it from your files, or write your own."
         ) {
             // A choice left pending when the sheet closed is offered here too: the autosave
             // waits for it, so a banner only the sheet showed would leave the edits unsaved.
@@ -227,26 +240,20 @@ struct WorkFolderSettingsView: View {
             // Read-only preview (up to 7 lines). Editing happens in the sheet
             // opened by the Edit button — a plain `Text` (not `TextEditor`) so
             // there is no NSScrollView here (CLAUDE.md #50 moot).
-            HStack(alignment: .top, spacing: Spacing.xs) {
-                PromptMarker()
-                Group {
-                    if contextEditor.sync.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("No context yet — Generate from your files or Edit to write your own.")
-                            .foregroundStyle(Colors.textTertiary)
-                    } else {
-                        Text(contextEditor.sync.draft)
-                            .foregroundStyle(Colors.textPrimary)
-                            .lineLimit(7)
-                    }
+            Group {
+                if contextEditor.sync.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("No context yet — Generate from your files or Edit to write your own.")
+                        .foregroundStyle(Colors.textSecondary)
+                } else {
+                    Text(contextEditor.sync.draft)
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(7)
                 }
-                .font(Typography.termBase)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .font(Typography.termBase)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(Spacing.s)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(Colors.surfaceElevated)
-            )
+            .background(Colors.surfaceElevatedSubtle)
 
             HStack {
                 SettingsPillButton(title: "Edit", icon: "square.and.pencil") {
@@ -261,43 +268,21 @@ struct WorkFolderSettingsView: View {
                         store.startGeneratingWorkFolderContext()
                     }
                 } label: {
-                    HStack(spacing: Spacing.s) {
-                        ZStack {
-                            if isGenerating {
-                                NTMSLoader(.inline)
-                            } else {
-                                Image(systemName: "sparkles")
-                            }
+                    HStack(spacing: Spacing.xs) {
+                        if isGenerating {
+                            NTMSLoader(.inline)
+                        } else {
+                            Image(systemName: "cpu")
                         }
-                        .frame(width: 14, height: 14)
                         Text(isGenerating ? "Generating..." : "Generate")
                     }
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(isGenerating ? Colors.textSecondary : Colors.surfaceBackground)
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.xs)
-                    .background(RoundedRectangle.squircle(CornerRadius.small).fill(isGenerating ? Colors.surfaceElevated : Colors.accent))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TerminalButtonStyle(variant: isGenerating ? .secondary : .primary, size: .compact))
 
-                Button {
+                SettingsPillButton(title: "Prompt", icon: "slider.horizontal.3") {
                     isPromptExpanded.toggle()
-                } label: {
-                    HStack(spacing: Spacing.xs) {
-                        Image(systemName: "slider.horizontal.3")
-                        Text("Prompt")
-                    }
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(Colors.textSecondary)
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.xs)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.surfaceElevated)
-                    )
                 }
-                .buttonStyle(.plain)
-                .popover(isPresented: $isPromptExpanded) {
+                .terminalPopover(isPresented: $isPromptExpanded) {
                     promptPopoverContent
                 }
 
@@ -333,7 +318,7 @@ struct WorkFolderSettingsView: View {
         if let root = store.workFolderURL {
             let snap = store.agentInstructions ?? .empty
             VStack(alignment: .leading, spacing: Spacing.s) {
-                MonoLabel(text: "Agent Instructions", marker: true)
+                MonoLabel(text: "Agent Instructions", rule: true)
 
                 AgentInstructionsGrid(
                     items: snap.items,
@@ -348,7 +333,7 @@ struct WorkFolderSettingsView: View {
 
                 Text(agentInstructionsHint(snap))
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
             .fileImporter(
                 isPresented: $isShowingInstructionPicker,
@@ -376,7 +361,7 @@ struct WorkFolderSettingsView: View {
     private var schemeCard: some View {
         SettingsCard(
             header: "Xcode Scheme",
-            footer: "The Xcode scheme used by run_xcodebuild and run_xcodetests tools."
+            info: "The Xcode scheme used by run_xcodebuild and run_xcodetests tools."
         ) {
             SchemeSection(
                 availableSchemes: availableSchemes,
@@ -404,35 +389,19 @@ struct WorkFolderSettingsView: View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             MonoLabel(text: "Danger Zone", rule: true)
 
-            VStack(alignment: .leading, spacing: Spacing.m) {
-                Button {
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                Button("Reset Work Folder") {
                     isShowingResetConfirmation = true
-                } label: {
-                    HStack(spacing: Spacing.s) {
-                        Image(systemName: "arrow.counterclockwise")
-                        Text("Reset Work Folder")
-                    }
-                    .font(Typography.captionSemibold)
-                    .foregroundStyle(Colors.error)
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.xs)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.errorTint)
-                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.terminalDanger)
 
                 Text(Self.resetConsequences)
                     .font(Typography.caption)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
             }
-            .padding(Spacing.standard)
+            .padding(Spacing.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle.squircle(CornerRadius.medium)
-                    .fill(Colors.errorTint)
-            )
+            .background(Colors.errorTint)
         }
     }
 
@@ -440,11 +409,15 @@ struct WorkFolderSettingsView: View {
 
     private var promptPopoverContent: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            MonoLabel(text: "Generation Prompt", marker: true)
-
-            Text("Controls what the AI focuses on when analyzing the folder.")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
+            HStack(spacing: Spacing.xs) {
+                MonoLabel(text: "Generation Prompt")
+                InfoTip(
+                    "Controls what the AI focuses on when analyzing the folder.",
+                    accessibilityLabel: "About generation prompt"
+                )
+                Spacer(minLength: 0)
+            }
+            .infoTipHoverScope()
 
             TextEditor(text: $promptDraft)
                 .font(Typography.termBase)
@@ -461,14 +434,10 @@ struct WorkFolderSettingsView: View {
                 }
 
             HStack {
-                Button {
+                Button("Reset to Default") {
                     promptDraft = AppDefaults.workFolderContextPrompt
-                } label: {
-                    Text("Reset to Default")
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.accent)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.terminalGhostCompact)
                 .disabled(promptDraft == AppDefaults.workFolderContextPrompt)
 
                 Spacer()
@@ -476,8 +445,10 @@ struct WorkFolderSettingsView: View {
                 if store.workFolder?.settings.contextPrompt != promptDraft { SavingIndicator() }
             }
         }
-        .padding(Spacing.standard)
+        .padding(Spacing.m)
         .frame(width: 380)
+        .background(Colors.surfaceElevated)
+        .fontDesign(.monospaced)
     }
 
     private func openProjectFromPanel() async {
@@ -570,7 +541,7 @@ private struct AgentInstructionsGrid: View {
                     .foregroundStyle(Colors.textTertiary)
                     .frame(width: 48, height: 48)
                     .overlay {
-                        RoundedRectangle.squircle(CornerRadius.micro)
+                        Rectangle()
                             .strokeBorder(Colors.borderSubtle, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     }
                     .accessibilityHidden(true)
@@ -578,7 +549,7 @@ private struct AgentInstructionsGrid: View {
                 Text("Add")
                     .font(Typography.term2xs)
                     .lineLimit(1)
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                     .frame(width: 64)
             }
             .frame(width: 64)
@@ -613,12 +584,9 @@ private struct AgentInstructionsListCell: View {
                     .font(Typography.termXl)
                     .foregroundStyle(Colors.textSecondary)
                     .frame(width: 48, height: 48)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.micro)
-                            .fill(Colors.surfacePrimary)
-                    )
+                    .background(Colors.surfacePrimary)
                     .overlay {
-                        RoundedRectangle.squircle(CornerRadius.micro)
+                        Rectangle()
                             .strokeBorder(Colors.borderSubtle, lineWidth: 1)
                     }
                     .accessibilityHidden(true)
@@ -626,13 +594,11 @@ private struct AgentInstructionsListCell: View {
                 Text("\(items.count)")
                     .font(Typography.term2xs.weight(.bold))
                     .lineLimit(1)
+                    .monospacedDigit()
                     .foregroundStyle(Colors.textOnAccent)
                     .padding(.horizontal, Spacing.xs)
                     .frame(minWidth: 16, minHeight: 16)
-                    .background(
-                        RoundedRectangle.squircle(CornerRadius.small)
-                            .fill(Colors.accent)
-                    )
+                    .background(Colors.accent)
                     .offset(x: 6, y: -6)
             }
 
@@ -647,7 +613,8 @@ private struct AgentInstructionsListCell: View {
         .onTapGesture { isShowingList = true }
         .help("Show every found instruction file")
         .accessibilityLabel("All instruction files (\(items.count))")
-        .popover(isPresented: $isShowingList) {
+        .quickLookPreview($quickLookURL)
+        .terminalPopover(isPresented: $isShowingList) {
             listPopover
         }
     }
@@ -669,7 +636,6 @@ private struct AgentInstructionsListCell: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(contentHeight, 240))
-        .quickLookPreview($quickLookURL)
     }
 
     private func row(_ item: AgentInstructionsSnapshot.Item) -> some View {
@@ -709,7 +675,11 @@ private struct AgentInstructionsListCell: View {
                     .foregroundStyle(Colors.accent)
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.xxs)
-                    .background(Capsule().fill(Colors.accentTint))
+                    .background(Colors.accentTint)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+                    )
                 }
                 .buttonStyle(.plain)
                 .help("Stop injecting this file's content")
@@ -725,8 +695,9 @@ private struct AgentInstructionsListCell: View {
                         .foregroundStyle(Colors.textSecondary)
                         .padding(.horizontal, Spacing.xs)
                         .padding(.vertical, Spacing.xxs)
-                        .background(
-                            Capsule().strokeBorder(Colors.borderSubtle, lineWidth: 1)
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                         )
                 }
                 .buttonStyle(.plain)
@@ -759,7 +730,11 @@ private struct AgentInstructionCell: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle.squircle(CornerRadius.micro))
+                    .clipped()
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
+                    )
                     .opacity(item.isExcluded ? 0.35 : 1)
                     .onTapGesture { quickLookURL = url }
 
@@ -775,7 +750,7 @@ private struct AgentInstructionCell: View {
 
             Text(url.lastPathComponent)
                 .font(Typography.term2xs)
-                .foregroundStyle(item.isExcluded ? Colors.textTertiary : Colors.textSecondary)
+                .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: 64)
@@ -797,10 +772,8 @@ private struct AgentInstructionCell: View {
                 .font(Typography.term2xs.weight(.bold))
                 .foregroundStyle(Colors.textOnAccent)
                 .frame(width: 16, height: 16)
-                .background(
-                    RoundedRectangle.squircle(CornerRadius.small)
-                        .fill(Colors.accent)
-                )
+                .contentShape(Rectangle())
+                .background(Colors.accent)
         }
         .buttonStyle(.plain)
         .offset(x: 6, y: -6)

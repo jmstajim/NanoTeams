@@ -1190,7 +1190,7 @@ final class AutovisorHandlerEnvelopeTests: XCTestCase {
     }
 
     /// Whitespace-only memory is no memory: emitting a bodyless
-    /// "## Current Memory" header would ship a header with nothing under it on
+    /// "### Current memory" header would ship a header with nothing under it on
     /// every single manager request.
     func testAutovisorPromptBlock_whitespaceOnlyMemory_returnsEmpty() {
         mockDelegate.snapshot = Self.snapshot(tasksIndex: TasksIndex(), autovisorTaskID: nil, memory: "  \n\t ")
@@ -1201,7 +1201,7 @@ final class AutovisorHandlerEnvelopeTests: XCTestCase {
         mockDelegate.snapshot = Self.snapshot(
             tasksIndex: TasksIndex(), autovisorTaskID: nil, memory: "\n  Reviewed 3 tasks.  \n")
         let block = service.autovisorPromptBlock()
-        XCTAssertEqual(block, "## Current Memory (your standing notes from prior reviews)\nReviewed 3 tasks.")
+        XCTAssertEqual(block, "### Current memory\nReviewed 3 tasks.")
     }
 
     func testAutovisorPromptBlock_noSnapshot_returnsEmpty() {

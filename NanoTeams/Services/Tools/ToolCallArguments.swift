@@ -107,17 +107,21 @@ nonisolated enum ToolCallArguments {
         // payload disagree — re-resolved BEFORE the type check, or the payload would be checked
         // against the shape it was misnamed as.
         var toolName = resolved
+        var notes: [String] = []
         if let corrected = SupervisorAskRouting.correctedName(for: resolved, argumentKeys: Set(args.keys)),
            canRoute(corrected) {
             toolName = corrected
+        } else if Self.shouldRouteReadFileToReadLines(resolved: resolved, args: args),
+                  canRoute(ToolNames.readLines) {
+            toolName = ToolNames.readLines
+            notes.append(Self.routedToReadLinesNote)
         }
 
         var dispatchedArgs = args
-        var notes: [String] = []
         switch ToolArgumentVocabulary.apply(toolName: toolName, args: args) {
         case .applied(let applied, let appliedNotes)?:
             dispatchedArgs = applied
-            notes = appliedNotes
+            notes += appliedNotes
         case .refused(let message)?:
             return .invalid(toolName: toolName, args: args, message: message)
         case nil:
@@ -138,7 +142,18 @@ nonisolated enum ToolCallArguments {
         // under a success envelope (`search {"paths": 5}` walked the whole tree, 2026-09-07;
         // playbook REC.5).
         if let parameters = schema(toolName)?.parameters {
-            let violations = argumentTypeViolations(args: dispatchedArgs, schema: parameters)
+            // Bare prose wrapped as `__raw_input__` can only be recovered by a tool declaring at
+            // least one required string parameter; refuse unread prose on zero-required-string tools.
+            if dispatchedArgs[ToolRuntime.rawInputKey] != nil, !Self.hasRequiredStringParameter(parameters) {
+                return .unreadable(ToolRuntimeError.argumentsNotObject)
+            }
+            var argsForTypeCheck = dispatchedArgs
+            // `create_artifact` accepts the `"md"` alias and produces its own custom steering for
+            // unsupported formats (`CreateArtifactFormatValidationTests`), so leave `format` to it.
+            if toolName == ToolNames.createArtifact {
+                argsForTypeCheck.removeValue(forKey: "format")
+            }
+            let violations = argumentTypeViolations(args: argsForTypeCheck, schema: parameters)
             if !violations.isEmpty {
                 // The violations name the tool's own argument; when the model sent it under
                 // another name, the rename is said too — or the refusal names a key it never wrote.
@@ -147,7 +162,33 @@ nonisolated enum ToolCallArguments {
                     message: ([violations.joined(separator: " ") + " Fix the value, or omit the argument."] + notes)
                         .joined(separator: " "))
             }
+            dispatchedArgs = normalizingEnumArguments(dispatchedArgs, schema: parameters)
         }
         return .dispatch(Dispatch(toolName: toolName, args: dispatchedArgs, notes: notes))
+    }
+
+    // MARK: - Routing & Recovery Helpers
+
+    /// Warning appended to `meta.warnings` when `read_file` with line-range keys routes to
+    /// `read_lines` (REC.5).
+    static let routedToReadLinesNote = "Routed to `read_lines`, which takes line ranges."
+
+    private static let readLinesRangeKeys: Set<String> = ["start_line", "end_line", "from_line", "to_line"]
+
+    private static func shouldRouteReadFileToReadLines(resolved: String, args: [String: Any]) -> Bool {
+        guard resolved == ToolNames.readFile else { return false }
+        return readLinesRangeKeys.contains { key in
+            guard let value = args[key], !(value is NSNull) else { return false }
+            if let text = value as? String {
+                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return true
+        }
+    }
+
+    private static func hasRequiredStringParameter(_ schema: JSONSchema) -> Bool {
+        guard let required = schema.required, !required.isEmpty,
+              let properties = schema.properties else { return false }
+        return required.contains { properties[$0]?.type == "string" }
     }
 }

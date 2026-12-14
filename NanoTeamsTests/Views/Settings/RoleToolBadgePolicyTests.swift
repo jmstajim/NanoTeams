@@ -67,7 +67,8 @@ final class RoleToolBadgePolicyTests: XCTestCase {
         // Helper default, not the runtime's: computer-use Off, bash available — the reading
         // every existing case was written against when the parameter was a Bool.
         approval: ToolApprovalAvailability = ToolApprovalAvailability(bash: .available, computerUse: .withheld(.switchedOff), humanPresent: true),
-        mcpGrants: MCPGrantCatalogue = .empty
+        mcpGrants: MCPGrantCatalogue = .empty,
+        macOSPolicy: MacOSIntegrationPolicy = .default
     ) -> RoleToolBadgePolicy.Model {
         RoleToolBadgePolicy.model(
             role: def,
@@ -78,7 +79,8 @@ final class RoleToolBadgePolicyTests: XCTestCase {
             isVisionConfigured: isVisionConfigured,
             approval: approval,
             autovisorTeamPolicy: .unrestricted,
-            mcpGrants: mcpGrants
+            mcpGrants: mcpGrants,
+            macOSPolicy: macOSPolicy
         )
     }
 
@@ -881,5 +883,174 @@ final class RoleToolBadgePolicyTests: XCTestCase {
         let text = RoleToolBadgePolicy.tooltip(model(def, team: team([def])))
 
         XCTAssertTrue(text.hasPrefix("1 tool ship"), "got: \(text)")
+    }
+
+    // MARK: - Autovisor macOS Integrations
+
+    func testAutovisor_macOSPolicyDisabled_omitsAllMacOSToolsAndKeepsUnattendedApprovalSemantics() throws {
+        let avTeam = TeamTemplateFactory.autovisor()
+        let avRole = try XCTUnwrap(avTeam.nonSupervisorRoles.first)
+        let approval = ToolApprovalAvailability.forTeam(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            team: avTeam,
+            workFolderSettings: nil
+        )
+        XCTAssertFalse(approval.humanPresent, "Autovisor is Autonomous — baseline approval is unattended")
+
+        let m = model(avRole, team: avTeam, allTeams: [avTeam], approval: approval, macOSPolicy: .default)
+
+        XCTAssertTrue(Set(m.effective).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(Set(m.autoInjected).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(Set(m.interactiveOnly).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(m.interactiveOnly.contains(ToolNames.askSupervisorForm))
+        XCTAssertEqual(Set(m.unavailableHere[.humanApprover] ?? []), ToolHandlerRegistry.computerUseMutatingTools)
+
+        let tooltip = RoleToolBadgePolicy.tooltip(m)
+        XCTAssertTrue(tooltip.contains("In interactive chats only: \(ToolNames.askSupervisorForm)"), tooltip)
+        XCTAssertFalse(tooltip.contains(ToolNames.macOSCalendar), tooltip)
+    }
+
+    func testAutovisor_macOSPolicyAskOnly_surfacesInInteractiveOnlyWithoutBreakingComputerUseGate() throws {
+        var policy = MacOSIntegrationPolicy.default
+        policy.masterEnabled = true
+        policy.calendar.enabled = true
+        policy.calendar.read = .ask
+        policy.reminders.enabled = true
+        policy.reminders.read = .ask
+        policy.contacts.enabled = true
+        policy.contacts.read = .ask
+
+        let avTeam = TeamTemplateFactory.autovisor()
+        let avRole = try XCTUnwrap(avTeam.nonSupervisorRoles.first)
+        let approval = ToolApprovalAvailability.forTeam(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            team: avTeam,
+            workFolderSettings: nil
+        )
+
+        let m = model(avRole, team: avTeam, allTeams: [avTeam], approval: approval, macOSPolicy: policy)
+
+        XCTAssertTrue(Set(m.effective).isDisjoint(with: ToolNames.macOSIntegrationTools),
+                      ".ask-only macOS tools do not ship on background/unattended passes")
+        XCTAssertTrue(Set(m.autoInjected).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(ToolNames.macOSIntegrationTools.isSubset(of: Set(m.interactiveOnly)),
+                      "all three enabled .ask macOS tools surface under interactiveOnly")
+        XCTAssertEqual(Set(m.unavailableHere[.humanApprover] ?? []), ToolHandlerRegistry.computerUseMutatingTools,
+                       "Computer Use mutating trio stays withheld under humanApprover")
+
+        let tooltip = RoleToolBadgePolicy.tooltip(m)
+        XCTAssertTrue(tooltip.contains("In interactive chats only:"), tooltip)
+        XCTAssertTrue(tooltip.contains(ToolNames.macOSCalendar), tooltip)
+        XCTAssertTrue(tooltip.contains(ToolNames.macOSReminders), tooltip)
+        XCTAssertTrue(tooltip.contains(ToolNames.macOSContacts), tooltip)
+    }
+
+    func testAutovisor_macOSPolicyDefaultEnabled_surfacesAllThreeInBackgroundAutoInjected() throws {
+        var policy = MacOSIntegrationPolicy.default
+        policy.masterEnabled = true
+        policy.calendar.enabled = true
+        policy.reminders.enabled = true
+        policy.contacts.enabled = true
+
+        let avTeam = TeamTemplateFactory.autovisor()
+        let avRole = try XCTUnwrap(avTeam.nonSupervisorRoles.first)
+        let approval = ToolApprovalAvailability.forTeam(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            team: avTeam,
+            workFolderSettings: nil
+        )
+
+        let m = model(avRole, team: avTeam, allTeams: [avTeam], approval: approval, macOSPolicy: policy)
+        XCTAssertTrue(ToolNames.macOSIntegrationTools.isSubset(of: Set(m.effective)))
+        XCTAssertTrue(ToolNames.macOSIntegrationTools.isSubset(of: Set(m.autoInjected)))
+        XCTAssertTrue(Set(m.interactiveOnly).isDisjoint(with: ToolNames.macOSIntegrationTools))
+    }
+
+    func testAutovisor_macOSPolicyMixedAllowAskOff_splitsAutoInjectedFromInteractiveOnly() throws {
+        var policy = MacOSIntegrationPolicy.default
+        policy.masterEnabled = true
+        policy.calendar.enabled = true
+        policy.calendar.read = .allow
+        policy.reminders.enabled = true
+        policy.reminders.read = .ask
+        policy.contacts.enabled = false
+
+        let avTeam = TeamTemplateFactory.autovisor()
+        let avRole = try XCTUnwrap(avTeam.nonSupervisorRoles.first)
+        let bgApproval = ToolApprovalAvailability(
+            bashMode: .semiAutomatic,
+            computerUseMode: .semiAutomatic,
+            humanPresent: false
+        )
+
+        let m = model(avRole, team: avTeam, allTeams: [avTeam], approval: bgApproval, macOSPolicy: policy)
+
+        XCTAssertTrue(m.effective.contains(ToolNames.macOSCalendar))
+        XCTAssertTrue(m.autoInjected.contains(ToolNames.macOSCalendar))
+        XCTAssertFalse(m.interactiveOnly.contains(ToolNames.macOSCalendar))
+
+        XCTAssertFalse(m.effective.contains(ToolNames.macOSReminders))
+        XCTAssertFalse(m.autoInjected.contains(ToolNames.macOSReminders))
+        XCTAssertTrue(m.interactiveOnly.contains(ToolNames.macOSReminders))
+
+        XCTAssertFalse(m.effective.contains(ToolNames.macOSContacts))
+        XCTAssertFalse(m.interactiveOnly.contains(ToolNames.macOSContacts))
+
+        let tooltip = RoleToolBadgePolicy.tooltip(m)
+        XCTAssertTrue(tooltip.contains("Auto-injected: \(ToolNames.macOSCalendar)"), tooltip)
+        XCTAssertTrue(tooltip.contains("In interactive chats only: \(ToolNames.askSupervisorForm), \(ToolNames.macOSReminders)"), tooltip)
+        XCTAssertFalse(tooltip.contains(ToolNames.macOSContacts), tooltip)
+
+        // When humanPresent == true, .ask tools already ship in effective/autoInjected — no interactiveOnly dupes.
+        let fgModel = model(avRole, team: avTeam, allTeams: [avTeam], approval: .available, macOSPolicy: policy)
+        XCTAssertTrue(fgModel.autoInjected.contains(ToolNames.macOSCalendar))
+        XCTAssertTrue(fgModel.autoInjected.contains(ToolNames.macOSReminders))
+        XCTAssertFalse(fgModel.autoInjected.contains(ToolNames.macOSContacts))
+        XCTAssertTrue(fgModel.interactiveOnly.isEmpty)
+    }
+
+    func testWorkerRole_unaffectedByMacOSPolicy_andPlantedMacOSToolsArePolicyBlocked() {
+        var policy = MacOSIntegrationPolicy.default
+        policy.masterEnabled = true
+        policy.calendar.enabled = true
+        policy.calendar.read = .allow
+        policy.reminders.enabled = true
+        policy.reminders.read = .allow
+        policy.contacts.enabled = true
+        policy.contacts.read = .allow
+
+        let worker = role(
+            id: "swe",
+            name: "Engineer",
+            toolIDs: [
+                ToolNames.readFile,
+                ToolNames.macOSCalendar,
+                ToolNames.macOSReminders,
+                ToolNames.macOSContacts,
+            ],
+            systemRoleID: "software_engineer"
+        )
+        let m = model(worker, team: team([worker]), approval: nobodyThere, macOSPolicy: policy)
+
+        XCTAssertTrue(Set(m.effective).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(Set(m.autoInjected).isDisjoint(with: ToolNames.macOSIntegrationTools))
+        XCTAssertTrue(m.interactiveOnly.isEmpty)
+        XCTAssertEqual(Set(m.policyBlocked), ToolNames.macOSIntegrationTools)
+        XCTAssertTrue(m.notInstalled.isEmpty)
+        XCTAssertFalse(m.needsAttention)
+    }
+
+    @MainActor
+    func testRoleRowBadgeInputs_macOSPolicyChangeMovesEqualityForLiveRecompute() {
+        let off = RoleRowBadgeInputs(macOSPolicy: .default)
+        var enabledPolicy = MacOSIntegrationPolicy.default
+        enabledPolicy.masterEnabled = true
+        enabledPolicy.calendar.enabled = true
+        let on = RoleRowBadgeInputs(macOSPolicy: enabledPolicy)
+
+        XCTAssertNotEqual(off, on, "macOSPolicy must participate in RoleRowBadgeInputs equality so BadgeFingerprint invalidates live")
     }
 }

@@ -397,25 +397,29 @@ final class DLLMBashJudgeNarrowReadTests: XCTestCase {
         XCTAssertFalse(sentence.contains("restricted to"))
     }
 
-    /// With the sandbox OFF the same read clause must still be stated — as the
-    /// user's INTENDED policy — and paired with the deny instruction. Dropping
-    /// the clause here would leave the judge with "anything goes", which is the
-    /// documented under-scrutiny failure.
+    /// With the sandbox OFF, `sandboxConfinementDescription` must state that no
+    /// filesystem sandbox is active and must NOT read `sandboxPermissions` or
+    /// inject `"INTENDED access policy"` / `"DENY"`.
     ///
-    /// RED: replace the `\(readClause)` interpolation in the sandbox-off return
-    /// with a fixed string -> the "restricted to the project work folder"
-    /// assertion fails.
+    /// RED: remove the early `guard policy.sandboxEnabled` return in
+    /// `sandboxConfinementDescription` -> the `"No filesystem sandbox is active"`
+    /// and `"restricted to the project work folder"` assertions fail.
     func testNarrowRead_sandboxOff_stillStatesTheIntendedReadScopeAndDeniesOutsideIt() {
         let sentence = BashJudgeService.sandboxConfinementDescription(
             policy: policy(workFolderRead: true, tempRead: false, sandboxEnabled: false))
 
-        XCTAssertTrue(sentence.contains("There is no sandbox enforcing limits"), "got: \(sentence)")
-        XCTAssertTrue(
-            sentence.contains("reads are restricted to the project work folder"),
-            "The intended read policy must still reach the judge when nothing enforces it")
-        XCTAssertTrue(
+        XCTAssertEqual(
+            sentence,
+            "No filesystem sandbox is active — commands run unconfined with your user permissions.")
+        XCTAssertFalse(
+            sentence.contains("restricted to the project work folder"),
+            "With sandbox off, sandboxPermissions must not leak into the confinement description")
+        XCTAssertFalse(
+            sentence.contains("INTENDED access policy"),
+            "With sandbox off, no intended-policy override may be injected")
+        XCTAssertFalse(
             sentence.contains("DENY"),
-            "Without the deny instruction an unenforced policy is advisory only")
+            "With sandbox off, sandboxPermissions must not inject a DENY directive")
     }
 
     /// The narrow-read clause is spliced into the live judge system prompt, not

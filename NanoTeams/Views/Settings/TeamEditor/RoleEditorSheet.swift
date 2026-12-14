@@ -133,13 +133,14 @@ struct RoleEditorSheet: View {
             allTeams: store.workFolder?.teams ?? [],
             storage: .from(orchestratorURL: store.workFolderURL),
             selectedScheme: store.snapshot?.workFolder.settings.selectedScheme,
-            isVisionConfigured: store.configuration.isVisionConfigured,
+            isVisionConfigured: store.configuration.isVisionAvailable(for: editorState.draftLLMOverride),
             approval: approvalAvailability,
             autovisorTeamPolicy: store.snapshot.map { AutovisorTeamPolicy(settings: $0.workFolder.settings) }
                 ?? .unrestricted,
-            mcpGrants: mcpGrants
+            mcpGrants: mcpGrants,
+            macOSPolicy: store.macOSIntegrationsPolicy
         )
-        return model.autoInjected + model.meetingOnly
+        return model.autoInjected + model.meetingOnly + model.interactiveOnly
     }
 
     /// Every configured MCP server and what it publishes — read once here and handed to both
@@ -196,7 +197,9 @@ struct RoleEditorSheet: View {
             sectionContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 720, idealWidth: 780, minHeight: 720, idealHeight: 800)
+        .frame(minWidth: 720, idealWidth: 780, minHeight: 620, idealHeight: 680)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         // Escape is taken by Cancel's `.cancelAction`; this keeps the sheet's own dismissal
         // out of it while there is something to lose or a write to wait for.
         .interactiveDismissDisabled(isSaving || editorState.hasUnsavedChanges(mode: mode))
@@ -207,7 +210,7 @@ struct RoleEditorSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.s) {
-            MonoLabel(text: mode.isCreate ? "New Role" : "Edit Role", marker: true)
+            MonoLabel(text: mode.isCreate ? "New Role" : "Edit Role", rule: true)
 
             Spacer()
 
@@ -253,7 +256,9 @@ struct RoleEditorSheet: View {
                 approval: approvalAvailability,
                 lockedTools: isManagedSingletonRole ? AutovisorConstants.managerMandatoryToolIDs : [],
                 restrictToTools: isManagedSingletonRole ? Set(AutovisorConstants.managerDefaultToolIDs) : nil,
-                mcpGrants: isManagedSingletonRole ? .empty : mcpGrants
+                mcpGrants: isManagedSingletonRole ? .empty : mcpGrants,
+                isManagedSingletonRole: isManagedSingletonRole,
+                macOSPolicy: store.macOSIntegrationsPolicy
             )
         case .dependencies:
             RoleEditorDependenciesTab(

@@ -34,12 +34,16 @@ import Foundation
 nonisolated enum MCPPermissionService {
 
     /// - Parameters:
+    ///   - judgeEnabled: whether the server's LLM judge is enabled. Under `.auto`, `!judgeEnabled`
+    ///     allows pinned calls without AI review (after Step 0 pin/hash verification). Under
+    ///     `.manual` and `.semiAutomatic`, human approval is unchanged.
     ///   - pin: what the user approved, or `nil` if nobody has.
     ///   - liveHash: the hash of the tool as the server publishes it right now.
     ///   - priorServerNames: display names of other MCP servers already contacted in the same step.
     ///   - targetServerName: display name of the server this call targets.
     static func evaluate(
         approvalMode: MCPApprovalMode,
+        judgeEnabled: Bool = true,
         serverTrusted: Bool,
         annotations: MCPToolAnnotations,
         pin: MCPToolPin?,
@@ -63,6 +67,12 @@ nonisolated enum MCPPermissionService {
         //    annotation are both skipped, which is what the mode means.
         if approvalMode == .manual {
             return .ask(reason: manualModeReason)
+        }
+
+        // 1a. Auto with the LLM judge disabled: pinned tools run without AI review or
+        //     cross-server judge hold.
+        if approvalMode == .auto, !judgeEnabled {
+            return .allow
         }
 
         // 1b. Cross-server flow control: once a step has already used another MCP server, calling
@@ -109,6 +119,7 @@ nonisolated enum MCPPermissionService {
     /// and `.deny` never runs.
     static func runsUnattended(
         approvalMode: MCPApprovalMode,
+        judgeEnabled: Bool = true,
         serverTrusted: Bool,
         annotations: MCPToolAnnotations,
         pin: MCPToolPin?,
@@ -116,6 +127,7 @@ nonisolated enum MCPPermissionService {
     ) -> Bool {
         switch evaluate(
             approvalMode: approvalMode,
+            judgeEnabled: judgeEnabled,
             serverTrusted: serverTrusted,
             annotations: annotations,
             pin: pin,

@@ -67,4 +67,23 @@ final class MemoryTagStoreBashProcessingTests: XCTestCase {
         }
         XCTAssertNotEqual(tagA, tagB)
     }
+
+    func testBashEnvelope_emitsKeysInStrictAlphabeticalOrder() {
+        let r = store.processToolResult(
+            bashResult(command: "ls", output: #"{"data":{"stdout":"a"},"ok":true}"#))
+        guard case .tagged(let content, let tag) = r else {
+            return XCTFail("expected .tagged, got \(r)")
+        }
+        XCTAssertEqual(tag, "<§S1§>")
+        XCTAssertEqual(
+            content,
+            #"{"content":{"data":{"stdout":"a"},"ok":true},"tag":"<§S1§>"}"#)
+
+        let plain = store.processToolResult(bashResult(command: "echo", output: "plain output"))
+        guard case .tagged(let plainContent, let plainTag) = plain else {
+            return XCTFail("expected .tagged, got \(plain)")
+        }
+        XCTAssertEqual(plainTag, "<§S2§>")
+        XCTAssertEqual(plainContent, #"{"content":"plain output","tag":"<§S2§>"}"#)
+    }
 }

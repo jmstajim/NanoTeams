@@ -21,8 +21,8 @@ struct AskSupervisorFormTrainerConfig: Codable {
     var provider: LLMProvider?
     /// e.g. `"http://127.0.0.1:11434"`.
     var baseURL: String?
-    /// Omitted ⇒ the provider's default model — and Splash has none: its server serves the one
-    /// model it was started with, so a Splash config names that model verbatim.
+    /// Omitted ⇒ the provider's default model; on Splash, the trainer queries `/v1/models` and
+    /// automatically selects the currently served model (keeping an explicit matching alias).
     var model: String?
     /// Which wire the measurement uses. `nil` -> Auto, the fresh-install default, under which a
     /// tool-trained model goes native. The form's field baseline (2026-09-12) was taken on the

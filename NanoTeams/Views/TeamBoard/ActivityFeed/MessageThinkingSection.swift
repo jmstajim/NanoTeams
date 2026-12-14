@@ -27,15 +27,12 @@ struct MessageThinkingSection: View {
             ))
         } label: {
             HStack(spacing: Spacing.xs) {
-                // `isVisible:` rather than `if isStreaming` — the hidden branch
-                // is the same `MonoCell`, so the label keeps its column when the
-                // row settles from `Thinking…` to `Thinking`. Inserting the
-                // loader conditionally slid the label sideways by the cell's
-                // advance plus `Spacing.xs` (≈10.8pt at 11pt) on every commit.
-                NTMSLoader(font: Typography.termXs, isVisible: isStreaming, color: Colors.accent)
+                if isStreaming {
+                    NTMSLoader(font: Typography.termXs, isVisible: true, color: Colors.accent)
+                }
                 Text(Self.label(isStreaming: isStreaming, isCompacting: isCompacting))
                     .font(Typography.termXs.weight(.medium))
-                    .foregroundStyle(Colors.textTertiary)
+                    .foregroundStyle(Colors.textSecondary)
                 Spacer()
             }
             .contentShape(Rectangle())

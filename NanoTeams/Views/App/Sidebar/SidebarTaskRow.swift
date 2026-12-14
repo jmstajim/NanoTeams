@@ -1,21 +1,25 @@
 import SwiftUI
 
-/// Track-row style: thin colored status bar on the leading edge, bold title, metadata below.
+/// Flat task ledger row: `StatusGlyph` carries status, `2pt` accent bar marks selection,
+/// non-done rows show up to 2 title lines + a compact metadata micro-line derived strictly
+/// from `SidebarTaskItem`; completed rows stay strictly 1 dimmed line.
 struct SidebarTaskRow: View {
     let task: SidebarTaskItem
     /// The row's live stamp, read by the caller from `TaskFactsProjection.updatedAtByTaskID`
     /// rather than carried inside `task` — a cached item must not freeze "just now".
     let updatedAt: Date
     var isSelected: Bool = false
-    /// 1-based row index in the filtered list — rendered as a `01`/`02` mono
-    /// prefix per the design's tmux task ledger. `nil` hides the gutter (back
-    /// compat for previews / contexts that don't number rows).
-    var displayIndex: Int? = nil
 
     @State private var isHovered = false
 
     /// The External Agents symbol: "this came in through External Agents".
     static let externalAgentSymbol = HostedMCPConstants.symbolName
+
+    /// Matches the 16pt icon slot on `watchtower`, `autovisor`, and the work-folder card
+    /// so every leading title in the sidebar rail shares one vertical axis.
+    private static let leadingSlotWidth: CGFloat = 16
+
+    private var isDone: Bool { task.status == .done }
 
     private var rowBackground: Color {
         if isSelected { return Colors.accentTint }
@@ -27,130 +31,171 @@ struct SidebarTaskRow: View {
         if task.hasUnreadInput { return Colors.info }
         return task.status.tintColor(isChatMode: task.isChatMode)
     }
+
     private var statusLabel: String { task.status.displayLabel(isChatMode: task.isChatMode) }
     private var statusGlyph: String { task.status.glyph(isChatMode: task.isChatMode) }
 
-    private var statusMetadataRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.xs) {
-                statusIconView
-                statusLabelView
-                timestampView
-            }
-
-            HStack(spacing: Spacing.xs) {
-                statusIconView
-                statusLabelView
-            }
-
-            HStack(spacing: Spacing.xs) {
-                statusIconView
-                timestampView
-            }
-        }
+    private var animatesWork: Bool {
+        (task.isEngineRunning || task.isInitializing) && !task.hasUnreadInput
     }
 
+    @ViewBuilder
     private var statusIconView: some View {
-        // Terminal status glyph (braille spinner when the engine is live),
-        // consistent with the role-node status row.
-        StatusGlyph(
-            glyph: statusGlyph,
-            color: statusColor,
-            animatesWork: (task.isEngineRunning || task.isInitializing) && !task.hasUnreadInput,
-            font: Typography.term2xs
-        )
-    }
-
-    private var statusLabelView: some View {
-        Text(statusLabel)
-            .font(Typography.caption)
-            .foregroundStyle(statusColor)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .minimumScaleFactor(0.85)
+        // Rotating stick via `MonoCell` when live (kept monochrome even when the user opts
+        // into glitch bursts in Settings); static terminal glyph otherwise.
+        if animatesWork {
+            NTMSLoader(font: Typography.termSm, color: statusColor, allowGlitch: false)
+        } else {
+            StatusGlyph(
+                glyph: statusGlyph,
+                color: statusColor,
+                animatesWork: false,
+                font: Typography.termSm
+            )
+        }
     }
 
     private var timestampView: some View {
         Text(updatedAt.relativeTimestamp)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textTertiary)
+            .font(Typography.termXs)
+            .foregroundStyle(Colors.textSecondary)
+            .monospacedDigit()
             .lineLimit(1)
-            .truncationMode(.tail)
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var doneInlineMarks: some View {
+        if task.isRecurring {
+            Image(systemName: "repeat")
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .accessibilityLabel("Recurring")
+        }
+        // An origin MARK: stays strictly inline so a completed agent task never grows the row.
+        if let agentLabel = task.externalAgentLabel {
+            Image(systemName: Self.externalAgentSymbol)
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .help("Created by \(agentLabel)")
+                .accessibilityLabel("Created by \(agentLabel)")
+        }
+    }
+
+    private var activeMetadataLine: some View {
+        HStack(spacing: Spacing.xs) {
+            if task.hasUnreadInput {
+                Circle()
+                    .fill(Colors.info)
+                    .frame(width: 5, height: 5)
+                    .accessibilityLabel("Unread input")
+            }
+
+            Text(statusLabel)
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if task.isRecurring {
+                metaDot
+                Image(systemName: "repeat")
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .accessibilityLabel("Recurring")
+            }
+
+            if task.hasPendingBashApproval {
+                metaDot
+                HStack(spacing: Spacing.xxs) {
+                    Image(systemName: "terminal")
+                        .font(Typography.termXs)
+                    Text("Approve")
+                        .font(Typography.termXs.weight(.medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .foregroundStyle(Colors.warning)
+                .layoutPriority(1)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Awaiting command approval")
+            }
+
+            // Same glyph, colour, and threshold as the composer's `N WAITING` badge.
+            if let waitingQuestionCount = task.waitingQuestionCount {
+                metaDot
+                Text("\(TerminalGlyph.review) \(waitingQuestionCount) waiting")
+                    .font(Typography.termXs.weight(.medium))
+                    .foregroundStyle(Colors.warning)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .accessibilityLabel("\(waitingQuestionCount) questions waiting")
+            }
+
+            if let agentLabel = task.externalAgentLabel {
+                metaDot
+                HStack(spacing: Spacing.xxs) {
+                    Image(systemName: Self.externalAgentSymbol)
+                        .font(Typography.termXs)
+                    Text(agentLabel)
+                        .font(Typography.termXs)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(Colors.textSecondary)
+                .help("Created by \(agentLabel)")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Created by \(agentLabel)")
+            }
+        }
+    }
+
+    private var metaDot: some View {
+        Text("·")
+            .font(Typography.termXs)
+            .foregroundStyle(Colors.textSecondary)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
-            if let displayIndex {
-                Text(String(format: "%02d", displayIndex))
-                    .font(Typography.term2xs)
-                    .lineLimit(1)
-                    .foregroundStyle(Colors.textQuaternary)
-                    .monospacedDigit()
-                    .frame(width: 18, alignment: .leading)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.xxs) {
-                    Text(task.title)
-                        // Fixed weight across active / inactive so the row
-                        // height + glyph metrics don't reflow on selection —
-                        // DS signals active state through the row background
-                        // fill, not type-weight emphasis.
-                        .font(Typography.subheadlineMedium)
-                        .foregroundStyle(Colors.textPrimary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    if task.isRecurring {
-                        Image(systemName: "repeat")
-                            .font(Typography.caption2)
-                            .foregroundStyle(Colors.textSecondary)
-                            .accessibilityLabel("Recurring")
-                    }
-                    if task.hasPendingBashApproval {
-                        Image(systemName: "terminal")
-                            .font(Typography.caption2)
-                            .foregroundStyle(Colors.warning)
-                            .accessibilityLabel("Awaiting command approval")
-                    }
-                    // An origin MARK, like the recurring and bash marks beside it; the agent's
-                    // name is the tooltip. A text badge here (`› CLAUDE CODE LIVE`, 10pt tracked,
-                    // fixed-size) left a 230pt sidebar row with "linecount…" of its title
-                    // (design review 2026-11-07). The name itself stands on the task's
-                    // Supervisor card and in the External Autovisor pane.
-                    if let agentLabel = task.externalAgentLabel {
-                        Image(systemName: Self.externalAgentSymbol)
-                            .font(Typography.caption2)
-                            .foregroundStyle(Colors.textSecondary)
-                            .help("Created by \(agentLabel)")
-                            .accessibilityLabel("Created by \(agentLabel)")
-                    }
-                    // Same glyph, colour and badge chrome as the composer's `N WAITING`, so
-                    // the number a Supervisor reads in the sidebar and the one they meet
-                    // above the chip row after clicking are visibly the same fact. The row
-                    // applies no threshold of its own: `waitingQuestionCount` is nil unless
-                    // the count is worth showing.
-                    if let waitingQuestionCount = task.waitingQuestionCount {
-                        TerminalStatusBadge(
-                            glyph: TerminalGlyph.review,
-                            label: "\(waitingQuestionCount)",
-                            color: Colors.warning,
-                            bordered: false
-                        )
-                        .accessibilityLabel("\(waitingQuestionCount) questions waiting")
-                    }
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
+            HStack(alignment: isDone ? .center : .firstTextBaseline, spacing: Spacing.xsPlus) {
+                statusIconView
+                    .frame(width: Self.leadingSlotWidth, alignment: .center)
+
+                Text(task.title)
+                    // Fixed weight across active / inactive so the row
+                    // height + glyph metrics don't reflow on selection —
+                    // DS signals active state through the row fill + 2pt accent bar.
+                    .font(Typography.termRow)
+                    .foregroundStyle(isDone ? Colors.textSecondary : Colors.textPrimary)
+                    .lineLimit(isDone ? 1 : 2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("\(task.title) — \(statusLabel)")
+
+                Spacer(minLength: Spacing.xs)
+
+                if isDone {
+                    doneInlineMarks
                 }
-                statusMetadataRow
+
+                timestampView
             }
-            Spacer(minLength: 0)
+
+            if !isDone {
+                activeMetadataLine
+                    .padding(.leading, Self.leadingSlotWidth + Spacing.xsPlus)
+            }
         }
-        .padding(.vertical, Spacing.s)
-        .padding(.horizontal, Spacing.m)
-        // Flat DS row — no rounded card; an edge-to-edge fill + a 2px left accent
-        // bar. Both reflect the SELECTED nav item only, never the orchestrator's
-        // loaded/active task — otherwise the strip lingers on the last-viewed
-        // task's row after navigating away to Watchtower (which doesn't change
-        // the active task). The running spinner already conveys "active".
-        .background(rowBackground)
+        .padding(.vertical, Spacing.xsPlus)
+        .padding(.horizontal, Spacing.s)
+        // Flat DS row — 2pt leading accent bar only on selection; StatusGlyph carries status.
+        .background(rowBackground, ignoresSafeAreaEdges: [])
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(isSelected ? Colors.accent : Color.clear)
@@ -158,6 +203,7 @@ struct SidebarTaskRow: View {
         }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .accessibilityValue(statusLabel)
     }
 }
 
@@ -167,10 +213,10 @@ private extension Date {
     var relativeTimestamp: String {
         let interval = -timeIntervalSinceNow
         switch interval {
-        case ..<60:          return "just now"
-        case ..<3600:        return "\(Int(interval / 60))m ago"
-        case ..<86400:       return "\(Int(interval / 3600))h ago"
-        case ..<604800:      return "\(Int(interval / 86400))d ago"
+        case ..<60:          return "now"
+        case ..<3600:        return "\(Int(interval / 60))m"
+        case ..<86400:       return "\(Int(interval / 3600))h"
+        case ..<604800:      return "\(Int(interval / 86400))d"
         default:
             let formatter = DateFormatter()
             formatter.dateStyle = .short
@@ -231,7 +277,7 @@ private extension Date {
     }
     .padding(.horizontal, Spacing.s)
     .padding(.vertical, Spacing.xs)
-    .frame(width: 260)
+    .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
 }
 
@@ -260,7 +306,7 @@ private extension Date {
     }
     .padding(.horizontal, Spacing.s)
     .padding(.vertical, Spacing.xs)
-    .frame(width: 260)
+    .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
 }
 
@@ -287,7 +333,7 @@ private extension Date {
     }
     .padding(.horizontal, Spacing.s)
     .padding(.vertical, Spacing.xs)
-    .frame(width: 260)
+    .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
 }
 
@@ -316,6 +362,6 @@ private extension Date {
     }
     .padding(.horizontal, Spacing.s)
     .padding(.vertical, Spacing.xs)
-    .frame(width: 260)
+    .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
 }

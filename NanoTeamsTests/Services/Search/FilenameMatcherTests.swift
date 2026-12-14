@@ -316,7 +316,8 @@ final class FilenameMatcherTests: XCTestCase {
     }
 
     func testGlob_questionMarkIsNotWildcard() {
-        // Only `*` is a wildcard. `?` should be matched literally.
+        // `FilenameMatcher.PreparedQuery` only auto-globs on `*`, so queries with `?` or `[`
+        // (such as `"isReady?"` or `"items[0]"`) stay literal substring searches.
         let matches = FilenameMatcher.match(
             candidates: ["readme?.md", "readmeA.md"],
             queries: ["readme?.md"],
@@ -604,5 +605,139 @@ final class FilenameMatcherTests: XCTestCase {
 
     func testMatchAll_emptyCandidates_returnsEmpty() {
         XCTAssertTrue(FilenameMatcher.matchAll(candidates: [], limit: 10).isEmpty)
+    }
+
+    // MARK: - T4: Upgraded CompiledGlob (?, [...], {a,b}, bounds, case-insensitive default)
+
+    func testCompiledGlob_defaultCaseInsensitive_andQuestionMarkAndCharClasses() throws {
+        let ci = try CompiledGlob(glob: "*.SWIFT")
+        XCTAssertTrue(ci.matches("Main.swift"))
+        XCTAssertTrue(ci.matches("Main.SWIFT"))
+        XCTAssertFalse(ci.matches("Main.md"))
+
+        let qMark = try CompiledGlob(glob: "file_?.txt")
+        XCTAssertTrue(qMark.matches("file_1.txt"))
+        XCTAssertTrue(qMark.matches("file_A.txt"))
+        XCTAssertFalse(qMark.matches("file_12.txt"))
+        XCTAssertFalse(qMark.matches("file_.txt"))
+
+        let charClass = try CompiledGlob(glob: "part[0-9][!a-z].log", caseInsensitive: false)
+        XCTAssertTrue(charClass.matches("part3Z.log"))
+        XCTAssertFalse(charClass.matches("part3a.log"))
+        XCTAssertFalse(charClass.matches("partAZ.log"))
+
+        let caretNegated = try CompiledGlob(glob: "[^0-9]*.md")
+        XCTAssertTrue(caretNegated.matches("README.md"))
+        XCTAssertFalse(caretNegated.matches("123.md"))
+    }
+
+    func testCompiledGlob_braceExpansion_andNestedBraces() throws {
+        let ext = try CompiledGlob(glob: "*.{ts,tsx,swift}")
+        XCTAssertTrue(ext.matches("App.ts"))
+        XCTAssertTrue(ext.matches("App.TSX"))
+        XCTAssertTrue(ext.matches("App.swift"))
+        XCTAssertFalse(ext.matches("App.js"))
+
+        let nested = try CompiledGlob(glob: "{foo,{bar,baz}}.md")
+        XCTAssertTrue(nested.matches("foo.md"))
+        XCTAssertTrue(nested.matches("bar.md"))
+        XCTAssertTrue(nested.matches("baz.md"))
+        XCTAssertFalse(nested.matches("qux.md"))
+    }
+
+    func testCompiledGlob_rejectsMalformedAndOutOfBoundsPatterns() {
+        let invalidPatterns = [
+            "*.{swift,md",         // unclosed brace
+            "*.{swift,md}}",       // stray closing brace
+            "file[0-9.txt",        // unclosed bracket
+            "file[].txt",          // empty char class
+            "file[!].txt",         // empty negated char class
+            "{a,{b,{c,d}}}",       // nesting depth 3 > 2
+            "{1,2,3,4,5,6}{a,b,c,d,e,f}", // 36 alternatives > 32
+        ]
+        for pattern in invalidPatterns {
+            XCTAssertThrowsError(try CompiledGlob(glob: pattern), "expected failure for '\(pattern)'") { err in
+                guard let searchErr = err as? SearchExecutorError,
+                      case .invalidFileGlob(let bad, _) = searchErr
+                else {
+                    XCTFail("expected SearchExecutorError.invalidFileGlob for '\(pattern)', got \(err)")
+                    return
+                }
+                XCTAssertEqual(bad, pattern)
+            }
+        }
+    }
+
+    // MARK: - T11: FilenameMatcher regex mode
+
+    func testRegexMode_matchesBasenameAndPath_andRespectsNilFallbackSlot() throws {
+        let regex = try NSRegularExpression(pattern: "Auth|Session", options: [.caseInsensitive])
+        let matches = FilenameMatcher.match(
+            candidates: [
+                "Sources/AuthService.swift",
+                "Sources/Session/Store.swift",
+                "Sources/Plain.swift",
+                "Sources/LiteralHelper.swift",
+            ],
+            queries: ["Auth|Session", "LiteralHelper"],
+            limit: 10,
+            mode: .regex,
+            regexes: [regex, nil]
+        )
+        XCTAssertEqual(
+            Set(matches.map(\.path)),
+            ["Sources/AuthService.swift", "Sources/Session/Store.swift", "Sources/LiteralHelper.swift"])
+        let session = try XCTUnwrap(matches.first { $0.path == "Sources/Session/Store.swift" })
+        XCTAssertEqual(session.matched_on, .path)
+        let auth = try XCTUnwrap(matches.first { $0.path == "Sources/AuthService.swift" })
+        XCTAssertEqual(auth.matched_on, .basename)
+    }
+
+    func testCompiledGlob_characterClassLiteralClosingBracketAndEscapedMetacharacters() throws {
+        let leadingBracket = try CompiledGlob(glob: "file[]a].txt", caseInsensitive: false)
+        XCTAssertTrue(leadingBracket.matches("file].txt"))
+        XCTAssertTrue(leadingBracket.matches("filea.txt"))
+        XCTAssertFalse(leadingBracket.matches("fileb.txt"))
+
+        let negatedLeadingBracket = try CompiledGlob(glob: "file[!]a].txt", caseInsensitive: false)
+        XCTAssertTrue(negatedLeadingBracket.matches("fileb.txt"))
+        XCTAssertFalse(negatedLeadingBracket.matches("file].txt"))
+        XCTAssertFalse(negatedLeadingBracket.matches("filea.txt"))
+
+        let escapedMetas = try CompiledGlob(glob: #"file[a&^\[\\].txt"#, caseInsensitive: false)
+        for ch in ["a", "&", "^", "[", "\\"] {
+            XCTAssertTrue(escapedMetas.matches("file\(ch).txt"), "expected match for '\(ch)'")
+        }
+        XCTAssertFalse(escapedMetas.matches("fileb.txt"))
+    }
+
+    func testCompiledGlob_rejectsDanglingClassBracketsSingleGroupAltOverflowAndRegexCompileFailure() {
+        let thirtyThreeBranches = "{" + (0...32).map { "a\($0)" }.joined(separator: ",") + "}.txt"
+        let cases: [(pattern: String, expectedFragment: String)] = [
+            ("file[", "unclosed character class"),
+            ("file[!", "unclosed character class"),
+            ("file[^", "unclosed character class"),
+            (thirtyThreeBranches, "exceeds \(CompiledGlob.maxExpandedAlternatives) alternatives"),
+            ("file[z-a].txt", ""),
+        ]
+        for item in cases {
+            XCTAssertThrowsError(
+                try CompiledGlob(glob: item.pattern),
+                "expected failure for '\(item.pattern)'"
+            ) { err in
+                guard let searchErr = err as? SearchExecutorError,
+                      case .invalidFileGlob(let bad, let message) = searchErr
+                else {
+                    XCTFail("expected SearchExecutorError.invalidFileGlob for '\(item.pattern)', got \(err)")
+                    return
+                }
+                XCTAssertEqual(bad, item.pattern)
+                if item.expectedFragment.isEmpty {
+                    XCTAssertFalse(message.isEmpty)
+                } else {
+                    XCTAssertTrue(message.contains(item.expectedFragment), "got: \(message)")
+                }
+            }
+        }
     }
 }

@@ -144,6 +144,52 @@ final class MemoryTagStoreTests: XCTestCase {
         }
         XCTAssertEqual(tag, "<§R1§>")
         XCTAssertTrue(content.contains("\"lines\":\"5-5\""))
+        XCTAssertTrue(content.contains("\"total_lines\":100"))
+    }
+
+    func testReadLines_forwardsPaginationMetadataInDeterministicKeyOrder() throws {
+        let outputJSON = """
+        {"ok":true,"data":{"path":"src/App.swift","content":"1 │ hi","start_line":1,"end_line":50,"total_lines":200,"next_start_line":51},"meta":{"truncated":true,"warnings":["renamed path"]}}
+        """
+        let result = ToolExecutionResult(
+            providerID: "call_page",
+            toolName: "read_lines",
+            argumentsJSON: "{\"path\":\"src/App.swift\",\"start_line\":1,\"end_line\":50}",
+            outputJSON: outputJSON,
+            isError: false
+        )
+        guard case .tagged(let tagged, let tag) = sut.processToolResult(result) else {
+            return XCTFail("Expected .tagged")
+        }
+        XCTAssertEqual(tag, "<§R1§>")
+        XCTAssertEqual(
+            tagged,
+            "{\"content\":\"1 │ hi\",\"lines\":\"1-50\",\"next_start_line\":51,\"path\":\"src/App.swift\",\"tag\":\"<§R1§>\",\"total_lines\":200,\"truncated\":true,\"warnings\":[\"renamed path\"]}"
+        )
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(tagged.utf8)) as? [String: Any])
+        XCTAssertEqual(obj["total_lines"] as? Int, 200)
+        XCTAssertEqual(obj["next_start_line"] as? Int, 51)
+        XCTAssertEqual(obj["truncated"] as? Bool, true)
+    }
+
+    func testReadLines_omitsAbsentPaginationFieldsAndFalseTruncated() throws {
+        let outputJSON = """
+        {"ok":true,"data":{"path":"Small.swift","content":"1 │ ok","start_line":1,"end_line":1,"total_lines":1},"meta":{"truncated":false}}
+        """
+        let result = ToolExecutionResult(
+            providerID: "call_small",
+            toolName: "read_file",
+            argumentsJSON: "{\"path\":\"Small.swift\"}",
+            outputJSON: outputJSON,
+            isError: false
+        )
+        guard case .tagged(let tagged, _) = sut.processToolResult(result) else {
+            return XCTFail("Expected .tagged")
+        }
+        XCTAssertFalse(tagged.contains("\"next_start_line\""), tagged)
+        XCTAssertFalse(tagged.contains("\"truncated\""), tagged)
+        XCTAssertTrue(tagged.contains("\"total_lines\":1"), tagged)
     }
 
     // MARK: - edit_file / write_file / delete_file
@@ -157,6 +203,44 @@ final class MemoryTagStoreTests: XCTestCase {
         XCTAssertEqual(tag, "<§E1§>")
         XCTAssertTrue(content.contains("\"status\":\"success\""))
         XCTAssertTrue(content.contains("\"path\":\"Sorter.swift\""))
+    }
+
+    func testEditFile_emitsKeysInStrictAlphabeticalOrder() {
+        let outputJSON = """
+        {"ok":true,"data":{"path":"src/A.swift","replacements_made":2,"matched_ignoring_trailing_whitespace":true,"matched_ignoring_indentation":true,"matched_ignoring_interior_whitespace":true},"meta":{"warnings":["reindented"]}}
+        """
+        let result = ToolExecutionResult(
+            providerID: "call_edit_sort",
+            toolName: ToolNames.editFile,
+            argumentsJSON: #"{"path":"src/A.swift","old_text":"a","new_text":"b"}"#,
+            outputJSON: outputJSON,
+            isError: false)
+        guard case .tagged(let tagged, let tag) = sut.processToolResult(result) else {
+            return XCTFail("Expected .tagged")
+        }
+        XCTAssertEqual(tag, "<§E1§>")
+        XCTAssertEqual(
+            tagged,
+            #"{"matched_ignoring_indentation":true,"matched_ignoring_interior_whitespace":true,"matched_ignoring_trailing_whitespace":true,"path":"src/A.swift","replacements_made":2,"status":"success","tag":"<§E1§>","warnings":["reindented"]}"#)
+    }
+
+    func testWriteFile_emitsKeysInStrictAlphabeticalOrder() {
+        let outputJSON = """
+        {"ok":true,"data":{"path":"src/New.swift","status":"success"},"meta":{"warnings":["note"]}}
+        """
+        let result = ToolExecutionResult(
+            providerID: "call_write_sort",
+            toolName: ToolNames.writeFile,
+            argumentsJSON: #"{"path":"src/New.swift","content":"a\nb"}"#,
+            outputJSON: outputJSON,
+            isError: false)
+        guard case .tagged(let tagged, let tag) = sut.processToolResult(result) else {
+            return XCTFail("Expected .tagged")
+        }
+        XCTAssertEqual(tag, "<§W1§>")
+        XCTAssertEqual(
+            tagged,
+            #"{"lines":2,"path":"src/New.swift","status":"success","tag":"<§W1§>","warnings":["note"]}"#)
     }
 
     func testEditFileError_ReturnsPassthrough() {

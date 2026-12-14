@@ -15,6 +15,10 @@ nonisolated enum UndeclaredArgument: Hashable, Sendable {
     /// `search` reads it with `mode: "regex"`); `detail` is the sentence the note adds when it
     /// did.
     case alias(of: String, detail: String? = nil, sets: [String: String] = [:])
+    /// Boolean alias of `of`: coerced via `coerceBool`, inverted when `invert == true`, reported in `meta.warnings`.
+    case booleanAlias(of: String, invert: Bool)
+    /// Multi-target alias (e.g. `context` → `context_before` + `context_after`); refuses if any target is also supplied.
+    case aliasMultiple(of: [String])
     /// Read by the handler itself, outside the schema (`ask_supervisor_form`'s top-level
     /// `questions`, lifted into the form).
     case readByHandler
@@ -79,46 +83,39 @@ nonisolated enum ToolArgumentVocabulary {
         declared: Set<String>, vocabulary: [String: UndeclaredArgument]
     ) -> Outcome {
         var out = args
-        var renames: [(from: String, to: String, detail: String?)] = []
-
-        // Sorted on both levels: the gate and the runtime each run this on their own
-        // dictionary, and the answer must not depend on which one iterated first. Walking the
-        // table in key order appends each argument's aliases already sorted.
+        let sortedVocabulary = vocabulary.sorted { $0.key < $1.key }
         var aliasesByArgument: [String: [String]] = [:]
-        for (alias, kind) in vocabulary.sorted(by: { $0.key < $1.key }) {
-            if case .alias(let argument, _, _) = kind { aliasesByArgument[argument, default: []].append(alias) }
-        }
-        for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
-            // An alias sent blank or `null` carries nothing — it goes, with nothing to report.
-            for alias in aliases where out[alias] != nil && !carriesAValue(out[alias]) {
-                out.removeValue(forKey: alias)
+        var multiAliases: [(alias: String, targets: [String])] = []
+        for (alias, kind) in sortedVocabulary {
+            switch kind {
+            case .alias(let argument, _, _), .booleanAlias(let argument, _):
+                aliasesByArgument[argument, default: []].append(alias)
+            case .aliasMultiple(let targets):
+                multiAliases.append((alias, targets))
+                for target in Set(targets).sorted() { aliasesByArgument[target, default: []].append(alias) }
+            case .readByHandler, .ignored:
+                continue
             }
+        }
+        dropBlankAliases(sortedVocabulary: sortedVocabulary, out: &out)
+        // Two spellings of one argument are never resolved by picking one (R3.3.4).
+        for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
             let spellings = ([argument] + aliases).filter { carriesAValue(out[$0]) }
-            // Two spellings of one argument are never resolved by picking one: `{"cmd":"ls",
-            // "script":"touch x"}` would be judged on one and run as the other.
             guard spellings.count < 2 else {
                 return .refused(message: twoSpellingsMessage(
                     tool: toolName, argument: argument, spellings: spellings))
             }
-            if let alias = spellings.first, alias != argument {
-                out[argument] = out.removeValue(forKey: alias)
-                guard case .alias(_, let detail, let sets)? = vocabulary[alias] else { continue }
-                // The meaning the spelling carries, only where the model said nothing itself.
-                var setAny = false
-                for (key, value) in sets where !carriesAValue(out[key]) {
-                    out[key] = value
-                    setAny = true
-                }
-                renames.append((alias, argument, sets.isEmpty || setAny ? detail : nil))
-            }
         }
+        let renames = applyResolvedAliases(
+            aliasesByArgument: aliasesByArgument, multiAliases: multiAliases,
+            vocabulary: vocabulary, out: &out)
 
         var notes: [String] = []
         if !renames.isEmpty { notes.append(renameNote(tool: toolName, renames: renames)) }
         var unknown: [String] = []
         for key in out.keys.sorted() where !declared.contains(key) && key != ToolRuntime.rawInputKey {
             switch vocabulary[key] {
-            case .readByHandler?, .alias?:
+            case .readByHandler?, .alias?, .booleanAlias?, .aliasMultiple?:
                 // An alias still here is one the loop above left on purpose — none is: every
                 // alias was renamed, removed as blank, or refused. Kept for exhaustiveness.
                 continue
@@ -258,5 +255,78 @@ nonisolated enum ToolArgumentVocabulary {
         let quoted = names.map { "`\($0)`" }
         guard quoted.count > 1 else { return quoted.joined() }
         return quoted.dropLast().joined(separator: ", ") + " \(joiner) " + quoted[quoted.count - 1]
+    }
+
+    // MARK: - Alias Resolution
+
+    /// Drops aliases sent blank or `null` before conflict checks so empty inputs never trigger a refusal.
+    private static func dropBlankAliases(
+        sortedVocabulary: [(key: String, value: UndeclaredArgument)],
+        out: inout [String: Any]
+    ) {
+        for (alias, kind) in sortedVocabulary where out[alias] != nil && !carriesAValue(out[alias]) {
+            switch kind {
+            case .alias, .booleanAlias, .aliasMultiple: out.removeValue(forKey: alias)
+            case .readByHandler, .ignored: continue
+            }
+        }
+    }
+
+    /// Applies single-target (`.alias`, `.booleanAlias`) and multi-target (`.aliasMultiple`)
+    /// rewrites after `apply` has verified zero two-spelling collisions.
+    private static func applyResolvedAliases(
+        aliasesByArgument: [String: [String]],
+        multiAliases: [(alias: String, targets: [String])],
+        vocabulary: [String: UndeclaredArgument],
+        out: inout [String: Any]
+    ) -> [(from: String, to: String, detail: String?)] {
+        var renames: [(from: String, to: String, detail: String?)] = []
+        for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
+            for alias in aliases where carriesAValue(out[alias]) {
+                switch vocabulary[alias] {
+                case .alias(_, let detail, let sets)?:
+                    out[argument] = out.removeValue(forKey: alias)
+                    var setAny = false
+                    for (key, value) in sets where !carriesAValue(out[key]) {
+                        out[key] = value
+                        setAny = true
+                    }
+                    renames.append((alias, argument, sets.isEmpty || setAny ? detail : nil))
+                case .booleanAlias(_, let invert)?:
+                    let raw = out.removeValue(forKey: alias)
+                    if let boolVal = coerceBool(raw) {
+                        let finalVal = invert ? !boolVal : boolVal
+                        out[argument] = finalVal
+                        let detail = invert ? "Inverted to `\(argument): \(finalVal)`." : nil
+                        renames.append((alias, argument, detail))
+                    } else {
+                        // Leave uncoercible value under target key so `argumentTypeViolations`
+                        // reports the boolean type fault alongside the rename note.
+                        out[argument] = raw
+                        renames.append((alias, argument, nil))
+                    }
+                case .aliasMultiple?, .readByHandler?, .ignored?, nil:
+                    continue
+                }
+            }
+        }
+
+        for (alias, targets) in multiAliases where carriesAValue(out[alias]) {
+            guard !targets.isEmpty else { continue }
+            let value = out.removeValue(forKey: alias)
+            for target in targets {
+                out[target] = value
+            }
+            renames.append((alias, formattedTargets(targets), nil))
+        }
+
+        return renames
+    }
+
+    /// Formats multiple targets so `renameNote`'s `` `\($0.to)` `` renders
+    /// `` `context_before` and `context_after` ``.
+    private static func formattedTargets(_ targets: [String]) -> String {
+        guard targets.count > 1 else { return targets.first ?? "" }
+        return targets.dropLast().joined(separator: "`, `") + "` and `" + targets[targets.count - 1]
     }
 }

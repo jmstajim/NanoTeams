@@ -18,7 +18,17 @@ nonisolated struct AutovisorActivation: Codable, Hashable {
     /// manager can answer it as the folder's Supervisor. Also the master gate for
     /// auto-answer suppression (see type doc).
     var onTaskNeedsSupervisor: Bool
-    /// Wake when a folder task fails (triage / restart).
+    /// Wake when a folder task halts unexpectedly and needs manager triage.
+    ///
+    /// Two conditions share this flag, and the rationale is restated per member here rather
+    /// than only at the triggers (CLAUDE.md #119 — a reason recorded once for a class is
+    /// what guarantees nobody re-checks it for the next member):
+    /// • the task derives `.failed` — remedy `manage_role restart` or `control_task`;
+    /// • the task was paused by the run-timeout watchdog (`pause_reason: "timed_out"`) —
+    ///   remedy `control_task set_timeout` (raise above `elapsed_seconds` or clear with `0`)
+    ///   before `control_task resume`, or `control_task close` / `stop`.
+    /// A hard watchdog pause stops execution even when the user disables heuristic stuck
+    /// detection (`onTaskStuck`), so it belongs with `.failed` rather than `.stuck`.
     var onTaskFailed: Bool
     /// Wake when a folder task is parked on the Supervisor's REVIEW DECISION.
     ///

@@ -5,7 +5,7 @@ import XCTest
 /// and as `folder_status.readiness` reads it back.
 final class AutovisorSwitchTests: XCTestCase {
 
-    private let switchedAt = Date(timeIntervalSince1970: 1_762_649_600)
+    private let switchedAt = Date(timeIntervalSince1970: 1_762_728_800)
 
     func testSettings_roundTripTheSwitch_andReadAnUnknownCauseAsNone() throws {
         var settings = ProjectSettings()

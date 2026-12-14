@@ -1277,4 +1277,29 @@ final class HarmonyToolCallParserTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty,
                       "`to=` after <|message|> is prose, not the Harmony recipient")
     }
+
+    // MARK: - P0.8: `knownNames` threading for MCP tools in repair & diagnosis helpers
+
+    func testParseAfterRepairAndRewalk_andIntendedToolName_threadKnownNamesForMCPTools() {
+        let mcpTool = "mcp__docs__fetch_page"
+        let known: Set<String> = ToolNames.allNames.union([mcpTool])
+
+        // Missing opening key quote inside arguments for a dynamic MCP tool:
+        let malformedRepairable = #"{"name":"mcp__docs__fetch_page","arguments":{url":"https://example.com"}}"#
+        let parsed = ToolCallParsingHelpers.parseAfterRepairAndRewalk(
+            malformedRepairable, knownNames: known)
+        XCTAssertEqual(parsed?.name, mcpTool,
+                       "parseAfterRepairAndRewalk must thread knownNames into parseToolCallFromJSON")
+
+        // Unrecoverable malformed JSON for a dynamic MCP tool (`<|end|>`-bounded so `postCallJSON`
+        // extracts the raw body): `intendedToolName` recognises it only when `knownNames` includes
+        // the MCP tool name.
+        let truncatedMCP = #"<|call|>{"name":"mcp__docs__fetch_page","arguments":{"url":"unterminated<|end|>"#
+        XCTAssertNil(ToolCallParsingHelpers.intendedToolName(in: truncatedMCP),
+                     "Without MCP tool in knownNames, unknown tool name stays nil")
+        XCTAssertEqual(
+            ToolCallParsingHelpers.intendedToolName(in: truncatedMCP, knownNames: known),
+            mcpTool,
+            "With MCP tool in knownNames, intendedToolName must identify it")
+    }
 }

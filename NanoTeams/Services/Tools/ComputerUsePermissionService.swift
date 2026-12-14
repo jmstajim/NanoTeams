@@ -87,12 +87,11 @@ nonisolated enum ComputerUsePermissionService {
             return .allow
         }
 
-        // 9. Auto mode with Safety = Off — every action that survived the hard
-        // deny rules above (self-guard, bounds, blocklists, allowlist) runs
-        // without review. Scoped to `.auto`: the safety picker is only shown in
-        // Auto mode, and a stored-but-hidden `.off` must never bypass the human
-        // approval that Manual mode promises.
-        if policy.mode == .auto, policy.restrictionLevel == .off {
+        // 9. Auto mode with LLM judge off — every action that survived the hard
+        // deny rules above (self-guard, bounds, off, blocklists, allowlist) runs
+        // without review. Scoped to `.auto`: Manual and Semi-automatic always
+        // ask the human regardless of `judgeEnabled`.
+        if policy.mode == .auto, !policy.judgeEnabled {
             return .allow
         }
 

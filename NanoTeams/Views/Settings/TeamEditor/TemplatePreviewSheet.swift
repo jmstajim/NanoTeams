@@ -38,6 +38,7 @@ struct TemplatePreviewSheet: View {
     /// through the orchestrator's memo for the role's EFFECTIVE config (its override, else the
     /// global one). `.promptTaught` until resolved — the bytes every earlier preview showed.
     @State private var toolCallingMode: ToolCallingMode = .promptTaught
+    @State private var isVisionAvailable: Bool = false
 
     enum TemplateType {
         case system
@@ -56,7 +57,7 @@ struct TemplatePreviewSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Spacing.s) {
-                MonoLabel(text: "Template Preview", marker: true)
+                MonoLabel(text: "Template Preview", rule: true)
                 Spacer()
                 if templateType == .meeting {
                     Toggle("As Coordinator", isOn: $previewAsCoordinator)
@@ -70,8 +71,7 @@ struct TemplatePreviewSheet: View {
                 .frame(width: 200)
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.terminalSecondary)
-                    .controlSize(.small)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
             .padding(.vertical, Spacing.m)
@@ -95,6 +95,8 @@ struct TemplatePreviewSheet: View {
             }
         }
         .frame(minWidth: 600, minHeight: 400)
+        .background(Colors.surfacePrimary)
+        .fontDesign(.monospaced)
         .onAppear {
             if selectedRoleID == nil {
                 selectedRoleID = nonSupervisorRoles.first?.id
@@ -112,19 +114,32 @@ struct TemplatePreviewSheet: View {
             // Same reason for role-attached skills: their bodies are read at
             // scan time, so a stale snapshot would preview the previous wire.
             await store.refreshAgentSkills()
-            toolCallingMode = await resolveModeFromEnv()
+            let resolvedCapabilities = await resolveCapabilitiesFromEnv()
+            toolCallingMode = resolvedCapabilities.mode
+            isVisionAvailable = resolvedCapabilities.visionAvailable
             rendered = renderFromEnv()
         }
     }
 
-    /// The role's effective config — override, else global — resolved through the same memo
-    /// the step uses, so the preview names the block the wire will carry.
-    private func resolveModeFromEnv() async -> ToolCallingMode {
+    /// The role's effective config — override, else global — resolved through the same memos
+    /// the step uses, so the preview matches both the tool-calling block and `analyze_image`
+    /// availability that the wire will carry.
+    private func resolveCapabilitiesFromEnv() async -> (mode: ToolCallingMode, visionAvailable: Bool) {
         guard let id = selectedRoleID, let role = team.roles.first(where: { $0.id == id })
-        else { return .promptTaught }
+        else { return (.promptTaught, store.visionLLMConfig != nil) }
         let effective = LLMExecutionService.buildEffectiveConfig(
             globalConfig: store.globalLLMConfig, roleOverride: role.llmOverride)
-        return await store.resolveToolCallingMode(for: effective)
+        guard let resolved = try? await store.resolveServedModel(for: effective) else {
+            // `resolveServedModel` throws only on `.foreignServer` — do not report a stale
+            // cached native-vision verdict from a previous server at this address.
+            return (.promptTaught, store.visionLLMConfig != nil)
+        }
+        let mode = await store.resolveToolCallingMode(for: resolved)
+        let needsVisionCheck = templateType == .system && role.toolIDs.contains(ToolNames.analyzeImage)
+        let visionAvailable = needsVisionCheck
+            ? await store.resolveVisionAvailability(for: resolved)
+            : store.visionLLMConfig != nil
+        return (mode, visionAvailable)
     }
 
     /// Combined identity for `.task(id:)` — re-runs the renderer when either
@@ -161,12 +176,13 @@ struct TemplatePreviewSheet: View {
             workFolder: workFolder,
             workFolderState: PromptBuilder.WireWorkFolder.from(orchestratorURL: store.workFolderURL),
             selectedScheme: workFolder?.settings.selectedScheme,
-            isVisionConfigured: store.visionLLMConfig != nil,
+            isVisionConfigured: isVisionAvailable,
             approval: ToolApprovalAvailability.forTeam(
                 bashMode: config.bashMode,
                 computerUseMode: config.computerUseMode,
                 team: team,
                 workFolderSettings: workFolder?.settings),
+            macOSPolicy: config.effectiveMacOSIntegrationsPolicy,
             globalContext: config.globalContext,
             isCoordinator: previewAsCoordinator,
             agentInstructions: store.agentInstructions,

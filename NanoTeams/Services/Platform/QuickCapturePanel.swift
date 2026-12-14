@@ -138,7 +138,10 @@ class QuickCapturePanel: NSPanel, NSWindowDelegate {
     #endif
 
     /// Sets the SwiftUI content view for this panel.
-    func setContent<Content: View>(_ view: Content) {
+    /// Pass `paintsSurface: false` when `view` already paints its own `CornerRadius.large`
+    /// `Colors.surfacePrimary` squircle under the active theme's color scheme, avoiding a
+    /// duplicate un-themed outer squircle fringe.
+    func setContent<Content: View>(_ view: Content, paintsSurface: Bool = true) {
         #if DEBUG
         _testSetContentCount += 1
         #endif
@@ -148,12 +151,17 @@ class QuickCapturePanel: NSPanel, NSWindowDelegate {
         // NSScrollView; see `configure()` + CLAUDE.md #50). The corners outside the
         // rounded rect stay transparent over the clear window, and `hasShadow`
         // follows the rounded opaque region.
-        let rounded = view
-            .background(
-                RoundedRectangle.squircle(CornerRadius.large)
-                    .fill(Colors.surfacePrimary)
-            )
-            .ignoresSafeArea()
+        let rounded = Group {
+            if paintsSurface {
+                view.background(
+                    RoundedRectangle.squircle(CornerRadius.large)
+                        .fill(Colors.surfacePrimary)
+                )
+            } else {
+                view
+            }
+        }
+        .ignoresSafeArea()
         let hosting = NSHostingView(rootView: rounded)
         // Pin the panel to the user-resized frame: don't let SwiftUI's intrinsic
         // content size drive a window resize. Without this, `onGeometryChange`

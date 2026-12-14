@@ -2,29 +2,15 @@ import SwiftUI
 
 // MARK: - Team Board Top Bar
 
-/// The Team Board's terminal-style navbar, modelled on
-/// `DesignSystemByClaude/ui_kits/desktop/TeamBoard.jsx` (lines 354–368):
-///
-///   ┌────────────────────────────────────────────────────────────────────┐
-///   │ task/<title>                          [pause]  ⟳  ⋯  ▣            │
-///   │ <TEAM> · RUN #N                                                    │
-///   └────────────────────────────────────────────────────────────────────┘
-///
-/// Replaces the native macOS `.toolbar` block on Team Board so the chrome above
-/// the content is a single, fully-DS-aligned strip — no round AppKit bezels, no
-/// duplicate title row. The native window title bar still renders the traffic
-/// lights but is otherwise empty (macOS convention; we don't suppress the
-/// title bar globally).
-///
-/// The right cluster is supplied by the parent via the `actions` slot so
-/// TeamBoardView keeps its own action handlers + sheet state — TopBar just
-/// hosts the layout + styling.
+/// Compact 38pt Phosphor Tiling header bar for the Team Board:
+/// status glyph + `<title>` + `<team>` subtitle on the left,
+/// run control + toolbar actions on the right.
 struct TeamBoardTopBar<Actions: View>: View {
     let taskTitle: String
     let teamName: String
-    let runLabel: String?
     let engineState: TeamEngineState?
     let isHistoricalRun: Bool
+    var isChatMode: Bool = false
     /// A run start is claimed but has not reached `engine.start()` yet — the navbar
     /// offers `pause` instead of a `start` that would be refused. Defaulted so the
     /// previews and any future host that has no access to the fact keep compiling into
@@ -35,54 +21,89 @@ struct TeamBoardTopBar<Actions: View>: View {
     let onStart: () -> Void
     @ViewBuilder let actions: Actions
 
-    var body: some View {
-        HStack(alignment: .center, spacing: Spacing.m) {
-            titleColumn
-            Spacer(minLength: Spacing.m)
-            playPauseControl
-            NavbarActionsCluster { actions }
-        }
-        .terminalTopBarChrome()
+    @State private var barWidth: CGFloat? = nil
+
+    /// Below this width (e.g. 240pt detail beside a 200pt sidebar at `WindowLayout.mainMinWidth`),
+    /// tighten spacing/padding and switch the run control to `.compact` so the task title stays
+    /// visible and a 4-icon action cluster never clips.
+    nonisolated static var compactBreakpoint: CGFloat { 340 }
+
+    nonisolated static func isCompact(forWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width < compactBreakpoint
     }
 
-    // MARK: - Title column
+    var body: some View {
+        let display = TeamEngineState.display(for: engineState, isChatMode: isChatMode)
+        let compact = Self.isCompact(forWidth: barWidth)
+        HStack(alignment: .center, spacing: compact ? Spacing.xs : Spacing.s) {
+            StatusGlyph(
+                glyph: display.glyph,
+                color: display.color,
+                animatesWork: engineState == .running,
+                font: Typography.termSm
+            )
+            .help(display.label)
 
-    private var titleColumn: some View {
-        VStack(alignment: .leading, spacing: Spacing.xxs) {
-            HStack(spacing: 0) {
-                Text("task/")
-                    .font(Typography.termBase)
-                    .foregroundStyle(Colors.textTertiary)
-                Text(taskTitle)
-                    .font(Typography.termBase)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Colors.textPrimary)
-            }
-            .lineLimit(1)
-            .truncationMode(.tail)
+            titleRow
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            Text(subtitle)
-                .font(Typography.term2xs)
-                .tracking(Typography.labelTracking)
-                .foregroundStyle(Colors.textTertiary)
-                .lineLimit(1)
+            playPauseControl(compact: compact)
+                .layoutPriority(1)
+            NavbarActionsCluster { actions }
+                .layoutPriority(1)
         }
+        .padding(.horizontal, compact ? Spacing.s : Spacing.m)
+        .frame(height: 38)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .background(Colors.surfacePrimary)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Colors.borderSubtle.opacity(0.55))
+                .frame(height: Spacing.hairline)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            guard newWidth.isFinite, newWidth > 0 else { return }
+            if abs((barWidth ?? 0) - newWidth) > 0.5 {
+                barWidth = newWidth
+            }
+        }
+    }
+
+    // MARK: - Title row
+
+    private var titleRow: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(taskTitle)
+                .font(Typography.termMd.weight(.semibold))
+                .foregroundStyle(Colors.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(Typography.termXs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .help(subtitle.isEmpty ? taskTitle : "\(taskTitle) — \(subtitle)")
         .accessibilityElement(children: .combine)
     }
 
     private var subtitle: String {
-        let team = teamName.uppercased()
-        guard let run = runLabel?.uppercased(), !run.isEmpty else { return team }
-        return "\(team) · \(run)"
+        let trimmedTeam = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = taskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedTeam.caseInsensitiveCompare(trimmedTitle) == .orderedSame ? "" : trimmedTeam
     }
 
     // MARK: - Pause / Resume control
 
-    /// Renders the run-control as a secondary terminal button with mono
-    /// `pause` / `resume` / `start` text, per the JSX spec's
-    /// `<Button size="sm" variant="secondary">`.
     @ViewBuilder
-    private var playPauseControl: some View {
+    private func playPauseControl(compact: Bool) -> some View {
+        let buttonSize: TerminalButtonStyle.Size = compact ? .compact : .regular
         switch TeamBoardRunControl.select(
             engineState: engineState,
             isHistoricalRun: isHistoricalRun,
@@ -90,24 +111,23 @@ struct TeamBoardTopBar<Actions: View>: View {
         ) {
         case .pause:
             Button("pause", action: onPause)
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: buttonSize))
+                .fixedSize()
                 .accessibilityLabel("Pause Run")
         case .resume:
             Button("resume", action: onResume)
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: buttonSize))
+                .fixedSize()
                 .accessibilityLabel("Resume Run")
         case .start:
             Button("start", action: onStart)
-                .buttonStyle(.terminalSecondary)
-                .controlSize(.small)
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: buttonSize))
+                .fixedSize()
                 .accessibilityLabel("Start Run")
         case nil:
             EmptyView()
         }
     }
-
 }
 
 // MARK: - Previews
@@ -118,37 +138,28 @@ struct TeamBoardTopBar<Actions: View>: View {
         TeamBoardTopBar(
             taskTitle: "Implement dark mode",
             teamName: "FAANG Team",
-            runLabel: "run #4",
             engineState: .running,
             isHistoricalRun: false,
             onPause: {}, onResume: {}, onStart: {}
         ) {
             Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
-            Menu {
-                Button("New Run") { }
-                Button("Run History") { }
-            } label: {
-                Label("More", systemImage: "ellipsis")
-            }
-            .navbarIconCell()
-            Button { } label: { Label("Graph", systemImage: "sidebar.trailing") }
+            Button { } label: { Label("More", systemImage: "ellipsis") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
         }
         TeamBoardTopBar(
             taskTitle: "Tune embedding thresholds",
             teamName: "Engineering Team",
-            runLabel: "run #2",
             engineState: .paused,
             isHistoricalRun: false,
             onPause: {}, onResume: {}, onStart: {}
         ) {
             Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
             Button { } label: { Label("More", systemImage: "ellipsis") }
-            Button { } label: { Label("Graph", systemImage: "sidebar.trailing") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
         }
         TeamBoardTopBar(
             taskTitle: "Migration to Swift 6",
             teamName: "FAANG Team",
-            runLabel: "run #7",
             engineState: .needsAcceptance,
             isHistoricalRun: false,
             onPause: {}, onResume: {}, onStart: {}
@@ -157,22 +168,56 @@ struct TeamBoardTopBar<Actions: View>: View {
                 .tint(Colors.purple)
             Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
             Button { } label: { Label("More", systemImage: "ellipsis") }
-            Button { } label: { Label("Graph", systemImage: "sidebar.trailing") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
         }
         TeamBoardTopBar(
             taskTitle: "Build failing on CI",
             teamName: "Engineering Team",
-            runLabel: "run #3",
             engineState: .failed,
             isHistoricalRun: false,
             onPause: {}, onResume: {}, onStart: {}
         ) {
             Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
             Button { } label: { Label("More", systemImage: "ellipsis") }
-            Button { } label: { Label("Graph", systemImage: "sidebar.trailing") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
         }
     }
     .frame(width: 800)
     .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+}
+
+#Preview("Top Bar — Narrow 240pt (Blush)") {
+    let _ = PreviewFixtures.applyTheme(.blush)
+    VStack(spacing: 0) {
+        TeamBoardTopBar(
+            taskTitle: "Sprite pipeline integration",
+            teamName: "FAANG Team",
+            engineState: .running,
+            isHistoricalRun: false,
+            onPause: {}, onResume: {}, onStart: {}
+        ) {
+            Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
+            Button { } label: { Label("More", systemImage: "ellipsis") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
+        }
+        TeamBoardTopBar(
+            taskTitle: "Migration to Swift 6",
+            teamName: "FAANG Team",
+            engineState: .needsAcceptance,
+            isHistoricalRun: false,
+            onPause: {}, onResume: {}, onStart: {}
+        ) {
+            Button { } label: { Label("Review", systemImage: "eye.circle") }
+                .foregroundStyle(Colors.purple)
+            Button { } label: { Label("Automation", systemImage: "arrow.triangle.2.circlepath") }
+            Button { } label: { Label("More", systemImage: "ellipsis") }
+            Button { } label: { Label("Side Panel", systemImage: "sidebar.right") }
+        }
+    }
+    .frame(width: 240)
+    .background(Colors.surfacePrimary)
+    .fontDesign(.monospaced)
+    .preferredColorScheme(.light)
 }
 #endif

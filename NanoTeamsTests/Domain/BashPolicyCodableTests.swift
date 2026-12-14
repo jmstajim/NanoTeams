@@ -10,6 +10,7 @@ final class BashPolicyCodableTests: XCTestCase {
     func testFullRoundTrip() throws {
         let p = BashPolicy(
             mode: .auto,
+            judgeEnabled: false,
             restrictionLevel: .strict,
             allowRules: ["git status"],
             askRules: ["npm"],
@@ -28,6 +29,7 @@ final class BashPolicyCodableTests: XCTestCase {
         // defaults via the tolerant decoder instead of throwing.
         let decoded = try JSONDecoder().decode(BashPolicy.self, from: Data(#"{"mode":"auto"}"#.utf8))
         XCTAssertEqual(decoded.mode, .auto)
+        XCTAssertTrue(decoded.judgeEnabled, "judge defaults ON when absent from legacy JSON")
         XCTAssertEqual(decoded.restrictionLevel, BashConstants.defaultRestrictionLevel)
         XCTAssertTrue(decoded.allowRules.isEmpty)
         XCTAssertTrue(decoded.askRules.isEmpty)
@@ -61,18 +63,25 @@ final class BashPolicyCodableTests: XCTestCase {
         XCTAssertEqual(decoded.mode, .semiAutomatic)
     }
 
-    func testRestrictionLevelOff_roundTrips() throws {
-        // `.off` is a plain raw-string case — it must survive a full policy
-        // round-trip AND decode from raw JSON (mirrors
-        // ComputerUsePolicyCodableTests.testRestrictionLevelOff_decodesFromRawJSON).
-        let p = BashPolicy(mode: .auto, restrictionLevel: .off)
-        let data = try JSONEncoder().encode(p)
-        let decoded = try JSONDecoder().decode(BashPolicy.self, from: data)
-        XCTAssertEqual(decoded.restrictionLevel, .off)
+    func testRestrictionLevelOff_throwsDecodingError() {
+        // `.off` was removed with no backward compatibility; legacy JSON with `"off"`
+        // must fail strict `BashRestrictionLevel` decoding rather than silently migrating.
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(BashPolicy.self, from: Data(#"{"restrictionLevel":"off"}"#.utf8))
+        ) { error in
+            XCTAssertTrue(error is DecodingError, "Expected DecodingError, got \(error)")
+        }
+    }
 
-        let raw = try JSONDecoder().decode(
-            BashPolicy.self, from: Data(#"{"restrictionLevel":"off"}"#.utf8))
-        XCTAssertEqual(raw.restrictionLevel, .off)
+    func testJudgeEnabledAndSandboxEnabled_decodeIndependently() throws {
+        for judge in [false, true] {
+            for sandbox in [false, true] {
+                let p = BashPolicy(mode: .auto, judgeEnabled: judge, sandboxEnabled: sandbox)
+                let decoded = try JSONDecoder().decode(BashPolicy.self, from: try JSONEncoder().encode(p))
+                XCTAssertEqual(decoded.judgeEnabled, judge)
+                XCTAssertEqual(decoded.sandboxEnabled, sandbox)
+            }
+        }
     }
 
     func testEncodedJSON_carriesNoCredential() throws {
