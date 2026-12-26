@@ -55,9 +55,9 @@ final class AutovisorActionDispatchTests: NTMSOrchestratorTestBase, @unchecked S
     @discardableResult
     private func pinManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
-        return mgrID
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
+        return managerID
     }
 
     /// A plain, loaded, non-manager task. Loading it HERE matters: the action hook's own
@@ -143,25 +143,25 @@ final class AutovisorActionDispatchTests: NTMSOrchestratorTestBase, @unchecked S
     /// on the manager's own task — acting on it would deadlock or self-destruct. Pinning
     /// only `control_task` would leave four shapes free to reach their arm.
     func testSelfGuard_refusesEveryTaskTargetedActionShape() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         // Load it here: the self-guard returns BEFORE the hook's own `ensureTaskLoaded`,
         // so without this the post-loop assertions would read an unloaded task and pass
         // vacuously.
-        await sut.ensureTaskLoaded(mgrID)
-        let runsBefore = runCount(mgrID)
+        await sut.ensureTaskLoaded(managerID)
+        let runsBefore = runCount(managerID)
 
-        for action in taskTargetedActions(for: mgrID) {
+        for action in taskTargetedActions(for: managerID) {
             let r = await sut.performAutovisorAction(action)
             XCTAssertFalse(r.ok, "the manager must never act on its own task: \(action)")
-            XCTAssertTrue(r.message.contains("#\(mgrID)"),
+            XCTAssertTrue(r.message.contains("#\(managerID)"),
                           "the refusal must name the task; got \(r.message)")
         }
 
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 0,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 0,
                        "a refused message_task must not leave a queued message behind")
-        XCTAssertNil(sut.loadedTask(mgrID)?.recurrence,
+        XCTAssertNil(sut.loadedTask(managerID)?.recurrence,
                      "a refused schedule_task must not have written a recurrence")
-        XCTAssertEqual(runCount(mgrID), runsBefore, "and nothing may have started a run")
+        XCTAssertEqual(runCount(managerID), runsBefore, "and nothing may have started a run")
     }
 
     /// The counterpart: folder-level actions carry no `targetTaskID`, so the self-guard

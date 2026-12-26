@@ -11,7 +11,7 @@ import SwiftUI
 /// at all on a small one. The dependency runs backwards from what a hint wants.
 ///
 /// `TeamActivityFeedView`'s timeline fade never had the bug because it was never written as a
-/// fraction: it is a `LinearGradient` with `.frame(height: Spacing.l)`. This type gives the two
+/// fraction: it is a `LinearGradient` with `.frame(height: Spacing.large)`. This type gives the two
 /// mask sites the same fixed-length guarantee, converting pt → stop against a frame length the
 /// CALLER already knows. Deliberately no `GeometryReader` inside the mask: both sites have the
 /// length in hand (a computed cap; a scroll container's width), and reading it back through
@@ -33,7 +33,7 @@ nonisolated enum EdgeFade {
     /// Standard fade band — the same 20pt `TeamActivityFeedView` fades its timeline into the
     /// composer with. A fixed point length, never a fraction: not growing with the container
     /// IS the property being bought.
-    static let standard: CGFloat = Spacing.l
+    static let standard: CGFloat = Spacing.large
 
     /// Tolerance for "the content overflows its container". A horizontally scrolling row can
     /// report a content width a fraction of a point past the container's on an exact fit, and

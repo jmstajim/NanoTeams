@@ -539,5 +539,8 @@ final class ToolArgumentHelpersTests: XCTestCase {
 
         let fromUnknownBareString = normalizingEnumArguments(["tags": "gamma"], schema: schema)
         XCTAssertEqual(fromUnknownBareString["tags"] as? String, "gamma")
+
+        let fromNonString = normalizingEnumArguments(["tags": 42], schema: schema)
+        XCTAssertEqual(fromNonString["tags"] as? Int, 42)
     }
 }

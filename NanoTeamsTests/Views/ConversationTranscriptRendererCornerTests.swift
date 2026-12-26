@@ -27,8 +27,8 @@ final class ConversationTranscriptRendererCornerTests: XCTestCase {
         )
     }
 
-    private func msgItem(_ msg: LLMMessage, role: Role = .softwareEngineer, stepID: String = "eng") -> TeamActivityTimelineItem {
-        .llmMessage(message: msg, role: role, stepID: stepID, originTaskID: 0)
+    private func messageItem(_ message: LLMMessage, role: Role = .softwareEngineer, stepID: String = "eng") -> TeamActivityTimelineItem {
+        .llmMessage(message: message, role: role, stepID: stepID, originTaskID: 0)
     }
 
     private func customRole(id: String, name: String) -> TeamRoleDefinition {
@@ -41,14 +41,14 @@ final class ConversationTranscriptRendererCornerTests: XCTestCase {
     // MARK: - Body formatting (quote / multi-line / markdown)
 
     func testMultiLineContent_eachLineBlockquoted() {
-        let md = render([msgItem(LLMMessage(role: .assistant, content: "LINE_ONE\nLINE_TWO"))])
+        let md = render([messageItem(LLMMessage(role: .assistant, content: "LINE_ONE\nLINE_TWO"))])
         XCTAssertTrue(md.contains("> LINE_ONE"))
         XCTAssertTrue(md.contains("> LINE_TWO"))
     }
 
     func testMarkdownSpecialChars_preservedNotInterpreted() {
         // A leading "#"/backtick in the body must stay inside the blockquote, not become a real heading.
-        let md = render([msgItem(LLMMessage(role: .assistant, content: "# Not A Heading `code`"))])
+        let md = render([messageItem(LLMMessage(role: .assistant, content: "# Not A Heading `code`"))])
         XCTAssertTrue(md.contains("> # Not A Heading `code`"))
     }
 
@@ -192,7 +192,7 @@ final class ConversationTranscriptRendererCornerTests: XCTestCase {
 
     func testAnchor_containsISOTimestamp() {
         // 1_700_000_000 = 2023-11-14T22:13:20Z (ISO8601DateFormatter defaults to UTC).
-        let md = render([msgItem(LLMMessage(role: .assistant, content: "x"))])
+        let md = render([messageItem(LLMMessage(role: .assistant, content: "x"))])
         XCTAssertTrue(md.contains("2023-11-14T"), "Anchor must carry an ISO-8601 timestamp for network_log correlation.")
     }
 
@@ -212,8 +212,8 @@ final class ConversationTranscriptRendererCornerTests: XCTestCase {
         // Consultation bubble: displayed actor is the sourceRole, NOT the step's role —
         // even when teamRoles has a custom name for the step id.
         let roles = [customRole(id: "eng", name: "Custom Engineer")]
-        let msg = LLMMessage(role: .user, content: "C", sourceRole: .codeReviewer, sourceContext: .consultation)
-        let md = render([msgItem(msg, role: .codeReviewer, stepID: "eng")], teamRoles: roles)
+        let message = LLMMessage(role: .user, content: "C", sourceRole: .codeReviewer, sourceContext: .consultation)
+        let md = render([messageItem(message, role: .codeReviewer, stepID: "eng")], teamRoles: roles)
         XCTAssertTrue(md.contains("Code Reviewer"))
         XCTAssertFalse(md.contains("Custom Engineer"), "preferRole forces the sourceRole's name, not the step's.")
     }
@@ -258,11 +258,11 @@ final class ConversationTranscriptRendererCornerTests: XCTestCase {
         // network_log correlation — consecutive same-role items are NOT grouped under one header,
         // regardless of `TaggedItem.showSectionHeader`.
         let a = ActivityFeedBuilder.TaggedItem(
-            item: msgItem(LLMMessage(role: .assistant, content: "FIRST")),
+            item: messageItem(LLMMessage(role: .assistant, content: "FIRST")),
             showSectionHeader: true, boundary: nil
         )
         let b = ActivityFeedBuilder.TaggedItem(
-            item: msgItem(LLMMessage(role: .assistant, content: "SECOND")),
+            item: messageItem(LLMMessage(role: .assistant, content: "SECOND")),
             showSectionHeader: false, boundary: nil
         )
         let md = ConversationTranscriptRenderer.render(

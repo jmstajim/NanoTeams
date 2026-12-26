@@ -46,21 +46,11 @@ struct SupervisorTaskItemView: View {
                 // NSTextView-backed body for stable height + bounded layout
                 // cost on long supervisor briefs. Same rationale as
                 // `MessageBubbleView`.
-                SelectableMessageText(content: trimmedTask)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, Spacing.xsPlus)
-                    .padding(.leading, Spacing.s)
-                    .padding(.trailing, Spacing.xs)
-                    .background(
-                        Rectangle()
-                            .fill(Colors.surfaceElevatedSubtle)
-                    )
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(Colors.accent)
-                            .frame(width: 2)
-                    }
+                ActivityFeedLeftRailTextBlock(
+                    content: trimmedTask,
+                    fill: Colors.surfaceElevatedSubtle,
+                    railColor: Colors.accent
+                )
             }
 
             if hasAttachments {

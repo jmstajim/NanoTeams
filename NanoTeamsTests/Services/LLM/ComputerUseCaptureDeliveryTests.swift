@@ -100,7 +100,7 @@ final class ComputerUseCaptureDeliveryTests: XCTestCase, @unchecked Sendable {
     }
 
     nonisolated private static func makeElements() -> [AXElementInfo] {
-        [AXElementInfo(role: "AXButton", label: "Post", x: 10, y: 10, w: 20, h: 20,
+        [AXElementInfo(role: "AXButton", label: "Post", x: 10, y: 10, width: 20, height: 20,
                        cx: 20, cy: 20, web: true)]
     }
 
@@ -199,7 +199,7 @@ final class ComputerUseCaptureDeliveryTests: XCTestCase, @unchecked Sendable {
 
     func testEnvelope_nativeAppElement_omitsTheWebFlagEntirely() async {
         client.mainModelSeesImages = true
-        let native = [AXElementInfo(role: "AXButton", label: "Save", x: 1, y: 1, w: 10, h: 10,
+        let native = [AXElementInfo(role: "AXButton", label: "Save", x: 1, y: 1, width: 10, height: 10,
                                     cx: 6, cy: 6, web: false)]
         let d = await deliver(collection: collection(elements: native))
         let first = (d.data["ax_elements"] as? [[String: Any]])?.first ?? [:]

@@ -85,8 +85,8 @@ final class HostedMCPHTTPTests: XCTestCase {
         // Total header block > 16 KiB with each line < 8 KiB and <= 64 headers
         var bigHeaders = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:47321\r\n"
         let chunk = String(repeating: "b", count: 1000)
-        for idx in 0..<20 {
-            bigHeaders += "X-Pad-\(idx): \(chunk)\r\n"
+        for index in 0..<20 {
+            bigHeaders += "X-Pad-\(index): \(chunk)\r\n"
         }
         bigHeaders += "\r\n"
         var headParser = HostedMCPHTTPRequestParser()
@@ -101,16 +101,16 @@ final class HostedMCPHTTPTests: XCTestCase {
     func testParserAccepts64HeadersAndRejects65Headers() {
         func makeRequest(headerCount: Int) -> String {
             var raw = "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:47321\r\n"
-            for idx in 1..<headerCount {
-                raw += "X-Header-\(idx): v\(idx)\r\n"
+            for index in 1..<headerCount {
+                raw += "X-Header-\(index): v\(index)\r\n"
             }
             raw += "\r\n"
             return raw
         }
 
         var parser64 = HostedMCPHTTPRequestParser()
-        if case .complete(let req) = parser64.feed(Data(makeRequest(headerCount: 64).utf8)) {
-            XCTAssertEqual(req.head.headers.count, 64)
+        if case .complete(let request) = parser64.feed(Data(makeRequest(headerCount: 64).utf8)) {
+            XCTAssertEqual(request.head.headers.count, 64)
         } else {
             XCTFail("64 headers must be accepted")
         }
@@ -982,14 +982,14 @@ final class HostedMCPHTTPTests: XCTestCase {
             XCTAssertEqual(parser.feed(Data(payload.utf8)), .failed(expected), payload.debugDescription)
         }
 
-        let smallLineCfg = HostedMCPHTTPRequestParser.Configuration(maxLineBytes: 32, maxHeaderCount: 5, maxBodyBytes: 1024)
-        var pChunkLineLong = HostedMCPHTTPRequestParser(configuration: smallLineCfg)
+        let smallLineConfig = HostedMCPHTTPRequestParser.Configuration(maxLineBytes: 32, maxHeaderCount: 5, maxBodyBytes: 1024)
+        var pChunkLineLong = HostedMCPHTTPRequestParser(configuration: smallLineConfig)
         XCTAssertEqual(
             pChunkLineLong.feed(Data(("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n" + String(repeating: "0", count: 40) + "\r\n").utf8)),
             .failed(.lineTooLong)
         )
 
-        var pTrailerLineLong = HostedMCPHTTPRequestParser(configuration: smallLineCfg)
+        var pTrailerLineLong = HostedMCPHTTPRequestParser(configuration: smallLineConfig)
         XCTAssertEqual(
             pTrailerLineLong.feed(Data(("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + String(repeating: "X", count: 40) + "\r\n").utf8)),
             .failed(.lineTooLong)
@@ -1001,8 +1001,8 @@ final class HostedMCPHTTPTests: XCTestCase {
             .failed(.malformedChunkedBody)
         )
 
-        let capTrailerCfg = HostedMCPHTTPRequestParser.Configuration(maxLineBytes: 256, maxHeaderCount: 2, maxBodyBytes: 1024)
-        var pTrailerTooMany = HostedMCPHTTPRequestParser(configuration: capTrailerCfg)
+        let capTrailerConfig = HostedMCPHTTPRequestParser.Configuration(maxLineBytes: 256, maxHeaderCount: 2, maxBodyBytes: 1024)
+        var pTrailerTooMany = HostedMCPHTTPRequestParser(configuration: capTrailerConfig)
         XCTAssertEqual(
             pTrailerTooMany.feed(Data("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nT1: 1\r\nT2: 2\r\nT3: 3\r\n\r\n".utf8)),
             .failed(.tooManyHeaders)

@@ -80,9 +80,9 @@ final class AnswerTextBuilderTests: XCTestCase {
     func testSkills_emittedBeforeClips() {
         let skill = skillClip("review", body: "skill body")
         let result = AnswerTextBuilder.build(text: "", clips: [skill, "plain clip"])
-        let skillIdx = result.answer.range(of: "## Skill: review")!.lowerBound
-        let clipIdx = result.answer.range(of: "## Clipped Text")!.lowerBound
-        XCTAssertLessThan(skillIdx, clipIdx)
+        let skillIndex = result.answer.range(of: "## Skill: review")!.lowerBound
+        let clipIndex = result.answer.range(of: "## Clipped Text")!.lowerBound
+        XCTAssertLessThan(skillIndex, clipIndex)
     }
 
     func testClipNumbering_excludesSkills() {
@@ -105,13 +105,13 @@ final class AnswerTextBuilderTests: XCTestCase {
             attachments: [attachment],
             embedFiles: true
         )
-        let textIdx = result.answer.range(of: "user text")!.lowerBound
-        let skillIdx = result.answer.range(of: "## Skill: review")!.lowerBound
-        let clipIdx = result.answer.range(of: "## Clipped Text")!.lowerBound
-        let fileIdx = result.answer.range(of: "## Attached File: data.txt")!.lowerBound
-        XCTAssertLessThan(textIdx, skillIdx)
-        XCTAssertLessThan(skillIdx, clipIdx)
-        XCTAssertLessThan(clipIdx, fileIdx)
+        let textIndex = result.answer.range(of: "user text")!.lowerBound
+        let skillIndex = result.answer.range(of: "## Skill: review")!.lowerBound
+        let clipIndex = result.answer.range(of: "## Clipped Text")!.lowerBound
+        let fileIndex = result.answer.range(of: "## Attached File: data.txt")!.lowerBound
+        XCTAssertLessThan(textIndex, skillIndex)
+        XCTAssertLessThan(skillIndex, clipIndex)
+        XCTAssertLessThan(clipIndex, fileIndex)
     }
 
     func testEmptySkillBody_dropped() {
@@ -292,22 +292,22 @@ final class AnswerTextBuilderTests: XCTestCase {
     }
 
     func testEmbedFiles_mixedImageAndText_onlyTextEmbedded() {
-        let imgURL = createTempFile(name: "pic.png", content: "fake png")
-        let txtURL = createTempFile(name: "notes.txt", content: "text content")
-        let imgAttachment = makeStagedAttachment(url: imgURL)
-        let txtAttachment = makeStagedAttachment(url: txtURL)
+        let imageURL = createTempFile(name: "pic.png", content: "fake png")
+        let textURL = createTempFile(name: "notes.txt", content: "text content")
+        let imageAttachment = makeStagedAttachment(url: imageURL)
+        let textAttachment = makeStagedAttachment(url: textURL)
 
         let result = AnswerTextBuilder.build(
             text: "",
-            attachments: [imgAttachment, txtAttachment],
+            attachments: [imageAttachment, textAttachment],
             embedFiles: true
         )
         XCTAssertTrue(result.answer.contains("## Attached File: notes.txt"))
         XCTAssertFalse(result.answer.contains("pic.png"))
         XCTAssertTrue(result.failedFiles.isEmpty)
         // Only text file embedded, image stays as attachment
-        XCTAssertTrue(result.embeddedAttachmentIDs.contains(txtAttachment.id))
-        XCTAssertFalse(result.embeddedAttachmentIDs.contains(imgAttachment.id))
+        XCTAssertTrue(result.embeddedAttachmentIDs.contains(textAttachment.id))
+        XCTAssertFalse(result.embeddedAttachmentIDs.contains(imageAttachment.id))
     }
 
     // MARK: - Combined

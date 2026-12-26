@@ -124,16 +124,18 @@ struct IconPickerButton: View {
                                 .background(
                                     RoundedRectangle.squircle(CornerRadius.small)
                                         .fill(
-                                            isSelected
-                                                ? iconBackground
-                                                : (isCellHovered ? Colors.surfaceHover : Colors.surfaceCard)
+                                            cellFill(isSelected: isSelected, isCellHovered: isCellHovered)
                                         )
                                 )
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .onHover { hovering in
-                            hoveredIcon = hovering ? icon : (hoveredIcon == icon ? nil : hoveredIcon)
+                            if hovering {
+                                hoveredIcon = icon
+                            } else if hoveredIcon == icon {
+                                hoveredIcon = nil
+                            }
                         }
                         .accessibilityLabel(icon)
                         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
@@ -144,6 +146,12 @@ struct IconPickerButton: View {
             .frame(width: popoverWidth, height: popoverHeight)
             .fontDesign(.monospaced)
         }
+    }
+
+    private func cellFill(isSelected: Bool, isCellHovered: Bool) -> Color {
+        if isSelected { return iconBackground }
+        if isCellHovered { return Colors.surfaceHover }
+        return Colors.surfaceCard
     }
 }
 

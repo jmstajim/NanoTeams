@@ -69,7 +69,7 @@ struct SidebarFilterButton: View {
         SidebarFilterButton(title: "Done", icon: "checkmark.circle", count: 12, isSelected: false, action: {})
         SidebarFilterButton(title: "Recurring", icon: "repeat", count: 3, isSelected: false, iconOnly: true, action: {})
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
@@ -82,7 +82,7 @@ struct SidebarFilterButton: View {
         SidebarFilterButton(title: "Done", icon: "checkmark.circle", count: 12, isSelected: false, action: {})
         SidebarFilterButton(title: "Recurring", icon: "repeat", count: 4, isSelected: false, iconOnly: true, action: {})
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)

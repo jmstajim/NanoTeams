@@ -85,9 +85,14 @@ nonisolated struct SkillClip: Hashable, Sendable {
         let fields = headerLine.components(separatedBy: fieldSeparator)
         let name = fields[0]
         guard !name.isEmpty else { return nil }
-        let agentLabel = (fields.count > 1 && !fields[1].isEmpty) ? fields[1] : nil
+        let agentLabel = nonEmptyField(fields, at: 1)
         let origin = fields.count > 2 ? AgentSkillOrigin(rawValue: fields[2]) : nil
-        let id = (fields.count > 3 && !fields[3].isEmpty) ? fields[3] : nil
+        let id = nonEmptyField(fields, at: 3)
         return SkillClip(id: id, name: name, agentLabel: agentLabel, origin: origin, body: body)
+    }
+
+    private static func nonEmptyField(_ fields: [String], at index: Int) -> String? {
+        guard fields.indices.contains(index), !fields[index].isEmpty else { return nil }
+        return fields[index]
     }
 }

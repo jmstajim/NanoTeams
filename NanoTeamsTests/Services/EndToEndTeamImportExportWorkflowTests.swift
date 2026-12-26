@@ -78,10 +78,10 @@ final class EndToEndTeamImportExportWorkflowTests: NTMSOrchestratorTestBase, @un
         XCTAssertFalse(data.isEmpty)
 
         // Decodable as a JSON object
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertNotNil(obj)
-        XCTAssertNotNil(obj?["version"], "Export must carry a version number")
-        XCTAssertNotNil(obj?["team"], "Export must embed the team payload")
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertNotNil(object)
+        XCTAssertNotNil(object?["version"], "Export must carry a version number")
+        XCTAssertNotNil(object?["team"], "Export must embed the team payload")
     }
 
     // MARK: - Scenario 2: Round-trip preserves name, prompts, tool IDs

@@ -143,8 +143,8 @@ nonisolated extension Team {
 
     /// Lowercased, alphanumerics-only form used for tolerant identifier matching
     /// (`"software_engineer"`, `"Software Engineer"`, `"softwareEngineer"` all → `"softwareengineer"`).
-    static func normalizedRoleIdentifier(_ s: String) -> String {
-        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    static func normalizedRoleIdentifier(_ identifier: String) -> String {
+        identifier.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     // MARK: - Supervisor / Acceptance Derivations

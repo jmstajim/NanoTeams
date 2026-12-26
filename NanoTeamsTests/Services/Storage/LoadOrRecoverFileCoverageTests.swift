@@ -21,8 +21,8 @@ final class LoadOrRecoverFileCoverageTests: XCTestCase, @unchecked Sendable {
     /// Refuses to move anything, so the back-up rung fails and the overwrite rung runs.
     private final class MoveRefusingFileManager: FileManager {
         nonisolated(unsafe) var moveAttempts: [String] = []
-        override func moveItem(at srcURL: URL, to dstURL: URL) throws {
-            moveAttempts.append(srcURL.lastPathComponent)
+        override func moveItem(at sourceURL: URL, to destinationURL: URL) throws {
+            moveAttempts.append(sourceURL.lastPathComponent)
             throw CocoaError(.fileWriteNoPermission)
         }
     }

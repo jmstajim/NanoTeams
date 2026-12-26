@@ -87,7 +87,7 @@ final class ActivityFeedDelegationInterleaveTests: XCTestCase {
 
         // Order: parent@100, child@120, child@180, parent@200
         let contents = result.compactMap { tagged -> String? in
-            if case .llmMessage(let msg, _, _, _) = tagged.item { return msg.content }
+            if case .llmMessage(let message, _, _, _) = tagged.item { return message.content }
             return nil
         }
         XCTAssertEqual(contents, ["calling delegate", "child working", "child done", "delegate result"],
@@ -158,8 +158,8 @@ final class ActivityFeedDelegationInterleaveTests: XCTestCase {
         XCTAssertFalse(origins.contains(43), "No item may carry the deleted child's id")
         let childContents = result.compactMap { tagged -> String? in
             guard tagged.item.originTaskID == 42,
-                  case .llmMessage(let msg, _, _, _) = tagged.item else { return nil }
-            return msg.content
+                  case .llmMessage(let message, _, _, _) = tagged.item else { return nil }
+            return message.content
         }
         XCTAssertEqual(childContents, ["from 42"],
                        "The loaded sibling's items render under its own originTaskID")
@@ -320,8 +320,8 @@ final class ActivityFeedDelegationInterleaveTests: XCTestCase {
         XCTAssertEqual(result.count, 3)
         // Descendant stream must remain in its chronological slot (between parent items),
         // NOT pinned to the end.
-        if case .llmMessage(let msg, _, _, _) = result[1].item {
-            XCTAssertEqual(msg.id, streamingID,
+        if case .llmMessage(let message, _, _, _) = result[1].item {
+            XCTAssertEqual(message.id, streamingID,
                            "Descendant streaming item must keep chronological position, not pin to end")
         } else { XCTFail("Expected descendant streaming at position 1") }
         // Boundary semantics: intoChild at the descendant stream, backToParent at the

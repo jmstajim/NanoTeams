@@ -86,7 +86,7 @@ private final class ESearchConfigProbe: @unchecked Sendable {
 
 /// A search index the vector builder embeds in full — the document-frequency filter runs in
 /// `SearchIndexPlanner.build` now, so the vocabulary handed over here is taken at its word.
-private func esearchIndex(tokens: [String], fileCount: Int = 10) -> SearchIndex {
+private func exploratorySearchIndex(tokens: [String], fileCount: Int = 10) -> SearchIndex {
     let files = (0..<fileCount).map {
         IndexedFile(path: "f\($0).swift",
                     mTime: Date(timeIntervalSince1970: 1_700_000_000),
@@ -98,7 +98,7 @@ private func esearchIndex(tokens: [String], fileCount: Int = 10) -> SearchIndex 
         vocabulary: Set(tokens))
 }
 
-private func esearchConfig(modelName: String = "esearch-model", batchSize: Int = 4) -> EmbeddingConfig {
+private func exploratorySearchConfig(modelName: String = "esearch-model", batchSize: Int = 4) -> EmbeddingConfig {
     EmbeddingConfig(
         baseURLString: "http://127.0.0.1:1234",
         modelName: modelName,
@@ -756,10 +756,10 @@ final class ESearchVectorBuilderTailTests: XCTestCase, @unchecked Sendable {
         client.dims = 3
         let builder = VocabVectorIndexBuilder(
             client: client, batchRetries: 0, retryBackoffSeconds: [0])
-        let config = esearchConfig()
+        let config = exploratorySearchConfig()
 
         let first = try await builder.build(
-            searchIndex: esearchIndex(tokens: ["alpha", "beta"]),
+            searchIndex: exploratorySearchIndex(tokens: ["alpha", "beta"]),
             current: nil, config: config, force: false)
         XCTAssertEqual(first.index.meta.dims, 3, "arrange: the stored index is 3-wide")
         XCTAssertEqual(Set(first.index.meta.tokenMap.keys), ["alpha", "beta"])
@@ -768,7 +768,7 @@ final class ESearchVectorBuilderTailTests: XCTestCase, @unchecked Sendable {
         // diff cannot short-circuit.
         client.dims = 5
         let second = try await builder.build(
-            searchIndex: esearchIndex(tokens: ["alpha", "beta", "gamma"]),
+            searchIndex: exploratorySearchIndex(tokens: ["alpha", "beta", "gamma"]),
             current: first.index, config: config, force: false)
 
         XCTAssertEqual(second.index.meta.dims, 5, "the run adopts the new width")
@@ -796,11 +796,11 @@ final class ESearchVectorBuilderTailTests: XCTestCase, @unchecked Sendable {
         client.dims = 3
         let builder = VocabVectorIndexBuilder(
             client: client, batchRetries: 0, retryBackoffSeconds: [0])
-        let config = esearchConfig()
-        let corpus = esearchIndex(tokens: ["alpha", "beta", "gamma"])
+        let config = exploratorySearchConfig()
+        let corpus = exploratorySearchIndex(tokens: ["alpha", "beta", "gamma"])
 
         let first = try await builder.build(
-            searchIndex: esearchIndex(tokens: ["alpha", "beta"]),
+            searchIndex: exploratorySearchIndex(tokens: ["alpha", "beta"]),
             current: nil, config: config, force: false)
         client.dims = 5
         let second = try await builder.build(
@@ -856,10 +856,10 @@ final class ESearchVectorServiceTailTests: XCTestCase, @unchecked Sendable {
         let client = ESearchWidthEmbedClient()
         let service = VocabVectorIndexService(
             internalDir: internalDir, client: client, fileManager: .default)
-        let config = esearchConfig(batchSize: 4)
+        let config = exploratorySearchConfig(batchSize: 4)
 
         await service.rebuildIfNeeded(
-            searchIndex: esearchIndex(tokens: ["alpha", "beta", "gamma"]),
+            searchIndex: exploratorySearchIndex(tokens: ["alpha", "beta", "gamma"]),
             config: config, force: false)
         let builtState = await service.state
         guard case .ready = builtState else {
@@ -1036,8 +1036,8 @@ final class ESearchFilenameMatcherTailTests: XCTestCase, @unchecked Sendable {
         let sentinel = CompiledGlob._testUncompilableGlobSentinel
 
         XCTAssertThrowsError(try CompiledGlob(glob: sentinel, caseInsensitive: false)) { error in
-            guard let err = error as? SearchExecutorError,
-                  case .invalidFileGlob(let pattern, _) = err else {
+            guard let executorError = error as? SearchExecutorError,
+                  case .invalidFileGlob(let pattern, _) = executorError else {
                 return XCTFail("expected .invalidFileGlob, got \(error)")
             }
             XCTAssertEqual(pattern, sentinel)

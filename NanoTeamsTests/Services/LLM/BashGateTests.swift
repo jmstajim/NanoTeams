@@ -70,18 +70,18 @@ final class BashGateTests: XCTestCase {
 
     private func errorCode(_ json: String) -> String? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let err = obj["error"] as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any]
         else { return nil }
-        return err["code"] as? String
+        return error["code"] as? String
     }
 
     private func errorMessage(_ json: String) -> String {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let err = obj["error"] as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any]
         else { return "" }
-        return (err["message"] as? String) ?? ""
+        return (error["message"] as? String) ?? ""
     }
 
     /// Spawns the gate and waits until it HOLDS a command awaiting human approval
@@ -101,7 +101,7 @@ final class BashGateTests: XCTestCase {
                 client: LLMClientRouter(), config: LLMConfig(), networkLogger: nil)
         }
         for _ in 0..<500 {
-            if let req = delegate.bashApprovalBeganRequests.first { return (task, req.commandKey) }
+            if let request = delegate.bashApprovalBeganRequests.first { return (task, request.commandKey) }
             try? await Task.sleep(for: .milliseconds(2))
         }
         XCTFail("gate did not hold a command for approval")
@@ -487,9 +487,9 @@ final class BashGateTests: XCTestCase {
         let results = await gateTask.value
 
         XCTAssertEqual(client.callCount, 1, "a stopped run asks no further judge")
-        for (idx, providerID) in [(0, "call_1"), (1, "call_2")] {
-            XCTAssertEqual(errorCode(results[idx]?.outputJSON ?? ""), ToolErrorCode.cancelled.rawValue, providerID)
-            XCTAssertEqual(results[idx]?.providerID, providerID, "each call is still answered")
+        for (index, providerID) in [(0, "call_1"), (1, "call_2")] {
+            XCTAssertEqual(errorCode(results[index]?.outputJSON ?? ""), ToolErrorCode.cancelled.rawValue, providerID)
+            XCTAssertEqual(results[index]?.providerID, providerID, "each call is still answered")
         }
     }
 

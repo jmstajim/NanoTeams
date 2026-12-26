@@ -12,20 +12,13 @@ struct ComputerUseApprovalCardList: View {
 
     @Environment(NTMSOrchestrator.self) private var store
 
-    nonisolated static func sortedRequests(
-        for taskID: Int, from all: [TaskStepKey: ComputerUseApprovalRequest]
-    ) -> [ComputerUseApprovalRequest] {
-        all.filter { $0.key.taskID == taskID }
-            .map(\.value)
-            .sorted { $0.createdAt < $1.createdAt }
-    }
-
     var body: some View {
-        ForEach(Self.sortedRequests(for: taskID, from: store.computerUseApprovalRequests)) { request in
-            ComputerUseApprovalCard(
-                taskID: taskID,
-                request: request,
-                roleName: roleDefinitions.first(where: { $0.id == request.stepID })?.name ?? request.stepID)
+        ApprovalCardListView(
+            taskID: taskID,
+            requests: store.computerUseApprovalRequests,
+            roleDefinitions: roleDefinitions
+        ) { request, roleName in
+            ComputerUseApprovalCard(taskID: taskID, request: request, roleName: roleName)
         }
     }
 }
@@ -84,15 +77,7 @@ private struct ComputerUseApprovalCard: View {
                 onDeny: { resolve(.deny) },
                 onAlways: { resolve(.alwaysAllowApp) })
         }
-        .padding(Spacing.s)
-        .padding(.leading, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Colors.surfaceElevated)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Colors.warning)
-                .frame(width: 2)
-        }
+        .modifier(ApprovalCardSurface())
     }
 
     private var previewImage: Image? {
@@ -123,11 +108,11 @@ private func computerUsePreviewScreenshotBase64(targetX: Int, targetY: Int) -> S
         colorSpaceName: .calibratedRGB,
         bytesPerRow: 0,
         bitsPerPixel: 0
-    ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+    ), let context = NSGraphicsContext(bitmapImageRep: rep) else {
         return nil
     }
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = ctx
+    NSGraphicsContext.current = context
 
     NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
     NSRect(x: 0, y: 0, width: width, height: height).fill()
@@ -175,7 +160,7 @@ private func computerUsePreviewScreenshotBase64(targetX: Int, targetY: Int) -> S
     let previewDate = Calendar.current.date(
         from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
     ) ?? Date()
-    let req = ComputerUseApprovalRequest(
+    let request = ComputerUseApprovalRequest(
         taskID: 1,
         stepID: "software_engineer",
         actionKey: "preview-cu-1",
@@ -187,9 +172,9 @@ private func computerUsePreviewScreenshotBase64(targetX: Int, targetY: Int) -> S
         targetY: 95,
         createdAt: previewDate
     )
-    ComputerUseApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+    ComputerUseApprovalCard(taskID: 1, request: request, roleName: "Software Engineer")
         .environment(store)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 480)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

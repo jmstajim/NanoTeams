@@ -115,14 +115,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
     func testThirdConsecutiveMalformedJSON_escalatesToSupervisorAndResetsCounter() async {
         // Prime to 2 by replaying the payload twice.
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             _ = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
         }
         XCTAssertEqual(service._testHarmonyParseFailureCounter(stepID: stepID, taskID: task.id), 2)
@@ -186,14 +186,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
     func testProductionResetMethod_clearsParseFailureCounter() async {
         // Pre-arm the counter to 2.
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             _ = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
         }
         XCTAssertEqual(service._testHarmonyParseFailureCounter(stepID: stepID, taskID: task.id), 2)
@@ -219,14 +219,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
     func testCounterReset_betweenFailures_thirdFailureDoesNotEscalate() async {
         // Two failures, counter → 2.
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             _ = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
         }
         XCTAssertEqual(service._testHarmonyParseFailureCounter(stepID: stepID, taskID: task.id), 2)
@@ -238,14 +238,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
 
         // Two more failures → counter back at 2, NOT escalation.
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             let stop = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
             if case .needsSupervisorInput = stop {
                 XCTFail("After reset, two more failures must NOT escalate")
@@ -299,14 +299,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
     func testParseFailureDuringRevision_resetsCounterAndDoesNotEscalate() async {
         // Pre-arm the counter to 2 (simulating two pre-revision failures).
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             _ = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
         }
         XCTAssertEqual(service._testHarmonyParseFailureCounter(stepID: stepID, taskID: task.id), 2)
@@ -346,14 +346,14 @@ final class LLMExecutionServiceParseFailureCapTests: XCTestCase {
     func testMissingToolNameTurn_resetsParseFailureCounter() async {
         // Pre-arm to 2.
         for _ in 0..<2 {
-            var msgs: [ChatMessage] = []
+            var messages: [ChatMessage] = []
             _ = await service._testHandleNoToolCalls(
                 stepID: stepID,
                 assistantContent: Self.malformedHarmonyPayload,
                 sawHarmonyMarker: true,
                 task: task,
                 roleDefinition: nil,
-                conversationMessages: &msgs
+                conversationMessages: &messages
             )
         }
         XCTAssertEqual(service._testHarmonyParseFailureCounter(stepID: stepID, taskID: task.id), 2)

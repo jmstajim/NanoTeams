@@ -127,11 +127,10 @@ private struct SkillsPickerPopover: View {
     let onRefresh: () -> Void
 
     @State private var searchText = ""
-    @State private var contentHeight: CGFloat? = nil
     @State private var hoveredItemID: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 searchField
                 refreshButton
@@ -146,7 +145,7 @@ private struct SkillsPickerPopover: View {
 
             content
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 340)
         .fontDesign(.monospaced)
     }
@@ -187,23 +186,19 @@ private struct SkillsPickerPopover: View {
             } else {
                 let itemCount = groups.reduce(0) { $0 + $1.items.count }
                 let estimatedHeight = CGFloat(groups.count) * 24 + CGFloat(itemCount) * 40
-                let targetHeight = contentHeight ?? estimatedHeight
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Spacing.s) {
-                        ForEach(groups, id: \.section) { group in
-                            MonoLabel(text: group.section, size: .xs)
-                            ForEach(group.items) { item in
-                                row(item)
-                            }
+                AutoSizingPopoverScrollView(
+                    estimatedHeight: estimatedHeight,
+                    minHeight: 32,
+                    maxHeight: 400,
+                    spacing: Spacing.small
+                ) {
+                    ForEach(groups, id: \.section) { group in
+                        MonoLabel(text: group.section, size: .xs)
+                        ForEach(group.items) { item in
+                            row(item)
                         }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                        guard newHeight.isFinite, newHeight > 0 else { return }
-                        if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
-                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(max(targetHeight, 32), 400))
             }
         } else {
             HStack(spacing: Spacing.xs) {
@@ -213,7 +208,7 @@ private struct SkillsPickerPopover: View {
                     .foregroundStyle(Colors.textSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, Spacing.m)
+            .padding(.vertical, Spacing.medium)
         }
     }
 
@@ -225,7 +220,7 @@ private struct SkillsPickerPopover: View {
             .foregroundStyle(Colors.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.small)
     }
 
     private func row(_ item: AgentSkillsSnapshot.Item) -> some View {
@@ -233,7 +228,7 @@ private struct SkillsPickerPopover: View {
         return Button {
             onPick(item)
         } label: {
-            HStack(alignment: .top, spacing: Spacing.s) {
+            HStack(alignment: .top, spacing: Spacing.small) {
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text("/\(item.name)")
                         .font(Typography.termBase)
@@ -272,7 +267,11 @@ private struct SkillsPickerPopover: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            hoveredItemID = hovering ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
+            if hovering {
+                hoveredItemID = item.id
+            } else if hoveredItemID == item.id {
+                hoveredItemID = nil
+            }
         }
         .help(SkillsPickerLogic.helpText(for: item))
     }

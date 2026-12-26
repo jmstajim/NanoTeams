@@ -41,11 +41,14 @@ nonisolated struct BenchmarkTarget: Codable, Hashable, Sendable {
             baseURLString: baseURLString,
             modelName: modelName,
             temperature: nil,
-            maxOutputTokens: BenchmarkPrompt.outputCeiling,
+            maxOutputTokens: Self.outputCeiling,
             requestTimeoutSeconds: requestTimeoutSeconds,
             keepAliveSeconds: keepAliveSeconds,
             allowsServedModelFallback: false)
     }
+
+    /// Shared ceiling on each benchmark sample's generated tokens (`BenchmarkPrompt.outputCeiling`).
+    static let outputCeiling = 8192
 
     var isRunnable: Bool {
         !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

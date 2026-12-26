@@ -49,7 +49,7 @@ struct LLMModelDetailsCard: View {
             header: "Model Details",
             info: footerText
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 content
 
                 HStack {
@@ -72,7 +72,7 @@ struct LLMModelDetailsCard: View {
     @ViewBuilder
     private var content: some View {
         if trimmedModelName.isEmpty {
-            emptyRow("Pick a model above to see its load parameters.")
+            SettingsCaptionText(text: "Pick a model above to see its load parameters.")
         } else if let details {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 ForEach(details.fields) { field in
@@ -82,31 +82,16 @@ struct LLMModelDetailsCard: View {
                 }
             }
         } else if isLoading {
-            emptyRow("Loading…")
+            SettingsCaptionText(text: "Loading…")
         } else {
-            emptyRow("No details available — check that the server is reachable and the model exists there.")
+            SettingsCaptionText(
+                text: "No details available — check that the server is reachable and the model exists there."
+            )
         }
     }
 
     private func detailRow(_ field: ModelLoadDetails.Field) -> some View {
-        HStack(alignment: .top, spacing: Spacing.s) {
-            Text(field.label)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .frame(width: 160, alignment: .leading)
-            Text(field.value)
-                .font(Typography.termXs)
-                .foregroundStyle(Colors.textPrimary)
-                .monospacedDigit()
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func emptyRow(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
+        SettingsKeyValueRow(label: field.label, value: field.value, labelWidth: 160)
     }
 
     private var trimmedModelName: String {

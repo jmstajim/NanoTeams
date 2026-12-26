@@ -78,20 +78,20 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     // MARK: - In-step seam
 
     func testInStepBoundary_isArmedAtTheInjectionSite() throws {
-        let src = try source(Self.iterationPath)
-        guard let iterationStart = src.range(of: "func runOneLLMToolIteration") else {
+        let fileText = try source(Self.iterationPath)
+        guard let iterationStart = fileText.range(of: "func runOneLLMToolIteration") else {
             return XCTFail("runOneLLMToolIteration not found — did the file move?")
         }
         let injectNeedle = "injectQueuedSupervisorMessage" + "("
-        guard let callSite = src.range(
-            of: injectNeedle, range: iterationStart.upperBound..<src.endIndex)
+        guard let callSite = fileText.range(
+            of: injectNeedle, range: iterationStart.upperBound..<fileText.endIndex)
         else {
             return XCTFail("The tool loop no longer injects queued Supervisor messages")
         }
         // Forward window: the arm sits just after the call's argument list.
-        let windowEnd = src.index(callSite.upperBound, offsetBy: 500, limitedBy: src.endIndex)
-            ?? src.endIndex
-        let following = String(src[callSite.upperBound..<windowEnd])
+        let windowEnd = fileText.index(callSite.upperBound, offsetBy: 500, limitedBy: fileText.endIndex)
+            ?? fileText.endIndex
+        let following = String(fileText[callSite.upperBound..<windowEnd])
         XCTAssertTrue(
             following.contains("noteExternalInformationArrived"),
             "A delivered Supervisor turn must open an information epoch on the tracker — "
@@ -109,16 +109,16 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     /// → this fails, and in production every iteration would mark its first call, pinning
     /// the trailing run at 1 so `.repetitiveTool` could never fire again.
     func testInStepBoundary_isGatedOnActualDelivery() throws {
-        let src = try source(Self.iterationPath)
+        let fileText = try source(Self.iterationPath)
         // Literal search, not a regex: the needle ends in `(`, which a regex would read as
         // an unbalanced capture group.
         let injectNeedle = "injectQueuedSupervisorMessage" + "("
-        guard let call = src.range(of: injectNeedle) else {
+        guard let call = fileText.range(of: injectNeedle) else {
             return XCTFail("The tool loop no longer injects queued Supervisor messages")
         }
-        let lineStart = src[src.startIndex..<call.lowerBound].lastIndex(of: "\n")
-            .map { src.index(after: $0) } ?? src.startIndex
-        let binding = String(src[lineStart..<call.lowerBound])
+        let lineStart = fileText[fileText.startIndex..<call.lowerBound].lastIndex(of: "\n")
+            .map { fileText.index(after: $0) } ?? fileText.startIndex
+        let binding = String(fileText[lineStart..<call.lowerBound])
         guard binding.contains("let "), binding.contains("=") else {
             return XCTFail("The injection result is no longer bound to a name — the arm below "
                 + "cannot be gated on a delivery it never captured. Line: \(binding)")
@@ -135,13 +135,13 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
         // that mutation produced zero reds against the first two versions of this pin).
         let conditions = ["if " + deliveredIdent, "guard " + deliveredIdent]
         let armNeedle = "noteExternalInformationArrived"
-        var searchStart = src.startIndex
+        var searchStart = fileText.startIndex
         var armCount = 0
-        while let arm = src.range(of: armNeedle, range: searchStart..<src.endIndex) {
+        while let arm = fileText.range(of: armNeedle, range: searchStart..<fileText.endIndex) {
             armCount += 1
-            let windowStart = src.index(arm.lowerBound, offsetBy: -120, limitedBy: src.startIndex)
-                ?? src.startIndex
-            let preceding = String(src[windowStart..<arm.lowerBound])
+            let windowStart = fileText.index(arm.lowerBound, offsetBy: -120, limitedBy: fileText.startIndex)
+                ?? fileText.startIndex
+            let preceding = String(fileText[windowStart..<arm.lowerBound])
             XCTAssertTrue(
                 conditions.contains(where: preceding.contains),
                 "Arming the epoch must be branched on the injection reporting a delivery — "
@@ -156,14 +156,14 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     // MARK: - Committed seam
 
     func testCommittedBoundary_isWiredAtTheCommitStreamingCallSite() throws {
-        let src = try source(Self.streamingPath)
+        let fileText = try source(Self.streamingPath)
         let watcherNeedle = "considerCommitted" + "("
-        guard let callSite = src.range(of: watcherNeedle) else {
+        guard let callSite = fileText.range(of: watcherNeedle) else {
             return XCTFail("commitStreaming no longer runs the post-commit loop scan")
         }
-        let windowEnd = src.index(callSite.upperBound, offsetBy: 400, limitedBy: src.endIndex)
-            ?? src.endIndex
-        let arguments = String(src[callSite.upperBound..<windowEnd])
+        let windowEnd = fileText.index(callSite.upperBound, offsetBy: 400, limitedBy: fileText.endIndex)
+            ?? fileText.endIndex
+        let arguments = String(fileText[callSite.upperBound..<windowEnd])
         XCTAssertTrue(
             arguments.contains("informationBoundary:"),
             "The watcher sees only tuples, so the caller must hand it the boundary. "
@@ -186,18 +186,18 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     /// boundary without a compile error.
     func testCommittedBoundary_hasNoDefault() throws {
         for (path, declaration) in Self.declarationNeedles.sorted(by: { $0.key < $1.key }) {
-            let src = try source(path)
-            guard let decl = src.range(of: declaration) else {
+            let fileText = try source(path)
+            guard let decl = fileText.range(of: declaration) else {
                 return XCTFail("\(path) no longer declares the boundary parameter")
             }
             // Scope to THIS parameter's own segment — up to the `,` that starts the next
             // one or the `)` that closes the list — not to the rest of the line. A
             // legitimate default on a NEIGHBOURING parameter declared on the same line
             // would otherwise fail this pin for the wrong reason.
-            let tail = src[decl.upperBound...]
+            let tail = fileText[decl.upperBound...]
             let segmentEnd = tail.firstIndex(where: { $0 == "," || $0 == ")" || $0 == "\n" })
-                ?? src.endIndex
-            let remainder = String(src[decl.upperBound..<segmentEnd])
+                ?? fileText.endIndex
+            let remainder = String(fileText[decl.upperBound..<segmentEnd])
             XCTAssertFalse(
                 remainder.contains("="),
                 "\(path) gave `informationBoundary` a default. `nil` is not a neutral "
@@ -214,12 +214,12 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     /// or `.suffix(5)` → this fails on the narrowing operator. Asserting only that the text
     /// MENTIONS `step.llmConversation` would pass on both, since both mention it.
     func testCommittedBoundary_readsTheUnfilteredConversation() throws {
-        let src = try source(Self.streamingPath)
-        guard let argument = src.range(of: "informationBoundary:") else {
+        let fileText = try source(Self.streamingPath)
+        guard let argument = fileText.range(of: "informationBoundary:") else {
             return XCTFail("The committed boundary is not wired at all")
         }
-        let lineEnd = src[argument.upperBound...].firstIndex(of: "\n") ?? src.endIndex
-        let value = String(src[argument.upperBound..<lineEnd])
+        let lineEnd = fileText[argument.upperBound...].firstIndex(of: "\n") ?? fileText.endIndex
+        let value = String(fileText[argument.upperBound..<lineEnd])
         XCTAssertTrue(
             value.contains("step.llmConversation"),
             "The boundary must be derived from the full conversation. Argument: \(value)")
@@ -245,12 +245,12 @@ final class InformationBoundaryWiringPinTests: XCTestCase {
     /// RED: drop `@autoclosure` (parameter back to `Date?`) → fails on the declaration; move
     /// `let boundary = informationBoundary()` above the cooldown guard → fails on the ordering.
     func testCommittedBoundary_isTakenLazilyByTheWatcher() throws {
-        let src = try source(Self.watcherPath)
+        let fileText = try source(Self.watcherPath)
         let lazyNeedle = "informationBoundary: " + "@autoclosure"
-        XCTAssertTrue(src.contains(lazyNeedle),
+        XCTAssertTrue(fileText.contains(lazyNeedle),
                       "the watcher's `informationBoundary` must be an @autoclosure, or every "
                           + "committed turn on a cooling-down child walks its conversation again")
-        guard let body = RatchetSourceScan.functionBody(after: "func considerCommitted", in: src) else {
+        guard let body = RatchetSourceScan.functionBody(after: "func considerCommitted", in: fileText) else {
             return XCTFail("considerCommitted not found — did the method move?")
         }
         guard let gate = body.range(of: "isInCooldown(") else {

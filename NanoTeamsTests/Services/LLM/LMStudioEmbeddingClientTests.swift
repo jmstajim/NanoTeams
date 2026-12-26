@@ -425,9 +425,9 @@ final class LMStudioEmbeddingClientTests: XCTestCase {
         do {
             try await operation()
             XCTFail("Expected \(type) to be thrown", file: file, line: line)
-        } catch let err as E {
-            XCTAssertTrue(predicate(err),
-                          "Thrown \(type) did not match predicate: \(err)",
+        } catch let error as E {
+            XCTAssertTrue(predicate(error),
+                          "Thrown \(type) did not match predicate: \(error)",
                           file: file, line: line)
         } catch {
             XCTFail("Expected \(type), got \(error)", file: file, line: line)

@@ -62,18 +62,18 @@ final class TaskSnapshotRoundHiddenCostTests: XCTestCase {
 
     /// Every path the private repository holds at `ref` (an end snapshot's commit).
     private func storedPaths(_ ref: String) throws -> [String] {
-        let res = try ProcessRunner.runGit(
+        let result = try ProcessRunner.runGit(
             ["--git-dir=\(gitDir.path)", "ls-tree", "-r", "--name-only", ref], in: tempDir)
-        XCTAssertTrue(res.success, res.stderr)
-        return res.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(result.success, result.stderr)
+        return result.stdout.split(separator: "\n").map(String.init)
     }
 
     /// Every path the private INDEX holds — what the live diff staged.
     private func indexedPaths() throws -> [String] {
-        let res = try ProcessRunner.runGit(
+        let result = try ProcessRunner.runGit(
             ["--git-dir=\(gitDir.path)", "--work-tree=\(tempDir.path)", "ls-files"], in: tempDir)
-        XCTAssertTrue(res.success, res.stderr)
-        return res.stdout.split(separator: "\n").map(String.init)
+        XCTAssertTrue(result.success, result.stderr)
+        return result.stdout.split(separator: "\n").map(String.init)
     }
 
     private func hidden(_ path: String) -> TaskSnapshotService.NotTrackedPath {

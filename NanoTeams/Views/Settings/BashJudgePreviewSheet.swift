@@ -22,30 +22,16 @@ struct BashJudgePreviewSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                MonoLabel(text: "Judge Prompt Preview", rule: true)
-
-                Spacer()
-
-                Button {
+            PromptPreviewSheetHeader(
+                title: "Judge Prompt Preview",
+                onCopy: {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(renderedPrompt, forType: .string)
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                        .font(Typography.caption)
-                }
-                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                },
+                onDone: { dismiss() }
+            )
 
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            }
-            .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
-
-            TerminalDivider()
-
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text("Sample command")
                         .font(Typography.caption)
@@ -64,20 +50,10 @@ struct BashJudgePreviewSheet: View {
                 }
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.small)
 
-            TerminalDivider()
-
-            ScrollView {
-                Text(renderedPrompt)
-                    .font(Typography.monoCaption)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(Spacing.s)
-            }
+            PromptPreviewOutputPane(text: renderedPrompt)
         }
-        .frame(minWidth: 640, minHeight: 480)
-        .background(Colors.surfacePrimary)
-        .fontDesign(.monospaced)
+        .promptPreviewSheetFrame()
     }
 }

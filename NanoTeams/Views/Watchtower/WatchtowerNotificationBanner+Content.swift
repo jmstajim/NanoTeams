@@ -139,100 +139,119 @@ extension WatchtowerNotificationBanner {
         }
     }
 
-    func acceptanceContent(roleID: String) -> some View {
-        HStack(spacing: Spacing.s) {
-            Text("Completed — awaiting review")
+    private func compactBannerButton(
+        _ title: String,
+        variant: TerminalButtonStyle.Variant = .secondary,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(TerminalButtonStyle(variant: variant, size: .compact))
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func statusPointerRow(
+        message: String,
+        lineLimit: Int = 1,
+        viewTitle: String,
+        actionTitle: String? = nil,
+        viewVariant: TerminalButtonStyle.Variant = .secondary,
+        actionVariant: TerminalButtonStyle.Variant = .primary,
+        action: (() -> Void)? = nil
+    ) -> some View {
+        HStack(spacing: Spacing.small) {
+            Text(message)
                 .font(Typography.termSm)
                 .foregroundStyle(Colors.textSecondary)
-                .lineLimit(1)
+                .lineLimit(lineLimit)
                 .truncationMode(.tail)
 
             Spacer(minLength: Spacing.xs)
 
-            Button {
-                onViewDetails()
-            } label: {
-                Text("View")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+            if let actionTitle, let action {
+                compactBannerButton(viewTitle, variant: viewVariant, action: onViewDetails)
+                compactBannerButton(actionTitle, variant: actionVariant, action: action)
+            } else {
+                compactBannerButton(viewTitle, variant: viewVariant, action: onViewDetails)
             }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
 
-            Button {
+    private func approvalPointerRow(text: String, buttonTitle: String) -> some View {
+        HStack(spacing: Spacing.small) {
+            Text(text)
+                .font(Typography.termSm)
+                .foregroundStyle(Colors.textPrimary)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, Spacing.small)
+                .padding(.vertical, Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Colors.surfaceElevatedSubtle)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
+
+            compactBannerButton(buttonTitle, action: onViewDetails)
+        }
+    }
+
+    func acceptanceContent(roleID: String) -> some View {
+        statusPointerRow(
+            message: "Completed — awaiting review",
+            viewTitle: "View",
+            actionTitle: "Accept",
+            action: {
                 Task {
                     let success = await onAcceptRole(roleID)
                     if success {
                         onDismiss()
                     }
                 }
-            } label: {
-                Text("Accept")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        )
     }
 
     func failedContent(errorMessage: String?) -> some View {
-        HStack(spacing: Spacing.s) {
-            Text(errorMessage ?? "Step failed — open task for details")
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(2)
-                .truncationMode(.tail)
-
-            Spacer(minLength: Spacing.xs)
-
-            Button {
-                onViewDetails()
-            } label: {
-                Text("Open")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        statusPointerRow(
+            message: errorMessage ?? "Step failed — open task for details",
+            lineLimit: 2,
+            viewTitle: "Open"
+        )
     }
 
+    @ViewBuilder
     var taskDoneContent: some View {
-        HStack(spacing: Spacing.s) {
-            Text("All roles completed — ready for final review")
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(2)
-                .truncationMode(.tail)
-
-            Spacer(minLength: Spacing.xs)
-
-            if case .taskDone(let taskID, _) = notification {
-                Button {
-                    onViewDetails()
-                } label: {
-                    Text("Review")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
-                .fixedSize(horizontal: true, vertical: false)
-
-                Button {
+        if case .taskDone(let taskID, _) = notification {
+            statusPointerRow(
+                message: "All roles completed — ready for final review",
+                lineLimit: 2,
+                viewTitle: "Review",
+                actionTitle: "Accept",
+                viewVariant: .primary,
+                actionVariant: .secondary,
+                action: {
                     Task {
                         let success = await onAcceptTask(taskID)
                         if success {
                             onDismiss()
                         }
                     }
-                } label: {
-                    Text("Accept")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-                .fixedSize(horizontal: true, vertical: false)
+            )
+        } else {
+            HStack(spacing: Spacing.small) {
+                Text("All roles completed — ready for final review")
+                    .font(Typography.termSm)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                Spacer(minLength: Spacing.xs)
             }
         }
     }
@@ -240,64 +259,14 @@ extension WatchtowerNotificationBanner {
     /// Informational pointer: shows the held command and navigates to the task,
     /// where the Allow/Deny/Always + "Ask AI" card (the single source of truth) lives.
     func bashApprovalContent(command: String) -> some View {
-        HStack(spacing: Spacing.s) {
-            Text("$ \(command)")
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Colors.surfaceElevatedSubtle)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-                )
-
-            Button {
-                onViewDetails()
-            } label: {
-                Text("Approve")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        approvalPointerRow(text: "$ \(command)", buttonTitle: "Approve")
     }
 
     /// Informational pointer, and deliberately WITHOUT the arguments: the whole document is
     /// the thing that has to be read before allowing an outbound call, and a two-line banner
     /// is not where anything is read. It names the tool and the server, and opens the task.
     func mcpApprovalContent(toolName: String, serverName: String) -> some View {
-        HStack(spacing: Spacing.s) {
-            Text("\(toolName) — \(serverName)")
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Colors.surfaceElevatedSubtle)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-                )
-
-            Button {
-                onViewDetails()
-            } label: {
-                Text("Review")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        approvalPointerRow(text: "\(toolName) — \(serverName)", buttonTitle: "Review")
     }
 
     /// Informational pointer to the task feed's computer-use card, which carries
@@ -308,54 +277,14 @@ extension WatchtowerNotificationBanner {
         } else {
             actionSummary
         }
-        return HStack(spacing: Spacing.s) {
-            Text(label)
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Colors.surfaceElevatedSubtle)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-                )
-
-            Button {
-                onViewDetails()
-            } label: {
-                Text("Review")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        return approvalPointerRow(text: label, buttonTitle: "Review")
     }
 
     var timedOutContent: some View {
-        HStack(spacing: Spacing.s) {
-            Text("Run exceeded time limit and was paused")
-                .font(Typography.termSm)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: Spacing.xs)
-
-            Button {
-                onViewDetails()
-            } label: {
-                Text("View")
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            .fixedSize(horizontal: true, vertical: false)
-        }
+        statusPointerRow(
+            message: "Run exceeded time limit and was paused",
+            viewTitle: "View"
+        )
     }
 
     // MARK: - Helpers

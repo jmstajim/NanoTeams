@@ -81,33 +81,29 @@ nonisolated enum SupervisorSeenPolicy {
         current: Observation?,
         isViewing: Bool
     ) -> Decision {
-        guard let current else { return .none }
-        guard let previous, previous.taskID == current.taskID else { return .none }
-
+        guard let current, let previous, previous.taskID == current.taskID else { return .none }
         let appeared = current.questionIDs.subtracting(previous.questionIDs)
         if !appeared.isEmpty {
-            return isViewing
-                ? Decision(seen: .mark(taskID: current.taskID), dismissQuestionIDs: appeared)
-                : Decision(seen: .clear(taskID: current.taskID), dismissQuestionIDs: [])
+            return seenDecision(taskID: current.taskID, isViewing: isViewing, dismissQuestionIDs: appeared)
         }
-        // Answered: either the identified questions emptied, or the waiting fact
-        // dropped. Clear in both readings so the NEXT question relights the dot —
-        // and if an identity-less escalation still stands while q1 was answered,
-        // clearing is again right: the user has not read the escalation.
-        if (current.questionIDs.isEmpty && !previous.questionIDs.isEmpty)
-            || (!current.isWaiting && previous.isWaiting) {
+        if didAnswerOrClearQuestion(previous: previous, current: current) {
             return Decision(seen: .clear(taskID: current.taskID), dismissQuestionIDs: [])
         }
-        // Flag-only escalation arrived: waiting rose with no new question ID. There
-        // is no identity to retire from the inbox (its banner keys on question
-        // text), so the dismiss set stays empty either way.
-        if current.isWaiting, !previous.isWaiting {
-            return Decision(
-                seen: isViewing
-                    ? .mark(taskID: current.taskID)
-                    : .clear(taskID: current.taskID),
-                dismissQuestionIDs: [])
+        if current.isWaiting && !previous.isWaiting {
+            return seenDecision(taskID: current.taskID, isViewing: isViewing, dismissQuestionIDs: [])
         }
         return .none
+    }
+
+    private static func seenDecision(taskID: Int, isViewing: Bool, dismissQuestionIDs: Set<UUID>) -> Decision {
+        isViewing
+            ? Decision(seen: .mark(taskID: taskID), dismissQuestionIDs: dismissQuestionIDs)
+            : Decision(seen: .clear(taskID: taskID), dismissQuestionIDs: [])
+    }
+
+    private static func didAnswerOrClearQuestion(previous: Observation, current: Observation) -> Bool {
+        let emptiedQuestions = current.questionIDs.isEmpty && !previous.questionIDs.isEmpty
+        let droppedWaiting = !current.isWaiting && previous.isWaiting
+        return emptiedQuestions || droppedWaiting
     }
 }

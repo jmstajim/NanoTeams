@@ -23,170 +23,172 @@ nonisolated enum GeneratedTeamBuilder {
 
         // Drop file-shaped artifact names (see `stripFileShapedArtifactNames`).
         let cleanup = stripFileShapedArtifactNames(from: config)
-        if !cleanup.warnings.isEmpty { warnings.append(contentsOf: cleanup.warnings) }
-        // Shadow `config` so all subsequent references operate on the cleaned form.
-        let config = cleanup.config
+        warnings.append(contentsOf: cleanup.warnings)
+        let cleanedConfig = cleanup.config
 
-        let supervisorTemplate = SystemTemplates.roles["supervisor"]!
-        var supervisorRole = SystemTemplates.createRole(from: supervisorTemplate, teamSeed: teamSeed)
-        // A5 remaining-gap fix: drop supervisor requirements that no role produces.
-        // Observed on gemma sessions 9–10 (`vague-short`, `multilingual-russian`,
-        // `adversarial-json-bait`) — model declares an artifact in `supervisor_requires`
-        // but forgets to assign it to any role's `produces_artifacts`. Left as-is the
-        // Supervisor role never becomes ready and the task deadlocks silently. The
-        // filtered names surface in warnings so the Supervisor can see what was
-        // requested but undeliverable.
-        let rolesProducing = Set(config.roles.flatMap(\.producesArtifacts))
-        var filteredSupervisorRequires: [String] = []
-        var unproducedSupervisorRequires: [String] = []
-        for name in config.supervisorRequires {
-            if rolesProducing.contains(name) || name == SystemTemplates.supervisorTaskArtifactName {
-                filteredSupervisorRequires.append(name)
-            } else {
-                unproducedSupervisorRequires.append(name)
-            }
-        }
-        supervisorRole.dependencies.requiredArtifacts = filteredSupervisorRequires
-        if !unproducedSupervisorRequires.isEmpty {
-            warnings.append(
-                "Dropped \(unproducedSupervisorRequires.count) supervisor requirement(s) that no role produces: \(unproducedSupervisorRequires.joined(separator: ", "))."
-            )
-        }
-
-        // Drop any LLM-emitted "Supervisor" role — we add it ourselves.
-        let llmSupervisors = config.roles.filter { isSupervisorName($0.name) }
-        if !llmSupervisors.isEmpty {
-            warnings.append(
-                "Ignored \(llmSupervisors.count) LLM-emitted Supervisor role(s) — Supervisor is added automatically."
-            )
-        }
-
-        var roles: [TeamRoleDefinition] = [supervisorRole]
-        for roleConfig in config.roles where !isSupervisorName(roleConfig.name) {
-            var (validTools, dropped) = validateToolNames(roleConfig.tools)
-            let validToolSet = Set(validTools)
-            if validToolSet.contains(ToolNames.readFile), !validToolSet.contains(ToolNames.readLines) {
-                validTools.append(ToolNames.readLines)
-            }
-            if !dropped.isEmpty {
-                warnings.append(
-                    "Role '\(roleConfig.name)': dropped unknown tool(s) \(dropped.joined(separator: ", "))."
-                )
-            }
-            // A producing role with no tools is a hallucination generator by construction:
-            // `create_artifact` is auto-injected because it produces artifacts, so it can
-            // submit a deliverable asserting the work is done while being physically
-            // unable to read or write a single file. That is M1's fabricated build claim
-            // reproduced structurally rather than by accident.
-            //
-            // `validateToolNames([])` returns `([], [])`, so the `dropped` warning above
-            // cannot fire for it — absence and an explicit empty list are indistinguishable
-            // after `decodeIfPresent(...) ?? []`. A warning rather than a hard error:
-            // an artifact-less observer role legitimately holds no tools, and the
-            // `producesArtifacts` clause is what keeps this precise.
-            if validTools.isEmpty, !roleConfig.producesArtifacts.isEmpty {
-                warnings.append(
-                    "Role '\(roleConfig.name)' must produce "
-                        + "\(roleConfig.producesArtifacts.joined(separator: ", "))"
-                        + " but was given no tools — it can submit an artifact without being able "
-                        + "to read or change anything. Add tools to it in the Team Editor."
-                )
-            }
-
-            var role = TeamRoleDefinition(
-                id: UUID().uuidString,
-                name: roleConfig.name,
-                prompt: roleConfig.prompt,
-                toolIDs: validTools,
-                usePlanningPhase: roleConfig.usePlanningPhase ?? false,
-                dependencies: RoleDependencies(
-                    requiredArtifacts: roleConfig.requiresArtifacts,
-                    producesArtifacts: roleConfig.producesArtifacts
-                )
-            )
-            if let icon = roleConfig.icon { role.icon = icon }
-            if let bg = roleConfig.iconBackground { role.iconBackground = bg }
-            roles.append(role)
-        }
-
-        // A chat-mode team where NO role has inputs or outputs is a team of observers:
-        // `TeamEngine.findReadyRoles` skips every one of them and the run ends on "No roles
-        // ready to execute" before anyone has spoken. Seen live 2026-09-07d (`vague-short`,
-        // qwen3.8: one role, `requires_artifacts: []`). Every such role becomes a chat
-        // participant — `Supervisor Task` as its input is exactly what the prompt asks for
-        // and what the model omitted. A team with at least one executing role keeps its
-        // observers (the Discussion Club shape), and a production team is never touched:
-        // there the missing edge is a design decision.
-        //
-        // The test is `filteredSupervisorRequires`, NOT `config.supervisorRequires`: the A5
-        // filter above drops requirements no role produces, so a config that asks for a
-        // deliverable nobody makes IS a chat team by the time the engine sees it — and that
-        // is precisely the shape the two defects arrive in together.
-        let workerRoles = roles.filter { !$0.isSupervisor }
-        if filteredSupervisorRequires.isEmpty, !workerRoles.isEmpty, workerRoles.allSatisfy(\.isObserver) {
-            for index in roles.indices where !roles[index].isSupervisor {
-                roles[index].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
-            }
-            warnings.append(
-                "Chat-mode team where no role could execute: every role had neither inputs nor outputs, "
-                    + "so the engine would have skipped them all. Each now requires the Supervisor Task and "
-                    + "takes part in the chat."
-            )
-        }
-        var artifacts: [TeamArtifact] = []
-        let supervisorTaskArtifactName = SystemTemplates.supervisorTaskArtifactName
-        if let stTemplate = SystemTemplates.artifacts[supervisorTaskArtifactName] {
-            artifacts.append(SystemTemplates.createArtifact(from: stTemplate, teamSeed: teamSeed))
-        }
-        for artifactConfig in config.artifacts {
-            let artifact = TeamArtifact(
-                id: TeamArtifact.slugify(artifactConfig.name),
-                name: artifactConfig.name,
-                icon: artifactConfig.icon ?? "doc.text",
-                mimeType: "text/markdown",
-                description: artifactConfig.description
-            )
-            artifacts.append(artifact)
-        }
-
-        // Flat hierarchy — every non-supervisor role reports to Supervisor,
-        // EXCEPT roles configured for delegation (whitelist or generated). Those
-        // are peer-level with Supervisor by the same rule `Team.roleIsTopLevelDelegator`
-        // enforces. Generated teams typically have no delegation settings, so this
-        // skip is rarely exercised here — but the predicate matches `buildSettings`
-        // for symmetry.
-        let nonSupervisorRoles = roles.filter { !$0.isSupervisor }
-        var reportsTo: [String: String] = [:]
-        for role in nonSupervisorRoles where !role.hasDelegationConfigured {
-            reportsTo[role.id] = supervisorRole.id
-        }
-        let invitableRoles = Set(nonSupervisorRoles.map(\.id))
-
-        // Every team names a coordinator (there is no "Auto" — see `TeamSettings`).
-        // The generator is not asked to pick one: the same deterministic rule the
-        // bootstrap heal uses — the first role that can start a meeting, else the first
-        // role — chooses, and the user can change it in Team Settings.
-        let settings = TeamSettings(
-            hierarchy: TeamHierarchy(reportsTo: reportsTo),
-            meetingCoordinatorRoleID: TeamSettings.defaultCoordinatorID(among: roles),
-            invitableRoles: invitableRoles,
-            limits: .default,
-            defaultAcceptanceMode: config.acceptanceMode ?? .finalOnly,
-            supervisorMode: config.supervisorMode ?? .manual
+        let supervisorRole = makeSupervisorRole(
+            for: cleanedConfig, teamSeed: teamSeed, warnings: &warnings
         )
-
+        var roles = [supervisorRole] + buildWorkerRoles(from: cleanedConfig, warnings: &warnings)
+        promoteObserverChatRolesIfNeeded(
+            roles: &roles,
+            supervisorRequires: supervisorRole.dependencies.requiredArtifacts,
+            warnings: &warnings
+        )
+        let artifacts = buildTeamArtifacts(from: cleanedConfig, teamSeed: teamSeed)
+        let settings = buildTeamSettings(
+            roles: roles, supervisorRoleID: supervisorRole.id, config: cleanedConfig
+        )
         let team = Team(
             id: NTMSID.from(name: "\(teamSeed)_gen_\(uniqueSuffix)"),
-            name: config.name,
-            description: config.description,
+            name: cleanedConfig.name,
+            description: cleanedConfig.description,
             systemPromptTemplate: Self.generatedSystemPromptTemplate,
             roles: roles,
             artifacts: artifacts,
             settings: settings,
             graphLayout: TeamGraphLayout.autoLayout(for: roles)
         )
-
         return BuildResult(team: team, warnings: warnings)
+    }
+
+    private static func makeSupervisorRole(
+        for config: GeneratedTeamConfig,
+        teamSeed: String,
+        warnings: inout [String]
+    ) -> TeamRoleDefinition {
+        let supervisorTemplate = SystemTemplates.roles["supervisor"]!
+        var supervisorRole = SystemTemplates.createRole(from: supervisorTemplate, teamSeed: teamSeed)
+        let rolesProducing = Set(config.roles.flatMap(\.producesArtifacts))
+        var filteredRequires: [String] = []
+        var unproducedRequires: [String] = []
+        for name in config.supervisorRequires {
+            if rolesProducing.contains(name) || name == SystemTemplates.supervisorTaskArtifactName {
+                filteredRequires.append(name)
+            } else {
+                unproducedRequires.append(name)
+            }
+        }
+        supervisorRole.dependencies.requiredArtifacts = filteredRequires
+        if !unproducedRequires.isEmpty {
+            warnings.append(
+                "Dropped \(unproducedRequires.count) supervisor requirement(s) that no role produces: \(unproducedRequires.joined(separator: ", "))."
+            )
+        }
+        return supervisorRole
+    }
+
+    private static func buildWorkerRoles(
+        from config: GeneratedTeamConfig,
+        warnings: inout [String]
+    ) -> [TeamRoleDefinition] {
+        let llmSupervisors = config.roles.filter { isSupervisorName($0.name) }
+        if !llmSupervisors.isEmpty {
+            warnings.append(
+                "Ignored \(llmSupervisors.count) LLM-emitted Supervisor role(s) — Supervisor is added automatically."
+            )
+        }
+        return config.roles
+            .filter { !isSupervisorName($0.name) }
+            .map { buildSingleWorkerRole(from: $0, warnings: &warnings) }
+    }
+
+    private static func buildSingleWorkerRole(
+        from roleConfig: GeneratedTeamConfig.RoleConfig,
+        warnings: inout [String]
+    ) -> TeamRoleDefinition {
+        var (validTools, dropped) = validateToolNames(roleConfig.tools)
+        let validToolSet = Set(validTools)
+        if validToolSet.contains(ToolNames.readFile), !validToolSet.contains(ToolNames.readLines) {
+            validTools.append(ToolNames.readLines)
+        }
+        if !dropped.isEmpty {
+            warnings.append(
+                "Role '\(roleConfig.name)': dropped unknown tool(s) \(dropped.joined(separator: ", "))."
+            )
+        }
+        if validTools.isEmpty, !roleConfig.producesArtifacts.isEmpty {
+            warnings.append(
+                "Role '\(roleConfig.name)' must produce "
+                    + "\(roleConfig.producesArtifacts.joined(separator: ", "))"
+                    + " but was given no tools — it can submit an artifact without being able "
+                    + "to read or change anything. Add tools to it in the Team Editor."
+            )
+        }
+        var role = TeamRoleDefinition(
+            id: UUID().uuidString,
+            name: roleConfig.name,
+            prompt: roleConfig.prompt,
+            toolIDs: validTools,
+            usePlanningPhase: roleConfig.usePlanningPhase ?? false,
+            dependencies: RoleDependencies(
+                requiredArtifacts: roleConfig.requiresArtifacts,
+                producesArtifacts: roleConfig.producesArtifacts
+            )
+        )
+        if let icon = roleConfig.icon { role.icon = icon }
+        if let background = roleConfig.iconBackground { role.iconBackground = background }
+        return role
+    }
+
+    private static func promoteObserverChatRolesIfNeeded(
+        roles: inout [TeamRoleDefinition],
+        supervisorRequires: [String],
+        warnings: inout [String]
+    ) {
+        let workerRoles = roles.filter { !$0.isSupervisor }
+        guard supervisorRequires.isEmpty, !workerRoles.isEmpty, workerRoles.allSatisfy(\.isObserver) else {
+            return
+        }
+        for index in roles.indices where !roles[index].isSupervisor {
+            roles[index].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
+        }
+        warnings.append(
+            "Chat-mode team where no role could execute: every role had neither inputs nor outputs, "
+                + "so the engine would have skipped them all. Each now requires the Supervisor Task and "
+                + "takes part in the chat."
+        )
+    }
+
+    private static func buildTeamArtifacts(
+        from config: GeneratedTeamConfig,
+        teamSeed: String
+    ) -> [TeamArtifact] {
+        var artifacts: [TeamArtifact] = []
+        let supervisorTaskArtifactName = SystemTemplates.supervisorTaskArtifactName
+        if let template = SystemTemplates.artifacts[supervisorTaskArtifactName] {
+            artifacts.append(SystemTemplates.createArtifact(from: template, teamSeed: teamSeed))
+        }
+        for artifactConfig in config.artifacts {
+            artifacts.append(TeamArtifact(
+                id: TeamArtifact.slugify(artifactConfig.name),
+                name: artifactConfig.name,
+                icon: artifactConfig.icon ?? "doc.text",
+                mimeType: "text/markdown",
+                description: artifactConfig.description
+            ))
+        }
+        return artifacts
+    }
+
+    private static func buildTeamSettings(
+        roles: [TeamRoleDefinition],
+        supervisorRoleID: String,
+        config: GeneratedTeamConfig
+    ) -> TeamSettings {
+        let nonSupervisorRoles = roles.filter { !$0.isSupervisor }
+        var reportsTo: [String: String] = [:]
+        for role in nonSupervisorRoles where !role.hasDelegationConfigured {
+            reportsTo[role.id] = supervisorRoleID
+        }
+        return TeamSettings(
+            hierarchy: TeamHierarchy(reportsTo: reportsTo),
+            meetingCoordinatorRoleID: TeamSettings.defaultCoordinatorID(among: roles),
+            invitableRoles: Set(nonSupervisorRoles.map(\.id)),
+            limits: .default,
+            defaultAcceptanceMode: config.acceptanceMode ?? .finalOnly,
+            supervisorMode: config.supervisorMode ?? .manual
+        )
     }
 
     /// System-prompt template for generated teams. Extends `SystemTemplates.genericTemplate`
@@ -328,105 +330,94 @@ nonisolated enum GeneratedTeamBuilder {
     /// create" with "artifacts to produce" without trying to teach the model
     /// out of it (the prompt already warns against this anti-pattern; the model
     /// ignores it on briefs that mention specific filenames).
+    private struct RoleArtifactSplit {
+        var kept: [String]
+        var stripped: [String]
+        var fallback: String?
+    }
+
     private static func stripFileShapedArtifactNames(from config: GeneratedTeamConfig) -> CleanupResult {
         var warnings: [String] = []
-
-        struct RoleSplit {
-            var kept: [String]
-            var stripped: [String]
-            var fallback: String?
+        var rewriteMap: [String: String] = [:]
+        let splits = config.roles.map {
+            splitRoleArtifacts(for: $0, rewriteMap: &rewriteMap, warnings: &warnings)
         }
-        var splits: [RoleSplit] = []
-        var rewriteMap: [String: String] = [:]   // strippedName → target (fallback, OR the role's first kept artifact)
-
-        for role in config.roles {
-            var kept: [String] = []
-            var stripped: [String] = []
-            for name in role.producesArtifacts {
-                if ArtifactConstants.isValidArtifactName(name) {
-                    kept.append(name)
-                } else {
-                    stripped.append(name)
-                }
-            }
-            let fallback: String? = (!stripped.isEmpty && kept.isEmpty)
-                ? "\(role.name) Summary"
-                : nil
-            // Preserve dependency edges: when the role kept ≥1 valid artifact, redirect
-            // every stripped name to its FIRST kept artifact instead of dropping the
-            // downstream reference. Pre-fix, dropping the reference let downstream
-            // roles become `.ready` immediately and advance out of dependency order
-            // (the warning surfaced only as `lastInfoMessage`, easily missed).
-            // The redirect target is the same producing role, so the edge still
-            // forces the downstream wait — only the artifact NAME changes.
-            //
-            // `fallback ?? kept.first` is TOTAL for a role with any stripped name, and
-            // that totality is the reason there is no drop path: `fallback` is non-nil
-            // *exactly* when `kept` is empty (it is computed from that same condition,
-            // and neither list is mutated in between), so `kept.first` covers the
-            // complement. A stripped name therefore always has somewhere to redirect —
-            // it can never lose its downstream edge.
-            //
-            // There used to be a third arm here, and a `droppedNames` set it fed. Both
-            // were dead by the argument above, and the dead state was the costlier
-            // half: permanently empty, yet READ in two places (`rewriteList`'s
-            // drop-to-nil branch and the pass-through early-out below), where it
-            // advertised a "reference gets dropped" outcome this function cannot
-            // produce. The comment on the old arm already said "impossible reachable …
-            // defensive only" — what it missed is that an impossible producer makes
-            // every consumer dead too.
-            if let redirect = fallback ?? kept.first {
-                for s in stripped { rewriteMap[s] = redirect }
-            }
-            splits.append(RoleSplit(kept: kept, stripped: stripped, fallback: fallback))
-            if !stripped.isEmpty, let redirect = fallback ?? kept.first {
-                let action = fallback != nil
-                    ? "replaced with '\(redirect)'"
-                    : "downstream references redirected to '\(redirect)' (role's existing deliverable)"
-                warnings.append(
-                    "Role '\(role.name)': stripped \(stripped.count) file-shaped artifact name(s) [\(stripped.joined(separator: ", "))] — \(action). Use write_file for actual files; artifacts are conceptual deliverables."
-                )
-            }
-        }
-
-        // No file-shaped names → original config passes through unchanged.
-        if rewriteMap.isEmpty {
+        guard !rewriteMap.isEmpty else {
             return CleanupResult(config: config, warnings: [])
         }
+        let newRoles = rewriteCleanedRoles(
+            config.roles, splits: splits, rewriteMap: rewriteMap, warnings: &warnings
+        )
+        let newArtifacts = rebuildCleanedArtifacts(from: config.artifacts, splits: splits)
+        let newConfig = GeneratedTeamConfig(
+            name: config.name,
+            description: config.description,
+            supervisorMode: config.supervisorMode,
+            acceptanceMode: config.acceptanceMode,
+            roles: newRoles,
+            artifacts: newArtifacts,
+            supervisorRequires: rewriteArtifactList(config.supervisorRequires, using: rewriteMap)
+        )
+        return CleanupResult(config: newConfig, warnings: warnings)
+    }
 
-        // Rewrites a list of artifact names through `rewriteMap`,
-        // de-duplicating the result. Self-loops (a role's own stripped output appearing
-        // in its own requires_artifacts) are filtered out for the producing role —
-        // the caller's `producingRole` parameter, when non-nil, suppresses any rewrite
-        // target that points back at one of its own kept/fallback artifacts.
-        func rewriteList(_ names: [String], excludingSelfFor selfArtifacts: Set<String> = []) -> [String] {
-            var result: [String] = []
-            var seen: Set<String> = []
-            for name in names {
-                // Total by the argument above: a stripped name is always in `rewriteMap`,
-                // an unstripped one passes through as itself. Nothing is ever dropped
-                // here — only de-duplicated, and self-edges filtered.
-                let target = rewriteMap[name] ?? name
-                if !seen.contains(target), !selfArtifacts.contains(target) {
-                    result.append(target)
-                    seen.insert(target)
-                }
+    private static func splitRoleArtifacts(
+        for role: GeneratedTeamConfig.RoleConfig,
+        rewriteMap: inout [String: String],
+        warnings: inout [String]
+    ) -> RoleArtifactSplit {
+        var kept: [String] = []
+        var stripped: [String] = []
+        for name in role.producesArtifacts {
+            if ArtifactConstants.isValidArtifactName(name) {
+                kept.append(name)
+            } else {
+                stripped.append(name)
             }
-            return result
         }
+        let fallback: String? = (!stripped.isEmpty && kept.isEmpty) ? "\(role.name) Summary" : nil
+        if !stripped.isEmpty, let redirect = fallback ?? kept.first {
+            for strippedName in stripped { rewriteMap[strippedName] = redirect }
+            let action = fallback != nil
+                ? "replaced with '\(redirect)'"
+                : "downstream references redirected to '\(redirect)' (role's existing deliverable)"
+            warnings.append(
+                "Role '\(role.name)': stripped \(stripped.count) file-shaped artifact name(s) [\(stripped.joined(separator: ", "))] — \(action). Use write_file for actual files; artifacts are conceptual deliverables."
+            )
+        }
+        return RoleArtifactSplit(kept: kept, stripped: stripped, fallback: fallback)
+    }
 
-        let newRoles: [GeneratedTeamConfig.RoleConfig] = zip(config.roles, splits).map { role, split in
+    private static func rewriteArtifactList(
+        _ names: [String],
+        using rewriteMap: [String: String],
+        excludingSelfFor selfArtifacts: Set<String> = []
+    ) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for name in names {
+            let target = rewriteMap[name] ?? name
+            if !seen.contains(target), !selfArtifacts.contains(target) {
+                result.append(target)
+                seen.insert(target)
+            }
+        }
+        return result
+    }
+
+    private static func rewriteCleanedRoles(
+        _ roles: [GeneratedTeamConfig.RoleConfig],
+        splits: [RoleArtifactSplit],
+        rewriteMap: [String: String],
+        warnings: inout [String]
+    ) -> [GeneratedTeamConfig.RoleConfig] {
+        zip(roles, splits).map { role, split in
             var newProduces = split.kept
-            if let fb = split.fallback { newProduces.append(fb) }
-            // Self-loop guard: a role's own stripped output must NOT appear in its
-            // own requires_artifacts after rewrite. Without this, a role whose
-            // produces list and requires list both contain "calculator.html" would
-            // be rewritten to require its own "Engineer Summary" — a self-edge that
-            // makes the role never become `.ready`.
-            let selfArtifacts = Set(newProduces)
-            let originalRequiresCount = role.requiresArtifacts.count
-            let newRequires = rewriteList(role.requiresArtifacts, excludingSelfFor: selfArtifacts)
-            if originalRequiresCount > 0, newRequires.isEmpty {
+            if let fallbackName = split.fallback { newProduces.append(fallbackName) }
+            let newRequires = rewriteArtifactList(
+                role.requiresArtifacts, using: rewriteMap, excludingSelfFor: Set(newProduces)
+            )
+            if !role.requiresArtifacts.isEmpty, newRequires.isEmpty {
                 warnings.append(
                     "Role '\(role.name)': all requires_artifacts entries were stripped or filtered. The role will run immediately on team start — verify this is intended (advisory roles, no upstream dependencies)."
                 )
@@ -442,35 +433,29 @@ nonisolated enum GeneratedTeamBuilder {
                 iconBackground: role.iconBackground
             )
         }
+    }
 
+    private static func rebuildCleanedArtifacts(
+        from original: [GeneratedTeamConfig.ArtifactConfig],
+        splits: [RoleArtifactSplit]
+    ) -> [GeneratedTeamConfig.ArtifactConfig] {
         var newArtifacts: [GeneratedTeamConfig.ArtifactConfig] = []
         var seenArtifactNames: Set<String> = []
-        for art in config.artifacts where ArtifactConstants.isValidArtifactName(art.name) {
-            if !seenArtifactNames.contains(art.name) {
-                newArtifacts.append(art)
-                seenArtifactNames.insert(art.name)
+        for artifact in original where ArtifactConstants.isValidArtifactName(artifact.name) {
+            if seenArtifactNames.insert(artifact.name).inserted {
+                newArtifacts.append(artifact)
             }
         }
         for split in splits {
-            guard let fb = split.fallback, !seenArtifactNames.contains(fb) else { continue }
-            let desc = "Summary of work completed by this role (originally requested: \(split.stripped.joined(separator: ", "))). Files were written to disk via write_file; this artifact captures the role's notes/output for the Supervisor."
+            guard let fallbackName = split.fallback,
+                  seenArtifactNames.insert(fallbackName).inserted else { continue }
+            let description = "Summary of work completed by this role (originally requested: \(split.stripped.joined(separator: ", "))). Files were written to disk via write_file; this artifact captures the role's notes/output for the Supervisor."
             newArtifacts.append(GeneratedTeamConfig.ArtifactConfig(
-                name: fb,
-                description: desc,
+                name: fallbackName,
+                description: description,
                 icon: nil
             ))
-            seenArtifactNames.insert(fb)
         }
-
-        let newConfig = GeneratedTeamConfig(
-            name: config.name,
-            description: config.description,
-            supervisorMode: config.supervisorMode,
-            acceptanceMode: config.acceptanceMode,
-            roles: newRoles,
-            artifacts: newArtifacts,
-            supervisorRequires: rewriteList(config.supervisorRequires)
-        )
-        return CleanupResult(config: newConfig, warnings: warnings)
+        return newArtifacts
     }
 }

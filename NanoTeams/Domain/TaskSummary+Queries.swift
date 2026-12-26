@@ -50,7 +50,19 @@ nonisolated extension TaskSummary {
     ) -> PlaceholderChatCandidacy {
         guard isChatMode else { return .decidedClear }
         guard let hasGeneratedTeam else { return .unknown }
-        if hasGeneratedTeam { return .decidedClear }
+        guard !hasGeneratedTeam else { return .decidedClear }
+        if let decided = teamFieldCandidacy(
+            placeholderTeamIDs: placeholderTeamIDs, resolvableTeamIDs: resolvableTeamIDs)
+        {
+            return decided
+        }
+        return activeTeamIsPlaceholder ? .decidedCandidate : .decidedClear
+    }
+
+    private func teamFieldCandidacy(
+        placeholderTeamIDs: Set<NTMSID>,
+        resolvableTeamIDs: Set<NTMSID>
+    ) -> PlaceholderChatCandidacy? {
         if let pinnedTeamID {
             return placeholderTeamIDs.contains(pinnedTeamID) ? .decidedCandidate : .decidedClear
         }
@@ -58,7 +70,7 @@ nonisolated extension TaskSummary {
             return placeholderTeamIDs.contains(preferredTeamID) ? .decidedCandidate : .decidedClear
         }
         if parentTaskID != nil { return .decidedClear }
-        return activeTeamIsPlaceholder ? .decidedCandidate : .decidedClear
+        return nil
     }
 }
 
@@ -148,4 +160,25 @@ nonisolated enum SupervisorWaitState: Equatable, Sendable {
         case .none:        self = .unknown
         }
     }
+}
+
+// MARK: - Task Filter
+
+nonisolated enum TaskFilter: String, CaseIterable, Hashable {
+    case all
+    case running
+    case done
+    case recurring
+
+    private static let metadata: [TaskFilter: (displayName: String, icon: String)] = [
+        .running:   ("Active",    "circle.inset.filled"),
+        .done:      ("Done",      "checkmark.circle"),
+        .all:       ("All",       "tray.full"),
+        .recurring: ("Recurring", "repeat"),
+    ]
+
+    var displayName: String { Self.metadata[self]!.displayName }
+    var icon: String { Self.metadata[self]!.icon }
+    /// The recurring filter renders as an icon-only chip; the rest are text.
+    var isIconOnly: Bool { self == .recurring }
 }

@@ -57,9 +57,9 @@ final class DocumentTextExtractorTests: XCTestCase {
     // MARK: - extractText: nil for unsupported
 
     func testExtractText_returnsNilForUnsupportedExtension() {
-        let txtFile = tempDir.appendingPathComponent("hello.swift")
-        try! "func main() {}".write(to: txtFile, atomically: true, encoding: .utf8)
-        XCTAssertNil(DocumentTextExtractor.extract(from: txtFile)?.extractedText)
+        let textFile = tempDir.appendingPathComponent("hello.swift")
+        try! "func main() {}".write(to: textFile, atomically: true, encoding: .utf8)
+        XCTAssertNil(DocumentTextExtractor.extract(from: textFile)?.extractedText)
     }
 
     // MARK: - PDF Extraction
@@ -876,8 +876,8 @@ final class DocumentTextExtractorTests: XCTestCase {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
         ]
-        let attrString = NSAttributedString(string: text, attributes: attrs)
-        let line = CTLineCreateWithAttributedString(attrString)
+        let attributedString = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attributedString)
         context.textPosition = CGPoint(x: 72, y: 700)
         CTLineDraw(line, context)
         context.endPDFPage()

@@ -174,14 +174,14 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         for c in invalidCases {
             let inApp = AutovisorToolDecoding.decode(tool: c.tool, rawArgs: c.rawJSON, surface: .inApp)
             let external = AutovisorToolDecoding.decode(tool: c.tool, rawArgs: c.rawJSON, surface: .externalMCP)
-            guard case .failure(let inAppErr) = inApp,
-                  case .failure(let extErr) = external else {
+            guard case .failure(let inAppError) = inApp,
+                  case .failure(let extError) = external else {
                 XCTFail("Expected both surfaces to fail for \(c.tool) \(c.rawJSON)")
                 continue
             }
-            XCTAssertTrue(inAppErr.isError)
-            XCTAssertTrue(inAppErr.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue))
-            XCTAssertEqual(inAppErr.outputJSON, extErr.outputJSON, "Envelope mismatch for \(c.tool)")
+            XCTAssertTrue(inAppError.isError)
+            XCTAssertTrue(inAppError.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue))
+            XCTAssertEqual(inAppError.outputJSON, extError.outputJSON, "Envelope mismatch for \(c.tool)")
         }
 
         // Surface-specific differences:
@@ -207,13 +207,13 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         let eng = TeamTemplateFactory.empty(name: "Engineering")
         let policy = AutovisorTeamPolicy(allowGeneration: false)
 
-        let inAppMsg = policy.failureMessage(
+        let inAppMessage = policy.failureMessage(
             for: .unknown("bad-id"),
             allTeams: [eng],
             omitPathIsViable: false,
             surface: .inApp
         )
-        let extMsg = policy.failureMessage(
+        let extMessage = policy.failureMessage(
             for: .unknown("bad-id"),
             allTeams: [eng],
             omitPathIsViable: false,
@@ -221,11 +221,11 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         )
 
         XCTAssertEqual(
-            inAppMsg,
+            inAppMessage,
             "Unknown team_id 'bad-id'. Instead, pick a team id from the catalog in create_managed_task's description."
         )
         XCTAssertEqual(
-            extMsg,
+            extMessage,
             "Unknown team_id 'bad-id'. Instead, pick a team id returned by list_teams."
         )
 
@@ -450,19 +450,19 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertNil(JSONValue.string("x").doubleValue)
 
         // The feed label of an attributed answer names its author.
-        let msgWithAuthor = LLMMessage(
+        let messageWithAuthor = LLMMessage(
             role: .user,
             content: "Answer",
             sourceContext: .supervisorAnswer,
             authorLabel: "Claude Code"
         )
-        XCTAssertEqual(msgWithAuthor.sourceContextDisplayLabel, "supervisor answer · Claude Code")
-        let consultMsg = LLMMessage(
+        XCTAssertEqual(messageWithAuthor.sourceContextDisplayLabel, "supervisor answer · Claude Code")
+        let consultMessage = LLMMessage(
             role: .user,
             content: "Consult",
             sourceContext: .consultation
         )
-        XCTAssertEqual(consultMsg.sourceContextDisplayLabel, "consultation")
+        XCTAssertEqual(consultMessage.sourceContextDisplayLabel, "consultation")
 
         // Timeline summaries of an external agent's decisions.
         let evRole = SupervisorTimelineEvent(
@@ -537,12 +537,12 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
 
         // JSONValue refuses a property-list type JSON cannot carry, and a literal's later
         // duplicate key wins.
-        let plistData = try PropertyListSerialization.data(
+        let propertyListData = try PropertyListSerialization.data(
             fromPropertyList: ["date": Date()],
             format: .binary,
             options: 0
         )
-        XCTAssertThrowsError(try PropertyListDecoder().decode([String: JSONValue].self, from: plistData))
+        XCTAssertThrowsError(try PropertyListDecoder().decode([String: JSONValue].self, from: propertyListData))
         let dupDict: JSONValue = ["dup": "first", "dup": "second"]
         XCTAssertEqual(dupDict["dup"]?.stringValue, "second")
 
@@ -556,17 +556,17 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
 
     func testStoreConfiguration_externalAgentsPort_clampsAndSurvivesAReload() async {
         let memStorage = InMemoryConfigurationStorage()
-        let cfg = StoreConfiguration(storage: memStorage)
-        XCTAssertFalse(cfg.externalAgentsEnabled)
-        cfg.externalAgentsEnabled = true
-        XCTAssertTrue(cfg.externalAgentsEnabled)
-        cfg.externalAgentsPort = 80
-        XCTAssertEqual(cfg.externalAgentsPort, 1024)
-        cfg.externalAgentsPort = 48000
-        XCTAssertEqual(cfg.externalAgentsPort, 48000)
+        let config = StoreConfiguration(storage: memStorage)
+        XCTAssertFalse(config.externalAgentsEnabled)
+        config.externalAgentsEnabled = true
+        XCTAssertTrue(config.externalAgentsEnabled)
+        config.externalAgentsPort = 80
+        XCTAssertEqual(config.externalAgentsPort, 1024)
+        config.externalAgentsPort = 48000
+        XCTAssertEqual(config.externalAgentsPort, 48000)
         // A configuration read back from the same storage keeps the port that was stored.
-        let cfgReloaded = StoreConfiguration(storage: memStorage)
-        XCTAssertEqual(cfgReloaded.externalAgentsPort, 48000)
+        let configReloaded = StoreConfiguration(storage: memStorage)
+        XCTAssertEqual(configReloaded.externalAgentsPort, 48000)
         MCPEndpointPolicy.setConfiguredHostedServerPort(HostedMCPConstants.defaultPort)
         XCTAssertTrue(MCPEndpointPolicy.allows("https://example.com/mcp", hostedServerPort: 47321))
     }
@@ -765,15 +765,15 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         var ephemeralOrch: NTMSOrchestrator? = TestOrchestrator.make()
         let deadHost = HostedMCPToolHost(orchestrator: ephemeralOrch!)
         ephemeralOrch = nil
-        let deadRes = await deadHost.executeTool(
+        let deadResult = await deadHost.executeTool(
             name: ExternalAutovisorToolNames.folderStatus,
             arguments: [:],
             agent: AgentIdentity(id: UUID(), label: "Gone"),
             sessionID: nil,
             isCancelled: { false }
         )
-        XCTAssertTrue(deadRes.isError)
-        XCTAssertTrue(deadRes.outputJSON.contains(ToolErrorCode.commandFailed.rawValue), deadRes.outputJSON)
+        XCTAssertTrue(deadResult.isError)
+        XCTAssertTrue(deadResult.outputJSON.contains(ToolErrorCode.commandFailed.rawValue), deadResult.outputJSON)
     }
 
     /// Starting on the port already held keeps the listener; External Agents blocks that port for
@@ -813,9 +813,9 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
         // storage in Application Support.
         let autoStartFolder = tempDir.appendingPathComponent("autostart-folder", isDirectory: true)
         try FileManager.default.createDirectory(at: autoStartFolder, withIntermediateDirectories: true)
-        let autoStartCfg = StoreConfiguration(storage: InMemoryConfigurationStorage())
-        autoStartCfg.lastOpenedWorkFolderPath = autoStartFolder.path
-        autoStartCfg.externalAgentsEnabled = true
+        let autoStartConfig = StoreConfiguration(storage: InMemoryConfigurationStorage())
+        autoStartConfig.lastOpenedWorkFolderPath = autoStartFolder.path
+        autoStartConfig.externalAgentsEnabled = true
         let autoStartDir = tempDir.appendingPathComponent("autostart-mcp", isDirectory: true)
         let autoStartEnv = HostedMCPEnvironment(
             directoryURL: { autoStartDir },
@@ -825,7 +825,7 @@ final class AutovisorCommandLayerTests: NTMSOrchestratorTestBase, @unchecked Sen
             now: { Date() }
         )
         let autoStartOrch = TestOrchestrator.make(
-            configuration: autoStartCfg,
+            configuration: autoStartConfig,
             hostedMCPEnvironment: autoStartEnv
         )
         await autoStartOrch.bootstrapDefaultStorageIfNeeded()

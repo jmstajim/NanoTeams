@@ -39,13 +39,13 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     // MARK: - Supervisor:\n prefix is stripped (matches displayContent)
 
     func testSupervisorMessage_prefixStripped() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "\(MessageSourceContext.supervisorMessagePrefix)PLEASE_FIX_THE_BUG",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        let md = render([.llmMessage(message: msg, role: .supervisor, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .supervisor, stepID: "eng", originTaskID: 0)])
 
         XCTAssertTrue(md.contains("PLEASE_FIX_THE_BUG"))
         // The raw attribution prefix must NOT appear in the body (only the role label conveys it).
@@ -55,12 +55,12 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     // MARK: - Thinking is NOT rendered (collapsed view)
 
     func testAssistantMessage_thinkingExcluded_contentIncluded() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .assistant,
             content: "VISIBLE_CONTENT",
             thinking: "SECRET_THINKING"
         )
-        let md = render([.llmMessage(message: msg, role: .softwareEngineer, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .softwareEngineer, stepID: "eng", originTaskID: 0)])
 
         XCTAssertTrue(md.contains("VISIBLE_CONTENT"))
         XCTAssertFalse(md.contains("SECRET_THINKING"), "Thinking is collapsed by default — must not appear.")
@@ -181,9 +181,9 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     // MARK: - Meeting message
 
     func testMeetingMessage_rendersTopicContentAndType() {
-        let msg = TeamMessage(role: .softwareEngineer, content: "MEETING_BODY", messageType: .proposal)
+        let message = TeamMessage(role: .softwareEngineer, content: "MEETING_BODY", messageType: .proposal)
         let item = TeamActivityTimelineItem.meetingMessage(
-            message: msg, meetingTopic: "MEETING_TOPIC", originTaskID: 0
+            message: message, meetingTopic: "MEETING_TOPIC", originTaskID: 0
         )
         let md = render([item])
         XCTAssertTrue(md.contains("MEETING_TOPIC"))
@@ -192,11 +192,11 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     }
 
     func testMeetingMessage_thinkingExcluded() {
-        let msg = TeamMessage(
+        let message = TeamMessage(
             role: .softwareEngineer, content: "VISIBLE", messageType: .discussion,
             thinking: "MEETING_SECRET_THINKING"
         )
-        let item = TeamActivityTimelineItem.meetingMessage(message: msg, meetingTopic: "T", originTaskID: 0)
+        let item = TeamActivityTimelineItem.meetingMessage(message: message, meetingTopic: "T", originTaskID: 0)
         let md = render([item])
         XCTAssertTrue(md.contains("VISIBLE"))
         XCTAssertFalse(md.contains("MEETING_SECRET_THINKING"))
@@ -221,11 +221,11 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     // MARK: - Consultation bubble (sourceRole + label)
 
     func testConsultationMessage_rendersConsultedRoleAndLabel() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: "CONSULT_ANSWER",
             sourceRole: .codeReviewer, sourceContext: .consultation
         )
-        let md = render([.llmMessage(message: msg, role: .codeReviewer, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .codeReviewer, stepID: "eng", originTaskID: 0)])
         XCTAssertTrue(md.contains("Code Reviewer"), "Consulted role name (sourceRole) should show.")
         XCTAssertTrue(md.contains("(consultation)"))
         XCTAssertTrue(md.contains("CONSULT_ANSWER"))
@@ -235,11 +235,11 @@ final class ConversationTranscriptRendererTests: XCTestCase {
 
     func testSupervisorMessage_extractsEmbeddedAttachments() {
         let content = "\(MessageSourceContext.supervisorMessagePrefix)DO_THE_THING\n\n## Attached Files\n- docs/spec.pdf"
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: content,
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        let md = render([.llmMessage(message: msg, role: .supervisor, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .supervisor, stepID: "eng", originTaskID: 0)])
         XCTAssertTrue(md.contains("DO_THE_THING"))
         XCTAssertTrue(md.contains("docs/spec.pdf"))
         // The marker section must be stripped from the visible body (matches MessageBubbleView).
@@ -255,11 +255,11 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     /// RED: narrow the predicate back to `== .supervisorMessage` → this fails.
     func testSupervisorAnswer_extractsEmbeddedAttachments_matchingTheFeed() {
         let content = "\(MessageSourceContext.supervisorAnswerPrefix)USE_THIS\n\n## Attached Files\n- docs/api.pdf"
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: content,
             sourceRole: .supervisor, sourceContext: .supervisorAnswer
         )
-        let md = render([.llmMessage(message: msg, role: .supervisor, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .supervisor, stepID: "eng", originTaskID: 0)])
         XCTAssertTrue(md.contains("USE_THIS"))
         XCTAssertTrue(md.contains("docs/api.pdf"))
         XCTAssertFalse(md.contains("## Attached Files"))
@@ -275,11 +275,11 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     /// this fails.
     func testSupervisorFeedback_quotingAMarker_keepsItsTail() {
         let content = "\(MessageSourceContext.supervisorFeedbackPrefix)FIX_LINE_NUMBERS\n\n## Attached Files\n- TAIL_MUST_SURVIVE.md"
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: content,
             sourceRole: .supervisor, sourceContext: .supervisorFeedback
         )
-        let md = render([.llmMessage(message: msg, role: .supervisor, stepID: "eng", originTaskID: 0)])
+        let md = render([.llmMessage(message: message, role: .supervisor, stepID: "eng", originTaskID: 0)])
         XCTAssertTrue(md.contains("FIX_LINE_NUMBERS"))
         XCTAssertTrue(md.contains("TAIL_MUST_SURVIVE.md"),
                       "the body is quoted whole — nothing was treated as an attachment list")
@@ -294,7 +294,7 @@ final class ConversationTranscriptRendererTests: XCTestCase {
             brief: "AAA_TASK", taskCreatedAt: Date(), supervisorTask: "AAA_TASK",
             clippedTexts: [], attachmentPaths: [], workFolderURL: nil, originTaskID: 0
         )
-        let msg = TeamActivityTimelineItem.llmMessage(
+        let message = TeamActivityTimelineItem.llmMessage(
             message: LLMMessage(role: .assistant, content: "BBB_MSG"),
             role: .softwareEngineer, stepID: "eng", originTaskID: 0
         )
@@ -308,16 +308,16 @@ final class ConversationTranscriptRendererTests: XCTestCase {
             askCallID: UUID(), askedAt: Date(
             )
         )
-        let md = render([task, msg, call], pending: [pending])
+        let md = render([task, message, call], pending: [pending])
 
-        guard let aPos = md.range(of: "AAA_TASK")?.lowerBound,
-              let bPos = md.range(of: "BBB_MSG")?.lowerBound,
-              let cPos = md.range(of: "read_file")?.lowerBound,
-              let zPos = md.range(of: "ZZZ_PENDING")?.lowerBound else {
+        guard let aPosition = md.range(of: "AAA_TASK")?.lowerBound,
+              let bPosition = md.range(of: "BBB_MSG")?.lowerBound,
+              let cPosition = md.range(of: "read_file")?.lowerBound,
+              let zPosition = md.range(of: "ZZZ_PENDING")?.lowerBound else {
             return XCTFail("All markers should be present")
         }
-        XCTAssertTrue(aPos < bPos && bPos < cPos, "Items render in input order.")
-        XCTAssertTrue(cPos < zPos, "Pending block renders after all timeline items.")
+        XCTAssertTrue(aPosition < bPosition && bPosition < cPosition, "Items render in input order.")
+        XCTAssertTrue(cPosition < zPosition, "Pending block renders after all timeline items.")
     }
 
     // MARK: - Pending (unanswered) supervisor question (composer-owned)
@@ -337,8 +337,8 @@ final class ConversationTranscriptRendererTests: XCTestCase {
     // MARK: - Correlation anchor (step id present for alignment with network_log.json)
 
     func testEntry_carriesStepAnchor() {
-        let msg = LLMMessage(role: .assistant, content: "hi")
-        let md = render([.llmMessage(message: msg, role: .softwareEngineer, stepID: "eng_step_42", originTaskID: 0)])
+        let message = LLMMessage(role: .assistant, content: "hi")
+        let md = render([.llmMessage(message: message, role: .softwareEngineer, stepID: "eng_step_42", originTaskID: 0)])
         XCTAssertTrue(md.contains("step eng_step_42"), "Each entry must carry its stepID for network_log correlation.")
     }
 }

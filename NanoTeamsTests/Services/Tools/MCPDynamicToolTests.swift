@@ -783,8 +783,8 @@ final class MCPDynamicToolTests: XCTestCase {
             slug: slug,
             era: .modern)
 
-        let staticDesc = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource:file:///logo.png" })
-        let templateDesc = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource_template:repo://notes/{topic}" })
+        let staticDescription = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource:file:///logo.png" })
+        let templateDescription = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource_template:repo://notes/{topic}" })
 
         let transport = ScriptedTransport()
         transport.script(MCPWire.discoverMethod, [.result(.object([:]))])
@@ -818,8 +818,8 @@ final class MCPDynamicToolTests: XCTestCase {
         registry.publish(
             client,
             approvedHashes: [
-                staticDesc.originalName: staticDesc.pinHash,
-                templateDesc.originalName: templateDesc.pinHash,
+                staticDescription.originalName: staticDescription.pinHash,
+                templateDescription.originalName: templateDescription.pinHash,
             ],
             era: .modern,
             for: Self.serverID)
@@ -829,7 +829,7 @@ final class MCPDynamicToolTests: XCTestCase {
             entry: MCPToolsSnapshot.Entry(
                 serverID: Self.serverID, slug: slug, serverDisplayName: "Folio Desktop",
                 approvalMode: .manual, serverTrusted: false, alwaysAllowed: false,
-                runsUnattended: false, descriptor: staticDesc, era: .modern),
+                runsUnattended: false, descriptor: staticDescription, era: .modern),
             invoker: registry, attachmentsDirectory: attachments, workFolderRoot: root, makeCallID: { "res-1" })
 
         let staticResult = await staticTool.handle(args: [:])
@@ -842,7 +842,7 @@ final class MCPDynamicToolTests: XCTestCase {
             entry: MCPToolsSnapshot.Entry(
                 serverID: Self.serverID, slug: slug, serverDisplayName: "Folio Desktop",
                 approvalMode: .manual, serverTrusted: false, alwaysAllowed: false,
-                runsUnattended: false, descriptor: templateDesc, era: .modern),
+                runsUnattended: false, descriptor: templateDescription, era: .modern),
             invoker: registry, attachmentsDirectory: attachments, workFolderRoot: root, makeCallID: { "res-2" })
 
         let templateResult = await templateTool.handle(args: ["topic": "security"])

@@ -19,27 +19,21 @@ struct MeetingMessageItemView: View {
     // MARK: - Derived
 
     private var roleName: String { roleLabelOverride ?? roleDefinition?.name ?? message.role.displayName }
-    private var tintColor: Color { roleDefinition?.resolvedTintColor ?? message.role.tintColor }
 
     // MARK: - Body
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             if showHeader {
-                HStack(spacing: Spacing.xs) {
-                    ActivityFeedRoleAvatar(
-                        role: message.role,
-                        roleDefinition: roleDefinition,
-                        size: 14,
-                        onTap: onAvatarTap
-                    )
-                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
+                ActivityFeedInlineRoleHeader(
+                    role: message.role,
+                    roleDefinition: roleDefinition,
+                    roleLabelOverride: roleLabelOverride,
+                    teamSuffix: roleTeamSuffix,
+                    timestamp: message.createdAt,
+                    onAvatarTap: onAvatarTap
+                ) {
                     messageTypeTag(message.messageType)
-                    Spacer()
-                    Text(message.createdAt.formatted(date: .omitted, time: .shortened))
-                        .font(Typography.term2xs.monospacedDigit())
-                        .lineLimit(1)
-                        .foregroundStyle(Colors.textSecondary)
                 }
             }
 
@@ -60,21 +54,11 @@ struct MeetingMessageItemView: View {
     private var contentBubble: some View {
         // NSTextView-backed body for stable height + bounded layout cost on
         // long meeting messages. Same rationale as `MessageBubbleView`.
-        SelectableMessageText(content: message.content)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, Spacing.xsPlus)
-            .padding(.leading, Spacing.s)
-            .padding(.trailing, Spacing.xs)
-            .background(
-                Rectangle()
-                    .fill(Colors.purpleTint)
-            )
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(Colors.purple)
-                    .frame(width: 2)
-            }
+        ActivityFeedLeftRailTextBlock(
+            content: message.content,
+            fill: Colors.purpleTint,
+            railColor: Colors.purple
+        )
     }
 
     // MARK: - Thinking Row
@@ -118,7 +102,7 @@ struct MeetingMessageItemView: View {
                 summary: summary
             ))
         } label: {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(
                     glyph: summary.isError ? TerminalGlyph.failed : TerminalGlyph.done,
                     color: summary.isError ? Colors.error : Colors.success
@@ -141,7 +125,7 @@ struct MeetingMessageItemView: View {
                 summaries: summaries
             ))
         } label: {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Image(systemName: "wrench.and.screwdriver")
                     .font(Typography.caption)
                     .foregroundStyle(Colors.purple)
@@ -172,6 +156,99 @@ struct MeetingMessageItemView: View {
                     .foregroundStyle(Colors.purple)
             }
         }
+    }
+}
+
+// MARK: - Shared Activity Feed Chrome
+
+struct ActivityFeedInlineRoleHeader<Trailing: View>: View {
+    let role: Role
+    let roleDefinition: TeamRoleDefinition?
+    let roleName: String
+    var teamSuffix: String? = nil
+    let tintColor: Color
+    let timestamp: Date
+    var onAvatarTap: (() -> Void)? = nil
+    let trailing: Trailing
+
+    init(
+        role: Role,
+        roleDefinition: TeamRoleDefinition?,
+        roleLabelOverride: String? = nil,
+        teamSuffix: String? = nil,
+        timestamp: Date,
+        onAvatarTap: (() -> Void)? = nil,
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() }
+    ) {
+        self.role = role
+        self.roleDefinition = roleDefinition
+        self.roleName = roleLabelOverride ?? roleDefinition?.name ?? role.displayName
+        self.teamSuffix = teamSuffix
+        self.tintColor = roleDefinition?.resolvedTintColor ?? role.tintColor
+        self.timestamp = timestamp
+        self.onAvatarTap = onAvatarTap
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            ActivityFeedRoleAvatar(
+                role: role,
+                roleDefinition: roleDefinition,
+                size: 14,
+                onTap: onAvatarTap
+            )
+            roleNameText(roleName: roleName, teamSuffix: teamSuffix, tintColor: tintColor)
+            trailing
+            Spacer()
+            Text(timestamp.formatted(date: .omitted, time: .shortened))
+                .font(Typography.term2xs.monospacedDigit())
+                .lineLimit(1)
+                .foregroundStyle(Colors.textSecondary)
+        }
+    }
+}
+
+struct ActivityFeedLeftRailTextBlock: View {
+    let content: String
+    let fill: Color
+    let railColor: Color
+
+    var body: some View {
+        SelectableMessageText(content: content)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Spacing.xsPlus)
+            .padding(.leading, Spacing.small)
+            .padding(.trailing, Spacing.xs)
+            .background(
+                Rectangle()
+                    .fill(fill)
+            )
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(railColor)
+                    .frame(width: 2)
+            }
+    }
+}
+
+/// Zero-allocation comparison for the shared role-header fields of equatable
+/// activity-feed cards. Compares `TeamRoleDefinition` via `renderIdentity`
+/// (presentation fields), never `id`.
+nonisolated enum ActivityFeedRoleHeaderEquality {
+    static func matches(
+        role lhsRole: Role, _ rhsRole: Role,
+        roleDefinition lhsDefinition: TeamRoleDefinition?, _ rhsDefinition: TeamRoleDefinition?,
+        showHeader lhsShowHeader: Bool, _ rhsShowHeader: Bool,
+        roleLabelOverride lhsLabelOverride: String?, _ rhsLabelOverride: String?,
+        roleTeamSuffix lhsTeamSuffix: String?, _ rhsTeamSuffix: String?
+    ) -> Bool {
+        lhsRole == rhsRole
+            && lhsDefinition?.renderIdentity == rhsDefinition?.renderIdentity
+            && lhsShowHeader == rhsShowHeader
+            && lhsLabelOverride == rhsLabelOverride
+            && lhsTeamSuffix == rhsTeamSuffix
     }
 }
 

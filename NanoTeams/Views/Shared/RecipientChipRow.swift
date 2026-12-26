@@ -162,9 +162,14 @@ struct RecipientChipRow<ID: Hashable & Sendable, Accessory: View>: View {
         maxWidth: CGFloat?
     ) -> some View {
         let isHovered = hovered == chip.id
-        let fill: Color = isSelected
-            ? chip.tint
-            : (isHovered ? Colors.surfaceHover : Colors.surfaceElevated)
+        let fill: Color
+        if isSelected {
+            fill = chip.tint
+        } else if isHovered {
+            fill = Colors.surfaceHover
+        } else {
+            fill = Colors.surfaceElevated
+        }
 
         // Two sibling zones in one pill: the name selects, the accessory does its own thing.
         // Not nested buttons — a `Button` inside a `Button`'s label has no defined hit
@@ -250,7 +255,7 @@ extension RecipientChipRow where Accessory == EmptyView {
 #Preview("Recipient Chips") {
     @Previewable @State var selection: String? = "pm"
 
-    return VStack(alignment: .leading, spacing: Spacing.l) {
+    return VStack(alignment: .leading, spacing: Spacing.large) {
         RecipientChipRow(
             chips: [
                 RecipientChip(
@@ -271,7 +276,7 @@ extension RecipientChipRow where Accessory == EmptyView {
             selection: "solo",
             onSelect: { _ in })
     }
-    .padding(Spacing.l)
+    .padding(Spacing.large)
     .frame(width: 460)
     .background(Colors.surfaceCard)
 }
@@ -279,7 +284,7 @@ extension RecipientChipRow where Accessory == EmptyView {
 #Preview("Recipient Chips — Narrow 224pt") {
     @Previewable @State var selection: String? = "auditor"
     let _ = PreviewFixtures.applyTheme(.blush)
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         RecipientChipRow(
             chips: [
                 RecipientChip(
@@ -295,7 +300,7 @@ extension RecipientChipRow where Accessory == EmptyView {
             onSelect: { selection = $0 }
         )
     }
-    .padding(Spacing.s)
+    .padding(Spacing.small)
     .frame(width: 240)
     .background(Colors.surfacePrimary)
     .fontDesign(.monospaced)

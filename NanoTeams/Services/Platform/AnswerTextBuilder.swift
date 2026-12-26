@@ -71,63 +71,7 @@ enum AnswerTextBuilder {
     ///
     /// `nonisolated` so the `nonisolated NTMSTask` extension can call it.
     nonisolated static func clipSections(from clips: [String]) -> [String] {
-        var skillSections: [String] = []
-        /// `source == nil` is a plain clip. One list, not two, because the `N of M`
-        /// numbering spans both kinds and must stay in capture order.
-        var textClips: [(source: String?, body: String)] = []
-        // BOTH sentinels are a zero-width space, and `.whitespacesAndNewlines` REMOVES
-        // U+200B on macOS 26 (swift-foundation classifies ZWSP as whitespace — measured,
-        // CLAUDE.md Грабли 2026-07-11). So every sentinel-bearing clip has to be parsed
-        // on the RAW string, before any trim; only the BODY is trimmed afterwards.
-        //
-        // Until this was fixed the skill branch did that and the `SourceContext` branch
-        // did not: it trimmed first, so `parse` returned nil for every enriched clip and
-        // the sourced-header arms below were dead in production. The effect was not merely
-        // a plainer header — the stripped `// Source: path:start-end` line stayed at the
-        // top of the BODY, where the model reads it as the first line of the snippet it
-        // was asked to work on.
-        for raw in clips {
-            if let skill = SkillClip.parse(raw) {
-                let body = skill.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                if body.isEmpty { continue }
-                // Re-levelled like the system path already does (`formatRoleSkills`): a
-                // third-party `SKILL.md` opening with `## Rules` otherwise emits a section
-                // of the same rank as `## Supervisor Task`.
-                skillSections.append(
-                    SkillConstants.promptHeader(name: skill.name) + "\n"
-                        + SkillConstants.nestedBody(body, under: SkillConstants.promptHeaderLevel))
-                continue
-            }
-            if let parsed = SourceContext.parse(raw) {
-                let body = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                if body.isEmpty { continue }
-                textClips.append((parsed.source, body))
-                continue
-            }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            textClips.append((nil, trimmed))
-        }
-        guard !skillSections.isEmpty || !textClips.isEmpty else { return [] }
-
-        let clipTextSections: [String] = textClips.enumerated().map { index, clip in
-            let header: String
-            if let source = clip.source {
-                header = textClips.count == 1
-                    ? "## Clipped Text — \(source)"
-                    : "## Clipped Text — \(index + 1) of \(textClips.count), \(source)"
-            } else {
-                header = textClips.count == 1
-                    ? "## Clipped Text"
-                    : "## Clipped Text — \(index + 1) of \(textClips.count)"
-            }
-            // Same re-levelling: a clip taken from a markdown document carries its
-            // headings with it.
-            return header + "\n"
-                + SkillConstants.nestedBody(clip.body, under: SkillConstants.promptHeaderLevel)
-        }
-
-        return skillSections + clipTextSections
+        Clip.sections(from: clips)
     }
 
     /// Builds the full answer string by combining user text, clipped texts, and optionally
@@ -148,32 +92,39 @@ enum AnswerTextBuilder {
         embedFiles: Bool = false
     ) -> Result {
         var fullAnswer = text
-        var failedFiles: [String] = []
-        var embeddedIDs: Set<String> = []
-
-        // Combine clipped texts (skills + clips, always inline in prompt).
         let sections = clipSections(from: clips)
         if !sections.isEmpty {
-            let joined = sections.joined(separator: "\n\n")
-            fullAnswer = fullAnswer.isEmpty ? joined : fullAnswer + "\n\n" + joined
+            appendSection(sections.joined(separator: "\n\n"), to: &fullAnswer)
         }
-
-        // Embed file contents inline when requested.
-        // Binary files (images, etc.) are silently skipped — they're still sent as attachment paths.
+        var failedFiles: [String] = []
+        var embeddedIDs: Set<String> = []
         if embedFiles && !attachments.isEmpty {
-            for attachment in attachments {
-                switch embedSection(url: attachment.url) {
-                case .skippedBinary:
-                    continue
-                case .failed(let fileName):
-                    failedFiles.append(fileName)
-                case .embedded(let section):
-                    embeddedIDs.insert(attachment.id)
-                    fullAnswer = fullAnswer.isEmpty ? section : fullAnswer + "\n\n" + section
-                }
+            embedAttachments(
+                attachments, into: &fullAnswer, failedFiles: &failedFiles, embeddedIDs: &embeddedIDs)
+        }
+        return Result(answer: fullAnswer, failedFiles: failedFiles, embeddedAttachmentIDs: embeddedIDs)
+    }
+
+    private static func appendSection(_ section: String, to answer: inout String) {
+        answer = answer.isEmpty ? section : answer + "\n\n" + section
+    }
+
+    private static func embedAttachments(
+        _ attachments: [StagedAttachment],
+        into answer: inout String,
+        failedFiles: inout [String],
+        embeddedIDs: inout Set<String>
+    ) {
+        for attachment in attachments {
+            switch embedSection(url: attachment.url) {
+            case .skippedBinary:
+                continue
+            case .failed(let fileName):
+                failedFiles.append(fileName)
+            case .embedded(let section):
+                embeddedIDs.insert(attachment.id)
+                appendSection(section, to: &answer)
             }
         }
-
-        return Result(answer: fullAnswer, failedFiles: failedFiles, embeddedAttachmentIDs: embeddedIDs)
     }
 }

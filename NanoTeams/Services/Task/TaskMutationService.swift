@@ -72,10 +72,19 @@ nonisolated enum TaskMutationService {
     ///   - message: The message to append.
     ///   - stepID: The step ID.
     ///   - task: The task to mutate.
-    static func appendMessage(_ message: StepMessage, to stepID: String, in task: inout NTMSTask) {
+    private static func appendStepElement<Element>(
+        _ element: Element,
+        to stepID: String,
+        at path: WritableKeyPath<StepExecution, [Element]>,
+        in task: inout NTMSTask
+    ) {
         guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-        task.runs[location.runIndex].steps[location.stepIndex].messages.append(message)
+        task.runs[location.runIndex].steps[location.stepIndex][keyPath: path].append(element)
         task.runs[location.runIndex].steps[location.stepIndex].updatedAt = MonotonicClock.shared.now()
+    }
+
+    static func appendMessage(_ message: StepMessage, to stepID: String, in task: inout NTMSTask) {
+        appendStepElement(message, to: stepID, at: \.messages, in: &task)
     }
 
     /// Appends a tool call to a step in a task.
@@ -84,9 +93,7 @@ nonisolated enum TaskMutationService {
     ///   - stepID: The step ID.
     ///   - task: The task to mutate.
     static func appendToolCall(_ toolCall: StepToolCall, to stepID: String, in task: inout NTMSTask) {
-        guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-        task.runs[location.runIndex].steps[location.stepIndex].toolCalls.append(toolCall)
-        task.runs[location.runIndex].steps[location.stepIndex].updatedAt = MonotonicClock.shared.now()
+        appendStepElement(toolCall, to: stepID, at: \.toolCalls, in: &task)
     }
 
     /// Updates a tool call result in a step.
@@ -206,9 +213,7 @@ nonisolated enum TaskMutationService {
     ///   - stepID: The step ID.
     ///   - task: The task to mutate.
     static func appendLLMMessage(_ message: LLMMessage, to stepID: String, in task: inout NTMSTask) {
-        guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-        task.runs[location.runIndex].steps[location.stepIndex].llmConversation.append(message)
-        task.runs[location.runIndex].steps[location.stepIndex].updatedAt = MonotonicClock.shared.now()
+        appendStepElement(message, to: stepID, at: \.llmConversation, in: &task)
     }
 
     /// Append a transient retry-status note (tagged `sourceContext: .serverError`
@@ -292,10 +297,10 @@ nonisolated enum TaskMutationService {
         // `lastIndex`, not `firstIndex`: `beginStreaming` planted this message as the LAST
         // element moments ago, and `llmConversation` has no ceiling — a forward scan is
         // O(k) per turn, O(k²) per run. Ids are unique, so both spellings find the same one.
-        if let idx = task.runs[ri].steps[si].llmConversation.lastIndex(where: { $0.id == messageID }) {
-            task.runs[ri].steps[si].llmConversation[idx].content = content
+        if let index = task.runs[ri].steps[si].llmConversation.lastIndex(where: { $0.id == messageID }) {
+            task.runs[ri].steps[si].llmConversation[index].content = content
             if let thinking, !thinking.isEmpty {
-                task.runs[ri].steps[si].llmConversation[idx].thinking = thinking
+                task.runs[ri].steps[si].llmConversation[index].thinking = thinking
             }
             // Re-stamp to commit time so the committed turn sorts at turn-END (where
             // the user watched it stream — pinned to the feed bottom) — adjacent to
@@ -308,7 +313,7 @@ nonisolated enum TaskMutationService {
             // `commitStreaming` runs BEFORE this iteration's `appendToolCalls`, so the
             // monotonic clock keeps this `createdAt` < the tool call's — preserving
             // `emitItems`' `assistant.createdAt <= call.createdAt` thinking lookups.
-            task.runs[ri].steps[si].llmConversation[idx].createdAt = now
+            task.runs[ri].steps[si].llmConversation[index].createdAt = now
         }
 
         // Create the StepMessage in step.messages (used by PromptBuilder and

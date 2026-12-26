@@ -199,4 +199,39 @@ final class ToolErrorHandlerTests: XCTestCase {
 
         XCTAssertTrue(result.toolName.contains("my_custom_tool"))
     }
+
+    func testFormatDecodingContext_formatsEmptyDottedAndIndexedPaths() {
+        struct Key: CodingKey {
+            var stringValue: String
+            var intValue: Int?
+            init(_ string: String) {
+                self.stringValue = string
+                self.intValue = nil
+            }
+            init(_ index: Int) {
+                self.stringValue = "Index \(index)"
+                self.intValue = index
+            }
+            init?(stringValue: String) { self.init(stringValue) }
+            init?(intValue: Int) { self.init(intValue) }
+        }
+
+        let empty = DecodingError.Context(codingPath: [], debugDescription: "Missing object")
+        XCTAssertEqual(ToolErrorHandler.formatDecodingContext(empty), "Missing object")
+
+        let topLevel = DecodingError.Context(codingPath: [Key("title")], debugDescription: "Wrong type")
+        XCTAssertEqual(ToolErrorHandler.formatDecodingContext(topLevel), "Wrong type (at `title`)")
+
+        let nested = DecodingError.Context(
+            codingPath: [Key("roles"), Key(2), Key("name")],
+            debugDescription: "Expected string"
+        )
+        XCTAssertEqual(
+            ToolErrorHandler.formatDecodingContext(nested),
+            "Expected string (at `roles[2].name`)"
+        )
+
+        let rootIndex = DecodingError.Context(codingPath: [Key(0)], debugDescription: "Null item")
+        XCTAssertEqual(ToolErrorHandler.formatDecodingContext(rootIndex), "Null item (at `[0]`)")
+    }
 }

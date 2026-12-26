@@ -116,11 +116,11 @@ final class StepEndingChipTests: XCTestCase {
     /// No `roleDefinition` (a fixture shape): the step's own expected artifacts decide.
     func testWithoutARoleDefinition_theStepsExpectedArtifactsDecide() throws {
         let engineer = try XCTUnwrap(faang.roles.first { $0.systemRoleID == "softwareEngineer" })
-        var ctx = context(role: engineer, team: faang, expectedArtifacts: ["Engineering Notes"])
-        ctx = PromptBuilder.Context(
-            task: ctx.task, step: ctx.step, stepIndex: 0, run: ctx.run, workFolder: nil,
+        var builderContext = context(role: engineer, team: faang, expectedArtifacts: ["Engineering Notes"])
+        builderContext = PromptBuilder.Context(
+            task: builderContext.task, step: builderContext.step, stepIndex: 0, run: builderContext.run, workFolder: nil,
             artifactReader: { _ in nil }, activeTeam: faang, roleDefinition: nil)
-        XCTAssertTrue(systemPrompt(ctx, tools: []).contains(SystemTemplates.producingStepEnding))
+        XCTAssertTrue(systemPrompt(builderContext, tools: []).contains(SystemTemplates.producingStepEnding))
     }
 
     // MARK: - The wire preview follows the team's Ask Supervisor mode

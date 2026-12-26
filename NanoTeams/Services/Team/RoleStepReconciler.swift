@@ -48,48 +48,23 @@ nonisolated enum RoleStepReconciler {
     ///     `?? .idle` convention for a role with no entry yet.
     ///   - stepStatus: `nil` means the role has no step in this run.
     ///   - gate: whether a completed role needs a per-role Supervisor acceptance.
+    private static let preservedRoleStatuses: Set<RoleExecutionStatus> = [
+        .needsAcceptance, .revisionRequested, .done, .accepted, .skipped, .failed
+    ]
+
     static func outcome(
         roleStatus: RoleExecutionStatus?,
         stepStatus: StepStatus?,
         gate: AcceptanceService.Gate,
         roleID: String
     ) -> Outcome {
-        switch roleStatus ?? .idle {
-        case .needsAcceptance:
-            // A LIVE Supervisor gate. Re-deriving it under `.finalOnly` would rewrite it
-            // to `.done` — a silent acceptance on the Supervisor's behalf, and an
-            // unrecoverable one: `AcceptanceService.validateAcceptance` then rejects the
-            // role with "Role already completed", leaving only `restartRole` (which wipes
-            // the step) as a way back.
+        guard !preservedRoleStatuses.contains(roleStatus ?? .idle) else {
             return .noAction
-
-        case .revisionRequested:
-            // `resetStepForRevision` writes `.pending`, so between the request and the
-            // reset this role legitimately sits next to a still-`.done` step. Re-deriving
-            // would erase the revision flag. Pinned by
-            // `TeamEngineTests.testHandleRoleCompleted_skipsWhenRoleRevisionRequested`.
-            return .noAction
-
-        case .done, .accepted, .skipped:
-            // Terminal. This arm is also what keeps `handleRoleCompleted` idempotent
-            // between the run loop's reconcile pass and `waitForStepCompletion`.
-            return .noAction
-
-        case .failed:
-            // A recorded failure is never healed into a success. `resumeRun`'s revival
-            // branch owns the `.failed` → retry transition.
-            return .noAction
-
-        case .idle, .ready, .working:
-            break
         }
-
         switch stepStatus {
         case .done:
             return .settle(gate.requestsAcceptance(roleID: roleID) ? .needsAcceptance : .done)
         case .needsApproval:
-            // The step itself already says "a Supervisor must look at this" — no
-            // acceptance-mode lookup needed.
             return .settle(.needsAcceptance)
         case .failed:
             return .settle(.failed)

@@ -23,46 +23,57 @@ enum MeetingParticipantResolver {
         var rejectedReasons: [String] = []
 
         for participantID in participantIDs {
-            // Resolve role — try built-in ID first, then team lookup by any identifier
-            let role: Role
-            if let builtIn = Role.builtInRole(for: participantID) {
-                role = builtIn
-            } else if let teamRole = team?.findRole(byIdentifier: participantID) {
-                role = Role.fromDefinition(teamRole)
-            } else {
-                rejectedReasons.append("\(participantID) (unknown role)")
-                continue
+            switch evaluateParticipant(
+                participantID: participantID,
+                initiatingRole: initiatingRole,
+                team: team,
+                teamSettings: teamSettings
+            ) {
+            case .accepted(let role):
+                participants.append(role)
+            case .rejected(let reason):
+                rejectedReasons.append(reason)
             }
-
-            // The initiator is seated by `handleTeamMeeting` itself (`InitiatorSeat`), so
-            // an invitation to oneself is redundant rather than wrong — the reason says so.
-            if role.baseID == initiatingRole.baseID {
-                rejectedReasons.append("\(role.displayName) (you — already a participant)")
-                continue
-            }
-
-            // Resolve team membership using findRole (matches by id, systemRoleID, or name)
-            if let team, team.findRole(byIdentifier: participantID) == nil {
-                rejectedReasons.append("\(role.displayName) (not a team member)")
-                continue
-            }
-
-            let resolvedTeamRoleID = team?.findRole(byIdentifier: participantID)?.id ?? participantID
-
-            if role == .supervisor || team?.findRole(byIdentifier: participantID)?.isSupervisor == true {
-                rejectedReasons.append("\(role.displayName) (the Supervisor — not a meeting participant)")
-                continue
-            }
-
-            if !teamSettings.invitableRoles.isEmpty && !teamSettings.invitableRoles.contains(resolvedTeamRoleID) {
-                rejectedReasons.append("\(role.displayName) (not in invitable roles)")
-                continue
-            }
-
-            participants.append(role)
         }
-
         return (participants, rejectedReasons)
+    }
+
+    private enum ParticipantEvaluation {
+        case accepted(Role)
+        case rejected(String)
+    }
+
+    private static func evaluateParticipant(
+        participantID: String,
+        initiatingRole: Role,
+        team: Team?,
+        teamSettings: TeamSettings
+    ) -> ParticipantEvaluation {
+        guard let role = resolveRole(for: participantID, in: team) else {
+            return .rejected("\(participantID) (unknown role)")
+        }
+        if role.baseID == initiatingRole.baseID {
+            return .rejected("\(role.displayName) (you — already a participant)")
+        }
+        let teamRole = team?.findRole(byIdentifier: participantID)
+        if team != nil, teamRole == nil {
+            return .rejected("\(role.displayName) (not a team member)")
+        }
+        if role == .supervisor || teamRole?.isSupervisor == true {
+            return .rejected("\(role.displayName) (the Supervisor — not a meeting participant)")
+        }
+        let resolvedTeamRoleID = teamRole?.id ?? participantID
+        if !teamSettings.invitableRoles.isEmpty && !teamSettings.invitableRoles.contains(resolvedTeamRoleID) {
+            return .rejected("\(role.displayName) (not in invitable roles)")
+        }
+        return .accepted(role)
+    }
+
+    private static func resolveRole(for participantID: String, in team: Team?) -> Role? {
+        if let builtIn = Role.builtInRole(for: participantID) {
+            return builtIn
+        }
+        return team?.findRole(byIdentifier: participantID).map(Role.fromDefinition)
     }
 
     // MARK: - Available Teammates List
@@ -74,27 +85,23 @@ enum MeetingParticipantResolver {
         teamSettings: TeamSettings,
         excludeRoleID: String
     ) -> String {
-        if let team {
-            // Filter team roles and return usable identifiers (systemRoleID for built-in, id for custom)
-            let filtered = team.roles.filter { role in
-                let roleID = role.id
-                // Exclude the requesting role (by id or systemRoleID)
-                if roleID == excludeRoleID || role.systemRoleID == excludeRoleID { return false }
-                if role.isSupervisor { return false }
-                if !teamSettings.invitableRoles.isEmpty && !teamSettings.invitableRoles.contains(roleID) { return false }
-                return true
-            }
-            let descriptions = filtered.map { role in
-                role.systemRoleID ?? role.id
-            }.sorted()
-            return descriptions.isEmpty ? "none" : descriptions.joined(separator: ", ")
-        } else {
-            let filteredIDs = Role.allBuiltInIDs.filter { roleID in
-                if roleID == excludeRoleID { return false }
-                if roleID == Role.builtInID(.supervisor) { return false }
-                return true
-            }
+        guard let team else {
+            let supervisorID = Role.builtInID(.supervisor)
+            let filteredIDs = Role.allBuiltInIDs.filter { $0 != excludeRoleID && $0 != supervisorID }
             return filteredIDs.isEmpty ? "none" : filteredIDs.sorted().joined(separator: ", ")
         }
+        let descriptions = team.roles
+            .filter { isInvitableTeammate($0, excludeRoleID: excludeRoleID, invitableRoles: teamSettings.invitableRoles) }
+            .map { $0.systemRoleID ?? $0.id }
+            .sorted()
+        return descriptions.isEmpty ? "none" : descriptions.joined(separator: ", ")
+    }
+
+    private static func isInvitableTeammate(
+        _ role: TeamRoleDefinition, excludeRoleID: String, invitableRoles: Set<String>
+    ) -> Bool {
+        if role.id == excludeRoleID || role.systemRoleID == excludeRoleID { return false }
+        if role.isSupervisor { return false }
+        return invitableRoles.isEmpty || invitableRoles.contains(role.id)
     }
 }

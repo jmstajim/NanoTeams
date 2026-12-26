@@ -339,9 +339,9 @@ final class ClipboardCaptureFlowCoverageTests: XCTestCase {
             documentPath: "/somewhere/else/Other.swift",
             selection: AXSelection(range: AXTextRange(location: 0, length: 9), text: "irrelevant"))
 
-        let ctx = ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax)
+        let context = ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax)
 
-        XCTAssertNil(ctx)
+        XCTAssertNil(context)
         XCTAssertTrue(
             ax.selectionRequests.isEmpty,
             "the cheap path check exists precisely so the expensive read is skipped")
@@ -359,12 +359,12 @@ final class ClipboardCaptureFlowCoverageTests: XCTestCase {
             documentPath: path,
             selection: AXSelection(range: AXTextRange(location: 12, length: 0), text: "a\nb\nc"))
 
-        let ctx = try XCTUnwrap(
+        let context = try XCTUnwrap(
             ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax))
 
-        XCTAssertEqual(ctx.filePath, path)
-        XCTAssertNil(ctx.lineStart)
-        XCTAssertNil(ctx.lineEnd)
+        XCTAssertEqual(context.filePath, path)
+        XCTAssertNil(context.lineStart)
+        XCTAssertNil(context.lineEnd)
     }
 
     /// No selection reported at all behaves the same as a caret.
@@ -374,11 +374,11 @@ final class ClipboardCaptureFlowCoverageTests: XCTestCase {
         let path = root.appendingPathComponent("App.swift").path
         let ax = FakeAXSourceReader(documentPath: path, selection: nil)
 
-        let ctx = try XCTUnwrap(
+        let context = try XCTUnwrap(
             ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax))
 
-        XCTAssertEqual(ctx.filePath, path)
-        XCTAssertNil(ctx.lineStart)
+        XCTAssertEqual(context.filePath, path)
+        XCTAssertNil(context.lineStart)
     }
 
     func testDetectSourceContext_noFocusedDocument_returnsNil() throws {
@@ -400,8 +400,8 @@ final class ClipboardCaptureFlowCoverageTests: XCTestCase {
 
         for raw in [path, URL(fileURLWithPath: path).absoluteString] {
             let ax = FakeAXSourceReader(documentPath: raw)
-            let ctx = ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax)
-            XCTAssertEqual(ctx?.filePath, path, "document attribute \(raw)")
+            let context = ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax)
+            XCTAssertEqual(context?.filePath, path, "document attribute \(raw)")
         }
     }
 
@@ -423,11 +423,11 @@ final class ClipboardCaptureFlowCoverageTests: XCTestCase {
             documentPath: path,
             selection: AXSelection(range: AXTextRange(location: 2, length: 4), text: "a\nb\nc\nd"))
 
-        let ctx = try XCTUnwrap(
+        let context = try XCTUnwrap(
             ClipboardCaptureService.detectSourceContext(pid: 1, workFolderRoot: root, ax: ax))
 
-        XCTAssertEqual(ctx.lineStart, 2)
-        XCTAssertEqual(ctx.lineEnd, 4)
+        XCTAssertEqual(context.lineStart, 2)
+        XCTAssertEqual(context.lineEnd, 4)
     }
 
     // MARK: - The poll

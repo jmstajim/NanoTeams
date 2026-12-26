@@ -474,10 +474,10 @@ final class PromptFormatConventionsTests: XCTestCase {
             issues.append("length \(contents.count) exceeds limit \(maxChars)")
         }
 
-        let isToolDesc = label.localizedCaseInsensitiveContains("tooldescription")
+        let isToolDescription = label.localizedCaseInsensitiveContains("tooldescription")
         let isSchemaText = label.localizedCaseInsensitiveContains("inputschematext")
         if let slashIndex = label.lastIndex(of: "/"),
-           (isToolDesc || isSchemaText)
+           (isToolDescription || isSchemaText)
         {
             let ownTool = String(label[label.index(after: slashIndex)...])
             for sibling in allToolNames.subtracting([ownTool]).sorted() {

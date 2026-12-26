@@ -74,7 +74,7 @@ struct TerminalProgressBar: View {
 
     var body: some View {
         let bar = Self.blocks(value: value, cells: cells)
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             // `ZStack`, not `.overlay`: an overlay proposes the BASE's size to its content and a
             // wider `Text` truncates to `…` rather than overflowing — the trap `MonoCell`
             // documents. Both layers are the same width here, but the failure mode is silent,
@@ -187,9 +187,9 @@ struct TerminalProgressBar: View {
 // MARK: - Previews
 
 #Preview("Terminal Progress Bar") {
-    VStack(alignment: .leading, spacing: Spacing.l) {
+    VStack(alignment: .leading, spacing: Spacing.large) {
         TerminalPane(title: "Progress") {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 TerminalProgressBar(value: 0)
                 TerminalProgressBar(value: 0.07)
                 TerminalProgressBar(value: 0.53)

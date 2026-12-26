@@ -98,12 +98,12 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
         let durationMs = Date().timeIntervalSince(started) * 1000
 
         guard let http = response as? HTTPURLResponse else {
-            let err = EmbeddingClientError.invalidResponse("Non-HTTP response")
+            let invalidError = EmbeddingClientError.invalidResponse("Non-HTTP response")
             logger?.append(NetworkLogger.createResponseRecord(
                 for: requestRecord, statusCode: 0, durationMs: durationMs,
-                body: String(data: data, encoding: .utf8), error: err
+                body: String(data: data, encoding: .utf8), error: invalidError
             ))
-            throw err
+            throw invalidError
         }
 
         let bodyString = String(data: data, encoding: .utf8)
@@ -149,10 +149,10 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
     }
 
     private func encodeRequest(texts: [String], modelName: String) throws -> Data {
-        let req = EmbeddingRequest(model: modelName, input: texts)
+        let request = EmbeddingRequest(model: modelName, input: texts)
         let encoder = JSONCoderFactory.makeWireEncoder()
         do {
-            return try encoder.encode(req)
+            return try encoder.encode(request)
         } catch {
             // Programming bug: `EmbeddingRequest` is plain Encodable of
             // String/[String]. If encoding ever fails in the wild, the
@@ -165,8 +165,8 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
     // MARK: - Response classification (static so they're testable without a full client)
 
     static func classifyTransportError(_ error: Error) -> EmbeddingClientError {
-        if let urlErr = error as? URLError {
-            switch urlErr.code {
+        if let urlError = error as? URLError {
+            switch urlError.code {
             case .timedOut:
                 return .timeout
             case .cancelled:
@@ -187,9 +187,9 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
                 // a closed port and end with every token in `failedTokens`,
                 // misleading the UI into "Building…" while no progress is
                 // possible. Routed to `.modelUnavailable` by the service.
-                return .serverUnreachable(urlErr.localizedDescription)
+                return .serverUnreachable(urlError.localizedDescription)
             default:
-                return .transportError(urlErr.localizedDescription)
+                return .transportError(urlError.localizedDescription)
             }
         }
         return .transportError(error.localizedDescription)
@@ -214,8 +214,8 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
         // that the named embedding model isn't loaded in LM Studio. Pattern is
         // conservative — if the string match fails we fall through to generic
         // `.httpError`, which still surfaces the right status code.
-        if status == 404, let msg = message?.lowercased(),
-           msg.contains("model") || msg.contains("not found") {
+        if status == 404, let lowercasedMessage = message?.lowercased(),
+           lowercasedMessage.contains("model") || lowercasedMessage.contains("not found") {
             return .modelNotLoaded(modelName)
         }
 
@@ -226,24 +226,24 @@ nonisolated struct LMStudioEmbeddingClient: EmbeddingClient {
 
     static func decode(data: Data, expectedCount: Int) throws -> [[Float]] {
         let decoder = JSONCoderFactory.makeWireDecoder()
-        let resp: EmbeddingResponse
+        let decodedResponse: EmbeddingResponse
         do {
-            resp = try decoder.decode(EmbeddingResponse.self, from: data)
+            decodedResponse = try decoder.decode(EmbeddingResponse.self, from: data)
         } catch {
             throw EmbeddingClientError.invalidResponse(
                 "JSON decode failed: \(error.localizedDescription)"
             )
         }
 
-        guard resp.data.count == expectedCount else {
+        guard decodedResponse.data.count == expectedCount else {
             throw EmbeddingClientError.invalidResponse(
-                "Response contains \(resp.data.count) items, expected \(expectedCount)"
+                "Response contains \(decodedResponse.data.count) items, expected \(expectedCount)"
             )
         }
 
         // Sort by `index` so caller gets vectors in the same order as the
         // input `texts` regardless of any server-side reordering.
-        let sorted = resp.data.sorted { $0.index < $1.index }
+        let sorted = decodedResponse.data.sorted { $0.index < $1.index }
 
         // Validate dim consistency across items. First item's length defines
         // the expected dim — subsequent mismatches throw `.dimensionMismatch`.

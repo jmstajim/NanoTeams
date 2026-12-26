@@ -215,18 +215,44 @@ final class NetworkLogProvenanceTests: XCTestCase {
     /// `XCTUnwrap` fails naming the file.
     func testBothClients_noteProvenanceBeforeTheRequestRecord() throws {
         let call = "logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)"
-        for file in [
-            "NanoTeams/Services/LLM/NativeLMStudioClient.swift",
-            "NanoTeams/Services/LLM/OllamaClient.swift",
+        let sharedHelperSource = try String(
+            contentsOf: Self.repoRoot.appendingPathComponent("NanoTeams/Services/LLM/LLMClient.swift"),
+            encoding: .utf8)
+        let helperStart = try XCTUnwrap(
+            sharedHelperSource.range(of: "static func prepareLoggedStreamPost"),
+            "LLMClient.swift must define LLMHTTP.prepareLoggedStreamPost")
+        let helperBody = sharedHelperSource[helperStart.lowerBound...]
+        let note = try XCTUnwrap(helperBody.range(of: call), "LLMHTTP.prepareLoggedStreamPost must note provenance")
+        let append = try XCTUnwrap(helperBody.range(of: "logger.append(requestRecord!)"), "LLMHTTP.prepareLoggedStreamPost")
+        XCTAssertLessThan(note.lowerBound, append.lowerBound,
+                          "LLMHTTP.prepareLoggedStreamPost: provenance precedes the request it describes")
+
+        let runStream = try XCTUnwrap(
+            sharedHelperSource.range(of: "static func runLoggedStream"),
+            "LLMClient.swift must define LLMHTTP.runLoggedStream")
+        let openStream = try XCTUnwrap(
+            sharedHelperSource.range(of: "static func openLoggedStream"),
+            "LLMClient.swift must define LLMHTTP.openLoggedStream")
+        let runStreamBody = sharedHelperSource[runStream.lowerBound..<openStream.lowerBound]
+        XCTAssertTrue(
+            runStreamBody.contains("openLoggedStream("),
+            "LLMHTTP.runLoggedStream must delegate to openLoggedStream")
+        let openStreamBody = sharedHelperSource[openStream.lowerBound...]
+        XCTAssertTrue(
+            openStreamBody.contains("prepareLoggedStreamPost("),
+            "LLMHTTP.openLoggedStream must delegate to prepareLoggedStreamPost")
+
+        for (file, expectedCall) in [
+            ("NanoTeams/Services/LLM/NativeLMStudioClient.swift", "LLMHTTP.runLoggedStream("),
+            ("NanoTeams/Services/LLM/OllamaClient.swift", "LLMHTTP.runLoggedStream("),
             // Both `/v1/chat/completions` clients (LM Studio compat, Splash) log through the
             // one runner, so the runner is where the order is held.
-            "NanoTeams/Services/LLM/OpenAIChatStreamRunner.swift",
+            ("NanoTeams/Services/LLM/OpenAIChatStreamRunner.swift", "LLMHTTP.prepareLoggedStreamPost("),
         ] {
             let source = try String(contentsOf: Self.repoRoot.appendingPathComponent(file), encoding: .utf8)
-            let note = try XCTUnwrap(source.range(of: call), "\(file) must note provenance")
-            let append = try XCTUnwrap(source.range(of: "logger.append(requestRecord!)"), file)
-            XCTAssertLessThan(note.lowerBound, append.lowerBound,
-                              "\(file): provenance precedes the request it describes")
+            XCTAssertTrue(
+                source.contains(expectedCall),
+                "\(file) must prepare and log stream requests through \(expectedCall)")
         }
         let step = try String(
             contentsOf: Self.repoRoot.appendingPathComponent("NanoTeams/Services/LLM/LLMExecutionService+StepLifecycle.swift"),

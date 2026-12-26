@@ -61,6 +61,7 @@ enum PreviewStore {
     static func make(
         downloadedModelStore: any DownloadedModelStore = InertDownloadedModelStore()
     ) -> NTMSOrchestrator {
+        ToolDefinitionRecord.registerDefaultSchemas()
         let locking = WorkFolderInstanceLocking.isolatingDefaultStorage()
         let repository = NTMSRepository(instanceLocking: locking)
         return NTMSOrchestrator(
@@ -141,7 +142,6 @@ enum PreviewStore {
     }
 
     /// The model a Splash server on the owner's machine serves (measured 2026-11-30).
-    // periphery:ignore - used in #Preview macros
     static let servedSplashModel = ServedModel(
         names: ["unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"], contextLength: 131_072)!
 
@@ -149,7 +149,6 @@ enum PreviewStore {
     /// `StoreConfiguration.Keys` names them) — never `UserDefaults.standard`, which in a canvas
     /// is the developer's own settings. What lets a canvas show a slot as a NEWER build stored it
     /// (`UnreadableSettingNoticeRow`): seed a provider this build does not know.
-    // periphery:ignore - used in #Preview macros
     static func configuration(_ values: [String: Any] = [:]) -> StoreConfiguration {
         StoreConfiguration(storage: PreviewConfigurationStorage(values))
     }

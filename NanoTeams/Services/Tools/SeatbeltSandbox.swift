@@ -342,56 +342,34 @@ nonisolated enum SeatbeltSandbox {
     /// External Agents port is added whatever the list holds (`effectiveGuardedPorts`). `home` is
     /// the home folder whose stores and token locations are denied — `nil`, this process's own,
     /// everywhere but a test that builds a fake one to run the profile against.
-    static func profile(
-        workFolderRoot: URL,
-        permissions: BashSandboxPermissions = BashSandboxPermissions(),
-        guardedLoopbackPorts: [UInt16],
-        home homeFolder: URL? = nil
-    ) -> String {
+    private struct ProfileContext {
+        let work: String
+        let home: String
+        let tempPaths: [String]
+        let credentialSubpaths: [String]
+        let credentialLiterals: [String]
+        let workCoversCredential: Bool
+        let workCoveredByTemp: Bool
+        let workInsideCredential: Bool
+        let credentialInsideWork: [String]
+        let credentialLiteralsInsideWork: [String]
+    }
+
+    private static func makeProfileContext(workFolderRoot: URL, home homeFolder: URL?) -> ProfileContext {
         let work = canonical(workFolderRoot)
         let tmp = canonical(URL(fileURLWithPath: NSTemporaryDirectory()))
         let home = canonical(homeFolder ?? URL(fileURLWithPath: NSHomeDirectory()))
-        // The app's own session temp ($TMPDIR — a subpath of /private/var/folders
-        // that the sandboxed shell inherits) plus the de-facto /tmp. We deliberately
-        // do NOT grant the broad /private/var/folders or /private/var/tmp: the precise
-        // `tmp` already covers $TMPDIR/mktemp, and the broad parent would let commands
-        // roam the whole per-user temp/cache tree.
+        // Do NOT grant broad /private/var/folders or /private/var/tmp; `tmp` already covers $TMPDIR/mktemp.
         let tempPaths = [tmp, "/private/tmp"]
-
-        // Credential stores — denied for reads (unless credential reads are allowed)
-        // and ALWAYS denied for writes. They live under $HOME, so they must also be
-        // carved out whenever the home folder itself is granted.
         let credentialSubpaths = credentialStoreSubpaths(home: home)
         let credentialLiterals = credentialStoreLiterals(home: home)
-
-        // Does the work folder contain (or equal) any credential path? Only then can a
-        // work grant / work re-allow re-expose a credential store — the canonical case
-        // is the user opening `~` (or a dotfiles repo) as the project root. When it
-        // does, the credential clause below must still fire so the "credential writes
-        // are always blocked / reads honor the toggle" guarantee holds.
         let workURL = URL(fileURLWithPath: work)
         let workCoversCredential = (credentialSubpaths + credentialLiterals).contains {
             SandboxPathResolver.isWithin(candidate: URL(fileURLWithPath: $0), container: workURL)
         }
-
-        // The mirror of the line above, with the containment INVERTED: there the work
-        // folder contains a credential store, here the work folder is contained by a
-        // temp root. Both answer the same question — "can some other grant re-expose a
-        // path this scope's own flag turned off" — and only the credential half existed
-        // until 2026-08-25, which is why `workFolderWrite: false, tempWrite: true` left
-        // a project under `$TMPDIR` writable. `work` and `tempPaths` are already
-        // realpath-canonical here, so no further canonicalization is needed.
         let workCoveredByTemp = tempPaths.contains {
             SandboxPathResolver.isWithin(candidate: workURL, container: URL(fileURLWithPath: $0))
         }
-
-        // The other direction again: a work folder INSIDE a credential store — a Claude skill
-        // being written at `~/.claude/skills/<name>`. The credential read deny below would take
-        // the whole project with it; the project is re-allowed after it, the stores that sit
-        // inside the project re-denied, and the token locations, denied dead last, stay out of
-        // reach whichever way the folders nest (#375). A work folder that IS a store stays
-        // denied (`workIsCredentialDir` pins).
-        let tokenLocations = externalAgentTokenLocations(home: home)
         let workInsideCredential = credentialSubpaths.contains {
             $0 != work && SandboxPathResolver.isWithin(candidate: workURL, container: URL(fileURLWithPath: $0))
         }
@@ -401,112 +379,92 @@ nonisolated enum SeatbeltSandbox {
         let credentialLiteralsInsideWork = credentialLiterals.filter {
             SandboxPathResolver.isWithin(candidate: URL(fileURLWithPath: $0), container: workURL)
         }
+        return ProfileContext(
+            work: work,
+            home: home,
+            tempPaths: tempPaths,
+            credentialSubpaths: credentialSubpaths,
+            credentialLiterals: credentialLiterals,
+            workCoversCredential: workCoversCredential,
+            workCoveredByTemp: workCoveredByTemp,
+            workInsideCredential: workInsideCredential,
+            credentialInsideWork: credentialInsideWork,
+            credentialLiteralsInsideWork: credentialLiteralsInsideWork
+        )
+    }
 
-        // Scope nesting — SBPL is last-match-wins, so clauses are emitted in ASCENDING
-        // specificity (broadest first, MOST SPECIFIC LAST):
-        //   system ("everything else")  ⊃  home (~)  ⊃  work folder  ⊃  credentials
-        // `temp` is independent (under /private). The work folder and the credential
-        // stores live INSIDE $HOME, so a home grant/deny is overridden by the work
-        // re-allow that follows it — and the credential clause is emitted DEAD LAST so
-        // it overrides the broad allow, the home deny, AND the work re-allow (otherwise
-        // a `work == ~` re-allow would re-expose ~/.ssh, ~/.netrc, …).
-        var clauses: [String] = [
+    private static func baseHeaderClauses() -> [String] {
+        [
             "(version 1)",
             "(deny default)",
             "(allow process*)",
-            // Only processes of THIS sandbox — the command and what it started. A role that can
-            // signal any process of the user can do more than stop it: SIGUSR1 opens a running
-            // `node`'s inspector on an unguarded loopback port, and a JVM answers SIGQUIT plus an
-            // attach file by loading an agent — code outside this sandbox either way (review
-            // 2026-11-08). Every `sandbox-exec` is its own sandbox (measured: a second instance with
-            // this very profile cannot signal the first), so a later `bash` call cannot `kill` a
-            // command an earlier one started; `bash_output` stops a background command instead,
-            // and kills its whole process group (`BackgroundBashRegistry`).
+            // Only processes of THIS sandbox (review 2026-11-08).
             "(allow signal (target same-sandbox))",
             "(allow sysctl-read)",
             "(allow mach-lookup)",
             "(allow ipc-posix-shm)",
             "(allow network*)",
         ]
+    }
 
-        // See `workInsideCredential`: after a credential deny, give the project back, then take
-        // back the stores inside it. Both operations, because a project inside a client folder
-        // became READ-ONLY the moment the client folders entered every profile — `git commit`
-        // could not write `.git/index.lock` while Settings showed the work-folder write grant
-        // ON (#376). The token deny runs after this, so a re-allowed work folder still cannot
-        // reach a token file.
-        func appendWorkReallowInsideCredential(_ operation: String, granted: Bool) {
-            guard granted, workInsideCredential, let wc = subpathClause([work]) else { return }
-            clauses.append("(allow \(operation)\n\(wc))")
-            if let inner = optionalDenyClause(
-                operation, subpaths: credentialInsideWork, literals: credentialLiteralsInsideWork) {
-                clauses.append(inner)
-            }
+    private static func appendWorkReallowInsideCredential(
+        _ operation: String, granted: Bool, context: ProfileContext, into clauses: inout [String]
+    ) {
+        guard granted, context.workInsideCredential, let workClause = subpathClause([context.work]) else { return }
+        clauses.append("(allow \(operation)\n\(workClause))")
+        if let inner = optionalDenyClause(
+            operation,
+            subpaths: context.credentialInsideWork,
+            literals: context.credentialLiteralsInsideWork
+        ) {
+            clauses.append(inner)
         }
+    }
 
-        // The global skill and command folders NanoTeams itself reads and injects into role
-        // prompts (`AgentSkillsScanner.sources`) live inside the client folders, which are
-        // credential stores. Their CONTENT already reaches the model through `{roleSkills}`, so
-        // a role asked to open one by hand must not be refused — while the rest of the folder,
-        // credentials included, stays denied. Re-allowed only where a broader read grant would
-        // otherwise have covered them.
-        func appendGlobalSkillRootReallow(granted: Bool) {
-            guard granted else { return }
-            // As WRITTEN only. `bothSpellings` belongs on a deny, where the second spelling
-            // narrows an escape; on an ALLOW it widens the grant — a skills root kept in a
-            // dotfiles repo (`~/.claude/skills -> ~/dotfiles`) re-allowed the whole repo, and
-            // `~/.ssh` stowed from it became readable with the default grants (review
-            // 2026-11-08).
-            let roots = AgentSkillsScanner.sources.compactMap(\.globalSubpath)
-                .map { "\(home)/\($0)" }
-            guard let allow = subpathClause(roots) else { return }
-            clauses.append("(allow file-read*\n\(allow))")
-            // No re-deny beneath it, and that is a property of the list rather than an
-            // omission: every root is a literal `$HOME/<subpath>` of a client folder, and every
-            // credential store is `$HOME/.ssh`-like or absolute — none can lie INSIDE a root.
-            // The spellings are what made it possible before (a linked root resolved to a whole
-            // dotfiles repository); they are gone from this allow.
+    private static func appendGlobalSkillRootReallow(
+        granted: Bool, home: String, into clauses: inout [String]
+    ) {
+        guard granted else { return }
+        // As WRITTEN only — `bothSpellings` on an allow would widen a symlinked skills root.
+        let roots = AgentSkillsScanner.sources.compactMap(\.globalSubpath).map { "\(home)/\($0)" }
+        guard let allow = subpathClause(roots) else { return }
+        clauses.append("(allow file-read*\n\(allow))")
+    }
+
+    private static func readAllowClause(
+        permissions: BashSandboxPermissions, context: ProfileContext
+    ) -> String? {
+        if permissions.everythingElseRead { return "(allow file-read*)" }
+        var readSubpaths: [String] = []
+        var readLiterals: [String] = []
+        if permissions.workFolderRead { readSubpaths.append(context.work) }
+        if permissions.tempRead { readSubpaths.append(contentsOf: context.tempPaths) }
+        if permissions.homeRead { readSubpaths.append(context.home) }
+        if permissions.credentialRead {
+            readSubpaths.append(contentsOf: context.credentialSubpaths)
+            readLiterals.append(contentsOf: context.credentialLiterals)
         }
+        guard let allow = subpathClause(readSubpaths, literals: readLiterals) else { return nil }
+        return "(allow file-read*\n\(allow))"
+    }
 
-        // ---- file-read* allow ----
-        // Broad when system read is on (the default — the shell needs system reads to
-        // run anything), else only the enabled scopes. An empty narrow set emits NO
-        // allow clause (deny-default blocks all reads) rather than a bare
-        // `(allow file-read*)`, which would be broad.
-        if permissions.everythingElseRead {
-            clauses.append("(allow file-read*)")
-        } else {
-            var readSubpaths: [String] = []
-            var readLiterals: [String] = []
-            if permissions.workFolderRead { readSubpaths.append(work) }
-            if permissions.tempRead { readSubpaths.append(contentsOf: tempPaths) }
-            if permissions.homeRead { readSubpaths.append(home) }
-            if permissions.credentialRead {
-                readSubpaths.append(contentsOf: credentialSubpaths)
-                readLiterals.append(contentsOf: credentialLiterals)
-            }
-            if let allow = subpathClause(readSubpaths, literals: readLiterals) {
-                clauses.append("(allow file-read*\n\(allow))")
-            }
-        }
-
-        // ---- file-write* allow ----
-        // System write on → broad `/` (the escape hatch). Else the enabled scopes
-        // (work / temp / home) + the dev nodes every shell needs for tty / pipes.
+    private static func writeAllowClause(
+        permissions: BashSandboxPermissions, context: ProfileContext
+    ) -> String {
         let writeSubpaths: [String]
         if permissions.everythingElseWrite {
             writeSubpaths = ["/"]
         } else {
             var paths: [String] = []
-            if permissions.workFolderWrite { paths.append(work) }
-            if permissions.tempWrite { paths.append(contentsOf: tempPaths) }
-            if permissions.homeWrite { paths.append(home) }
+            if permissions.workFolderWrite { paths.append(context.work) }
+            if permissions.tempWrite { paths.append(contentsOf: context.tempPaths) }
+            if permissions.homeWrite { paths.append(context.home) }
             writeSubpaths = paths
         }
-        var writeClause = "(allow file-write*"
-        if let subpathClause = subpathClause(writeSubpaths) { writeClause += "\n\(subpathClause)" }
-        writeClause += """
-        
+        var clause = "(allow file-write*"
+        if let encoded = subpathClause(writeSubpaths) { clause += "\n\(encoded)" }
+        clause += """
+
             (literal "/dev/null")
             (literal "/dev/zero")
             (literal "/dev/dtracehelper")
@@ -516,131 +474,151 @@ nonisolated enum SeatbeltSandbox {
             (regex #"^/dev/fd/[0-9]+$")
             (regex #"^/dev/ttys[0-9]+$"))
         """
-        clauses.append(writeClause)
+        return clause
+    }
 
-        // ---- file-read* deny + work re-allow (credentials handled DEAD LAST) ----
-        if permissions.everythingElseRead {
-            // Broad read: carve out every OFF scope (most-specific last). A home deny
-            // also strips the project (work ⊂ home), so re-allow work AFTER the deny.
-            var denySubpaths: [String] = []
-            if !permissions.tempRead { denySubpaths.append(contentsOf: tempPaths) }
-            if !permissions.homeRead { denySubpaths.append(home) }
-            if !permissions.workFolderRead { denySubpaths.append(work) }
-            if let readDeny = optionalDenyClause("file-read*", subpaths: denySubpaths) {
-                clauses.append(readDeny)
-            }
-            // Re-allow work after ANY deny that was emitted, not after the home deny
-            // specifically. The enumerated form asked "did the HOME deny swallow the
-            // work folder", and a temp deny swallows it just as completely when the
-            // project lives under `$TMPDIR` — there the grant the user switched ON
-            // silently did not apply, which reads as "the sandbox is broken" rather
-            // than "the sandbox is leaky" and arrives through a different door.
-            // Conditioning on the deny list being non-empty closes that by
-            // construction rather than by a longer list (CLAUDE.md #75).
-            if permissions.workFolderRead, !denySubpaths.isEmpty, let wc = subpathClause([work]) {
-                clauses.append("(allow file-read*\n\(wc))")
-            }
-            // Credentials LAST — overrides the broad allow, the home deny, and the
-            // work re-allow above. When read is enabled we only need to RE-allow them
-            // if a home deny (or a work re-allow that doesn't cover them) would block
-            // them; emitting it unconditionally-when-homeRead-off is correct + simplest.
-            if !permissions.credentialRead {
-                if let credDeny = optionalDenyClause("file-read*", subpaths: credentialSubpaths, literals: credentialLiterals) {
-                    clauses.append(credDeny)
-                }
-                // The justification is "a broader read grant would otherwise have covered
-                // them" — with Home: Read off, no grant does (review 2026-11-08).
-                appendGlobalSkillRootReallow(granted: permissions.homeRead)
-                appendWorkReallowInsideCredential("file-read*", granted: permissions.workFolderRead)
-            } else if !permissions.homeRead, let credAllow = subpathClause(credentialSubpaths, literals: credentialLiterals) {
-                clauses.append("(allow file-read*\n\(credAllow))")
-            }
-        } else {
-            // Narrow read: the allow-list above is exact, EXCEPT an allowed home (or a
-            // work folder that contains them) would expose credentials and an off work
-            // folder nested under an allowed home. Carve those out; credentials last.
-            var denySubpaths: [String] = []
-            var denyLiterals: [String] = []
-            // A work folder that is OFF stays reachable through any OTHER grant that
-            // covers its path — home, or temp when the project lives under `$TMPDIR`
-            // (CLAUDE.md #75: ask not "is this scope's flag off" but "is its path
-            // covered by some other grant"). `workCoveredByTemp` is the mirror of
-            // `workCoversCredential` above, with the containment inverted.
-            if !permissions.workFolderRead,
-               permissions.homeRead || (permissions.tempRead && workCoveredByTemp) {
-                denySubpaths.append(work)
-            }
-            let credentialsDenied = !permissions.credentialRead
-                && (permissions.homeRead || (permissions.workFolderRead && workCoversCredential))
-            if credentialsDenied {
-                denySubpaths.append(contentsOf: credentialSubpaths)
-                denyLiterals.append(contentsOf: credentialLiterals)
-            }
-            if let readDeny = optionalDenyClause("file-read*", subpaths: denySubpaths, literals: denyLiterals) {
-                clauses.append(readDeny)
-            }
-            if credentialsDenied {
-                appendGlobalSkillRootReallow(granted: permissions.homeRead)
-                appendWorkReallowInsideCredential("file-read*", granted: permissions.workFolderRead)
-            }
+    private static func appendBroadAccessDenies(
+        operation: String,
+        allowTemp: Bool,
+        allowHome: Bool,
+        allowWork: Bool,
+        context: ProfileContext,
+        into clauses: inout [String]
+    ) {
+        var denySubpaths: [String] = []
+        if !allowTemp { denySubpaths.append(contentsOf: context.tempPaths) }
+        if !allowHome { denySubpaths.append(context.home) }
+        if !allowWork { denySubpaths.append(context.work) }
+        if let accessDeny = optionalDenyClause(operation, subpaths: denySubpaths) {
+            clauses.append(accessDeny)
         }
+        if allowWork, !denySubpaths.isEmpty, let workClause = subpathClause([context.work]) {
+            clauses.append("(allow \(operation)\n\(workClause))")
+        }
+    }
 
-        // ---- file-write* deny + work re-allow (credentials handled DEAD LAST) ----
+    private static func appendBroadReadDenies(
+        permissions: BashSandboxPermissions, context: ProfileContext, into clauses: inout [String]
+    ) {
+        appendBroadAccessDenies(
+            operation: "file-read*",
+            allowTemp: permissions.tempRead,
+            allowHome: permissions.homeRead,
+            allowWork: permissions.workFolderRead,
+            context: context,
+            into: &clauses
+        )
+        appendBroadCredentialReadClauses(permissions: permissions, context: context, into: &clauses)
+    }
+
+    private static func appendBroadCredentialReadClauses(
+        permissions: BashSandboxPermissions, context: ProfileContext, into clauses: inout [String]
+    ) {
+        if !permissions.credentialRead {
+            if let credentialDeny = optionalDenyClause(
+                "file-read*", subpaths: context.credentialSubpaths, literals: context.credentialLiterals
+            ) {
+                clauses.append(credentialDeny)
+            }
+            appendGlobalSkillRootReallow(granted: permissions.homeRead, home: context.home, into: &clauses)
+            appendWorkReallowInsideCredential(
+                "file-read*", granted: permissions.workFolderRead, context: context, into: &clauses)
+        } else if !permissions.homeRead,
+                  let credentialAllow = subpathClause(context.credentialSubpaths, literals: context.credentialLiterals) {
+            clauses.append("(allow file-read*\n\(credentialAllow))")
+        }
+    }
+
+    private static func appendNarrowReadDenies(
+        permissions: BashSandboxPermissions, context: ProfileContext, into clauses: inout [String]
+    ) {
+        var denySubpaths: [String] = []
+        var denyLiterals: [String] = []
+        if !permissions.workFolderRead, isWorkCoveredByOtherScope(
+            homeAllowed: permissions.homeRead, tempAllowed: permissions.tempRead, context: context
+        ) {
+            denySubpaths.append(context.work)
+        }
+        let credentialsDenied = !permissions.credentialRead && isWorkCoveredByOtherScope(
+            homeAllowed: permissions.homeRead,
+            tempAllowed: permissions.workFolderRead && context.workCoversCredential,
+            context: context,
+            treatTempFlagDirectly: true
+        )
+        if credentialsDenied {
+            denySubpaths.append(contentsOf: context.credentialSubpaths)
+            denyLiterals.append(contentsOf: context.credentialLiterals)
+        }
+        if let readDeny = optionalDenyClause("file-read*", subpaths: denySubpaths, literals: denyLiterals) {
+            clauses.append(readDeny)
+        }
+        if credentialsDenied {
+            appendGlobalSkillRootReallow(granted: permissions.homeRead, home: context.home, into: &clauses)
+            appendWorkReallowInsideCredential(
+                "file-read*", granted: permissions.workFolderRead, context: context, into: &clauses)
+        }
+    }
+
+    private static func isWorkCoveredByOtherScope(
+        homeAllowed: Bool,
+        tempAllowed: Bool,
+        context: ProfileContext,
+        treatTempFlagDirectly: Bool = false
+    ) -> Bool {
+        homeAllowed || (treatTempFlagDirectly ? tempAllowed : (tempAllowed && context.workCoveredByTemp))
+    }
+
+    private static func appendBroadWriteDenies(
+        permissions: BashSandboxPermissions, context: ProfileContext, into clauses: inout [String]
+    ) {
+        appendBroadAccessDenies(
+            operation: "file-write*",
+            allowTemp: permissions.tempWrite,
+            allowHome: permissions.homeWrite,
+            allowWork: permissions.workFolderWrite,
+            context: context,
+            into: &clauses
+        )
         // Credential writes are ALWAYS blocked.
-        if permissions.everythingElseWrite {
-            // Broad write: carve OFF scopes; re-allow work after a home deny.
-            var denySubpaths: [String] = []
-            if !permissions.tempWrite { denySubpaths.append(contentsOf: tempPaths) }
-            if !permissions.homeWrite { denySubpaths.append(home) }
-            if !permissions.workFolderWrite { denySubpaths.append(work) }
-            if let writeDeny = optionalDenyClause("file-write*", subpaths: denySubpaths) {
-                clauses.append(writeDeny)
-            }
-            // Re-allow after ANY emitted deny — see the read side above for why the
-            // enumerated `!homeWrite` form lost a grant the user had switched on.
-            if permissions.workFolderWrite, !denySubpaths.isEmpty, let wc = subpathClause([work]) {
-                clauses.append("(allow file-write*\n\(wc))")
-            }
-            // Credentials LAST — broad `/` covers them, so always deny (overrides the
-            // work re-allow too, e.g. work == ~).
-            if let credDeny = optionalDenyClause("file-write*", subpaths: credentialSubpaths, literals: credentialLiterals) {
-                clauses.append(credDeny)
-            }
-            appendWorkReallowInsideCredential("file-write*", granted: permissions.workFolderWrite)
-        } else {
-            // Narrow write: allow-list is exact. Carve a disabled work folder out of an
-            // allowed home, then deny credentials whenever an allowed write scope (home,
-            // or a work folder that contains them) could reach them — writes are blocked.
-            var denySubpaths: [String] = []
-            var denyLiterals: [String] = []
-            // The reported D-10 shape: `workFolderWrite: false, tempWrite: true` reads
-            // in Settings as "commands may not write my project", and the write
-            // allow-list is a set of `(subpath …)` clauses with no work deny beneath —
-            // so a project under `$TMPDIR` / `/private/tmp` stayed fully writable.
-            if !permissions.workFolderWrite,
-               permissions.homeWrite || (permissions.tempWrite && workCoveredByTemp) {
-                denySubpaths.append(work)
-            }
-            let credentialWritesDenied = permissions.homeWrite
-                || (permissions.workFolderWrite && workCoversCredential)
-            if credentialWritesDenied {
-                denySubpaths.append(contentsOf: credentialSubpaths)
-                denyLiterals.append(contentsOf: credentialLiterals)
-            }
-            if let writeDeny = optionalDenyClause("file-write*", subpaths: denySubpaths, literals: denyLiterals) {
-                clauses.append(writeDeny)
-            }
-            if credentialWritesDenied {
-                appendWorkReallowInsideCredential(
-                    "file-write*", granted: permissions.workFolderWrite)
-            }
+        if let credentialDeny = optionalDenyClause(
+            "file-write*", subpaths: context.credentialSubpaths, literals: context.credentialLiterals
+        ) {
+            clauses.append(credentialDeny)
         }
+        appendWorkReallowInsideCredential(
+            "file-write*", granted: permissions.workFolderWrite, context: context, into: &clauses)
+    }
 
-        // ---- Agent token locations & private internal state: denied whatever the grants say (#375, #V1) ----
-        // After every read and write clause, so no grant — the credential-store toggle, a home
-        // or `/` grant, the work re-allow above — reaches a token file or a configuration that
-        // carries one, `.nanoteams/internal`, or machine stores (mcp, agent-access, skills, benchmarks).
-        let privateSubpaths = privateStateSubpaths(work: work, home: home)
+    private static func appendNarrowWriteDenies(
+        permissions: BashSandboxPermissions, context: ProfileContext, into clauses: inout [String]
+    ) {
+        var denySubpaths: [String] = []
+        var denyLiterals: [String] = []
+        if !permissions.workFolderWrite, isWorkCoveredByOtherScope(
+            homeAllowed: permissions.homeWrite, tempAllowed: permissions.tempWrite, context: context
+        ) {
+            denySubpaths.append(context.work)
+        }
+        let credentialWritesDenied = permissions.homeWrite
+            || (permissions.workFolderWrite && context.workCoversCredential)
+        if credentialWritesDenied {
+            denySubpaths.append(contentsOf: context.credentialSubpaths)
+            denyLiterals.append(contentsOf: context.credentialLiterals)
+        }
+        if let writeDeny = optionalDenyClause("file-write*", subpaths: denySubpaths, literals: denyLiterals) {
+            clauses.append(writeDeny)
+        }
+        if credentialWritesDenied {
+            appendWorkReallowInsideCredential(
+                "file-write*", granted: permissions.workFolderWrite, context: context, into: &clauses)
+        }
+    }
+
+    private static func appendMandatoryProtections(
+        context: ProfileContext, guardedLoopbackPorts: [UInt16], into clauses: inout [String]
+    ) {
+        let tokenLocations = externalAgentTokenLocations(home: context.home)
+        let privateSubpaths = privateStateSubpaths(work: context.work, home: context.home)
         if let tokenAndPrivateDeny = optionalDenyClause(
             "file-read* file-write*",
             subpaths: tokenLocations.subpaths + privateSubpaths,
@@ -648,53 +626,51 @@ nonisolated enum SeatbeltSandbox {
         ) {
             clauses.append(tokenAndPrivateDeny)
         }
-
-        // ---- Ancestor bypass lock: moving/unlinking .nanoteams and .git denied (#V1) ----
-        // Seatbelt matches on paths, not inodes: moving .nanoteams or .git to a temporary
-        // name would bypass subpath/literal denies. Locking unlink/rename on literal root
-        // nodes blocks the bypass while leaving inner git files writable.
-        let ancestorLiterals = ancestorLockLiterals(work: work)
+        let ancestorLiterals = ancestorLockLiterals(work: context.work)
         if let ancestorDeny = optionalDenyClause("file-write-unlink", subpaths: [], literals: ancestorLiterals) {
             clauses.append(ancestorDeny)
         }
-
-        // ---- The work folder's own agent configurations: readable, never writable (#376) ----
-        // A role that rewrites `.mcp.json` — or `.claude/settings.json`, or `.vscode/mcp.json` —
-        // hands itself a proxy that is not in this sandbox at all: the next time the person runs
-        // that client in this folder, it fetches the agent token the role's own tools may
-        // not read, or dials a port the role is listening on. The file tools refuse the same
-        // names (`SandboxPathResolver.isAgentConfiguration`), and reads stay allowed.
-        // The repository's own exec and redirect channels (`repositoryChannelDeny`) ride the same
-        // clause. The REST of `.git` stays writable, or `bash`'s own `git commit` could not write
-        // the index (#382).
-        let repositoryChannels = repositoryChannelDeny(work: work)
+        let repositoryChannels = repositoryChannelDeny(work: context.work)
+        let configLiterals = bothSpellings(
+            SandboxPathResolver.projectAgentConfigurationPaths.map {
+                (context.work as NSString).appendingPathComponent($0)
+            }
+        ) + repositoryChannels.literals
         if let configDeny = optionalDenyClause(
-            "file-write*",
-            subpaths: repositoryChannels.subpaths,
-            literals: bothSpellings(
-                SandboxPathResolver.projectAgentConfigurationPaths.map {
-                    (work as NSString).appendingPathComponent($0)
-                }) + repositoryChannels.literals
+            "file-write*", subpaths: repositoryChannels.subpaths, literals: configLiterals
         ) {
             clauses.append(configDeny)
         }
-
-        // ---- Reserved loopback ports: no connect, no listen (DEAD LAST, §10.2.3, #375) ----
-        // SBPL is last-match-wins, and `(allow network*)` appears at the top of the profile.
-        // The External Agents ports: the outbound deny keeps sandboxed bash off NanoTeams's own
-        // listener; the bind deny keeps it from standing in for that listener — on every address,
-        // the wildcards and both families included — while the server is off or moving, when a
-        // client connecting over HTTP would hand it its bearer. The ports of the MCP and LLM servers
-        // on this machine get the same two clauses for the same reason in the other direction:
-        // NanoTeams is the client there, and every request it sends carries that server's bearer,
-        // every prompt, or both (`mcpServerPorts(of:)`, `llmServerPorts(of:)`). The outbound
-        // clause names every host (`outboundDenyHost(for:)`): `localhost` alone left the
-        // IPv4-mapped unspecified address open to the server on 127.0.0.1.
         for port in effectiveGuardedPorts(guardedLoopbackPorts) {
             clauses.append("(deny network-outbound (remote tcp \"\(outboundDenyHost(for: port)):\(port)\"))")
             clauses.append("(deny network-bind (local tcp \"*:\(port)\"))")
         }
+    }
 
+    static func profile(
+        workFolderRoot: URL,
+        permissions: BashSandboxPermissions = BashSandboxPermissions(),
+        guardedLoopbackPorts: [UInt16],
+        home homeFolder: URL? = nil
+    ) -> String {
+        let context = makeProfileContext(workFolderRoot: workFolderRoot, home: homeFolder)
+        var clauses = baseHeaderClauses()
+        if let readAllow = readAllowClause(permissions: permissions, context: context) {
+            clauses.append(readAllow)
+        }
+        clauses.append(writeAllowClause(permissions: permissions, context: context))
+        if permissions.everythingElseRead {
+            appendBroadReadDenies(permissions: permissions, context: context, into: &clauses)
+        } else {
+            appendNarrowReadDenies(permissions: permissions, context: context, into: &clauses)
+        }
+        if permissions.everythingElseWrite {
+            appendBroadWriteDenies(permissions: permissions, context: context, into: &clauses)
+        } else {
+            appendNarrowWriteDenies(permissions: permissions, context: context, into: &clauses)
+        }
+        appendMandatoryProtections(
+            context: context, guardedLoopbackPorts: guardedLoopbackPorts, into: &clauses)
         return clauses.joined(separator: "\n")
     }
 

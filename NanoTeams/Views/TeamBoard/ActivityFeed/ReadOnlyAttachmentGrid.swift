@@ -46,7 +46,7 @@ struct ReadOnlyAttachmentGrid: View {
                     FileCell(url: file.url, relativePath: file.relativePath, isImage: file.isImage)
                 }
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(
                 Rectangle()
                     .fill(Colors.surfaceCard)

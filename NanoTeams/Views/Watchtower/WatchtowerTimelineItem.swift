@@ -141,7 +141,7 @@ struct WatchtowerTimelineItem: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(
                     glyph: statusGlyph.glyph,
                     color: statusGlyph.color,
@@ -189,7 +189,7 @@ struct WatchtowerTimelineItem: View {
                     .frame(minWidth: 48, alignment: .trailing)
                     .layoutPriority(2)
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xsPlus)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isHovered ? Colors.surfaceHover : Color.clear)
@@ -212,7 +212,7 @@ struct WatchtowerTimelineItem: View {
 // MARK: - Preview
 
 #Preview {
-    VStack(spacing: Spacing.s) {
+    VStack(spacing: Spacing.small) {
         WatchtowerTimelineItem(
             event: TimelineEvent(
                 id: UUID(),
@@ -258,7 +258,7 @@ struct WatchtowerTimelineItem: View {
             onTap: {}
         )
     }
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .frame(width: 400)
     .background(NTMSBackground())
 }

@@ -158,38 +158,7 @@ nonisolated enum TeamManagementService {
         templates: [String: SystemRoleTemplate],
         teamProducers: Set<String>
     ) -> Bool {
-        var teamChanged = false
-        for roleIndex in team.roles.indices {
-            let role = team.roles[roleIndex]
-            guard role.isSystemRole, !role.isSupervisor,
-                  let systemRoleID = role.systemRoleID,
-                  let template = templates[systemRoleID] else { continue }
-
-            var roleChanged = false
-
-            if Set(role.dependencies.producesArtifacts) != Set(template.dependencies.producesArtifacts) {
-                team.roles[roleIndex].dependencies.producesArtifacts = template.dependencies.producesArtifacts
-                roleChanged = true
-            }
-
-            let currentRequired = Set(role.dependencies.requiredArtifacts)
-            let templateRequired = Set(template.dependencies.requiredArtifacts)
-            let addable = templateRequired.subtracting(currentRequired).filter { teamProducers.contains($0) }
-            if !addable.isEmpty {
-                team.roles[roleIndex].dependencies.requiredArtifacts.append(contentsOf: addable.sorted())
-                roleChanged = true
-            }
-
-            if roleChanged {
-                team.roles[roleIndex].updatedAt = MonotonicClock.shared.now()
-                teamChanged = true
-            }
-        }
-
-        if teamChanged {
-            team.updatedAt = MonotonicClock.shared.now()
-        }
-        return teamChanged
+        team.syncSystemRoleDependencies(templates: templates, teamProducers: teamProducers)
     }
 
     /// Keeps the hidden Autovisor team in sync with template invariants the user

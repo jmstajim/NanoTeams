@@ -160,8 +160,8 @@ nonisolated private extension ZIPReader {
         let minEOCDSize = 22
         guard data.count >= minEOCDSize else { throw Failure.notAZIPFile }
 
-        let maxCommentLen = 65535
-        let windowSize = min(data.count, minEOCDSize + maxCommentLen)
+        let maxCommentLength = 65535
+        let windowSize = min(data.count, minEOCDSize + maxCommentLength)
         let searchStart = data.count - windowSize
         let lastPossibleOffset = data.count - minEOCDSize
 
@@ -215,67 +215,57 @@ nonisolated private extension ZIPReader {
         let cdEnd = cdOffset + cdSize
 
         while entries.count < entryCount {
-            guard cursor + 46 <= cdEnd else {
-                throw Failure.corruptArchive(reason: "central directory truncated at entry \(entries.count)")
-            }
-            let signature = data.le32(at: cursor)
-            guard signature == 0x02014B50 else {
-                throw Failure.corruptArchive(
-                    reason: "bad central directory entry signature at offset \(cursor)"
-                )
-            }
-
-            let gpFlag = data.le16(at: cursor + 8)
-            let methodCode = data.le16(at: cursor + 10)
-            let crc = data.le32(at: cursor + 16)
-            let compressedSize = data.le32(at: cursor + 20)
-            let uncompressedSize = data.le32(at: cursor + 24)
-            let nameLength = Int(data.le16(at: cursor + 28))
-            let extraLength = Int(data.le16(at: cursor + 30))
-            let commentLength = Int(data.le16(at: cursor + 32))
-            let localHeaderOffset = data.le32(at: cursor + 42)
-
-            // Paranoid ZIP64 check at entry level — some writers put sentinel in CD
-            // even if EOCD looks clean.
-            if compressedSize == 0xFFFFFFFF
-                || uncompressedSize == 0xFFFFFFFF
-                || localHeaderOffset == 0xFFFFFFFF
-            {
-                throw Failure.zip64Unsupported
-            }
-
-            let nameStart = cursor + 46
-            let nameEnd = nameStart + nameLength
-            guard nameEnd <= cdEnd else {
-                throw Failure.corruptArchive(reason: "filename extends beyond central directory")
-            }
-            let nameBytes = data.subdata(in: nameStart..<nameEnd)
-            let name = String(data: nameBytes, encoding: .utf8)
-                ?? String(decoding: nameBytes, as: UTF8.self)
-
-            if gpFlag & 0x0001 != 0 {
-                throw Failure.encryptedEntry(name: name)
-            }
-            let method: Method
-            switch methodCode {
-            case 0:  method = .stored
-            case 8:  method = .deflate
-            default: throw Failure.unsupportedCompressionMethod(methodCode, name: name)
-            }
-
-            entries.append(Entry(
-                name: name,
-                compressedSize: compressedSize,
-                uncompressedSize: uncompressedSize,
-                localHeaderOffset: localHeaderOffset,
-                method: method,
-                expectedCRC32: crc
-            ))
-
-            cursor = nameEnd + extraLength + commentLength
+            let parsed = try parseCentralDirectoryEntry(
+                in: data, at: cursor, cdEnd: cdEnd, entryIndex: entries.count)
+            entries.append(parsed.entry)
+            cursor = parsed.nextCursor
         }
-
         return entries
+    }
+
+    private static func parseCentralDirectoryEntry(
+        in data: Data, at cursor: Int, cdEnd: Int, entryIndex: Int
+    ) throws -> (entry: Entry, nextCursor: Int) {
+        guard cursor + 46 <= cdEnd else {
+            throw Failure.corruptArchive(reason: "central directory truncated at entry \(entryIndex)")
+        }
+        guard data.le32(at: cursor) == 0x02014B50 else {
+            throw Failure.corruptArchive(
+                reason: "bad central directory entry signature at offset \(cursor)")
+        }
+        let compressedSize = data.le32(at: cursor + 20)
+        let uncompressedSize = data.le32(at: cursor + 24)
+        let localHeaderOffset = data.le32(at: cursor + 42)
+        if compressedSize == 0xFFFFFFFF || uncompressedSize == 0xFFFFFFFF || localHeaderOffset == 0xFFFFFFFF {
+            throw Failure.zip64Unsupported
+        }
+        let nameLength = Int(data.le16(at: cursor + 28))
+        let nameEnd = cursor + 46 + nameLength
+        guard nameEnd <= cdEnd else {
+            throw Failure.corruptArchive(reason: "filename extends beyond central directory")
+        }
+        let nameBytes = data.subdata(in: (cursor + 46)..<nameEnd)
+        let name = String(data: nameBytes, encoding: .utf8) ?? String(decoding: nameBytes, as: UTF8.self)
+        let method = try validatedMethod(gpFlag: data.le16(at: cursor + 8), methodCode: data.le16(at: cursor + 10), name: name)
+        let nextCursor = nameEnd + Int(data.le16(at: cursor + 30)) + Int(data.le16(at: cursor + 32))
+        let entry = Entry(
+            name: name,
+            compressedSize: compressedSize,
+            uncompressedSize: uncompressedSize,
+            localHeaderOffset: localHeaderOffset,
+            method: method,
+            expectedCRC32: data.le32(at: cursor + 16)
+        )
+        return (entry, nextCursor)
+    }
+
+    private static func validatedMethod(gpFlag: UInt16, methodCode: UInt16, name: String) throws -> Method {
+        if gpFlag & 0x0001 != 0 { throw Failure.encryptedEntry(name: name) }
+        switch methodCode {
+        case 0: return .stored
+        case 8: return .deflate
+        default: throw Failure.unsupportedCompressionMethod(methodCode, name: name)
+        }
     }
 }
 
@@ -392,53 +382,74 @@ nonisolated private extension ZIPReader {
             var output = Data()
             var crc: UInt32 = 0xFFFFFFFF
             var totalWritten = 0
-
             while true {
-                let flags: Int32 = (stream.src_size == 0)
-                    ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
-                    : 0
-                let status = compression_stream_process(&stream, flags)
-
-                let produced = scratchSize - stream.dst_size
-                if produced > 0 {
-                    output.append(scratch, count: produced)
-                    for i in 0..<produced {
-                        crc = CRC32.table[Int((crc ^ UInt32(scratch[i])) & 0xFF)] ^ (crc >> 8)
-                    }
-                    totalWritten += produced
-                    if totalWritten > outputCap {
-                        throw Failure.corruptArchive(
-                            reason: "decompressed output exceeds limit (\(outputCap) bytes) for \(name)"
-                        )
-                    }
-                    stream.dst_ptr = scratch
-                    stream.dst_size = scratchSize
-                }
-
-                if status == COMPRESSION_STATUS_END {
-                    break
-                } else if status == COMPRESSION_STATUS_OK {
-                    continue
-                } else if status == COMPRESSION_STATUS_ERROR {
-                    throw Failure.decompressionFailed(
-                        name: name,
-                        reason: "DEFLATE stream corrupt or truncated"
-                    )
-                } else {
-                    // Forward-compat for any new Apple-added status codes.
-                    throw Failure.decompressionFailed(
-                        name: name,
-                        reason: "unknown compression_stream_process status \(status.rawValue)"
-                    )
-                }
+                let finished = try processDeflateStep(
+                    stream: &stream, scratch: scratch, scratchSize: scratchSize,
+                    outputCap: outputCap, name: name, output: &output, crc: &crc, totalWritten: &totalWritten)
+                if finished { break }
             }
-
             let finalCRC = crc ^ 0xFFFFFFFF
             guard finalCRC == expectedCRC else {
                 throw Failure.crcMismatch(name: name, expected: expectedCRC, actual: finalCRC)
             }
             return output
         }
+    }
+
+    private static func processDeflateStep(
+        stream: inout compression_stream,
+        scratch: UnsafeMutablePointer<UInt8>,
+        scratchSize: Int,
+        outputCap: Int,
+        name: String,
+        output: inout Data,
+        crc: inout UInt32,
+        totalWritten: inout Int
+    ) throws -> Bool {
+        let flags: Int32 = stream.src_size == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+        let status = compression_stream_process(&stream, flags)
+        let produced = scratchSize - stream.dst_size
+        if produced > 0 {
+            try appendProducedBytes(
+                scratch: scratch, produced: produced, scratchSize: scratchSize,
+                outputCap: outputCap, name: name, stream: &stream,
+                output: &output, crc: &crc, totalWritten: &totalWritten)
+        }
+        return try isDeflateFinished(status: status, name: name)
+    }
+
+    private static func appendProducedBytes(
+        scratch: UnsafeMutablePointer<UInt8>,
+        produced: Int,
+        scratchSize: Int,
+        outputCap: Int,
+        name: String,
+        stream: inout compression_stream,
+        output: inout Data,
+        crc: inout UInt32,
+        totalWritten: inout Int
+    ) throws {
+        output.append(scratch, count: produced)
+        for byteIndex in 0..<produced {
+            crc = CRC32.table[Int((crc ^ UInt32(scratch[byteIndex])) & 0xFF)] ^ (crc >> 8)
+        }
+        totalWritten += produced
+        if totalWritten > outputCap {
+            throw Failure.corruptArchive(
+                reason: "decompressed output exceeds limit (\(outputCap) bytes) for \(name)")
+        }
+        stream.dst_ptr = scratch
+        stream.dst_size = scratchSize
+    }
+
+    private static func isDeflateFinished(status: compression_status, name: String) throws -> Bool {
+        if status == COMPRESSION_STATUS_END { return true }
+        if status == COMPRESSION_STATUS_OK { return false }
+        if status == COMPRESSION_STATUS_ERROR {
+            throw Failure.decompressionFailed(name: name, reason: "DEFLATE stream corrupt or truncated")
+        }
+        throw Failure.decompressionFailed(
+            name: name, reason: "unknown compression_stream_process status \(status.rawValue)")
     }
 }
 
@@ -481,17 +492,18 @@ nonisolated private extension Data {
     /// check is a `precondition` rather than `assert` because a slice-origin
     /// mismatch here silently misreads the archive header, bypassing every
     /// security check downstream; we want it to fail loudly in release too.
-    func le16(at offset: Int) -> UInt16 {
-        precondition(startIndex == 0, "ZIPReader le16 expects a full Data buffer, not a slice")
+    private func readLittleEndian<T: FixedWidthInteger>(at offset: Int, label: String) -> T {
+        precondition(startIndex == 0, "ZIPReader \(label) expects a full Data buffer, not a slice")
         return withUnsafeBytes { buf in
-            buf.loadUnaligned(fromByteOffset: offset, as: UInt16.self).littleEndian
+            buf.loadUnaligned(fromByteOffset: offset, as: T.self).littleEndian
         }
     }
 
+    func le16(at offset: Int) -> UInt16 {
+        readLittleEndian(at: offset, label: "le16")
+    }
+
     func le32(at offset: Int) -> UInt32 {
-        precondition(startIndex == 0, "ZIPReader le32 expects a full Data buffer, not a slice")
-        return withUnsafeBytes { buf in
-            buf.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian
-        }
+        readLittleEndian(at: offset, label: "le32")
     }
 }

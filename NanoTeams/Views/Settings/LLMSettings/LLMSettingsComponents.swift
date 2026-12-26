@@ -35,7 +35,7 @@ struct LLMConnectionStatusPill: View {
             }
             .font(Typography.captionSemibold)
             .foregroundStyle(Colors.accent)
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xs)
             .background(Colors.accentTint)
             .overlay(
@@ -49,7 +49,7 @@ struct LLMConnectionStatusPill: View {
             }
             .font(Typography.captionSemibold)
             .foregroundStyle(meta.color)
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xs)
             .background(meta.tint)
             .overlay(
@@ -160,7 +160,7 @@ struct LLMModelPickerSection: View {
     }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("Model")
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)

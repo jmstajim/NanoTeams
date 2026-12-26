@@ -303,9 +303,9 @@ final class BenchmarkLeaderboardTests: XCTestCase {
             makeRow(id: "2", model: "alpha", generation: 40),
             makeRow(id: "3", model: "beta", generation: 90),
         ]
-        let desc = BenchmarkLeaderboard.sorted(rows, by: .generation, descending: true)
+        let description = BenchmarkLeaderboard.sorted(rows, by: .generation, descending: true)
         let asc = BenchmarkLeaderboard.sorted(rows, by: .generation, descending: false)
-        XCTAssertEqual(desc.map(\.modelName), ["beta", "alpha", "zebra"])
+        XCTAssertEqual(description.map(\.modelName), ["beta", "alpha", "zebra"])
         XCTAssertEqual(asc.map(\.modelName), ["alpha", "zebra", "beta"])
     }
 

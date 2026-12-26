@@ -22,7 +22,7 @@ import Foundation
 ///
 /// Endpoints: `/api/chat` (NDJSON streaming), `/api/tags` (model list),
 /// `/api/show` (capabilities / context length).
-nonisolated struct OllamaClient: LLMClient {
+nonisolated struct OllamaClient: LoggedStreamLLMClient {
 
     let session: any NetworkSession
     let tokenResolver: any LLMTokenResolver
@@ -37,197 +37,135 @@ nonisolated struct OllamaClient: LLMClient {
 
     // MARK: - Chat
 
-    func streamChat(
+    private struct OllamaStreamAccumulator: LLMHTTP.StreamAccumulatorState {
+        var content = ""
+        var thinking = ""
+        var toolCalls: [StreamEvent.ToolCallDelta] = []
+        var usage: TokenUsage?
+        var prefill: ServerPrefillReport?
+        var generationNs: Double?
+        var totalNs: Double?
+        var doneReason: String?
+        var loggedToolCalls: [StreamEvent.ToolCallDelta] { toolCalls }
+
+        mutating func apply(
+            _ event: OllamaChatStreamParser.ParsedEvent,
+            config: LLMConfig,
+            toolsDeclared: Bool,
+            continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+        ) throws {
+            switch event {
+            case .contentDelta(let delta):
+                content += delta
+                continuation.yield(StreamEvent(contentDelta: delta))
+            case .thinkingDelta(let delta):
+                thinking += delta
+                continuation.yield(StreamEvent(thinkingDelta: delta))
+            case .toolCallDeltas(let calls):
+                toolCalls += calls
+                continuation.yield(StreamEvent(toolCallDeltas: calls))
+            case .chatEnd(let report):
+                usage = report.usage
+                prefill = report.prefill
+                generationNs = report.generationNs
+                totalNs = report.totalNs
+                doneReason = report.doneReason
+            case .error(let message):
+                throw classifyStreamError(message, config: config, toolsDeclared: toolsDeclared)
+            }
+        }
+
+        private func classifyStreamError(
+            _ message: String, config: LLMConfig, toolsDeclared: Bool
+        ) -> Error {
+            let sawGeneration = !content.isEmpty || !thinking.isEmpty || !toolCalls.isEmpty
+            if config.toolCallingMode == .native,
+               NativeToolCallRejectionClassifier.isRejection(
+                   message: message, sawGeneration: sawGeneration, toolsDeclared: toolsDeclared)
+            {
+                return LLMClientError.nativeToolCallRejected(message)
+            }
+            return LLMClientError.providerError(message)
+        }
+
+        var hasTerminalMetrics: Bool {
+            usage != nil || prefill != nil || generationNs != nil
+                || totalNs != nil || doneReason != nil
+        }
+    }
+
+    func runStreamChat(
         config: LLMConfig,
         messages: [ChatMessage],
         tools: [ToolSchema],
-        logger: NetworkLogger? = nil,
-        stepID: String? = nil,
-        roleName: String? = nil
-    ) -> AsyncThrowingStream<StreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            // Detached for the same reason as NativeLMStudioClient: the caller
-            // is `@MainActor`, and per-chunk UTF-8 decode + line splitting must
-            // stay off the main thread.
-            let streamTask = Task.detached {
-                var requestRecord: NetworkLogRecord?
-                var startTime = Date()
-                // Declared outside the `do` so the interrupted record can carry them.
-                var accumulatedContent = ""
-                var accumulatedThinking = ""
-                var accumulatedToolCalls: [StreamEvent.ToolCallDelta] = []
-                do {
-                    guard let baseURL = URL(string: config.baseURLString) else {
-                        throw LLMClientError.invalidBaseURL(config.baseURLString)
-                    }
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async {
+        await LLMHTTP.runLoggedStream(
+            target: LLMHTTP.LoggedStreamTarget(
+                pathComponents: ["api", "chat"], config: config,
+                session: session, tokenResolver: tokenResolver,
+                logger: logger, stepID: stepID, roleName: roleName,
+                continuation: continuation),
+            payload: Self.buildRequest(config: config, messages: messages, tools: tools),
+            initial: OllamaStreamAccumulator(),
+            consume: { bytes, accumulator in
+                try await consumeOllamaStream(
+                    bytes: bytes, config: config, toolsDeclared: !tools.isEmpty,
+                    into: &accumulator, continuation: continuation)
+            },
+            finish: { accumulator, http, _, requestRecord, startTime in
+                finishOllamaStream(
+                    accumulator: accumulator, statusCode: http.statusCode,
+                    logger: logger, requestRecord: requestRecord,
+                    startTime: startTime, continuation: continuation)
+            })
+    }
 
-                    var url = baseURL
-                    url.append(path: "api")
-                    url.append(path: "chat")
-
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    // Ollama itself is unauthenticated, but reverse proxies in
-                    // front of it commonly require a bearer — the mechanism is
-                    // provider-neutral (keyed by base URL in the Keychain).
-                    request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-                    request.timeoutInterval = config.requestTimeoutSeconds > 0
-                        ? TimeInterval(config.requestTimeoutSeconds)
-                        : TimeInterval(Int32.max)
-
-                    let payload = Self.buildRequest(config: config, messages: messages, tools: tools)
-                    let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
-                    request.httpBody = bodyData
-
-                    if let logger {
-                        // What this request runs on, once per (log, server, model) — the
-                        // seam every caller's wire traffic passes through.
-                        logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
-                        requestRecord = NetworkLogger.createRequestRecord(
-                            url: url, method: "POST", body: bodyData,
-                            stepID: stepID, roleName: roleName)
-                        logger.append(requestRecord!)
-                    }
-
-                    try Task.checkCancellation()
-
-                    startTime = Date()
-                    let (bytes, response) = try await self.session.sessionBytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw LLMClientError.missingResponse
-                    }
-
-                    if !(200..<300).contains(http.statusCode) {
-                        if http.statusCode == 429 {
-                            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
-                                .flatMap(Double.init)
-                            throw LLMClientError.rateLimited(retryAfter: retryAfter)
-                        }
-                        var errorBody = ""
-                        for try await line in bytes.lines {
-                            errorBody += line + "\n"
-                            if errorBody.count > 500 { break }
-                        }
-                        let body = errorBody.isEmpty
-                            ? nil
-                            : errorBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                        throw LLMClientError.badHTTPStatus(http.statusCode, body)
-                    }
-
-                    var capturedUsage: TokenUsage?
-                    var capturedPrefill: ServerPrefillReport?
-                    var capturedGenerationNs: Double?
-                    var capturedTotalNs: Double?
-                    var capturedDoneReason: String?
-                    var parser = OllamaChatStreamParser()
-
-                    func handle(_ event: OllamaChatStreamParser.ParsedEvent) throws {
-                        switch event {
-                        case .contentDelta(let content):
-                            accumulatedContent += content
-                            continuation.yield(StreamEvent(contentDelta: content))
-                        case .thinkingDelta(let thinking):
-                            accumulatedThinking += thinking
-                            continuation.yield(StreamEvent(thinkingDelta: thinking))
-                        case .toolCallDeltas(let calls):
-                            accumulatedToolCalls += calls
-                            continuation.yield(StreamEvent(toolCallDeltas: calls))
-                        case .chatEnd(let report):
-                            capturedUsage = report.usage
-                            capturedPrefill = report.prefill
-                            capturedGenerationNs = report.generationNs
-                            capturedTotalNs = report.totalNs
-                            capturedDoneReason = report.doneReason
-                        case .error(let message):
-                            // A native call the server's parser could not read arrives as an
-                            // error CHUNK on a 200 stream, not as a transport failure. It is
-                            // the model's turn, not the server's health — classified so the
-                            // step nudges rather than retrying a byte-identical prompt.
-                            let sawGeneration = !accumulatedContent.isEmpty
-                                || !accumulatedThinking.isEmpty || !accumulatedToolCalls.isEmpty
-                            if config.toolCallingMode == .native,
-                               NativeToolCallRejectionClassifier.isRejection(
-                                   message: message, sawGeneration: sawGeneration,
-                                   toolsDeclared: !tools.isEmpty)
-                            {
-                                throw LLMClientError.nativeToolCallRejected(message)
-                            }
-                            throw LLMClientError.providerError(message)
-                        }
-                    }
-
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        for event in parser.parse(line: line) {
-                            try handle(event)
-                        }
-                    }
-                    // Transport ended — drain any held-back partial-tag text.
-                    for event in parser.finalize() {
-                        try handle(event)
-                    }
-
-                    // Final event: usage plus the server's account of how it prefilled.
-                    if capturedUsage != nil || capturedPrefill != nil
-                        || capturedGenerationNs != nil || capturedTotalNs != nil
-                        || capturedDoneReason != nil {
-                        continuation.yield(StreamEvent(
-                            tokenUsage: capturedUsage, serverPrefill: capturedPrefill,
-                            serverGenerationNs: capturedGenerationNs,
-                            serverTotalNs: capturedTotalNs,
-                            serverDoneReason: capturedDoneReason))
-                    }
-
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        // The calls the server parsed ride the body as the log's own
-                        // rendering — the wire carried them as structure, so without this a
-                        // native turn logged as an empty response.
-                        let responseRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: http.statusCode,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: accumulatedToolCalls),
-                            error: nil,
-                            inputTokens: capturedUsage?.inputTokens,
-                            outputTokens: capturedUsage?.outputTokens,
-                            serverPrefill: capturedPrefill,
-                            doneReason: capturedDoneReason
-                        )
-                        logger.append(responseRecord)
-                    }
-
-                    continuation.finish()
-                } catch {
-                    // One arm for a transport failure, a provider error chunk and a
-                    // cancellation alike: the record carries what had streamed by then.
-                    // Until 2026-09-13 a Swift cancellation logged nothing and a URL-layer
-                    // one logged `cancelled` with no body, so a request cut off at the
-                    // run's timeout after minutes of reasoning left the log blank.
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        let errorRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: 0,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: accumulatedToolCalls),
-                            error: error
-                        )
-                        logger.append(errorRecord)
-                    }
-                    continuation.finish(throwing: error)
-                }
-            }
-
-            continuation.onTermination = { @Sendable _ in
-                streamTask.cancel()
+    private func consumeOllamaStream(
+        bytes: URLSession.AsyncBytes,
+        config: LLMConfig,
+        toolsDeclared: Bool,
+        into accumulator: inout OllamaStreamAccumulator,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async throws {
+        var parser = OllamaChatStreamParser()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            for event in parser.parse(line: line) {
+                try accumulator.apply(
+                    event, config: config, toolsDeclared: toolsDeclared, continuation: continuation)
             }
         }
+        for event in parser.finalize() {
+            try accumulator.apply(
+                event, config: config, toolsDeclared: toolsDeclared, continuation: continuation)
+        }
+    }
+
+    private func finishOllamaStream(
+        accumulator: OllamaStreamAccumulator,
+        statusCode: Int,
+        logger: NetworkLogger?,
+        requestRecord: NetworkLogRecord?,
+        startTime: Date,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) {
+        if accumulator.hasTerminalMetrics {
+            continuation.yield(StreamEvent(
+                tokenUsage: accumulator.usage, serverPrefill: accumulator.prefill,
+                serverGenerationNs: accumulator.generationNs,
+                serverTotalNs: accumulator.totalNs,
+                serverDoneReason: accumulator.doneReason))
+        }
+        LLMHTTP.finishLoggedStream(
+            logger: logger, requestRecord: requestRecord, startTime: startTime,
+            statusCode: statusCode, thinking: accumulator.thinking, content: accumulator.content,
+            toolCalls: accumulator.toolCalls, usage: accumulator.usage,
+            serverPrefill: accumulator.prefill, doneReason: accumulator.doneReason,
+            continuation: continuation)
     }
 
     // MARK: - Request Building
@@ -288,7 +226,7 @@ nonisolated struct OllamaClient: LLMClient {
             options: (config.temperature == nil && config.maxOutputTokens == nil)
                 ? nil
                 : ChatRequest.Options(
-                    temperature: config.temperature, numPredict: config.maxOutputTokens),
+                    temperature: config.temperature, maxOutputTokens: config.maxOutputTokens),
             keepAlive: config.keepAliveSeconds,
             tools: (native && !tools.isEmpty) ? tools.map(NativeToolDeclaration.init) : nil
         )
@@ -298,10 +236,21 @@ nonisolated struct OllamaClient: LLMClient {
     /// and every tool result is its own `role: tool` message naming the tool it answers. Only
     /// `.user` turns merge; a `.tool` turn is its own role and closes the run.
     private static func nativeTurns(_ messages: [ChatMessage]) -> [ChatRequestMessage] {
+        var accumulator = NativeTurnAccumulator(pairs: NativeToolTurnPairing.pairs(in: messages))
+        for (index, message) in messages.enumerated() {
+            accumulator.append(message, at: index)
+        }
+        accumulator.flushUser()
+        return accumulator.out
+    }
+
+    private struct NativeTurnAccumulator {
+        let pairs: [Int: NativeToolTurnPairing.Pair]
         var out: [ChatRequestMessage] = []
-        var pendingUserParts: [String] = []
-        var pendingImages: [String] = []
-        func flushUser() {
+        private var pendingUserParts: [String] = []
+        private var pendingImages: [String] = []
+
+        mutating func flushUser() {
             guard !pendingUserParts.isEmpty || !pendingImages.isEmpty else { return }
             out.append(ChatRequestMessage(
                 role: "user",
@@ -311,42 +260,33 @@ nonisolated struct OllamaClient: LLMClient {
             pendingImages = []
         }
 
-        let pairs = NativeToolTurnPairing.pairs(in: messages)
-
-        for (index, msg) in messages.enumerated() {
-            let images = (msg.imageContent ?? []).map(\.base64Data)
-            switch msg.role {
+        mutating func append(_ message: ChatMessage, at index: Int) {
+            let images = (message.imageContent ?? []).map(\.base64Data)
+            switch message.role {
             case .system:
-                // Already merged into the one system message by the caller.
-                continue
+                return
             case .user:
-                pendingUserParts.append(msg.content ?? "")
+                pendingUserParts.append(message.content ?? "")
                 pendingImages.append(contentsOf: images)
             case .tool:
                 flushUser()
                 out.append(ChatRequestMessage(
                     role: "tool",
-                    content: msg.content ?? "",
+                    content: message.content ?? "",
                     images: images.isEmpty ? nil : images,
                     toolName: pairs[index]?.name))
             case .assistant:
                 flushUser()
-                let calls = (msg.toolCalls ?? []).enumerated().map { offset, call in
+                let calls = (message.toolCalls ?? []).enumerated().map { offset, call in
                     ToolCallEntry(index: offset, call: call)
                 }
-                // The turn goes back as the model generated it, reasoning included, in
-                // Ollama's own `thinking` field — see `ChatMessage.reasoning` for why a
-                // server's cache may depend on it and why the renderer, not the client,
-                // decides what of it the model sees again.
                 out.append(ChatRequestMessage(
                     role: "assistant",
-                    content: msg.content ?? "",
+                    content: message.content ?? "",
                     toolCalls: calls.isEmpty ? nil : calls,
-                    thinking: msg.reasoning))
+                    thinking: message.reasoning))
             }
         }
-        flushUser()
-        return out
     }
 
     // MARK: - Model Listing
@@ -464,22 +404,8 @@ nonisolated struct OllamaClient: LLMClient {
     /// `details.format` and `details.quantization_level` — and the two that are not the name were
     /// decoded and dropped on the floor here for as long as this returned `[String]`.
     private func fetchTagEntries(config: LLMConfig) async throws -> [TagsResponse.ModelEntry] {
-        guard let baseURL = URL(string: config.baseURLString) else {
-            throw LLMClientError.invalidBaseURL(config.baseURLString)
-        }
-        let url = baseURL.appendingPathComponent("api/tags")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        let (data, response) = try await session.sessionData(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMClientError.missingResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw LLMClientError.badHTTPStatus(http.statusCode, String(data: data, encoding: .utf8))
-        }
+        let data = try await LLMHTTP.getData(
+            path: "api/tags", config: config, session: session, tokenResolver: tokenResolver)
         let decoded = try JSONCoderFactory.makeWireDecoder().decode(TagsResponse.self, from: data)
         return decoded.models
     }
@@ -558,7 +484,7 @@ nonisolated struct OllamaClient: LLMClient {
             })?.contextLength, loaded > 0 {
             return loaded
         }
-        return await showMetadata(model: config.modelName, config: config)?.modelfileNumCtx
+        return await showMetadata(model: config.modelName, config: config)?.modelfileContextLength
     }
 
     /// Ollama reports a model as `name:tag`, and callers routinely configure the bare
@@ -566,7 +492,7 @@ nonisolated struct OllamaClient: LLMClient {
     /// while still preferring an exact hit.
     private static func sameModel(_ reported: String, _ configured: String) -> Bool {
         if reported == configured { return true }
-        func bare(_ s: String) -> Substring { s.split(separator: ":").first ?? s[...] }
+        func bare(_ name: String) -> Substring { name.split(separator: ":").first ?? name[...] }
         return bare(reported) == bare(configured)
     }
 
@@ -634,64 +560,42 @@ nonisolated struct OllamaClient: LLMClient {
     /// resident. The distinction keeps a transport blip from rendering a
     /// loaded model as "Not loaded".
     private func fetchRunningModels(config: LLMConfig) async -> [PSResponse.Entry]? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        let url = baseURL.appendingPathComponent("api/ps")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let decoded = try? JSONCoderFactory.makeWireDecoder().decode(PSResponse.self, from: data)
-        else { return nil }
-        return decoded.models
+        await LLMHTTP.getDecoded(
+            PSResponse.self, path: "api/ps", config: config,
+            session: session, tokenResolver: tokenResolver)?.models
     }
 
     /// Static-metadata rows from an `/api/show` body. Pure + static for
     /// testability. Order: effective context → identity metadata →
     /// capabilities → raw modelfile parameters.
     static func parseShowLoadFields(_ data: Data) -> [ModelLoadDetails.Field] {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
         var fields: [ModelLoadDetails.Field] = []
 
         let parsed = parseShowResponse(data)
-        if let numCtx = parsed.modelfileNumCtx {
-            fields.append(.init(label: "Context length (num_ctx)", value: String(numCtx)))
+        if let contextLength = parsed.modelfileContextLength {
+            fields.append(.init(label: "Context length (num_ctx)", value: String(contextLength)))
         }
         if let archMax = parsed.architectureContextLength {
             fields.append(.init(label: "Max context length", value: String(archMax)))
         }
 
-        let details = obj["details"] as? [String: Any]
-        if let size = details?["parameter_size"] as? String, !size.isEmpty {
-            fields.append(.init(label: "Parameters", value: size))
-        }
-        if let quant = details?["quantization_level"] as? String, !quant.isEmpty {
-            fields.append(.init(label: ModelLoadDetails.quantizationLabel, value: quant))
-        }
-        if let family = details?["family"] as? String, !family.isEmpty {
-            fields.append(.init(label: "Family", value: family))
-        }
-        if let format = details?["format"] as? String, !format.isEmpty {
-            fields.append(.init(label: ModelLoadDetails.formatLabel, value: format))
-        }
-        // The minimum Ollama version this model needs. Paired with the server's own
-        // `/api/version` it explains a failure that would otherwise read as a bad model.
-        if let requires = obj["requires"] as? String, !requires.isEmpty {
-            fields.append(.init(label: "Requires Ollama", value: requires))
-        }
+        let details = object["details"] as? [String: Any]
+        ModelLoadDetails.appendNonEmptyField("Parameters", value: details?["parameter_size"] as? String, to: &fields)
+        ModelLoadDetails.appendNonEmptyField(ModelLoadDetails.quantizationLabel, value: details?["quantization_level"] as? String, to: &fields)
+        ModelLoadDetails.appendNonEmptyField("Family", value: details?["family"] as? String, to: &fields)
+        ModelLoadDetails.appendNonEmptyField(ModelLoadDetails.formatLabel, value: details?["format"] as? String, to: &fields)
+        ModelLoadDetails.appendNonEmptyField("Requires Ollama", value: object["requires"] as? String, to: &fields)
         if let capabilities = parsed.capabilities, !capabilities.isEmpty {
             fields.append(.init(label: "Capabilities", value: capabilities.joined(separator: ", ")))
         }
-        if let params = obj["parameters"] as? String {
-            let trimmed = params.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                fields.append(.init(label: ModelLoadDetails.modelfileParametersLabel, value: trimmed))
-            }
+        if let params = object["parameters"] as? String {
+            ModelLoadDetails.appendNonEmptyField(
+                ModelLoadDetails.modelfileParametersLabel,
+                value: params.trimmingCharacters(in: .whitespacesAndNewlines),
+                to: &fields)
         }
         return fields
     }
@@ -700,12 +604,12 @@ nonisolated struct OllamaClient: LLMClient {
         String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
     }
 
-    /// Parsed `/api/show` metadata. `modelfileNumCtx` is the EFFECTIVE window
+    /// Parsed `/api/show` metadata. `modelfileContextLength` is the EFFECTIVE window
     /// (the modelfile `num_ctx` parameter); `architectureContextLength` is the
     /// architecture MAXIMUM — display-only, never a runtime-window claim.
     nonisolated struct ShowMetadata: Equatable {
         var capabilities: [String]?
-        var modelfileNumCtx: Int?
+        var modelfileContextLength: Int?
         var architectureContextLength: Int?
     }
 
@@ -717,26 +621,32 @@ nonisolated struct OllamaClient: LLMClient {
     /// `capabilities` is `["completion","tools","vision",…]` on newer builds;
     /// `nil` when absent (undeterminable, never a guess).
     static func parseShowResponse(_ data: Data) -> ShowMetadata {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ShowMetadata()
         }
         var meta = ShowMetadata()
-        meta.capabilities = obj["capabilities"] as? [String]
+        meta.capabilities = object["capabilities"] as? [String]
 
-        if let info = obj["model_info"] as? [String: Any] {
+        if let info = object["model_info"] as? [String: Any] {
             // Sorted keys: deterministic pick if several `*.context_length`
             // keys ever coexist (nondeterministic dictionary order is a known
             // trap — see the TemplateResolver грабли).
             for key in info.keys.sorted() where key.hasSuffix(".context_length") {
-                if let n = info[key] as? Int { meta.architectureContextLength = n; break }
-                if let d = info[key] as? Double { meta.architectureContextLength = Int(d); break }
+                if let n = info[key] as? Int {
+                    meta.architectureContextLength = n
+                    break
+                }
+                if let d = info[key] as? Double {
+                    meta.architectureContextLength = Int(d)
+                    break
+                }
             }
         }
-        if let params = obj["parameters"] as? String {
+        if let params = object["parameters"] as? String {
             for line in params.components(separatedBy: "\n") {
                 let parts = line.split(separator: " ")
                 if parts.count >= 2, parts[0] == "num_ctx", let n = Int(parts[1]) {
-                    meta.modelfileNumCtx = n
+                    meta.modelfileContextLength = n
                 }
             }
         }

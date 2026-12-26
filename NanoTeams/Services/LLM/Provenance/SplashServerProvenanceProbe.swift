@@ -36,17 +36,9 @@ nonisolated struct SplashServerProvenanceProbe: ServerProvenanceProbe {
     func probeServingEngine(config _: LLMConfig) async -> ServerProvenance.Engine? { nil }
 
     private func status(config: LLMConfig) async -> SplashClient.StatusResponse? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        var request = URLRequest(url: baseURL.appendingPathComponent("status"))
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode)
-        else { return nil }
-        return try? JSONCoderFactory.makeWireDecoder().decode(SplashClient.StatusResponse.self, from: data)
+        await LLMHTTP.getDecoded(
+            SplashClient.StatusResponse.self, path: "status", config: config,
+            session: session, tokenResolver: tokenResolver)
     }
 
     private static func present(_ raw: String?) -> String? {

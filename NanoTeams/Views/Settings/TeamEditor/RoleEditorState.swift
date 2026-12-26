@@ -232,21 +232,38 @@ extension RoleEditorState {
         globalModel: String
     ) {
         let normalized = baseURL.normalizedBaseURL
-        guard provider.modelChosenByServer, !normalized.isEmpty,
-              draftLLMOverride?.unreadable == nil
-        else { return }
         let url = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty || !llmModelName.isEmpty || llmProviderOverride != nil else { return }
+        guard provider.modelChosenByServer, !normalized.isEmpty, draftLLMOverride?.unreadable == nil else { return }
+        guard shouldAdoptServedModel(
+            served,
+            trimmedURL: url,
+            normalizedBaseURL: normalized,
+            provider: provider,
+            globalProvider: globalProvider,
+            globalBaseURL: globalBaseURL,
+            globalModel: globalModel
+        ) else { return }
+        llmModelName = served.suggestedName
+    }
+
+    private func shouldAdoptServedModel(
+        _ served: ServedModel,
+        trimmedURL: String,
+        normalizedBaseURL: String,
+        provider: LLMProvider,
+        globalProvider: LLMProvider,
+        globalBaseURL: String,
+        globalModel: String
+    ) -> Bool {
+        let hasOverride = !trimmedURL.isEmpty || !llmModelName.isEmpty || llmProviderOverride != nil
+        guard hasOverride else { return false }
         let effectiveProvider = llmProviderOverride ?? globalProvider
-        let effectiveURL = (url.isEmpty ? globalBaseURL : url).normalizedBaseURL
-        guard effectiveProvider == provider, effectiveURL == normalized else { return }
-        let globalMatches = globalProvider == provider
-            && globalBaseURL.normalizedBaseURL == normalized
+        let effectiveURL = (trimmedURL.isEmpty ? globalBaseURL : trimmedURL).normalizedBaseURL
+        guard effectiveProvider == provider, effectiveURL == normalizedBaseURL else { return false }
         if !llmModelName.isEmpty {
-            guard !served.answers(to: llmModelName) else { return }
-            llmModelName = served.suggestedName
-        } else if !globalMatches || !served.answers(to: globalModel) {
-            llmModelName = served.suggestedName
+            return !served.answers(to: llmModelName)
         }
+        let globalMatches = globalProvider == provider && globalBaseURL.normalizedBaseURL == normalizedBaseURL
+        return !globalMatches || !served.answers(to: globalModel)
     }
 }

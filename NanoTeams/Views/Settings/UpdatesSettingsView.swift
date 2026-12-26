@@ -18,14 +18,14 @@ struct UpdatesSettingsView: View {
         @Bindable var bindableConfig = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 StarOnGitHubBanner()
 
                 versionStatusCard
 
                 backgroundCheckCard(interval: $bindableConfig.appUpdateCheckInterval)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .scrollContentBackground(.hidden)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -103,20 +103,20 @@ struct UpdatesSettingsView: View {
     @ViewBuilder
     private var statusLine: some View {
         if let failure = appUpdateState.lastCheckFailure {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
                 Text(failure)
                     .font(Typography.caption)
                     .foregroundStyle(Colors.error)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.errorTint)
         } else if appUpdateState.hasNewerRelease, let latest = appUpdateState.latestRelease {
             let lines = WatchtowerAppUpdateCard.displayBodyLines(latest.body)
             let visibleLines = isNotesExpanded ? lines : Array(lines.prefix(Self.defaultVisibleNoteLines))
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     StatusGlyph(glyph: TerminalGlyph.bullet, color: Colors.accent)
                     Text("New version \(latest.tag) is available")
                         .font(Typography.subheadlineMedium)
@@ -160,24 +160,24 @@ struct UpdatesSettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.accentTint)
         } else if appUpdateState.lastCheckedAt != nil, !appUpdateState.isChecking {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.done, color: Colors.success)
                 Text("You're on the latest version")
                     .font(Typography.subheadline)
                     .foregroundStyle(Colors.success)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.successTint)
         }
     }
 
     @ViewBuilder
     private var actionRow: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if let latest = appUpdateState.latestRelease, appUpdateState.hasNewerRelease {
                 Button {
                     URLOpener.open(latest.htmlURL) { store.lastErrorMessage = $0 }
@@ -250,9 +250,9 @@ struct UpdatesSettingsView: View {
 #Preview("Update Available") {
     @Previewable @State var store = PreviewStore.make()
     @Previewable @State var config: StoreConfiguration = {
-        let cfg = PreviewStore.configuration()
-        cfg.lastAppUpdateCheckAt = Date().addingTimeInterval(-300)
-        cfg.cachedAppUpdateRelease = AppUpdateChecker.Release(
+        let config = PreviewStore.configuration()
+        config.lastAppUpdateCheckAt = Date().addingTimeInterval(-300)
+        config.cachedAppUpdateRelease = AppUpdateChecker.Release(
             tag: "v9.2.0",
             name: "v9.2.0 — Phosphor Terminal & Faster Search",
             htmlURL: AppURLs.githubRepository,
@@ -267,7 +267,7 @@ struct UpdatesSettingsView: View {
             - Fixed double-chevron menus in Team Editor and Exploratory Search
             """
         )
-        return cfg
+        return config
     }()
     @Previewable @State var defaults: UserDefaults = {
         let suiteName = "com.nanoteams.preview.updates.available"

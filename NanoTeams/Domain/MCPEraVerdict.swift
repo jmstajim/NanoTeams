@@ -83,45 +83,86 @@ nonisolated enum MCPEraVerdict: Hashable, Sendable {
     ) -> MCPEraVerdict {
         switch answer {
         case .result(let result):
-            switch MCPWire.resultType(of: result) {
-            case .complete:
-                break
-            case .inputRequired:
-                return .fail(.inputRequired)
-            case .unrecognized(let type):
-                return .fail(.unknownResultType(type))
-            }
-            if let supported = MCPWire.supportedVersions(fromDiscoverResult: result, cappedForDisplay: false) {
-                if supported.contains(asked), modernRevisions.contains(asked) {
-                    return .modern(version: asked, result: result)
-                }
-                if let modern = supported.first(where: modernRevisions.contains) {
-                    return .modern(version: modern, result: result)
-                }
-                if supported.contains(where: handshakeRevisions.contains) { return .legacy }
-                return .fail(.unsupported(serverSupports: Array(supported.prefix(MCPWire.maxListedVersions))))
-            }
-            guard let named = MCPWire.negotiatedProtocolVersion(from: result) else {
-                return .modern(version: asked, result: result)
-            }
-            return modernRevisions.contains(named)
-                ? .modern(version: named, result: result)
-                : .fail(.unsupported(serverSupports: [named]))
-
+            return verdictForResult(
+                result, asked: asked, modernRevisions: modernRevisions, handshakeRevisions: handshakeRevisions
+            )
         case .refused(let code, _, let data) where code == MCPErrorCode.unsupportedProtocolVersion:
-            let supported = MCPWire.supportedVersions(fromErrorData: data, cappedForDisplay: false)
-            let modern = supported.contains(asked) && modernRevisions.contains(asked)
-                ? asked : supported.first(where: modernRevisions.contains)
-            if let modern, !retried { return .retry(version: modern) }
-            if supported.contains(where: handshakeRevisions.contains) { return .legacy }
-            return .fail(.unsupported(serverSupports: Array(supported.prefix(MCPWire.maxListedVersions))))
-
+            return verdictForUnsupportedVersion(
+                data: data, asked: asked, retried: retried,
+                modernRevisions: modernRevisions, handshakeRevisions: handshakeRevisions
+            )
         case .refused(let code, let message, _)
             where code == MCPErrorCode.headerMismatch || code == MCPErrorCode.missingRequiredClientCapability:
             return .fail(.refused(code: code, message: message))
-
         case .refused, .noAnswer:
             return .legacy
         }
+    }
+
+    private static func verdictForResult(
+        _ result: JSONValue,
+        asked: String,
+        modernRevisions: Set<String>,
+        handshakeRevisions: Set<String>
+    ) -> MCPEraVerdict {
+        switch MCPWire.resultType(of: result) {
+        case .complete:
+            break
+        case .inputRequired:
+            return .fail(.inputRequired)
+        case .unrecognized(let type):
+            return .fail(.unknownResultType(type))
+        }
+        if let supported = MCPWire.supportedVersions(fromDiscoverResult: result, cappedForDisplay: false) {
+            return verdictForSupportedVersions(
+                supported, result: result, asked: asked,
+                modernRevisions: modernRevisions, handshakeRevisions: handshakeRevisions
+            )
+        }
+        guard let named = MCPWire.negotiatedProtocolVersion(from: result) else {
+            return .modern(version: asked, result: result)
+        }
+        return modernRevisions.contains(named)
+            ? .modern(version: named, result: result)
+            : .fail(.unsupported(serverSupports: [named]))
+    }
+
+    private static func verdictForSupportedVersions(
+        _ supported: [String],
+        result: JSONValue,
+        asked: String,
+        modernRevisions: Set<String>,
+        handshakeRevisions: Set<String>
+    ) -> MCPEraVerdict {
+        if let modern = preferredModernRevision(in: supported, asked: asked, modernRevisions: modernRevisions) {
+            return .modern(version: modern, result: result)
+        }
+        if supported.contains(where: handshakeRevisions.contains) { return .legacy }
+        return .fail(.unsupported(serverSupports: Array(supported.prefix(MCPWire.maxListedVersions))))
+    }
+
+    private static func verdictForUnsupportedVersion(
+        data: JSONValue?,
+        asked: String,
+        retried: Bool,
+        modernRevisions: Set<String>,
+        handshakeRevisions: Set<String>
+    ) -> MCPEraVerdict {
+        let supported = MCPWire.supportedVersions(fromErrorData: data, cappedForDisplay: false)
+        if let modern = preferredModernRevision(in: supported, asked: asked, modernRevisions: modernRevisions),
+           !retried {
+            return .retry(version: modern)
+        }
+        if supported.contains(where: handshakeRevisions.contains) { return .legacy }
+        return .fail(.unsupported(serverSupports: Array(supported.prefix(MCPWire.maxListedVersions))))
+    }
+
+    private static func preferredModernRevision(
+        in supported: [String],
+        asked: String,
+        modernRevisions: Set<String>
+    ) -> String? {
+        if supported.contains(asked), modernRevisions.contains(asked) { return asked }
+        return supported.first(where: modernRevisions.contains)
     }
 }

@@ -40,21 +40,18 @@ nonisolated extension SupervisorInquiry {
     private static func decode(from decoder: Decoder) throws -> SupervisorInquiry {
         let c = try decoder.container(keyedBy: CodingKeys.self)
 
-        let rawHeadline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
-        let headline = rawHeadline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !headline.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .headline, in: c,
-                debugDescription: "A questionnaire needs a headline — one line naming what it "
-                    + "is about. Every surface that shows a supervisor question shows this.")
-        }
-        guard headline.count <= SupervisorInquiryLimits.maxHeadlineCharacters else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .headline, in: c,
-                debugDescription: "Headline is \(headline.count) characters; the limit is "
+        let headline = try decodeRequiredTrimmedText(
+            from: c,
+            forKey: .headline,
+            maxLength: SupervisorInquiryLimits.maxHeadlineCharacters,
+            emptyMessage: "A questionnaire needs a headline — one line naming what it "
+                + "is about. Every surface that shows a supervisor question shows this.",
+            tooLongMessage: { count in
+                "Headline is \(count) characters; the limit is "
                     + "\(SupervisorInquiryLimits.maxHeadlineCharacters). Put the detail in a "
-                    + "question, not in the headline.")
-        }
+                    + "question, not in the headline."
+            }
+        )
 
         let raw = try c.decodeIfPresent([Failable<SupervisorInquiryQuestion>].self, forKey: .questions) ?? []
         return try SupervisorInquiry(
@@ -130,72 +127,12 @@ nonisolated extension SupervisorInquiryQuestion {
 
     private static func decode(from decoder: Decoder) throws -> SupervisorInquiryQuestion {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-
-        let rawPrompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
-        let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .prompt, in: c, debugDescription: "A question needs a `prompt`.")
-        }
-        guard prompt.count <= SupervisorInquiryLimits.maxPromptCharacters else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .prompt, in: c,
-                debugDescription: "Question prompt is \(prompt.count) characters; the limit is "
-                    + "\(SupervisorInquiryLimits.maxPromptCharacters).")
-        }
-
-        let rawKind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
-        guard let kind = SupervisorInquiryKind.fromLooseString(rawKind) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .kind, in: c,
-                debugDescription: "Unknown kind `\(rawKind)`. Use one of: "
-                    + SupervisorInquiryKind.allCases.map(\.rawValue).joined(separator: ", ") + ".")
-        }
-
-        let rawOptions = try c.decodeIfPresent([Failable<SupervisorInquiryOption>].self, forKey: .options) ?? []
-        let options = rawOptions.compactMap(\.value)
-
-        if kind.isChoice {
-            guard !options.isEmpty else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .options, in: c,
-                    debugDescription: "`\(kind.rawValue)` needs at least one option. Use "
-                        + "free_text when there is nothing to choose between.")
-            }
-            guard options.count <= SupervisorInquiryLimits.maxOptionsPerQuestion else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .options, in: c,
-                    debugDescription: "\(options.count) options; the limit is "
-                        + "\(SupervisorInquiryLimits.maxOptionsPerQuestion).")
-            }
-            var seen = Set<String>()
-            for option in options where !seen.insert(option.id).inserted {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .options, in: c,
-                    debugDescription: "Duplicate option id `\(option.id)` in question "
-                        + "`\(prompt.prefix(60))`.")
-            }
-        } else if !options.isEmpty {
-            // Contradiction, not a shorthand: silently keeping the options would show a choice
-            // the kind says does not exist, and silently dropping them would delete work the
-            // model did. Both put something in front of the human nobody authored.
-            throw DecodingError.dataCorruptedError(
-                forKey: .kind, in: c,
-                debugDescription: "`free_text` carries \(options.count) option(s). Use "
-                    + "single_choice or multi_choice to offer them.")
-        }
-
+        let prompt = try decodePrompt(from: c)
+        let kind = try decodeKind(from: c)
+        let options = try decodeOptions(from: c, kind: kind, prompt: prompt)
         let rawID = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         let id = SupervisorInquiryIdentity.resolve(rawID, fallbackFrom: prompt)
-        let rawDetail = try c.decodeIfPresent(String.self, forKey: .detail)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let rawDetail, rawDetail.count > SupervisorInquiryLimits.maxDetailCharacters {
-            throw DecodingError.dataCorruptedError(
-                forKey: .detail, in: c,
-                debugDescription: "Question detail is \(rawDetail.count) characters; the limit "
-                    + "is \(SupervisorInquiryLimits.maxDetailCharacters). A detail is one line "
-                    + "under the question, not the answer to it.")
-        }
+        let detail = try decodeDetail(from: c)
 
         // Read, never required: the model is not asked for this key, but the PERSISTED
         // questionnaire carries one (`StepExecution.supervisorInquiry` decodes through here),
@@ -207,8 +144,99 @@ nonisolated extension SupervisorInquiryQuestion {
 
         return SupervisorInquiryQuestion(
             id: id, prompt: prompt,
-            detail: (rawDetail?.isEmpty ?? true) ? nil : rawDetail,
+            detail: detail,
             kind: kind, options: options, recommendedOptionID: resolved)
+    }
+
+    private static func decodePrompt(
+        from c: KeyedDecodingContainer<CodingKeys>
+    ) throws -> String {
+        try decodeRequiredTrimmedText(
+            from: c,
+            forKey: .prompt,
+            maxLength: SupervisorInquiryLimits.maxPromptCharacters,
+            emptyMessage: "A question needs a `prompt`.",
+            tooLongMessage: { count in
+                "Question prompt is \(count) characters; the limit is "
+                    + "\(SupervisorInquiryLimits.maxPromptCharacters)."
+            }
+        )
+    }
+
+    private static func decodeKind(
+        from c: KeyedDecodingContainer<CodingKeys>
+    ) throws -> SupervisorInquiryKind {
+        let rawKind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        guard let kind = SupervisorInquiryKind.fromLooseString(rawKind) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: c,
+                debugDescription: "Unknown kind `\(rawKind)`. Use one of: "
+                    + SupervisorInquiryKind.allCases.map(\.rawValue).joined(separator: ", ") + ".")
+        }
+        return kind
+    }
+
+    private static func decodeOptions(
+        from c: KeyedDecodingContainer<CodingKeys>,
+        kind: SupervisorInquiryKind,
+        prompt: String
+    ) throws -> [SupervisorInquiryOption] {
+        let rawOptions = try c.decodeIfPresent([Failable<SupervisorInquiryOption>].self, forKey: .options) ?? []
+        let options = rawOptions.compactMap(\.value)
+        if kind.isChoice {
+            try validateChoiceOptions(options, kind: kind, prompt: prompt, in: c)
+        } else if !options.isEmpty {
+            // Contradiction, not a shorthand: silently keeping the options would show a choice
+            // the kind says does not exist, and silently dropping them would delete work the
+            // model did. Both put something in front of the human nobody authored.
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: c,
+                debugDescription: "`free_text` carries \(options.count) option(s). Use "
+                    + "single_choice or multi_choice to offer them.")
+        }
+        return options
+    }
+
+    private static func validateChoiceOptions(
+        _ options: [SupervisorInquiryOption],
+        kind: SupervisorInquiryKind,
+        prompt: String,
+        in c: KeyedDecodingContainer<CodingKeys>
+    ) throws {
+        guard !options.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .options, in: c,
+                debugDescription: "`\(kind.rawValue)` needs at least one option. Use "
+                    + "free_text when there is nothing to choose between.")
+        }
+        guard options.count <= SupervisorInquiryLimits.maxOptionsPerQuestion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .options, in: c,
+                debugDescription: "\(options.count) options; the limit is "
+                    + "\(SupervisorInquiryLimits.maxOptionsPerQuestion).")
+        }
+        var seen = Set<String>()
+        for option in options where !seen.insert(option.id).inserted {
+            throw DecodingError.dataCorruptedError(
+                forKey: .options, in: c,
+                debugDescription: "Duplicate option id `\(option.id)` in question "
+                    + "`\(prompt.prefix(60))`.")
+        }
+    }
+
+    private static func decodeDetail(
+        from c: KeyedDecodingContainer<CodingKeys>
+    ) throws -> String? {
+        let rawDetail = try c.decodeIfPresent(String.self, forKey: .detail)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawDetail, rawDetail.count > SupervisorInquiryLimits.maxDetailCharacters {
+            throw DecodingError.dataCorruptedError(
+                forKey: .detail, in: c,
+                debugDescription: "Question detail is \(rawDetail.count) characters; the limit "
+                    + "is \(SupervisorInquiryLimits.maxDetailCharacters). A detail is one line "
+                    + "under the question, not the answer to it.")
+        }
+        return (rawDetail?.isEmpty ?? true) ? nil : rawDetail
     }
 }
 
@@ -223,19 +251,17 @@ nonisolated extension SupervisorInquiryOption {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawLabel = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .label, in: c, debugDescription: "An option needs a `label`.")
-        }
-        guard label.count <= SupervisorInquiryLimits.maxOptionLabelCharacters else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .label, in: c,
-                debugDescription: "Option label is \(label.count) characters; the limit is "
+        let label = try decodeRequiredTrimmedText(
+            from: c,
+            forKey: .label,
+            maxLength: SupervisorInquiryLimits.maxOptionLabelCharacters,
+            emptyMessage: "An option needs a `label`.",
+            tooLongMessage: { count in
+                "Option label is \(count) characters; the limit is "
                     + "\(SupervisorInquiryLimits.maxOptionLabelCharacters). Put the reasoning "
-                    + "in `detail`.")
-        }
+                    + "in `detail`."
+            }
+        )
         let rawID = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         let rawDetail = try c.decodeIfPresent(String.self, forKey: .detail)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,6 +280,26 @@ nonisolated extension SupervisorInquiryOption {
 }
 
 // MARK: - Identity
+
+nonisolated private func decodeRequiredTrimmedText<Key: CodingKey>(
+    from container: KeyedDecodingContainer<Key>,
+    forKey key: Key,
+    maxLength: Int,
+    emptyMessage: String,
+    tooLongMessage: (Int) -> String
+) throws -> String {
+    let raw = try container.decodeIfPresent(String.self, forKey: key) ?? ""
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+        throw DecodingError.dataCorruptedError(
+            forKey: key, in: container, debugDescription: emptyMessage)
+    }
+    guard trimmed.count <= maxLength else {
+        throw DecodingError.dataCorruptedError(
+            forKey: key, in: container, debugDescription: tooLongMessage(trimmed.count))
+    }
+    return trimmed
+}
 
 /// Resolves the id of a question or an option.
 ///

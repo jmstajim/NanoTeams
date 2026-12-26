@@ -7,10 +7,10 @@ struct DebugSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 debugCard
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

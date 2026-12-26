@@ -3,9 +3,21 @@ import Foundation
 private typealias TN = ToolNames
 private typealias JS = JSONSchema
 
+// MARK: - Shared Computer Use Protocol
+
+nonisolated private protocol ComputerUseToolHandler: SignalToolHandler {}
+
+nonisolated extension ComputerUseToolHandler {
+    static var category: ToolCategory { .computerUse }
+
+    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
+        await handleComputerUseSignal(tool: Self.name, args: args)
+    }
+}
+
 // MARK: - screen_capture
 
-nonisolated struct ScreenCaptureTool: ToolHandler {
+nonisolated struct ScreenCaptureTool: ComputerUseToolHandler {
     static let name = TN.screenCapture
     static let schema = ToolSchema(
         name: TN.screenCapture,
@@ -24,21 +36,11 @@ nonisolated struct ScreenCaptureTool: ToolHandler {
             required: []
         )
     )
-    static let category: ToolCategory = .computerUse
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            try signalResult(tool: Self.name, args: args)
-        }
-    }
 }
 
 // MARK: - ui_click
 
-nonisolated struct UIClickTool: ToolHandler {
+nonisolated struct UIClickTool: ComputerUseToolHandler {
     static let name = TN.uiClick
     static let schema = ToolSchema(
         name: TN.uiClick,
@@ -57,22 +59,11 @@ nonisolated struct UIClickTool: ToolHandler {
             required: ["x", "y"]
         )
     )
-    static let category: ToolCategory = .computerUse
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            try signalResult(tool: Self.name, args: args)
-        }
-    }
-
 }
 
 // MARK: - ui_type
 
-nonisolated struct UITypeTool: ToolHandler {
+nonisolated struct UITypeTool: ComputerUseToolHandler {
     static let name = TN.uiType
     static let schema = ToolSchema(
         name: TN.uiType,
@@ -88,27 +79,17 @@ nonisolated struct UITypeTool: ToolHandler {
             required: ["text"]
         )
     )
-    static let category: ToolCategory = .computerUse
     /// The body names models send text under, and `content` — but never `text` itself, which
     /// is declared. Before 2026-11-09 a resolver inside the handler took these and then any
     /// single remaining string, while the approval gate took them with the structural keys
     /// excluded: two readings of one call.
     static let undeclaredArguments = ToolArgumentVocabulary.aliases(
         ["content"] + ToolArgumentVocabulary.bodyAlternatives.filter { $0 != "text" }, of: "text")
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            try signalResult(tool: Self.name, args: args)
-        }
-    }
 }
 
 // MARK: - ui_key
 
-nonisolated struct UIKeyTool: ToolHandler {
+nonisolated struct UIKeyTool: ComputerUseToolHandler {
     static let name = TN.uiKey
     static let schema = ToolSchema(
         name: TN.uiKey,
@@ -121,22 +102,12 @@ nonisolated struct UIKeyTool: ToolHandler {
             required: ["keys"]
         )
     )
-    static let category: ToolCategory = .computerUse
     static let undeclaredArguments = ToolArgumentVocabulary.aliases(["key"], of: "keys")
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            try signalResult(tool: Self.name, args: args)
-        }
-    }
 }
 
 // MARK: - ui_scroll
 
-nonisolated struct UIScrollTool: ToolHandler {
+nonisolated struct UIScrollTool: ComputerUseToolHandler {
     static let name = TN.uiScroll
     static let schema = ToolSchema(
         name: TN.uiScroll,
@@ -152,16 +123,6 @@ nonisolated struct UIScrollTool: ToolHandler {
             required: ["x", "y"]
         )
     )
-    static let category: ToolCategory = .computerUse
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            try signalResult(tool: Self.name, args: args)
-        }
-    }
 }
 
 // MARK: - Shared
@@ -172,6 +133,14 @@ nonisolated struct UIScrollTool: ToolHandler {
 /// The action comes from `ComputerUseArguments` — the resolver the approval gate judges with —
 /// so the handler emits exactly what was approved. A missing argument throws its own name
 /// (`ToolArgumentError.missingRequired`), which is the refusal the model reads.
+nonisolated private func handleComputerUseSignal(
+    tool: String, args: [String: Any]
+) async -> ToolExecutionResult {
+    await ToolErrorHandler.execute(toolName: tool, args: args) {
+        try signalResult(tool: tool, args: args)
+    }
+}
+
 nonisolated private func signalResult(tool: String, args: [String: Any]) throws -> ToolExecutionResult {
     guard let action = try ComputerUseArguments.action(canonicalName: tool, args: args) else {
         preconditionFailure("\(tool) is a computer-use tool")

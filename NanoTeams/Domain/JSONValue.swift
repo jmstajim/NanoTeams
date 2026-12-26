@@ -199,24 +199,32 @@ nonisolated extension JSONValue {
         case let string as String:
             return .string(string)
         case let array as [Any]:
-            var converted: [JSONValue] = []
-            converted.reserveCapacity(array.count)
-            for element in array {
-                guard let value = fromFoundation(element) else { return nil }
-                converted.append(value)
-            }
-            return .array(converted)
+            return fromFoundationArray(array)
         case let dictionary as [String: Any]:
-            var converted: [String: JSONValue] = [:]
-            converted.reserveCapacity(dictionary.count)
-            for (key, element) in dictionary {
-                guard let value = fromFoundation(element) else { return nil }
-                converted[key] = value
-            }
-            return .object(converted)
+            return fromFoundationDictionary(dictionary)
         default:
             return nil
         }
+    }
+
+    private static func fromFoundationArray(_ array: [Any]) -> JSONValue? {
+        var converted: [JSONValue] = []
+        converted.reserveCapacity(array.count)
+        for element in array {
+            guard let value = fromFoundation(element) else { return nil }
+            converted.append(value)
+        }
+        return .array(converted)
+    }
+
+    private static func fromFoundationDictionary(_ dictionary: [String: Any]) -> JSONValue? {
+        var converted: [String: JSONValue] = [:]
+        converted.reserveCapacity(dictionary.count)
+        for (key, element) in dictionary {
+            guard let value = fromFoundation(element) else { return nil }
+            converted[key] = value
+        }
+        return .object(converted)
     }
 
     /// `NSNumber` erases the difference between `true` and `1` — both answer `1` to
@@ -333,32 +341,41 @@ nonisolated extension JSONValue {
             // decoding (both `fromFoundation` and `JSONDecoder` refuse it) — only by
             // construction in code — and rendering it as `null` keeps the canonical form
             // total instead of throwing from a hash.
-            out += value.isFinite ? Self.canonicalDouble(value) : "null"
+            out += Self.canonicalDouble(value)
         case .string(let value):
             Self.appendQuoted(value, to: &out)
         case .array(let elements):
-            out += "["
-            for (index, element) in elements.enumerated() {
-                if index > 0 { out += "," }
-                element.appendCanonical(to: &out)
-            }
-            out += "]"
+            Self.appendCanonicalArray(elements, to: &out)
         case .object(let members):
-            out += "{"
-            for (index, key) in Self.canonicalKeyOrder(members).enumerated() {
-                if index > 0 { out += "," }
-                Self.appendQuoted(key, to: &out)
-                out += ":"
-                members[key]?.appendCanonical(to: &out)
-            }
-            out += "}"
+            Self.appendCanonicalObject(members, to: &out)
         }
+    }
+
+    private static func appendCanonicalArray(_ elements: [JSONValue], to out: inout String) {
+        out += "["
+        for (index, element) in elements.enumerated() {
+            if index > 0 { out += "," }
+            element.appendCanonical(to: &out)
+        }
+        out += "]"
+    }
+
+    private static func appendCanonicalObject(_ members: [String: JSONValue], to out: inout String) {
+        out += "{"
+        for (index, key) in canonicalKeyOrder(members).enumerated() {
+            if index > 0 { out += "," }
+            appendQuoted(key, to: &out)
+            out += ":"
+            members[key]?.appendCanonical(to: &out)
+        }
+        out += "}"
     }
 
     /// Renders a finite `Double` in the shortest form that round-trips, dropping the
     /// `.0` tail Swift adds to integral values so `2` and `2.0` cannot pin differently
     /// through the `int`/`double` split.
     private static func canonicalDouble(_ value: Double) -> String {
+        guard value.isFinite else { return "null" }
         if value == value.rounded(), abs(value) < 1e15 {
             return String(Int(value))
         }
@@ -369,23 +386,25 @@ nonisolated extension JSONValue {
     /// `.withoutEscapingSlashes`. Control characters are escaped as `\u00XX` rather than
     /// emitted raw, so a description carrying an ANSI escape cannot break the canonical
     /// form it is being hashed through.
+    private static let escapedScalars: [Unicode.Scalar: String] = [
+        "\"": "\\\"",
+        "\\": "\\\\",
+        "\u{08}": "\\b",
+        "\u{0C}": "\\f",
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+    ]
+
     private static func appendQuoted(_ string: String, to out: inout String) {
         out += "\""
         for scalar in string.unicodeScalars {
-            switch scalar {
-            case "\"": out += "\\\""
-            case "\\": out += "\\\\"
-            case "\u{08}": out += "\\b"
-            case "\u{0C}": out += "\\f"
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            default:
-                if scalar.value < 0x20 {
-                    out += String(format: "\\u%04x", scalar.value)
-                } else {
-                    out.unicodeScalars.append(scalar)
-                }
+            if let escaped = escapedScalars[scalar] {
+                out += escaped
+            } else if scalar.value < 0x20 {
+                out += String(format: "\\u%04x", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
             }
         }
         out += "\""

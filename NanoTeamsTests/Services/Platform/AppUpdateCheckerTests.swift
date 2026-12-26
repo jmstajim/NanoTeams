@@ -196,9 +196,9 @@ final class AppUpdateCheckerTests: XCTestCase {
 
         _ = try await sut.fetchLatestRelease()
 
-        let req = try XCTUnwrap(mock.capturedRequest)
-        XCTAssertTrue(req.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("NanoTeams/") ?? false)
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Accept"), "application/vnd.github+json")
+        let request = try XCTUnwrap(mock.capturedRequest)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("NanoTeams/") ?? false)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/vnd.github+json")
     }
 
     // MARK: - Error paths

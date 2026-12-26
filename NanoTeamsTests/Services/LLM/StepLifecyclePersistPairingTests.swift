@@ -89,11 +89,17 @@ final class StepLifecyclePersistPairingTests: XCTestCase {
     /// away legitimately; make that claim in the diff, with the grep that supports it.
     func testThePinIsNotVacuous() throws {
         let lines = try lifecycleSource()
-        let transcripts = lines.filter { $0.contains("persistWireTranscript(") }.count
+        let directTranscripts = lines.filter { $0.contains("persistWireTranscript(") }.count
+        let helperCalls = lines.filter { $0.contains("await persistStepProgress(context:") }.count
+        // 1 definition (`persistStepProgress`) + 1 direct terminal arm (`handlePermanentStepError`)
+        // + 7 calls to `persistStepProgress` = 8 terminal/suspend arms.
         XCTAssertGreaterThanOrEqual(
-            transcripts, 8,
+            directTranscripts, 2,
+            "Expected both `persistStepProgress` and `handlePermanentStepError` to persist transcripts.")
+        let coveredArms = (directTranscripts - 1) + helperCalls
+        XCTAssertGreaterThanOrEqual(
+            coveredArms, 8,
             "runStep is expected to have at least 8 terminal/suspend arms, each persisting "
-                + "the transcript. Far fewer means the calls moved behind a helper and this "
-                + "pin no longer sees them — re-point it at the new seam rather than deleting it.")
+                + "the transcript and token usage together (direct + `persistStepProgress`).")
     }
 }

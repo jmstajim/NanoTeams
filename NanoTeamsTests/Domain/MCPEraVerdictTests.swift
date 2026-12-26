@@ -168,11 +168,11 @@ final class MCPEraVerdictTests: XCTestCase {
     /// identifies a modern server and fails as incompatible rather than falling back to
     /// `initialize`.
     func testAnUnfinishedDiscoverResultFailsRatherThanFallingBackToLegacy() {
-        let inputReq: JSONValue = .object([
+        let inputRequest: JSONValue = .object([
             "resultType": .string("input_required"),
             "supportedVersions": .array([.string("2026-07-28")]),
         ])
-        XCTAssertEqual(verdict(.result(inputReq)), .fail(.inputRequired))
+        XCTAssertEqual(verdict(.result(inputRequest)), .fail(.inputRequired))
 
         let streaming: JSONValue = .object([
             "resultType": .string("streaming"),

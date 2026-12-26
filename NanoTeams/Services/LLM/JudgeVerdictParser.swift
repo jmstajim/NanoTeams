@@ -235,8 +235,8 @@ nonisolated enum JudgeVerdictParser {
     /// interior agree on what counts as whitespace. Foundation's `.whitespacesAndNewlines`
     /// diverges (it also strips U+200B), which would let an invisible char pad the verdict and
     /// slip past the "no surrounding text" property. Callers should stream-clean with THIS.
-    static func whitespaceTrimmed(_ s: String) -> String {
-        let noLeading = s.drop(while: \.isWhitespace)
+    static func whitespaceTrimmed(_ text: String) -> String {
+        let noLeading = text.drop(while: \.isWhitespace)
         return String(noLeading.reversed().drop(while: \.isWhitespace).reversed())
     }
 
@@ -260,43 +260,69 @@ nonisolated enum JudgeVerdictParser {
     /// Deliberately NOT a salvaging parser: an unbalanced or padded reply is uncertainty and
     /// must fail closed, and escapes are standard-JSON (string-interior only).
     static func scanSoleObject(_ raw: String) -> ScannedObject? {
-        let s = stripSurroundingFence(raw)
-        let chars = Array(s)
+        let chars = Array(stripSurroundingFence(raw))
         guard chars.first == "{" else { return nil }
+        var scanner = SoleObjectScanner()
+        for index in chars.indices {
+            if scanner.step(chars, at: index) { break }
+        }
+        guard let end = scanner.end else { return nil }
+        guard chars[(end + 1)...].allSatisfy(\.isWhitespace) else { return nil }
+        return ScannedObject(json: String(chars[0...end]), decisionKeyCount: scanner.decisionKeys)
+    }
+
+    private struct SoleObjectScanner {
         var depth = 0
         var inString = false
         var isEscaped = false
-        var stringStart: Int?       // content start: index after the opening quote
+        var stringStart: Int?
         var decisionKeys = 0
         var end: Int?
-        loop: for i in chars.indices {
-            let c = chars[i]
-            if isEscaped { isEscaped = false; continue }
-            if inString {
-                if c == "\\" {
-                    isEscaped = true
-                } else if c == "\"" {
-                    if depth == 1, let start = stringStart, isKeyPosition(chars, afterCloseAt: i),
-                       decodeJSONStringBody(String(chars[start..<i])) == "decision" {
-                        decisionKeys += 1
-                    }
-                    inString = false
-                    stringStart = nil
-                }
-                continue
+
+        mutating func step(_ chars: [Character], at index: Int) -> Bool {
+            let character = chars[index]
+            if isEscaped {
+                isEscaped = false
+                return false
             }
-            switch c {
-            case "\"": inString = true; stringStart = i + 1
-            case "{": depth += 1
-            case "}":
-                depth -= 1
-                if depth == 0 { end = i; break loop }
-            default: break
+            if inString {
+                stepInString(character, chars: chars, at: index)
+                return false
+            }
+            return stepOutsideString(character, at: index)
+        }
+
+        private mutating func stepInString(_ character: Character, chars: [Character], at index: Int) {
+            if character == "\\" {
+                isEscaped = true
+            } else if character == "\"" {
+                if depth == 1, let start = stringStart, isKeyPosition(chars, afterCloseAt: index),
+                   decodeJSONStringBody(String(chars[start..<index])) == "decision" {
+                    decisionKeys += 1
+                }
+                inString = false
+                stringStart = nil
             }
         }
-        guard let end else { return nil }                                       // unbalanced
-        guard chars[(end + 1)...].allSatisfy(\.isWhitespace) else { return nil } // trailing junk / second object
-        return ScannedObject(json: String(chars[0...end]), decisionKeyCount: decisionKeys)
+
+        private mutating func stepOutsideString(_ character: Character, at index: Int) -> Bool {
+            switch character {
+            case "\"":
+                inString = true
+                stringStart = index + 1
+            case "{":
+                depth += 1
+            case "}":
+                depth -= 1
+                if depth == 0 {
+                    end = index
+                    return true
+                }
+            default:
+                break
+            }
+            return false
+        }
     }
 
     /// True iff the next non-whitespace character after a closed string (at `i`, the closing
@@ -317,10 +343,10 @@ nonisolated enum JudgeVerdictParser {
 
     /// Strips a single surrounding ```/```json fence when the WHOLE reply is one fenced block
     /// (a tolerated convenience). Only fires when the reply both starts and ends with a fence.
-    private static func stripSurroundingFence(_ s: String) -> String {
-        guard s.hasPrefix("```"), s.hasSuffix("```"),
-              let firstNL = s.firstIndex(of: "\n") else { return s }
-        var inner = String(s[s.index(after: firstNL)...])
+    private static func stripSurroundingFence(_ text: String) -> String {
+        guard text.hasPrefix("```"), text.hasSuffix("```"),
+              let firstNL = text.firstIndex(of: "\n") else { return text }
+        var inner = String(text[text.index(after: firstNL)...])
         if let close = inner.range(of: "```", options: .backwards) {
             inner = String(inner[..<close.lowerBound])
         }

@@ -1,5 +1,30 @@
 import Foundation
 
+nonisolated extension MCPResourceTarget {
+    /// Expands this target into the concrete URI to send in `resources/read`.
+    /// Each variable value is percent-encoded using RFC 3986 unreserved characters so an
+    /// argument cannot break out of its URI segment or inject path/query delimiters.
+    func resolveURI(arguments: JSONValue) throws -> String {
+        switch self {
+        case .staticResource(let uri):
+            return uri
+        case .template(let uriTemplate, let variables):
+            let dict = arguments.objectValue ?? [:]
+            var values: [String: String] = [:]
+            for variable in variables {
+                guard let raw = dict[variable], let text = Self.scalarString(raw) else {
+                    throw MCPClientError.rpc(
+                        code: MCPErrorCode.invalidParams,
+                        message: "Missing required template variable “\(variable)”.",
+                        data: nil)
+                }
+                values[variable] = text
+            }
+            return Self.expand(uriTemplate: uriTemplate, values: values)
+        }
+    }
+}
+
 /// One external tool, as the tool runtime sees it: arguments in, envelope out.
 ///
 /// **Deliberately not a `ToolHandler`.** That protocol's conformers are listed in

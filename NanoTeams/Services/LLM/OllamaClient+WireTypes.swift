@@ -68,11 +68,11 @@ nonisolated extension OllamaClient {
             /// `unrecognized_keys`, while Ollama silently ignores an option it does not know. A
             /// silent miss is caught downstream — `BenchmarkProvenance.outputCapField` reads the
             /// recorded token counts back and reports a ceiling that did not hold.
-            var numPredict: Int?
+            var maxOutputTokens: Int?
 
             enum CodingKeys: String, CodingKey {
                 case temperature
-                case numPredict = "num_predict"
+                case maxOutputTokens = "num_predict"
             }
         }
     }
@@ -167,7 +167,7 @@ nonisolated extension OllamaClient {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 content = try c.decodeIfPresent(String.self, forKey: .content)
                 thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
-                toolCalls = (try? c.decodeIfPresent([ToolCallChunk].self, forKey: .toolCalls)) ?? nil
+                toolCalls = c.decodeOptional(forKey: .toolCalls)
             }
         }
 
@@ -264,19 +264,17 @@ nonisolated extension OllamaClient {
             message = try c.decodeIfPresent(Message.self, forKey: .message)
             done = try c.decodeIfPresent(Bool.self, forKey: .done)
             error = try c.decodeIfPresent(String.self, forKey: .error)
-            promptEvalCount = (try? c.decodeIfPresent(Int.self, forKey: .promptEvalCount)) ?? nil
-            promptEvalCachedCount =
-                (try? c.decodeIfPresent(Int.self, forKey: .promptEvalCachedCount)) ?? nil
-            evalCount = (try? c.decodeIfPresent(Int.self, forKey: .evalCount)) ?? nil
-            promptEvalDurationNs =
-                (try? c.decodeIfPresent(Double.self, forKey: .promptEvalDurationNs)) ?? nil
-            loadDurationNs = (try? c.decodeIfPresent(Double.self, forKey: .loadDurationNs)) ?? nil
-            evalDurationNs = (try? c.decodeIfPresent(Double.self, forKey: .evalDurationNs)) ?? nil
-            totalDurationNs = (try? c.decodeIfPresent(Double.self, forKey: .totalDurationNs)) ?? nil
+            promptEvalCount = c.decodeOptional(forKey: .promptEvalCount)
+            promptEvalCachedCount = c.decodeOptional(forKey: .promptEvalCachedCount)
+            evalCount = c.decodeOptional(forKey: .evalCount)
+            promptEvalDurationNs = c.decodeOptional(forKey: .promptEvalDurationNs)
+            loadDurationNs = c.decodeOptional(forKey: .loadDurationNs)
+            evalDurationNs = c.decodeOptional(forKey: .evalDurationNs)
+            totalDurationNs = c.decodeOptional(forKey: .totalDurationNs)
             // Lenient like every other diagnostic here, and `done_reason` being a String rather
             // than a number changes nothing about that: `error` above is strict because it carries
             // the failure, this one carries telemetry, and telemetry must never cost content.
-            doneReason = (try? c.decodeIfPresent(String.self, forKey: .doneReason)) ?? nil
+            doneReason = c.decodeOptional(forKey: .doneReason)
         }
     }
 

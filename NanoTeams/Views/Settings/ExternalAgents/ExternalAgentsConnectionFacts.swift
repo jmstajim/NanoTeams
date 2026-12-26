@@ -113,7 +113,7 @@ nonisolated enum ExternalAgentsConnectionFacts {
     /// (`HostedMCPStdioRelay.tokenFileFlag`). Three words a client's `args` takes one by one; the
     /// token folder has no space in its path, so they also paste into a shell as they are.
     static func bridgeArguments(tokenFilePath: String) -> String {
-        "\(NanoTeamsLauncher.mcpStdioFlag) \(HostedMCPStdioRelay.tokenFileFlag) \(tokenFilePath)"
+        "\(HostedMCPConstants.mcpStdioFlag) \(HostedMCPStdioRelay.tokenFileFlag) \(tokenFilePath)"
     }
 
     /// The call timeout a client needs, in seconds: the relay's own ceiling, with the margin over
@@ -480,13 +480,7 @@ nonisolated struct ExternalAgentsSettingsPresentation: Equatable, Sendable {
         let detail: String?
         let recommendsRotation: Bool
 
-        if !externalAgentsEnabled {
-            status = .disabled
-            title = "Off"
-            address = nil
-            detail = "Turn it on to let agents on this Mac connect."
-            recommendsRotation = false
-        } else {
+        if externalAgentsEnabled {
             switch listenerState {
             case .listening(let port):
                 status = .listening(port: port)
@@ -526,6 +520,12 @@ nonisolated struct ExternalAgentsSettingsPresentation: Equatable, Sendable {
                 detail = "Restart the server to let agents connect."
                 recommendsRotation = false
             }
+        } else {
+            status = .disabled
+            title = "Off"
+            address = nil
+            detail = "Turn it on to let agents on this Mac connect."
+            recommendsRotation = false
         }
 
         let rows = agents.map { record in

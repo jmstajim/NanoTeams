@@ -153,31 +153,31 @@ final class VocabVectorIndexTests: XCTestCase {
     }
 
     func testVectorForToken_returnsNormalizedRow() {
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0, 0.0]),
             ("account", [0.0, 1.0, 0.0]),
         ])
 
-        let userVec = idx.vector(for: "user")
+        let userVec = index.vector(for: "user")
         XCTAssertNotNil(userVec)
         XCTAssertEqual(userVec, [1.0, 0.0, 0.0])
     }
 
     func testVectorForToken_isCaseInsensitive() {
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0, 0.0]),
         ])
 
-        XCTAssertNotNil(idx.vector(for: "USER"))
-        XCTAssertNotNil(idx.vector(for: "User"))
-        XCTAssertEqual(idx.vector(for: "USER"), idx.vector(for: "user"))
+        XCTAssertNotNil(index.vector(for: "USER"))
+        XCTAssertNotNil(index.vector(for: "User"))
+        XCTAssertEqual(index.vector(for: "USER"), index.vector(for: "user"))
     }
 
     func testVectorForToken_returnsNilForUnknown() {
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0, 0.0]),
         ])
-        XCTAssertNil(idx.vector(for: "widget"))
+        XCTAssertNil(index.vector(for: "widget"))
     }
 
     func testNearestTokens_ranksByDescendingCosine() {
@@ -185,16 +185,16 @@ final class VocabVectorIndexTests: XCTestCase {
         // - "account" at 60° from user (cos = 0.5)
         // - "widget" at 90° from user (cos = 0)
         // - "профиль" at 30° from user (cos ≈ 0.866)
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0]),
             ("account", [cos(Float.pi / 3), sin(Float.pi / 3)]),          // 60°
             ("widget", [0.0, 1.0]),                                         // 90°
             ("профиль", [cos(Float.pi / 6), sin(Float.pi / 6)]),           // 30°
         ])
-        let query = idx.vector(for: "user")!
+        let query = index.vector(for: "user")!
 
-        let hits = idx.nearestTokens(
-            to: query, k: 10, threshold: 0, excluding: ["user"]
+        let hits = index.nearestTokens(
+            to: query, limit: 10, threshold: 0, excluding: ["user"]
         )
 
         // "user" must be excluded; остальные ordered by decreasing cosine.
@@ -207,16 +207,16 @@ final class VocabVectorIndexTests: XCTestCase {
     func testNearestTokens_threshold_filtersLowScores() {
         // Same fixture. Threshold 0.6 should exclude "widget" (cos 0) and
         // "account" (cos 0.5), keep only "профиль" (cos ~0.866).
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0]),
             ("account", [cos(Float.pi / 3), sin(Float.pi / 3)]),
             ("widget", [0.0, 1.0]),
             ("профиль", [cos(Float.pi / 6), sin(Float.pi / 6)]),
         ])
-        let query = idx.vector(for: "user")!
+        let query = index.vector(for: "user")!
 
-        let hits = idx.nearestTokens(
-            to: query, k: 10, threshold: 0.6, excluding: ["user"]
+        let hits = index.nearestTokens(
+            to: query, limit: 10, threshold: 0.6, excluding: ["user"]
         )
 
         XCTAssertEqual(hits.count, 1)
@@ -224,26 +224,26 @@ final class VocabVectorIndexTests: XCTestCase {
     }
 
     func testNearestTokens_capsAtK() {
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0]),
             ("a", [0.99, 0.01]),
             ("b", [0.98, 0.02]),
             ("c", [0.97, 0.03]),
         ])
-        let query = idx.vector(for: "user")!
+        let query = index.vector(for: "user")!
 
-        let hits = idx.nearestTokens(
-            to: query, k: 2, threshold: 0, excluding: ["user"]
+        let hits = index.nearestTokens(
+            to: query, limit: 2, threshold: 0, excluding: ["user"]
         )
         XCTAssertEqual(hits.count, 2, "k=2 must cap the result")
     }
 
     func testNearestTokens_dimsMismatch_returnsEmpty() {
-        let idx = makeIndex(tokensAndVectors: [
+        let index = makeIndex(tokensAndVectors: [
             ("user", [1.0, 0.0, 0.0]),
         ])
         // Mismatched dims — defensive path.
-        let hits = idx.nearestTokens(to: [1.0, 0.0], k: 10, threshold: 0)
+        let hits = index.nearestTokens(to: [1.0, 0.0], limit: 10, threshold: 0)
         XCTAssertTrue(hits.isEmpty)
     }
 

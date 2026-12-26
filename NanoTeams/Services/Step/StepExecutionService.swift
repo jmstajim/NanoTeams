@@ -24,30 +24,35 @@ nonisolated enum StepExecutionService {
         }
     }
 
+    private static func transitionStepStatus(
+        stepID: String,
+        from allowedFirst: StepStatus,
+        or allowedSecond: StepStatus,
+        to nextStatus: StepStatus,
+        in task: inout NTMSTask
+    ) {
+        guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
+        let currentStatus = task.runs[location.runIndex].steps[location.stepIndex].status
+        if currentStatus == allowedFirst || currentStatus == allowedSecond {
+            task.runs[location.runIndex].steps[location.stepIndex].status = nextStatus
+        }
+    }
+
     /// Sets a step's status to running if it's pending or paused.
     static func markStepRunning(stepID: String, in task: inout NTMSTask) {
-        guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-
-        let status = task.runs[location.runIndex].steps[location.stepIndex].status
-        if status == .pending || status == .paused {
-            task.runs[location.runIndex].steps[location.stepIndex].status = .running
-        }
+        transitionStepStatus(stepID: stepID, from: .pending, or: .paused, to: .running, in: &task)
     }
 
     /// Pauses a running step.
     static func pauseStep(stepID: String, in task: inout NTMSTask) {
-        guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-        let status = task.runs[location.runIndex].steps[location.stepIndex].status
-        if status == .running || status == .needsSupervisorInput {
-            task.runs[location.runIndex].steps[location.stepIndex].status = .paused
-        }
+        transitionStepStatus(stepID: stepID, from: .running, or: .needsSupervisorInput, to: .paused, in: &task)
     }
 
     /// Resets a step and all subsequent steps in the run.
     static func redoStep(stepID: String, in task: inout NTMSTask) {
         guard let location = task.locateStepInLatestRun(stepID: stepID) else { return }
-        for idx in location.stepIndex..<task.runs[location.runIndex].steps.count {
-            resetStep(&task.runs[location.runIndex].steps[idx])
+        for index in location.stepIndex..<task.runs[location.runIndex].steps.count {
+            resetStep(&task.runs[location.runIndex].steps[index])
         }
     }
 

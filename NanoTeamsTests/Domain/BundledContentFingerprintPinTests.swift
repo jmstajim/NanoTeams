@@ -435,4 +435,18 @@ final class BundledContentFingerprintPinTests: XCTestCase {
             "templates with no prompt config: \(shipped.subtracting(configured).sorted())"
         )
     }
+
+    func testCompute_handlesNilTemplateAndSystemRoleIDsDeterministically() {
+        var first = Team.defaultTeams[0]
+        first.templateID = nil
+        first.roles = Array(first.roles.prefix(2))
+        first.roles[0].systemRoleID = nil
+        first.roles[1].systemRoleID = nil
+        var second = first
+        second.name = "Second"
+        let forward = BundledContentFingerprint.compute(bundled: [first, second])
+        let reversed = BundledContentFingerprint.compute(bundled: [second, first])
+        XCTAssertEqual(forward, reversed)
+        XCTAssertFalse(forward.isEmpty)
+    }
 }

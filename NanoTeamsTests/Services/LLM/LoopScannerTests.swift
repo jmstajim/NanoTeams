@@ -63,20 +63,20 @@ final class LoopScannerTests: XCTestCase {
     }
 
     func testScanCommitted_withinMessage_onRecentTurn() {
-        let msgs: [(thinking: String?, content: String, createdAt: Date)] =
+        let messages: [(thinking: String?, content: String, createdAt: Date)] =
             [(thinking: nil, content: loop(), createdAt: Date())]
         guard case .withinMessage = LoopScanner.scanCommitted(
-            recentAssistant: msgs, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
+            recentAssistant: messages, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
             return XCTFail("Expected within-message signal")
         }
     }
 
     func testScanCommitted_acrossMessages() {
         let line = "Reading the configuration file, but it is too large to load, let me try again."
-        let msgs: [(thinking: String?, content: String, createdAt: Date)] =
+        let messages: [(thinking: String?, content: String, createdAt: Date)] =
             (0..<3).map { _ in (thinking: nil, content: line, createdAt: Date()) }
         guard case .acrossMessages = LoopScanner.scanCommitted(
-            recentAssistant: msgs, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
+            recentAssistant: messages, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
             return XCTFail("Expected across-messages signal")
         }
     }
@@ -105,10 +105,10 @@ final class LoopScannerTests: XCTestCase {
 
     func testScanCommitted_thinkingOnlyScope_ignoresContentLoop() {
         // Loop lives only in content; thinkingOnly scope must not see it.
-        let msgs: [(thinking: String?, content: String, createdAt: Date)] =
+        let messages: [(thinking: String?, content: String, createdAt: Date)] =
             [(thinking: clean(), content: loop(), createdAt: Date())]
         XCTAssertNil(LoopScanner.scanCommitted(
-            recentAssistant: msgs, toolCalls: [], informationBoundary: nil, scope: .thinkingOnly))
+            recentAssistant: messages, toolCalls: [], informationBoundary: nil, scope: .thinkingOnly))
     }
 
     // MARK: - Corner cases
@@ -126,10 +126,10 @@ final class LoopScannerTests: XCTestCase {
     /// wins (it's the deterministic, strongest signal, checked first).
     func testScanCommitted_priority_toolCallWinsOverWithinMessage() {
         let now = Date()
-        let msgs: [(thinking: String?, content: String, createdAt: Date)] =
+        let messages: [(thinking: String?, content: String, createdAt: Date)] =
             [(thinking: nil, content: loop(), createdAt: now)]
         guard case .identicalToolCallSequence = LoopScanner.scanCommitted(
-            recentAssistant: msgs, toolCalls: toolCalls(DelegationConstants.repetitionMinIdenticalToolCalls, at: now),
+            recentAssistant: messages, toolCalls: toolCalls(DelegationConstants.repetitionMinIdenticalToolCalls, at: now),
             informationBoundary: nil, scope: .thinkingAndContent) else {
             return XCTFail("tool-call sequence must win over a co-occurring within-message loop")
         }
@@ -139,10 +139,10 @@ final class LoopScannerTests: XCTestCase {
     /// Three identical messages → the LAST one repeats internally (within fires first).
     func testScanCommitted_priority_withinMessageWinsOverAcross() {
         let now = Date()
-        let msgs: [(thinking: String?, content: String, createdAt: Date)] =
+        let messages: [(thinking: String?, content: String, createdAt: Date)] =
             (0..<3).map { _ in (thinking: nil, content: loop(), createdAt: now) }
         guard case .withinMessage = LoopScanner.scanCommitted(
-            recentAssistant: msgs, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
+            recentAssistant: messages, toolCalls: [], informationBoundary: nil, scope: .thinkingAndContent) else {
             return XCTFail("within-message must win over across-messages when both could fire")
         }
     }

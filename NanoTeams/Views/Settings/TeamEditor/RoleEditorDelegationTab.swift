@@ -58,7 +58,7 @@ struct RoleEditorDelegationTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 HStack(spacing: Spacing.xs) {
                     MonoLabel(text: "Delegation")
                     InfoTip(
@@ -68,7 +68,7 @@ struct RoleEditorDelegationTab: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, Spacing.standard)
-                .padding(.top, Spacing.m)
+                .padding(.top, Spacing.medium)
                 .infoTipHoverScope()
 
                 HStack(spacing: Spacing.xs) {
@@ -83,7 +83,7 @@ struct RoleEditorDelegationTab: View {
                         "When enabled, the role can pass `team_id: \"generated\"` to spawn a fresh team tailored to the task brief. Otherwise only whitelisted existing teams are valid targets.",
                         accessibilityLabel: "About generating new teams"
                     )
-                    Spacer(minLength: Spacing.s)
+                    Spacer(minLength: Spacing.small)
                     Toggle("", isOn: $editorState.allowDelegationToGeneratedTeams)
                         .toggleStyle(.terminal)
                         .labelsHidden()
@@ -96,7 +96,7 @@ struct RoleEditorDelegationTab: View {
 
                 constraintsBanner
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.bottom, Spacing.m)
+                    .padding(.bottom, Spacing.medium)
             }
         }
         .task {
@@ -118,7 +118,7 @@ struct RoleEditorDelegationTab: View {
 
     @ViewBuilder
     private var teamWhitelistSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             MonoLabel(text: "Allowed Teams")
 
             if delegatableTeams.isEmpty {
@@ -175,7 +175,7 @@ struct RoleEditorDelegationTab: View {
                 .foregroundStyle(Colors.textSecondary)
                 .monospacedDigit()
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .background(Colors.surfaceCard)
         .overlay(
             Rectangle()

@@ -36,6 +36,15 @@ nonisolated struct RequestChangesData: Codable {
     var status: String  // "pending"
 }
 
+nonisolated private protocol TeammateToolHandler: ToolHandler {
+    init()
+}
+
+nonisolated extension TeammateToolHandler {
+    static var category: ToolCategory { .collaboration }
+    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
+}
+
 // MARK: - Result Builders (signaling)
 
 nonisolated func makeTeammateQuestionResult(
@@ -45,18 +54,15 @@ nonisolated func makeTeammateQuestionResult(
     question: String,
     context: String?
 ) -> ToolExecutionResult {
-    ToolExecutionResult(
+    makeSignalResult(
         toolName: toolName,
-        argumentsJSON: encodeArgsToJSON(args),
-        outputJSON: makeSuccessEnvelope(
-            data: AskTeammateData(
-                teammate: teammate,
-                question: question,
-                context: context,
-                status: "pending"
-            )
+        args: args,
+        data: AskTeammateData(
+            teammate: teammate,
+            question: question,
+            context: context,
+            status: "pending"
         ),
-        isError: false,
         signal: .teammateConsultation(id: teammate, question: question, context: context)
     )
 }
@@ -68,19 +74,16 @@ nonisolated func makeMeetingRequestResult(
     participants: [String],
     context: String?
 ) -> ToolExecutionResult {
-    ToolExecutionResult(
+    makeSignalResult(
         toolName: toolName,
-        argumentsJSON: encodeArgsToJSON(args),
-        outputJSON: makeSuccessEnvelope(
-            data: RequestMeetingData(
-                topic: topic,
-                participants: participants,
-                context: context,
-                status: "meeting_started",
-                note: "The meeting is now running. Participants will discuss the topic and you will receive the full discussion result. Do NOT call request_team_meeting again — wait for the meeting result."
-            )
+        args: args,
+        data: RequestMeetingData(
+            topic: topic,
+            participants: participants,
+            context: context,
+            status: "meeting_started",
+            note: "The meeting is now running. Participants will discuss the topic and you will receive the full discussion result. Do NOT call request_team_meeting again — wait for the meeting result."
         ),
-        isError: false,
         signal: .teamMeeting(topic: topic, participants: participants, context: context)
     )
 }
@@ -92,25 +95,22 @@ nonisolated func makeChangeRequestResult(
     changes: String,
     reasoning: String
 ) -> ToolExecutionResult {
-    ToolExecutionResult(
+    makeSignalResult(
         toolName: toolName,
-        argumentsJSON: encodeArgsToJSON(args),
-        outputJSON: makeSuccessEnvelope(
-            data: RequestChangesData(
-                targetRole: targetRole,
-                changes: changes,
-                reasoning: reasoning,
-                status: "pending"
-            )
+        args: args,
+        data: RequestChangesData(
+            targetRole: targetRole,
+            changes: changes,
+            reasoning: reasoning,
+            status: "pending"
         ),
-        isError: false,
         signal: .changeRequest(targetRole: targetRole, changes: changes, reasoning: reasoning)
     )
 }
 
 // MARK: - ask_teammate
 
-nonisolated struct AskTeammateTool: ToolHandler {
+nonisolated struct AskTeammateTool: TeammateToolHandler {
     static let name = TN.askTeammate
     static let schema = ToolSchema(
         name: TN.askTeammate,
@@ -124,13 +124,7 @@ nonisolated struct AskTeammateTool: ToolHandler {
             required: ["teammate", "question"]
         )
     )
-    static let category: ToolCategory = .collaboration
     static let excludedInMeetings = true
-
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self()
-    }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
@@ -147,13 +141,13 @@ nonisolated struct AskTeammateTool: ToolHandler {
             // per STEP, not per run.
             let teammate = try requiredString(args, "teammate")
             let question = try requiredNonEmptyString(args, "question")
-            let ctx = optionalString(args, "context")
+            let context = optionalString(args, "context")
             return makeTeammateQuestionResult(
                 toolName: Self.name,
                 args: args,
                 teammate: teammate,
                 question: question,
-                context: ctx
+                context: context
             )
         }
     }
@@ -161,7 +155,7 @@ nonisolated struct AskTeammateTool: ToolHandler {
 
 // MARK: - request_team_meeting
 
-nonisolated struct RequestTeamMeetingTool: ToolHandler {
+nonisolated struct RequestTeamMeetingTool: TeammateToolHandler {
     static let name = TN.requestTeamMeeting
     static let schema = ToolSchema(
         name: TN.requestTeamMeeting,
@@ -175,14 +169,8 @@ nonisolated struct RequestTeamMeetingTool: ToolHandler {
             required: ["topic", "participants"]
         )
     )
-    static let category: ToolCategory = .collaboration
     static let undeclaredArguments = ToolArgumentVocabulary.aliases(["members"], of: "participants")
     static let excludedInMeetings = true
-
-    
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self()
-    }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
@@ -194,7 +182,7 @@ nonisolated struct RequestTeamMeetingTool: ToolHandler {
             // this is the same rule for the other half of the same call.
             let topic = try requiredNonEmptyString(args, "topic")
             let participants = try requiredStringArray(args, "participants")
-            let ctx = optionalString(args, "context")
+            let context = optionalString(args, "context")
 
             if participants.isEmpty {
                 throw ToolArgumentError.invalidValue(
@@ -207,7 +195,7 @@ nonisolated struct RequestTeamMeetingTool: ToolHandler {
                 args: args,
                 topic: topic,
                 participants: participants,
-                context: ctx
+                context: context
             )
         }
     }
@@ -226,7 +214,7 @@ nonisolated struct RequestTeamMeetingTool: ToolHandler {
 /// 2026-09-06 this handler was an echo whose payload no consumer read: `excludedInMeetings`
 /// was `true`, the step resolver injected it where no meeting was ever active, and every
 /// meeting ended by turn limit or by a text heuristic instead of by its coordinator.
-nonisolated struct ConcludeMeetingTool: ToolHandler {
+nonisolated struct ConcludeMeetingTool: TeammateToolHandler {
     static let name = TN.concludeMeeting
     static let schema = ToolSchema(
         name: TN.concludeMeeting,
@@ -240,12 +228,7 @@ nonisolated struct ConcludeMeetingTool: ToolHandler {
             required: ["decision"]
         )
     )
-    static let category: ToolCategory = .collaboration
     static let availableToRoles = false
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self()
-    }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
@@ -260,11 +243,10 @@ nonisolated struct ConcludeMeetingTool: ToolHandler {
                 var status: String
             }
 
-            return ToolExecutionResult(
+            return makeSignalResult(
                 toolName: Self.name,
-                argumentsJSON: encodeArgsToJSON(args),
-                outputJSON: makeSuccessEnvelope(data: ConcludeMeetingData(status: "concluded")),
-                isError: false,
+                args: args,
+                data: ConcludeMeetingData(status: "concluded"),
                 signal: .concludeMeeting(decision: decision, rationale: rationale, nextSteps: nextSteps)
             )
         }
@@ -273,7 +255,7 @@ nonisolated struct ConcludeMeetingTool: ToolHandler {
 
 // MARK: - request_changes
 
-nonisolated struct RequestChangesTool: ToolHandler {
+nonisolated struct RequestChangesTool: TeammateToolHandler {
     static let name = TN.requestChanges
     static let schema = ToolSchema(
         name: TN.requestChanges,
@@ -287,13 +269,7 @@ nonisolated struct RequestChangesTool: ToolHandler {
             required: ["target_role", "changes", "reasoning"]
         )
     )
-    static let category: ToolCategory = .collaboration
     static let excludedInMeetings = true
-
-    
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self()
-    }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {

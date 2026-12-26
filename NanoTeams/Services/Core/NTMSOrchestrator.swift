@@ -45,17 +45,19 @@ final class NTMSOrchestrator {
     private(set) var storeWriteRevision: Int = 0
     var selectedRunID: Int?
     var lastErrorMessage: String? {
-        didSet {
-            guard let lastErrorMessage else { return }
-            let scope = SurfacedErrorScope.current
-            if !isRestoringBanner {
-                errorSurfaceCount &+= 1
-                lastSurfacedError = lastErrorMessage
-                scope?.record(lastErrorMessage)
-            }
-            if scope?.suppressesBannersNow == true {
-                self.lastErrorMessage = nil
-            }
+        didSet { handleLastErrorMessageChange() }
+    }
+
+    private func handleLastErrorMessageChange() {
+        guard let lastErrorMessage else { return }
+        let scope = SurfacedErrorScope.current
+        if !isRestoringBanner {
+            errorSurfaceCount &+= 1
+            lastSurfacedError = lastErrorMessage
+            scope?.record(lastErrorMessage)
+        }
+        if scope?.suppressesBannersNow == true {
+            self.lastErrorMessage = nil
         }
     }
     var lastInfoMessage: String? {
@@ -231,6 +233,18 @@ final class NTMSOrchestrator {
     /// activity feed renders the approval buttons. Mutated only via the
     /// `LLMStateDelegate` bash-approval hooks (see `NTMSOrchestrator+BashAdvice`).
     var bashApprovalRequests: [TaskStepKey: BashApprovalRequest] = [:]
+
+    func clearApprovalRequest<Request>(
+        at path: ReferenceWritableKeyPath<NTMSOrchestrator, [TaskStepKey: Request]>,
+        taskID: Int,
+        stepID: String,
+        matching predicate: (Request) -> Bool
+    ) {
+        let key = TaskStepKey(taskID: taskID, stepID: stepID)
+        if let request = self[keyPath: path][key], predicate(request) {
+            self[keyPath: path][key] = nil
+        }
+    }
 
     /// MCP calls currently HELD awaiting a person's decision, keyed by (taskID, stepID).
     /// Mirrors the gate's await state so the activity feed renders the approval card — with
@@ -1262,102 +1276,72 @@ final class NTMSOrchestrator {
     /// `autovisorEnabled = false` that process's auto-off timer had just written, and the agent's
     /// task went to its step with `bash` (F6 C1).
     func apply(_ snapshot: WorkFolderContext, settings: AppliedSettings) {
-        // Whole-index replacement (folder open/switch, task delete, any path that
-        // rebuilds rather than upserts). O(T) once, on a path already O(T).
         taskFacts.replaceAll(with: snapshot.tasksIndex.tasks)
         let previousTaskID = activeTaskID
         let previousFolderID = self.snapshot?.projection.id
         let previousActiveRunID = activeTask?.runs.last?.id
         let previousSelectedRunID = selectedRunID
         let previousSettings = self.snapshot?.projection.settings
-
-        // Preserve loadedTasks from the old snapshot — but ONLY within the same
-        // work folder. Task IDs are sequential ints per folder, so collisions
-        // across folders are the norm: carrying folder A's loaded tasks into
-        // folder B's snapshot lets any background write path (status sweep,
-        // recurrence reconcile, mutateTask) resolve a colliding ID against the
-        // ghost and persist folder A's content into folder B's task.json.
-        var newSnapshot = snapshot
-        let sameFolder = previousFolderID == newSnapshot.projection.id
-        // A context from a different folder — or the first one — has no settings in memory to
-        // keep: it is the folder's settings, whoever built it.
-        if settings == .keepInMemory, sameFolder, let previousSettings {
-            newSnapshot.projection.settings = previousSettings
-        }
-        if sameFolder, let oldLoaded = self.snapshot?.loadedTasks {
-            newSnapshot.loadedTasks = oldLoaded
-        } else if !sameFolder {
-            // Same argument, one layer up: the QuickCapture queue and the per-task answer
-            // drafts are keyed by the same folder-local task id, but live in a
-            // process-global singleton that no folder-lifecycle path was clearing. Left
-            // behind, a Supervisor message typed for folder A's task #3 is delivered to
-            // folder B's unrelated task #3 — and `tryFlushQueuedMessages` iterates the
-            // surviving keys, so merely OPENING a folder woke runs on tasks nobody touched.
-            messageQueue.discardFolderScopedState()
-            autovisorCreationLedger.resetForFolderTransition()
-        }
-
-        // When the active task changes (within the same folder), preserve the
-        // old active task in loadedTasks so background engines can still access
-        // it via loadedTask(_:).
-        if sameFolder,
-           let oldTaskID = activeTaskID,
-           let oldTask = activeTask,
-           oldTaskID != newSnapshot.activeTaskID {
-            newSnapshot.loadedTasks[oldTaskID] = oldTask
-        }
-
-        // A folder switch invalidates every fill: task ids are folder-local, so a surviving
-        // entry would show folder A's occupancy against folder B's task of the same number.
-        if !sameFolder { contextFill.clear() }
-
-        // The same argument for the runtime the folder being left could still have put in place
-        // during the transition's read, after its boundary had emptied it: a load seeding a
-        // paused task's engine state, an engine a person's action created. Every engine
-        // registered at a different folder's commit was started after that boundary, by a
-        // lifecycle that has ended — stop it — and every projection left with no live engine
-        // names a task of the folder being left, which would answer for this folder's task of the
-        // same number (Resume offered on a task with no run, a wake for a question it never
-        // asked).
-        if !sameFolder {
-            if !taskEngines.isEmpty { stopAllEngines() }
-            engineState.retainProjections(forTaskIDs: Set(taskEngines.keys))
-        }
-
+        let sameFolder = previousFolderID == snapshot.projection.id
+        let newSnapshot = prepareAppliedSnapshot(
+            snapshot, settings: settings, sameFolder: sameFolder, previousSettings: previousSettings
+        )
+        if !sameFolder { resetRuntimeForFolderSwitch() }
         self.snapshot = newSnapshot
         self.activeTaskID = newSnapshot.activeTaskID
         self.activeTask = newSnapshot.activeTask
-        // Seeded at the LOAD boundary, never in `applyTaskUpdate`: that one runs on every
-        // `mutateTask` (a per-event root, #113) and the fill it would re-read changes once
-        // per request. Here a task that is merely loaded — parked, paused, not running —
-        // still has a number for the indicator to show.
-        if let task = newSnapshot.activeTask { contextFill.seed(from: task) }
-        for task in newSnapshot.loadedTasks.values { contextFill.seed(from: task) }
+        seedContextFill(from: newSnapshot)
         self.toolDefinitions = newSnapshot.toolDefinitions
         ToolDefinitionRegistry.shared.update(newSnapshot.toolDefinitions)
         if settings == .resyncFromDisk, sameFolder {
             adoptAutovisorSettingsResynced(from: previousSettings)
         }
-
-        // The preserve logic in syncSelectedRunID only makes sense within ONE
-        // task. Run IDs are sequential ints per task (0, 1, 2…) AND task IDs are
-        // sequential ints per work folder, so on a task switch — or a folder
-        // switch where the new folder's active task happens to share the old
-        // task's id — the old selection can collide with an unrelated run id in
-        // the new task and pin the feed to a stale run (seen as "task ran but
-        // the chat shows nothing new"). Reset to the new task's latest run.
         if previousTaskID != newSnapshot.activeTaskID || previousFolderID != newSnapshot.projection.id {
             selectedRunID = newSnapshot.activeTask?.runs.last?.id
             notifyQuickCaptureStateChanged()
             return
         }
-
         syncSelectedRunID(
             task: newSnapshot.activeTask,
             previousActiveRunID: previousActiveRunID,
             previousSelectedRunID: previousSelectedRunID
         )
         notifyQuickCaptureStateChanged()
+    }
+
+    private func prepareAppliedSnapshot(
+        _ snapshot: WorkFolderContext,
+        settings: AppliedSettings,
+        sameFolder: Bool,
+        previousSettings: ProjectSettings?
+    ) -> WorkFolderContext {
+        var newSnapshot = snapshot
+        if settings == .keepInMemory, sameFolder, let previousSettings {
+            newSnapshot.projection.settings = previousSettings
+        }
+        if sameFolder, let oldLoaded = self.snapshot?.loadedTasks {
+            newSnapshot.loadedTasks = oldLoaded
+        }
+        if sameFolder,
+           let oldTaskID = activeTaskID,
+           let oldTask = activeTask,
+           oldTaskID != newSnapshot.activeTaskID {
+            newSnapshot.loadedTasks[oldTaskID] = oldTask
+        }
+        return newSnapshot
+    }
+
+    private func resetRuntimeForFolderSwitch() {
+        messageQueue.discardFolderScopedState()
+        autovisorCreationLedger.resetForFolderTransition()
+        contextFill.clear()
+        if !taskEngines.isEmpty { stopAllEngines() }
+        engineState.retainProjections(forTaskIDs: Set(taskEngines.keys))
+    }
+
+    private func seedContextFill(from snapshot: WorkFolderContext) {
+        if let task = snapshot.activeTask { contextFill.seed(from: task) }
+        for task in snapshot.loadedTasks.values { contextFill.seed(from: task) }
     }
 
     /// The inverse of `apply(_:)`: drop every field that describes a work folder's CONTENTS,

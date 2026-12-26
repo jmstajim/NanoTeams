@@ -39,9 +39,9 @@ extension NTMSOrchestrator {
             isCompacting: isCompacting)
 
         // Pre-create empty LLMMessage in step.llmConversation so timeline picks it up
-        let msg = LLMMessage(id: messageID, role: .assistant, content: "")
+        let message = LLMMessage(id: messageID, role: .assistant, content: "")
         await mutateTask(taskID: taskID) { task in
-            TaskMutationService.appendLLMMessage(msg, to: stepID, in: &task)
+            TaskMutationService.appendLLMMessage(message, to: stepID, in: &task)
         }
     }
 

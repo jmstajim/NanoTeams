@@ -12,13 +12,6 @@ import SwiftUI
 ///
 /// The copy is pure and lives here, so the wording is testable and the view draws only what it is
 /// handed — the same split as `ExternalAgentsSettingsPresentation`.
-nonisolated enum BetaFeature: String, CaseIterable, Sendable {
-    /// Stored in `acknowledgedBetaFeatures` under the tab's pre-2026-11-08 name: a new
-    /// spelling would put the gate back up in front of everyone who has already accepted it.
-    case externalAgents = "agentAccess"
-    case mcpServers = "mcpServers"
-}
-
 nonisolated struct BetaGateCopy: Equatable, Sendable {
     let title: String
     let icon: String
@@ -99,17 +92,17 @@ struct BetaGateScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 header
                 Text(copy.whatItDoes)
                     .font(Typography.termBase)
                     .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     MonoLabel(text: "Before you start", rule: true)
                     ForEach(copy.risks, id: \.self) { risk in
-                        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+                        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                             StatusGlyph(
                                 glyph: TerminalGlyph.bullet,
                                 color: Colors.warning,
@@ -126,7 +119,7 @@ struct BetaGateScreen: View {
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Colors.surfaceOverlay)
                     .overlay(
@@ -139,8 +132,8 @@ struct BetaGateScreen: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .help("\(copy.buttonTitle) (⌘↩)")
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.medium)
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -149,7 +142,7 @@ struct BetaGateScreen: View {
     }
 
     private var header: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: copy.icon)
                 .font(Typography.term2xl)
                 .foregroundStyle(Colors.accent)

@@ -76,13 +76,13 @@ struct SidebarView: View {
 
                     // Tasks section header
                     tasksHeader(tasks)
-                        .padding(.horizontal, Spacing.s)
-                        .padding(.top, Spacing.s)
+                        .padding(.horizontal, Spacing.small)
+                        .padding(.top, Spacing.small)
                         .padding(.bottom, Spacing.xs)
 
                     if !tasks.isEmpty || taskState.taskFilter != .all || taskState.isSearchExpanded {
                         taskFilterRow(tasks, visibleTasks)
-                            .padding(.horizontal, Spacing.s)
+                            .padding(.horizontal, Spacing.small)
                     }
 
                     TerminalDivider()
@@ -424,6 +424,30 @@ struct SidebarView: View {
         }
     }
 
+    private var searchToggleForeground: Color {
+        InteractiveRowColors.selectionColor(
+            isSelected: taskState.isSearchExpanded,
+            isHovered: isSearchButtonHovered,
+            selected: Colors.accent,
+            hovered: Colors.textPrimary,
+            idle: Colors.textSecondary
+        )
+    }
+
+    private var searchToggleBackground: Color {
+        InteractiveRowColors.background(isSelected: taskState.isSearchExpanded, isHovered: isSearchButtonHovered)
+    }
+
+    private var searchToggleBorder: Color {
+        InteractiveRowColors.selectionColor(
+            isSelected: taskState.isSearchExpanded,
+            isHovered: isSearchButtonHovered,
+            selected: Colors.accentBorder,
+            hovered: Colors.borderStrong,
+            idle: .clear
+        )
+    }
+
     /// Flat DS — square hover affordance.
     private var searchToggleButton: some View {
         Button {
@@ -438,23 +462,17 @@ struct SidebarView: View {
             Image(systemName: "magnifyingglass")
                 .font(Typography.termXs.weight(.medium))
                 .foregroundStyle(
-                    taskState.isSearchExpanded
-                        ? Colors.accent
-                        : (isSearchButtonHovered ? Colors.textPrimary : Colors.textSecondary)
+                    searchToggleForeground
                 )
                 .frame(width: 20, height: 20)
                 .background(
-                    taskState.isSearchExpanded
-                        ? Colors.accentTint
-                        : (isSearchButtonHovered ? Colors.surfaceHover : Color.clear),
+                    searchToggleBackground,
                     ignoresSafeAreaEdges: []
                 )
                 .overlay(
                     Rectangle()
                         .strokeBorder(
-                            taskState.isSearchExpanded
-                                ? Colors.accentBorder
-                                : (isSearchButtonHovered ? Colors.borderStrong : .clear),
+                            searchToggleBorder,
                             lineWidth: Spacing.hairline
                         )
                 )
@@ -701,7 +719,7 @@ struct SidebarView: View {
     private var taskEmptyState: some View {
         let emptyState = TaskFilterEmptyState.for(taskState.taskFilter, searchText: taskState.taskSearchText)
         let hasActiveFilterOrSearch = !taskState.taskSearchText.isEmpty || taskState.taskFilter != .all
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             Image(systemName: emptyState.icon)
                 .font(Typography.termXl)
                 .foregroundStyle(Colors.textSecondary)
@@ -716,10 +734,10 @@ struct SidebarView: View {
             }
             if hasActiveFilterOrSearch {
                 Button {
-                    if !taskState.taskSearchText.isEmpty {
-                        withAnimation(reduceMotion ? nil : Animations.quick) { taskState.collapseSearch() }
-                    } else {
+                    if taskState.taskSearchText.isEmpty {
                         withAnimation(reduceMotion ? nil : Animations.quick) { taskState.taskFilter = .all }
+                    } else {
+                        withAnimation(reduceMotion ? nil : Animations.quick) { taskState.collapseSearch() }
                     }
                 } label: {
                     Text(emptyStateCTALabel)
@@ -727,7 +745,7 @@ struct SidebarView: View {
                 .buttonStyle(.terminalGhostCompact)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
     }
 
     private var emptyStateCTALabel: String {
@@ -757,10 +775,10 @@ struct SidebarView: View {
 /// holds by construction — changing either inset keeps the two menus aligned.
 enum SidebarNavRowMetrics {
     /// Symmetric horizontal inset of a nav-row's squircle chrome from the sidebar edge.
-    static let chromeHInset: CGFloat = Spacing.s        // 8
+    static let chromeHInset: CGFloat = Spacing.small        // 8
 
     /// Distance from the sidebar edge to the trailing ⋯ glyph (both rows agree here).
-    static let menuTrailingInset: CGFloat = Spacing.m   // 12
+    static let menuTrailingInset: CGFloat = Spacing.medium   // 12
 
     /// Extra leftward nudge the Autovisor ⋯ needs ON TOP of the chrome inset to
     /// reach `menuTrailingInset`. A `.offset` (not trailing padding) so it bypasses
@@ -792,13 +810,15 @@ private extension View {
     /// Flat full-width nav-row chrome: `2pt` left `Colors.accent` bar when active and
     /// `Colors.accentTint` / `Colors.surfaceHover` fill (separated from the section
     /// below by a single block divider in `SidebarView.body`).
+    private func terminalNavRowBackground(isSelected: Bool, isHovered: Bool) -> Color {
+        InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered)
+    }
+
     @ViewBuilder
     func terminalNavRowChrome(isSelected: Bool, isHovered: Bool) -> some View {
         self
             .background(
-                isSelected
-                    ? Colors.accentTint
-                    : (isHovered ? Colors.surfaceHover : Color.clear),
+                terminalNavRowBackground(isSelected: isSelected, isHovered: isHovered),
                 ignoresSafeAreaEdges: []
             )
             .overlay(alignment: .leading) {
@@ -811,8 +831,7 @@ private extension View {
 
 // MARK: - Preview Helpers
 
-// periphery:ignore - used in #Preview macros below
-private func makePreviewStore(
+func makePreviewStore(
     folder: URL? = nil,
     engineRunning: Bool = false,
     tasks: [TaskSummary] = [],

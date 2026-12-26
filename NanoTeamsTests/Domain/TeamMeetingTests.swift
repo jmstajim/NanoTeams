@@ -410,10 +410,10 @@ final class TeamMeetingTests: XCTestCase {
 
     func testTeamMessage_hashable() {
         let id = UUID()
-        let msg1 = TeamMessage(id: id, role: .uxDesigner, content: "Test")
-        let msg2 = TeamMessage(id: id, role: .uxDesigner, content: "Test")
+        let message1 = TeamMessage(id: id, role: .uxDesigner, content: "Test")
+        let message2 = TeamMessage(id: id, role: .uxDesigner, content: "Test")
 
-        XCTAssertEqual(msg1.hashValue, msg2.hashValue)
+        XCTAssertEqual(message1.hashValue, message2.hashValue)
     }
 
     func testTeamDecision_hashable() {

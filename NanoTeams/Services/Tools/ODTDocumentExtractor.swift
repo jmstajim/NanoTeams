@@ -5,28 +5,13 @@ import Foundation
 /// Reads `content.xml` and concatenates text from `<text:p>` / `<text:h>` /
 /// `<text:span>` elements, with paragraph and heading boundaries becoming
 /// newlines.
-nonisolated struct ODTDocumentExtractor: DocumentFormatExtractor {
-    func extract(from url: URL) -> DocumentExtractionOutcome {
-        let data: Data?
-        do {
-            data = try ZIPReader.readEntry(named: "content.xml", from: url)
-        } catch {
-            return .failure(reason: ToolErrorHandler.classify(error).message)
-        }
-        guard let contentXML = data else {
-            return .failure(reason: "content.xml missing")
-        }
-        let collected = ODTTextCollector.collect(data: contentXML)
-        if collected.text.isEmpty {
-            // A parse that aborted before any content is a FAILURE, not a blank document.
-            if let parseError = collected.parseError {
-                return .failure(reason: parseError)
-            }
-            // Only `content.xml` was opened — see the note in `DOCXDocumentExtractor`.
-            return .empty(reason: "ODT contains no text",
-                          scope: .mainPartOnly(unread: "headers, footers and notes"))
-        }
-        return .text(collected.text, warnings: collected.parseError.map { [$0] } ?? [])
+nonisolated struct ODTDocumentExtractor: ZIPXMLDocumentFormat {
+    static let entryName = "content.xml"
+    static let emptyReason = "ODT contains no text"
+    static let unreadScope = "headers, footers and notes"
+
+    static func collect(data: Data) -> (text: String, parseError: String?) {
+        ODTTextCollector.collect(data: data)
     }
 }
 

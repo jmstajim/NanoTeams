@@ -204,12 +204,12 @@ struct RoleEditorSkillsTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 header
                 attachedSection
                 catalogueSection
             }
-            .padding(.bottom, Spacing.m)
+            .padding(.bottom, Spacing.medium)
         }
         .task {
             // Refresh first: bodies are read at snapshot time, so a stale one would
@@ -241,7 +241,7 @@ struct RoleEditorSkillsTab: View {
     // MARK: - Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: "Skills")
                 InfoTip(
@@ -257,7 +257,7 @@ struct RoleEditorSkillsTab: View {
             }
         }
         .padding(.horizontal, Spacing.standard)
-        .padding(.top, Spacing.m)
+        .padding(.top, Spacing.medium)
     }
 
     /// The price is stated where the decision is made. All of it ships in EVERY
@@ -275,7 +275,7 @@ struct RoleEditorSkillsTab: View {
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .background(Colors.surfaceCard)
         .overlay(
@@ -288,7 +288,7 @@ struct RoleEditorSkillsTab: View {
 
     @ViewBuilder
     private var attachedSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             MonoLabel(text: "Attached")
 
             if attachedRows.isEmpty {
@@ -312,7 +312,7 @@ struct RoleEditorSkillsTab: View {
         _ row: RoleEditorSkillsPolicy.AttachedRow,
         index: Int
     ) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("\(index + 1).")
                 .font(Typography.termXs)
                 .foregroundStyle(Colors.textSecondary)
@@ -346,7 +346,7 @@ struct RoleEditorSkillsTab: View {
                 }
             }
 
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
 
             if let body = bodies[row.id] {
                 Text(RoleEditorSkillsPolicy.formatTokens(
@@ -430,8 +430,8 @@ struct RoleEditorSkillsTab: View {
     }
 
     private var catalogueSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.small) {
                 MonoLabel(text: "Available")
                 Spacer()
                 TextField("Search", text: $searchQuery)

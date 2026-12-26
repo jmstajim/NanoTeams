@@ -6,7 +6,7 @@ struct FailedNotificationCard: View {
     let errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             if let error = errorMessage, !error.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                     StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
@@ -24,14 +24,14 @@ struct FailedNotificationCard: View {
 }
 
 #Preview("Failed Notification Card") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         FailedNotificationCard(
             errorMessage: "Model request timed out after 120s while waiting for tool response."
         )
         TerminalDivider()
         FailedNotificationCard(errorMessage: nil)
     }
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .frame(width: 420)
     .background(Colors.surfacePrimary)
     .fontDesign(.monospaced)

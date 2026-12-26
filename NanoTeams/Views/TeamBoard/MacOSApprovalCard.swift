@@ -10,21 +10,14 @@ struct MacOSApprovalCardList: View {
 
     @Environment(NTMSOrchestrator.self) private var store
 
-    nonisolated static func sortedRequests(
-        for taskID: Int, from all: [TaskStepKey: MacOSApprovalRequest]
-    ) -> [MacOSApprovalRequest] {
-        all.filter { $0.key.taskID == taskID }
-            .map(\.value)
-            .sorted { $0.createdAt < $1.createdAt }
-    }
-
     var body: some View {
-        ForEach(Self.sortedRequests(for: taskID, from: store.macOSApprovalRequests)) { request in
-            MacOSApprovalCard(
-                taskID: taskID,
-                request: request,
-                roleName: roleDefinitions.first(where: { $0.id == request.stepID })?.name ?? "Autovisor"
-            )
+        ApprovalCardListView(
+            taskID: taskID,
+            requests: store.macOSApprovalRequests,
+            roleDefinitions: roleDefinitions,
+            defaultRoleName: "Autovisor"
+        ) { request, roleName in
+            MacOSApprovalCard(taskID: taskID, request: request, roleName: roleName)
         }
     }
 }
@@ -89,28 +82,34 @@ private struct MacOSApprovalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            argumentsBlock
+            let shown = request.argumentsDisplay
+            ApprovalArgumentsBlock(
+                hasNoArguments: request.hasNoArguments,
+                display: shown.display,
+                hadHidden: shown.hadHidden,
+                hiddenWarningText: "These arguments contain invisible or direction-changing characters. "
+                    + "They are shown below as \\u{…} and will be used as written.",
+                maxHeight: MacOSApprovalCardText.argumentsMaxHeight,
+                measuredHeight: argumentsHeight,
+                onMeasuredHeightChange: { argumentsHeight = $0 },
+                hasLeadingAccentWarning: true
+            )
 
-            MacOSApprovalAdviceView(
-                taskID: taskID,
-                stepID: request.stepID,
-                callKey: request.callKey,
+            SingleDecisionApprovalAdviceView(
                 grant: MacOSApprovalCardText.grant(for: request),
+                allowLabel: MacOSApprovalCardText.allowOnceLabel,
                 onAllow: { resolve(.allowOnce) },
                 onDeny: { resolve(.deny) },
-                onAlways: { resolve(.allowInContainer) }
+                onAlways: { resolve(.allowInContainer) },
+                fetchDecision: {
+                    let decision = await store.requestMacOSJudgeAdvice(
+                        taskID: taskID, stepID: request.stepID, callKey: request.callKey)
+                    return decision.map { (allowed: $0.allowed, reason: $0.reason) }
+                }
             )
             .id(request.createdAt)
         }
-        .padding(Spacing.s)
-        .padding(.leading, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Colors.surfaceElevated)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Colors.warning)
-                .frame(width: 2)
-        }
+        .modifier(ApprovalCardSurface())
     }
 
     private var header: some View {
@@ -145,162 +144,9 @@ private struct MacOSApprovalCard: View {
             .fixedSize()
     }
 
-    @ViewBuilder
-    private var argumentsBlock: some View {
-        if request.hasNoArguments {
-            Text("No arguments")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .padding(Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Colors.surfaceOverlay)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-                )
-        } else {
-            let shown = request.argumentsDisplay
-            if shown.hadHidden { hiddenCharactersWarning }
-            ScrollView {
-                Text(shown.display)
-                    .font(Typography.monoCaption)
-                    .foregroundStyle(Colors.textPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { argumentsHeight = $0 }
-            }
-            .frame(height: MacOSApprovalCardText.argumentsHeight(measured: argumentsHeight))
-            .padding(Spacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Colors.surfaceOverlay)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-            )
-        }
-    }
-
-    private var hiddenCharactersWarning: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-            StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
-            Text("These arguments contain invisible or direction-changing characters. "
-                + "They are shown below as \\u{…} and will be used as written.")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(Spacing.xs)
-        .padding(.leading, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Colors.warningTint)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(Colors.warning).frame(width: 2)
-        }
-    }
-
     private func resolve(_ choice: MacOSApprovalChoice) {
         store.resolveMacOSApproval(
             taskID: taskID, stepID: request.stepID, callKey: request.callKey, choice: choice)
-    }
-}
-
-// MARK: - On-demand "Ask AI" advice
-
-private struct MacOSApprovalAdviceView: View {
-    let taskID: Int
-    let stepID: String
-    let callKey: String
-    let grant: ApprovalGrant
-    let onAllow: @MainActor () -> Void
-    let onDeny: @MainActor () -> Void
-    let onAlways: @MainActor () -> Void
-
-    @Environment(NTMSOrchestrator.self) private var store
-    @State private var verdict: MacOSJudgeService.Decision? = nil
-    @State private var adviceResolvedEmpty = false
-    @State private var adviceTask: Task<Void, Never>? = nil
-
-    private var isLoading: Bool { adviceTask != nil }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            ApprovalActionRow(
-                grant: grant,
-                allowLabel: MacOSApprovalCardText.allowOnceLabel,
-                onAllow: onAllow,
-                onDeny: onDeny,
-                onAlways: onAlways
-            ) {
-                askAIButton
-            }
-
-            if adviceResolvedEmpty {
-                Text("Nothing to review — the call was already resolved.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let verdict {
-                verdictRow(verdict)
-            }
-        }
-        .onDisappear { cancelAdvice() }
-    }
-
-    private var askAIButton: some View {
-        Button { toggle() } label: {
-            HStack(spacing: Spacing.xxs) {
-                if isLoading {
-                    NTMSLoader(font: Typography.termXs, color: Colors.accent)
-                } else {
-                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
-                }
-                Text(isLoading ? "Stop" : "Ask AI")
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.terminalSecondary)
-        .fixedSize()
-        .layoutProbe("approval-action:Ask AI")
-    }
-
-    private func verdictRow(_ verdict: MacOSJudgeService.Decision) -> some View {
-        HStack(alignment: .top, spacing: Spacing.xs) {
-            StatusGlyph(
-                glyph: verdict.allowed ? TerminalGlyph.done : TerminalGlyph.failed,
-                color: verdict.allowed ? Colors.success : Colors.error)
-            Text(verdict.reason)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func toggle() {
-        if isLoading {
-            cancelAdvice()
-            return
-        }
-        adviceTask = Task {
-            let result = await store.requestMacOSJudgeAdvice(
-                taskID: taskID, stepID: stepID, callKey: callKey)
-            if Task.isCancelled { return }
-            if let result {
-                verdict = result
-                adviceResolvedEmpty = false
-            } else {
-                verdict = nil
-                adviceResolvedEmpty = true
-            }
-            adviceTask = nil
-        }
-    }
-
-    private func cancelAdvice() {
-        adviceTask?.cancel()
-        adviceTask = nil
     }
 }
 
@@ -309,7 +155,7 @@ private struct MacOSApprovalAdviceView: View {
     let previewDate = Calendar.current.date(
         from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
     ) ?? Date()
-    let req = MacOSApprovalRequest(
+    let request = MacOSApprovalRequest(
         taskID: 1,
         stepID: "software_engineer",
         callKey: "preview-macos-1",
@@ -330,9 +176,9 @@ private struct MacOSApprovalAdviceView: View {
         reason: "Creates a new event in the Work calendar.",
         createdAt: previewDate
     )
-    MacOSApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+    MacOSApprovalCard(taskID: 1, request: request, roleName: "Software Engineer")
         .environment(store)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 480)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

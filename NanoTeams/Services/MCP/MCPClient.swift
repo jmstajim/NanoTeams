@@ -40,30 +40,44 @@ nonisolated enum MCPClientError: Error, Hashable, LocalizedError {
 
     /// Non-optional for the same reason `MCPTransportError.message` is.
     var message: String {
+        if let connectionText = connectionMessage { return connectionText }
+        return protocolOrCallMessage
+    }
+
+    private var connectionMessage: String? {
         switch self {
         case .notConnected:
             return "The server is not connected. Enable it in Settings → MCP Servers, then try again."
         case .transport(let error):
             return error.message
-        case .rpc(let code, let message, _):
-            return "The server refused the call (\(code)): \(message)"
         case .unsupportedProtocolVersion(let offered, let serverSupports):
             let versions = serverSupports.isEmpty ? "none it named" : serverSupports.joined(separator: ", ")
             return "The server does not speak MCP \(offered) — it offers \(versions). Update the server, or use one this build supports."
         case .handshakeRefused(let code, let message):
             return "The server refused this client's connection (\(code)): \(message)"
-        case .inputRequired:
-            return Self.inputRequiredMessage
-        case .unknownResultType(let type):
-            return Self.unknownResultTypeMessage(type)
         case .timedOut(let method):
             return "The server did not answer \(method) in time. Check that it is running, then reconnect."
         case .cancelled:
             return "The call was cancelled before the server answered."
+        default:
+            return nil
+        }
+    }
+
+    private var protocolOrCallMessage: String {
+        switch self {
+        case .rpc(let code, let message, _):
+            return "The server refused the call (\(code)): \(message)"
+        case .inputRequired:
+            return Self.inputRequiredMessage
+        case .unknownResultType(let type):
+            return Self.unknownResultTypeMessage(type)
         case .malformedResult(let detail):
             return "The server's answer could not be read: \(detail)"
         case .pageLimitExceeded(let limit):
             return "The server kept paging past \(limit) pages of tools. Ask it to return a finite list."
+        default:
+            return ""
         }
     }
 
@@ -288,10 +302,13 @@ actor MCPClient {
             throw MCPClientError.transport(error)
         }
         startPump()
-
         if cachedEra == .legacy, let connection = try? await legacyHandshake() {
             return connection
         }
+        return try await negotiateProtocolEra()
+    }
+
+    private func negotiateProtocolEra() async throws -> MCPConnection {
         var asking = MCPConstants.modernProtocolVersion
         var retried = false
         while true {
@@ -299,24 +316,28 @@ actor MCPClient {
             case .modern(let version, let result):
                 return await adoptModern(result: result, version: version)
             case .retry(let version):
-                // A server refusing a revision it lists as supported is contradicting itself —
-                // which it does while it starts up or rolls a config. Asked once more; a second
-                // refusal is a refusal.
                 log?.noteEra(.modern, protocolVersion: version,
                              how: "server/discover refused a version it lists as supported — retrying once")
                 asking = version
                 retried = true
             case .legacy:
                 return try await legacyHandshake()
-            case .fail(.unsupported(let versions)):
-                throw unsupported(offered: asking, serverSupports: versions)
-            case .fail(.refused(let code, let message)):
-                throw MCPClientError.handshakeRefused(code: code, message: message)
-            case .fail(.inputRequired):
-                throw MCPClientError.inputRequired
-            case .fail(.unknownResultType(let type)):
-                throw MCPClientError.unknownResultType(type)
+            case .fail(let failure):
+                throw errorForEraFailure(failure, offered: asking)
             }
+        }
+    }
+
+    private func errorForEraFailure(_ failure: MCPEraVerdict.Failure, offered: String) -> MCPClientError {
+        switch failure {
+        case .unsupported(let versions):
+            return unsupported(offered: offered, serverSupports: versions)
+        case .refused(let code, let message):
+            return .handshakeRefused(code: code, message: message)
+        case .inputRequired:
+            return .inputRequired
+        case .unknownResultType(let type):
+            return .unknownResultType(type)
         }
     }
 

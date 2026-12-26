@@ -83,32 +83,33 @@ extension NTMSOrchestrator {
         let instructions = agentInstructions ?? .empty
         let injected = instructions.injectedFiles.map(\.relativePath)
         let listed = instructions.items.map(\.relativePath).filter { !injected.contains($0) }
-        let settings = snap?.workFolder.settings
-        let updatedAt = settings?.contextUpdatedAt
-        // Against the folder's OWN files: what a team writes under `.nanoteams/` is no project
-        // fact the context could have missed (`SearchIndex.maxProjectFileMTime`).
-        let isStale: Bool?
-        if let maxMTime = searchIndexCoordinator?.maxProjectFileMTime, let updatedAt {
-            isStale = maxMTime > updatedAt
-        } else {
-            // Nothing to compare — no index, an index not built yet, or a context that predates
-            // its update time — is not "fresh" (F6 C12): `stale` is absent.
-            isStale = nil
-        }
-        // With the text asked for, the object is there for an empty context too: its revision is
-        // what the first write of one sends back.
-        guard let stored = settings else { return nil }
-        guard includeContext || !raw.isEmpty || !injected.isEmpty || !listed.isEmpty || updatedAt != nil
-        else { return nil }
+        guard let stored = snap?.workFolder.settings else { return nil }
+        guard includeContext || hasWorkFolderContextMetadata(
+            raw: raw, injected: injected, listed: listed, updatedAt: stored.contextUpdatedAt
+        ) else { return nil }
         return .init(
-            // As a role reads it (`PromptBuilder.buildWorkFolderContextMessage`): the agent edits
-            // the text the roles get, with nothing in it its own write would be refused for.
             text: includeContext ? MCPTextSanitizer.sanitizeDisplayedData(raw) : nil,
             revision: includeContext ? stored.contextRevision : nil,
             updated_at: stored.contextUpdatedAtStamp,
-            stale: isStale,
+            stale: contextStaleness(updatedAt: stored.contextUpdatedAt),
             injected_instruction_files: injected.map(MCPTextSanitizer.singleLine),
             listed_instruction_files: listed.map(MCPTextSanitizer.singleLine))
+    }
+
+    private func contextStaleness(updatedAt: Date?) -> Bool? {
+        guard let maxMTime = searchIndexCoordinator?.maxProjectFileMTime, let updatedAt else {
+            return nil
+        }
+        return maxMTime > updatedAt
+    }
+
+    private func hasWorkFolderContextMetadata(
+        raw: String,
+        injected: [String],
+        listed: [String],
+        updatedAt: Date?
+    ) -> Bool {
+        !raw.isEmpty || !injected.isEmpty || !listed.isEmpty || updatedAt != nil
     }
 
     /// The deadline only when one is actually armed: auto-off on AND the Autovisor running.
@@ -143,16 +144,10 @@ extension NTMSOrchestrator {
 
         let rawGoal = (snap?.workFolder.settings.autovisorGoal ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let goal: String? = (rawGoal.isEmpty || AutovisorPolicy.goalIsUnset(rawGoal))
-            ? nil
-            : MCPTextSanitizer.sanitizeData(rawGoal)
-
+        let goal = Self.sanitizedFolderGoal(rawGoal)
         let rawMemory = (snap?.workFolder.settings.autovisorMemory ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultMem = AutovisorConstants.defaultMemory.trimmingCharacters(in: .whitespacesAndNewlines)
-        let memory: String? = (rawMemory.isEmpty || rawMemory == defaultMem)
-            ? nil
-            : MCPTextSanitizer.sanitizeData(rawMemory)
+        let memory = Self.sanitizedFolderMemory(rawMemory)
 
         let tuning = snap?.workFolder.settings.autovisorTuning ?? .default
         let runningCount = runningTopLevelTaskCount(for: actor)
@@ -259,19 +254,35 @@ extension NTMSOrchestrator {
 
     // MARK: - 2. list_teams
 
+    nonisolated private static func sanitizedFolderGoal(_ rawGoal: String) -> String? {
+        guard !rawGoal.isEmpty, !AutovisorPolicy.goalIsUnset(rawGoal) else { return nil }
+        return MCPTextSanitizer.sanitizeData(rawGoal)
+    }
+
+    nonisolated private static func sanitizedFolderMemory(_ rawMemory: String) -> String? {
+        let defaultMemory = AutovisorConstants.defaultMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawMemory.isEmpty, rawMemory != defaultMemory else { return nil }
+        return MCPTextSanitizer.sanitizeData(rawMemory)
+    }
+
+    private func validateActiveFolderOrError(
+        toolName: String,
+        args: [String: Any],
+        within lifecycle: WorkFolderLifecycle
+    ) -> Result<(folderID: String, snapshot: WorkFolderContext), ToolExecutionResult> {
+        validateActiveFolderID(from: args, required: false, within: lifecycle)
+            .mapError { $0.errorResult(toolName: toolName, args: args) }
+    }
+
     func handleExternalListTeams(
         args: [String: Any],
         within lifecycle: WorkFolderLifecycle
     ) -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.listTeams
-        let folderID: String
-        let snap: WorkFolderContext
-        switch validateActiveFolderID(from: args, required: false, within: lifecycle) {
-        case .failure(let refusal):
-            return refusal.errorResult(toolName: toolName, args: args)
-        case .success(let validated):
-            folderID = validated.folderID
-            snap = validated.snapshot
+        let (folderID, snap): (String, WorkFolderContext)
+        switch validateActiveFolderOrError(toolName: toolName, args: args, within: lifecycle) {
+        case .failure(let errorResult): return errorResult
+        case .success(let validated): (folderID, snap) = validated
         }
 
         let policy = AutovisorTeamPolicy(settings: snap.workFolder.settings)
@@ -314,9 +325,9 @@ extension NTMSOrchestrator {
         var textChunksToScan: [String] = []
         let items: [TeamItem] = selectable.map { team in
             let cleanName = MCPTextSanitizer.singleLine(team.name)
-            let cleanDesc = MCPTextSanitizer.sanitizeData(team.description)
+            let cleanDescription = MCPTextSanitizer.sanitizeData(team.description)
             textChunksToScan.append(cleanName)
-            if !cleanDesc.isEmpty { textChunksToScan.append(cleanDesc) }
+            if !cleanDescription.isEmpty { textChunksToScan.append(cleanDescription) }
 
             var hasDelegation = false
             let roles = team.nonSupervisorRoles.map { role -> RoleItem in
@@ -348,7 +359,7 @@ extension NTMSOrchestrator {
             return TeamItem(
                 id: team.id,
                 name: cleanName,
-                description: cleanDesc,
+                description: cleanDescription,
                 chat_mode: team.isChatMode,
                 deliverables: team.supervisorRequiredArtifacts.map(MCPTextSanitizer.singleLine),
                 model: teamModel,
@@ -382,14 +393,10 @@ extension NTMSOrchestrator {
         within lifecycle: WorkFolderLifecycle
     ) -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.listTasks
-        let folderID: String
-        let snap: WorkFolderContext
-        switch validateActiveFolderID(from: args, required: false, within: lifecycle) {
-        case .failure(let refusal):
-            return refusal.errorResult(toolName: toolName, args: args)
-        case .success(let validated):
-            folderID = validated.folderID
-            snap = validated.snapshot
+        let (folderID, snap): (String, WorkFolderContext)
+        switch validateActiveFolderOrError(toolName: toolName, args: args, within: lifecycle) {
+        case .failure(let errorResult): return errorResult
+        case .success(let validated): (folderID, snap) = validated
         }
 
         let managerID = snap.workFolder.state.autovisorTaskID
@@ -497,8 +504,8 @@ extension NTMSOrchestrator {
             agent: agent,
             within: lifecycle
         ) {
-        case .failure(let err):
-            return .failure(err.errorResult(toolName: toolName, args: args))
+        case .failure(let error):
+            return .failure(error.errorResult(toolName: toolName, args: args))
         case .success(let loaded):
             return .success((folderID, taskID, loaded))
         }
@@ -551,6 +558,73 @@ extension NTMSOrchestrator {
 
     // MARK: - 4. task_status
 
+    private struct ExternalStatusStuckRow: Codable {
+        var kind: String
+        var detail: String?
+    }
+    private struct ExternalStatusApprovalRow: Codable {
+        var kind: String
+        var detail: String?
+    }
+    private struct ExternalStatusStepRow: Codable {
+        var role_id: String
+        var status: String
+        var resumable: Bool?
+        var role_kind: String?
+        var phase: String?
+        var model: String
+        var elapsed_seconds: Int
+        var idle_seconds: Int?
+        var message_count: Int
+        var tool_call_count: Int
+        var running_tool: String?
+        var delegated_task_id: Int?
+        var llm_retry: String?
+        var awaiting_approval: ExternalStatusApprovalRow?
+        var stuck: ExternalStatusStuckRow?
+    }
+    private struct ExternalStatusArtifactRow: Codable {
+        var name: String
+        var role_id: String
+        var path: String?
+    }
+    private struct ExternalStatusPendingQuestionRow: Codable {
+        var role_id: String
+        var question: String
+    }
+    private struct ExternalStatusRecurrenceRow: Codable {
+        var rule: String
+        var enabled: Bool
+        var next_run_at: String?
+        var last_run_at: String?
+    }
+    private struct ExternalStatusData: Codable {
+        var folder_id: String
+        var task_id: Int
+        var title: String
+        var status: String
+        var origin: ExternalOriginDTO
+        var mine: Bool
+        var chat_mode: Bool
+        var elapsed_seconds: Int?
+        var run_timeout_seconds: Int?
+        var timed_out: Bool
+        var steps: [ExternalStatusStepRow]
+        var artifacts: [ExternalStatusArtifactRow]
+        var pending_question: String?
+        var pending_questions: [ExternalStatusPendingQuestionRow]?
+        var last_error: String?
+        var roles_needing_acceptance: [String]?
+        var run_id: Int?
+        var run_count: Int
+        var pause_reason: String?
+        var recurrence: ExternalStatusRecurrenceRow?
+        var stuck: ExternalStatusStuckRow?
+        var request_key: String?
+        var queued_messages: Int?
+        var round_summary: RoundSummaryDTO?
+    }
+
     func handleExternalTaskStatus(
         args: [String: Any],
         agent: AgentIdentity,
@@ -558,240 +632,66 @@ extension NTMSOrchestrator {
         within lifecycle: WorkFolderLifecycle
     ) async -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.taskStatus
-        let folderID: String
-        let taskID: Int
-        let snap: WorkFolderContext
+        let (folderID, taskID, snap): (String, Int, WorkFolderContext)
         switch validateExternalFolderAndTaskID(toolName: toolName, args: args, within: lifecycle) {
-        case .failure(let errorResult):
-            return errorResult
-        case .success(let validated):
-            folderID = validated.folderID
-            taskID = validated.taskID
-            snap = validated.snapshot
+        case .failure(let errorResult): return errorResult
+        case .success(let validated): (folderID, taskID, snap) = (validated.folderID, validated.taskID, validated.snapshot)
         }
         if taskID == autovisorTaskID {
             return ExternalAutovisorError.taskNotFound(taskID).errorResult(toolName: toolName, args: args)
         }
-
         await ensureTaskLoaded(taskID)
-        guard hasRealWorkFolder,
-              !isFolderTransitionInProgress,
-              isCurrentFolderLifecycle(lifecycle),
-              snapshot?.projection.id.uuidString.caseInsensitiveCompare(folderID) == .orderedSame
-        else {
+        guard isFolderUnchanged(folderID: folderID, within: lifecycle) else {
             return Self.folderChangedReply(toolName: toolName, args: args)
         }
-
         guard let task = loadedTask(taskID), task.parentTaskID == nil else {
             return ExternalAutovisorError.taskNotFound(taskID).errorResult(toolName: toolName, args: args)
         }
+        return buildTaskStatusSuccessResult(
+            toolName: toolName, args: args, folderID: folderID, task: task,
+            agent: agent, settings: snap.workFolder.settings, now: now
+        )
+    }
 
-        let tuning = snap.workFolder.settings.autovisorTuning
+    private func isFolderUnchanged(folderID: String, within lifecycle: WorkFolderLifecycle) -> Bool {
+        hasRealWorkFolder
+            && !isFolderTransitionInProgress
+            && isCurrentFolderLifecycle(lifecycle)
+            && snapshot?.projection.id.uuidString.caseInsensitiveCompare(folderID) == .orderedSame
+    }
+
+    private func buildTaskStatusSuccessResult(
+        toolName: String,
+        args: [String: Any],
+        folderID: String,
+        task: NTMSTask,
+        agent: AgentIdentity,
+        settings: ProjectSettings,
+        now: Date
+    ) -> ToolExecutionResult {
         let team = resolvedTeam(for: task)
-        let rawLastError = lastErrorMessageForTask(taskID)
         let paths = workFolderURL.map(NTMSPaths.init(workFolderRoot:))
         let (originDTO, mine) = Self.externalOriginDTO(for: task.origin, agentID: agent.id)
-
-        struct StuckRow: Codable { var kind: String; var detail: String? }
-        /// A card waiting for a person to Allow or Deny: the step stands still until they do.
-        struct ApprovalRow: Codable { var kind: String; var detail: String? }
-        struct StepRow: Codable {
-            var role_id: String
-            var status: String
-            var resumable: Bool?
-            var role_kind: String?
-            /// `planning` or `implementation`, for a role that plans first; absent otherwise.
-            var phase: String?
-            /// The model the role runs on: its own override, else the folder's.
-            var model: String
-            var elapsed_seconds: Int
-            var idle_seconds: Int?
-            var message_count: Int
-            var tool_call_count: Int
-            var running_tool: String?
-            /// The child task this role is synchronously waiting on. A delegating role emits
-            /// nothing while the child works and `AutovisorStuckEvaluator` calls it `.notStuck`
-            /// on purpose, so without this it is a role that has been silent for half an hour
-            /// with no verdict explaining why.
-            var delegated_task_id: Int?
-            /// What the model server last failed with, while the role retries the request.
-            var llm_retry: String?
-            var awaiting_approval: ApprovalRow?
-            var stuck: StuckRow?
-        }
-        struct ArtifactRow: Codable {
-            var name: String
-            var role_id: String
-            var path: String?
-        }
-        struct PendingQuestionRow: Codable {
-            var role_id: String
-            var question: String
-        }
-        struct ExternalStatusData: Codable {
-            var folder_id: String
-            var task_id: Int
-            var title: String
-            var status: String
-            var origin: ExternalOriginDTO
-            var mine: Bool
-            var chat_mode: Bool
-            var elapsed_seconds: Int?
-            var run_timeout_seconds: Int?
-            var timed_out: Bool
-            var steps: [StepRow]
-            var artifacts: [ArtifactRow]
-            var pending_question: String?
-            var pending_questions: [PendingQuestionRow]?
-            var last_error: String?
-            var roles_needing_acceptance: [String]?
-            /// Which run this whole payload describes, and how many there are. Every read here
-            /// is `runs.last`, and a recurrence fire appends a run — so on the second fire the
-            /// deliverables and the transcript reviewed on the first silently become another
-            /// run's, with nothing saying they ever existed.
-            var run_id: Int?
-            var run_count: Int
-            /// Why the task is paused, for an agent that reconnected and reads status instead of
-            /// replaying the event that carried it. The four values need four different
-            /// remedies; resuming an `iteration_limit` pause re-enters the same loop.
-            var pause_reason: String?
-            /// The schedule was write-only: two tools set it and none read it back, while the
-            /// app's own refusal told the agent to "re-read it with task_status". A rule that
-            /// resolves to no future occurrence disables ITSELF, which nothing reported.
-            var recurrence: RecurrenceRow?
-            var stuck: StuckRow?
-            /// The `request_key` the task was created with, on the agent's own task.
-            var request_key: String?
-            /// Supervisor messages queued for the task, not yet delivered to a role.
-            var queued_messages: Int?
-            /// Round execution metrics and bash history for the active round.
-            var round_summary: RoundSummaryDTO?
-        }
-        /// The moments named like `list_tasks.next_run_at` (F6 L2): one moment, one name.
-        struct RecurrenceRow: Codable {
-            var rule: String
-            var enabled: Bool
-            /// Present only while the schedule is armed — the same value as the row's.
-            var next_run_at: String?
-            /// When the schedule last started a run.
-            var last_run_at: String?
-        }
-
-        var steps: [StepRow] = []
-        var artifacts: [ArtifactRow] = []
-        var taskStuck: StuckRow?
         var textChunksToScan: [String] = [task.title]
-        let run = task.runs.last
-        // `resumable` promises a resume that runs; on the person's Pause the agent's is refused (D-M18).
-        let pausedByThePerson = isPausedInTheApp(task)
-        let roleKindByID = Dictionary(
-            team.roles.map { ($0.id, $0.completionType.rawValue) },
-            uniquingKeysWith: { first, _ in first }
+        let collected = collectTaskStatusRunRows(
+            task: task, team: team, mine: mine, tuning: settings.autovisorTuning,
+            paths: paths, now: now, textChunksToScan: &textChunksToScan
         )
-        if let run {
-            for step in run.steps {
-                let live = streamLastActivityAt(stepID: step.id, taskID: task.id)
-                let verdict = AutovisorStuckEvaluator.evaluate(
-                    step: step,
-                    now: now,
-                    lastStreamActivityAt: live,
-                    liveStreamText: streamLiveText(stepID: step.id, taskID: task.id),
-                    processingStatus: streamProcessingStatus(stepID: step.id, taskID: task.id),
-                    hangSeconds: tuning.stuckHangSeconds,
-                    prefillHangSeconds: tuning.stuckPrefillHangSeconds,
-                    loopRecencySeconds: tuning.stuckLoopRecencySeconds
-                )
-                let stuckRow = verdict.wireRow.map { StuckRow(kind: $0.kind, detail: $0.detail) }
-                if taskStuck == nil, let stuckRow { taskStuck = stuckRow }
-                let runningTool = (step.status == .running && AutovisorStatus.hasToolInFlight(step: step))
-                    ? step.toolCalls.last?.name : nil
-
-                // The definition the step runs under, found as the runtime finds it.
-                let role = team.findRole(byIdentifier: step.effectiveRoleID)
-                let awaiting = awaitingApproval(taskID: task.id, stepID: step.id)
-                // Only text the result carries is scanned: another's held command is withheld, and a
-                // warning about it told the agent one bit about a command it was not shown (F6 S6).
-                if let awaiting, mine { textChunksToScan.append(awaiting.detail) }
-                let retry = Self.llmRetryNotice(of: step)
-                if let retry { textChunksToScan.append(retry) }
-                steps.append(StepRow(
-                    role_id: step.effectiveRoleID,
-                    status: step.status.externalName,
-                    resumable: AutovisorStatus.isResumable(
-                        step: step,
-                        roleStatus: run.roleStatuses[step.effectiveRoleID],
-                        taskIsClosed: task.closedAt != nil,
-                        pausedByThePerson: pausedByThePerson
-                    ) ? true : nil,
-                    role_kind: roleKindByID[step.effectiveRoleID],
-                    phase: Self.planningPhase(of: step, role: role),
-                    model: effectiveModel(of: role),
-                    elapsed_seconds: AutovisorStatus.roleElapsedSeconds(step: step, now: now),
-                    idle_seconds: step.status == .running
-                        ? AutovisorStatus.idleSeconds(step: step, now: now, lastStreamActivityAt: live)
-                        : nil,
-                    message_count: step.messages.count,
-                    tool_call_count: step.toolCalls.count,
-                    running_tool: runningTool,
-                    delegated_task_id: step.activeDelegationChildID,
-                    llm_retry: retry,
-                    awaiting_approval: awaiting.map { ApprovalRow(kind: $0.kind, detail: mine ? $0.detail : nil) },
-                    stuck: stuckRow
-                ))
-                for art in step.artifacts {
-                    let cleanName = MCPTextSanitizer.singleLine(art.name)
-                    textChunksToScan.append(cleanName)
-                    let absPath: String? = art.relativePath.flatMap { rel -> String? in
-                        guard !rel.isEmpty, let paths else { return nil }
-                        return paths.nanoteamsDir.appendingPathComponent(rel, isDirectory: false)
-                            .standardizedFileURL.path
-                    }
-                    artifacts.append(ArtifactRow(
-                        name: cleanName,
-                        role_id: step.effectiveRoleID,
-                        path: absPath
-                    ))
-                }
-            }
-        }
-
-        let answerableRows: [PendingQuestionRow] = task.answerableSupervisorSteps.compactMap { step in
-            guard let question = step.formattedSupervisorQuestion else { return nil }
-            let cleanQuestion = MCPTextSanitizer.sanitizeData(question)
-            textChunksToScan.append(cleanQuestion)
-            return PendingQuestionRow(role_id: step.effectiveRoleID, question: cleanQuestion)
-        }
-        let pendingQuestion = answerableRows.first?.question
-        let pendingQuestions: [PendingQuestionRow]? = answerableRows.isEmpty ? nil : answerableRows
-
-        let cleanLastError = rawLastError.map(MCPTextSanitizer.sanitizeData)
+        let answerableRows = collectPendingQuestionRows(for: task, textChunksToScan: &textChunksToScan)
+        let cleanLastError = lastErrorMessageForTask(task.id).map(MCPTextSanitizer.sanitizeData)
         if let cleanLastError { textChunksToScan.append(cleanLastError) }
-
-        var rolesNeedingAcceptance: [String]?
-        if let run {
-            let ids = AcceptanceService.actionableAcceptanceGates(run: run)
-            if !ids.isEmpty { rolesNeedingAcceptance = ids }
+        let run = task.runs.last
+        let roundSummary = buildTaskStatusRoundSummary(
+            run: run, mine: mine, textChunksToScan: &textChunksToScan
+        )
+        let rolesNeedingAcceptance = run.flatMap { currentRun -> [String]? in
+            let ids = AcceptanceService.actionableAcceptanceGates(run: currentRun)
+            return ids.isEmpty ? nil : ids
         }
-
-        // Only the owner can close it: another's task in Review is not this agent's to close, and
-        // the hint sent it into the refusal it was about to get (`NOT_OWNER`).
         let next: NextHint? = mine && task.isReadyForFinalAcceptance
             ? AutovisorStatus.closeTaskHint(taskID: task.id, reason: LLMExecutionService.reviewReadyCloseReason)
             : nil
-
-        let roundSummary: RoundSummaryDTO? = run.map {
-            let full = RoundSummaryDTO.build(for: $0)
-            return mine ? full : full.redactedForForeignTask()
-        }
-        if mine, let summary = roundSummary {
-            for br in summary.bash_runs {
-                textChunksToScan.append(br.command)
-                textChunksToScan.append(br.outcome)
-            }
-        }
-        let warnings = MCPToolResultMapper.injectionScan(in: textChunksToScan)
         let queuedMessages = messageQueue.queuedMessageCount(for: task.id)
-
         let data = ExternalStatusData(
             folder_id: folderID,
             task_id: task.id,
@@ -803,33 +703,164 @@ extension NTMSOrchestrator {
             elapsed_seconds: AutovisorStatus.taskElapsedSeconds(run: run, closedAt: task.closedAt, now: now),
             run_timeout_seconds: task.runTimeoutSeconds.map { Int($0) },
             timed_out: autovisorPauseReason(of: task) == .timedOut,
-            steps: steps,
-            artifacts: artifacts,
-            pending_question: pendingQuestion,
-            pending_questions: pendingQuestions,
+            steps: collected.steps,
+            artifacts: collected.artifacts,
+            pending_question: answerableRows.first?.question,
+            pending_questions: answerableRows.isEmpty ? nil : answerableRows,
             last_error: cleanLastError,
             roles_needing_acceptance: rolesNeedingAcceptance,
             run_id: run?.id,
             run_count: task.runs.count,
             pause_reason: autovisorPauseReason(of: task)?.rawValue,
-            recurrence: task.recurrence.map { rec in
-                RecurrenceRow(
-                    rule: MCPTextSanitizer.singleLine(rec.rule.summary),
-                    enabled: rec.isEnabled,
-                    next_run_at: rec.armedNextFireAt.map { JSONCoderFactory.iso8601Formatter.string(from: $0) },
-                    last_run_at: rec.lastFiredAt.map { JSONCoderFactory.iso8601Formatter.string(from: $0) })
-            },
-            stuck: taskStuck,
+            recurrence: task.recurrence.map(Self.makeRecurrenceRow),
+            stuck: collected.taskStuck,
             request_key: mine ? task.requestKey : nil,
             queued_messages: queuedMessages > 0 ? queuedMessages : nil,
             round_summary: roundSummary
         )
+        let warnings = MCPToolResultMapper.injectionScan(in: textChunksToScan)
         return makeSuccessResult(
-            toolName: toolName,
-            args: args,
-            data: data,
-            next: next,
-            meta: ToolResultMeta(warnings: warnings)
+            toolName: toolName, args: args, data: data, next: next, meta: ToolResultMeta(warnings: warnings)
+        )
+    }
+
+    private func collectTaskStatusRunRows(
+        task: NTMSTask,
+        team: Team,
+        mine: Bool,
+        tuning: AutovisorTuning,
+        paths: NTMSPaths?,
+        now: Date,
+        textChunksToScan: inout [String]
+    ) -> (steps: [ExternalStatusStepRow], artifacts: [ExternalStatusArtifactRow], taskStuck: ExternalStatusStuckRow?) {
+        guard let run = task.runs.last else { return ([], [], nil) }
+        let pausedByThePerson = isPausedInTheApp(task)
+        let roleKindByID = Dictionary(
+            team.roles.map { ($0.id, $0.completionType.rawValue) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var steps: [ExternalStatusStepRow] = []
+        var artifacts: [ExternalStatusArtifactRow] = []
+        var taskStuck: ExternalStatusStuckRow?
+        for step in run.steps {
+            let row = buildTaskStatusStepRow(
+                step: step, run: run, task: task, team: team, mine: mine,
+                pausedByThePerson: pausedByThePerson, roleKindByID: roleKindByID,
+                tuning: tuning, now: now, textChunksToScan: &textChunksToScan
+            )
+            if taskStuck == nil, let stuckRow = row.stuck { taskStuck = stuckRow }
+            steps.append(row)
+            artifacts.append(contentsOf: buildTaskStatusArtifactRows(
+                for: step, paths: paths, textChunksToScan: &textChunksToScan
+            ))
+        }
+        return (steps, artifacts, taskStuck)
+    }
+
+    private func buildTaskStatusStepRow(
+        step: StepExecution,
+        run: Run,
+        task: NTMSTask,
+        team: Team,
+        mine: Bool,
+        pausedByThePerson: Bool,
+        roleKindByID: [String: String],
+        tuning: AutovisorTuning,
+        now: Date,
+        textChunksToScan: inout [String]
+    ) -> ExternalStatusStepRow {
+        let live = streamLastActivityAt(stepID: step.id, taskID: task.id)
+        let verdict = AutovisorStuckEvaluator.evaluate(
+            step: step, now: now, lastStreamActivityAt: live,
+            liveStreamText: streamLiveText(stepID: step.id, taskID: task.id),
+            processingStatus: streamProcessingStatus(stepID: step.id, taskID: task.id),
+            hangSeconds: tuning.stuckHangSeconds,
+            prefillHangSeconds: tuning.stuckPrefillHangSeconds,
+            loopRecencySeconds: tuning.stuckLoopRecencySeconds
+        )
+        let role = team.findRole(byIdentifier: step.effectiveRoleID)
+        let awaiting = awaitingApproval(taskID: task.id, stepID: step.id)
+        if let awaiting, mine { textChunksToScan.append(awaiting.detail) }
+        let retry = Self.llmRetryNotice(of: step)
+        if let retry { textChunksToScan.append(retry) }
+        let isResumable = AutovisorStatus.isResumable(
+            step: step, roleStatus: run.roleStatuses[step.effectiveRoleID],
+            taskIsClosed: task.closedAt != nil, pausedByThePerson: pausedByThePerson
+        )
+        let runningTool = (step.status == .running && AutovisorStatus.hasToolInFlight(step: step))
+            ? step.toolCalls.last?.name : nil
+        return ExternalStatusStepRow(
+            role_id: step.effectiveRoleID,
+            status: step.status.externalName,
+            resumable: isResumable ? true : nil,
+            role_kind: roleKindByID[step.effectiveRoleID],
+            phase: Self.planningPhase(of: step, role: role),
+            model: effectiveModel(of: role),
+            elapsed_seconds: AutovisorStatus.roleElapsedSeconds(step: step, now: now),
+            idle_seconds: step.status == .running
+                ? AutovisorStatus.idleSeconds(step: step, now: now, lastStreamActivityAt: live) : nil,
+            message_count: step.messages.count,
+            tool_call_count: step.toolCalls.count,
+            running_tool: runningTool,
+            delegated_task_id: step.activeDelegationChildID,
+            llm_retry: retry,
+            awaiting_approval: awaiting.map { ExternalStatusApprovalRow(kind: $0.kind, detail: mine ? $0.detail : nil) },
+            stuck: verdict.wireRow.map { ExternalStatusStuckRow(kind: $0.kind, detail: $0.detail) }
+        )
+    }
+
+    private func buildTaskStatusArtifactRows(
+        for step: StepExecution,
+        paths: NTMSPaths?,
+        textChunksToScan: inout [String]
+    ) -> [ExternalStatusArtifactRow] {
+        step.artifacts.map { artifact in
+            let cleanName = MCPTextSanitizer.singleLine(artifact.name)
+            textChunksToScan.append(cleanName)
+            let absolutePath: String? = artifact.relativePath.flatMap { relativePath in
+                guard !relativePath.isEmpty, let paths else { return nil }
+                return paths.nanoteamsDir.appendingPathComponent(relativePath, isDirectory: false)
+                    .standardizedFileURL.path
+            }
+            return ExternalStatusArtifactRow(name: cleanName, role_id: step.effectiveRoleID, path: absolutePath)
+        }
+    }
+
+    private func collectPendingQuestionRows(
+        for task: NTMSTask,
+        textChunksToScan: inout [String]
+    ) -> [ExternalStatusPendingQuestionRow] {
+        task.answerableSupervisorSteps.compactMap { step in
+            guard let question = step.formattedSupervisorQuestion else { return nil }
+            let cleanQuestion = MCPTextSanitizer.sanitizeData(question)
+            textChunksToScan.append(cleanQuestion)
+            return ExternalStatusPendingQuestionRow(role_id: step.effectiveRoleID, question: cleanQuestion)
+        }
+    }
+
+    private func buildTaskStatusRoundSummary(
+        run: Run?,
+        mine: Bool,
+        textChunksToScan: inout [String]
+    ) -> RoundSummaryDTO? {
+        guard let run else { return nil }
+        let full = RoundSummaryDTO.build(for: run)
+        let summary = mine ? full : full.redactedForForeignTask()
+        if mine {
+            for bashRun in summary.bash_runs {
+                textChunksToScan.append(bashRun.command)
+                textChunksToScan.append(bashRun.outcome)
+            }
+        }
+        return summary
+    }
+
+    nonisolated private static func makeRecurrenceRow(_ recurrence: TaskRecurrence) -> ExternalStatusRecurrenceRow {
+        ExternalStatusRecurrenceRow(
+            rule: MCPTextSanitizer.singleLine(recurrence.rule.summary),
+            enabled: recurrence.isEnabled,
+            next_run_at: recurrence.armedNextFireAt.map { JSONCoderFactory.iso8601Formatter.string(from: $0) },
+            last_run_at: recurrence.lastFiredAt.map { JSONCoderFactory.iso8601Formatter.string(from: $0) }
         )
     }
 
@@ -844,6 +875,29 @@ extension NTMSOrchestrator {
         }
     }
 
+    private struct WaitEventDTO: Codable {
+        var seq: Int?
+        var task_id: Int
+        var kind: String
+        var title: String
+        var role_id: String?
+        var question: String?
+        var pause_reason: String?
+        var by: String?
+        var error_message: String?
+        var round_summary: RoundSummaryDTO?
+    }
+    private struct WaitResponseData: Codable {
+        var folder_id: String
+        var events: [WaitEventDTO]
+        var cursor: String?
+        var waited_seconds: Int
+        var timed_out: Bool
+        var cursor_reset_reason: String?
+        var stop_reason: String?
+        var tasks: [TaskHeartbeatSummary]?
+    }
+
     func handleExternalWaitForEvents(
         args: [String: Any],
         agent: AgentIdentity,
@@ -851,144 +905,38 @@ extension NTMSOrchestrator {
     ) async -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.waitForEvents
         let after = extractString(args, "after")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var taskIDs: Set<Int>?
-        if let rawTaskIDs = args["task_ids"] {
-            guard let array = rawTaskIDs as? [Any] else {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
-                    message: "Invalid parameter 'task_ids': expected an array of integers.",
-                    next: ExternalNextCall.fixArgument.hint(after: toolName, call: args, correcting: ["task_ids"])
-                )
-            }
-            var parsed: Set<Int> = []
-            for item in array {
-                // Task ids are a per-folder counter that starts at 0, so 0 is the folder's first task.
-                guard let id = optionalInt(["v": item], "v"), id >= 0 else {
-                    return makeErrorResult(
-                        toolName: toolName,
-                        args: args,
-                        code: .invalidArgs,
-                        message: "Invalid parameter 'task_ids': task IDs must be non-negative integers.",
-                        next: ExternalNextCall.taskIDs.hint()
-                    )
-                }
-                parsed.insert(id)
-            }
-            taskIDs = parsed
+        let taskIDs: Set<Int>?
+        switch parseWaitTaskIDs(toolName: toolName, args: args) {
+        case .failure(let errorResult): return errorResult
+        case .success(let parsed): taskIDs = parsed
         }
-
         let timeoutSeconds: TimeInterval
-        if let rawTimeout = args["timeout_seconds"] {
-            guard let sec = optionalInt(["v": rawTimeout], "v"),
-                  (0...HostedMCPConstants.maxWaitSeconds).contains(sec) else {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
-                    message: "Invalid parameter 'timeout_seconds': must be an integer between 0 and \(HostedMCPConstants.maxWaitSeconds).",
-                    next: ExternalNextCall.waitTimeout.hint(call: args)
-                )
-            }
-            timeoutSeconds = TimeInterval(sec)
-        } else {
-            timeoutSeconds = TimeInterval(HostedMCPConstants.defaultWaitSeconds)
+        switch parseWaitTimeoutSeconds(toolName: toolName, args: args) {
+        case .failure(let errorResult): return errorResult
+        case .success(let parsed): timeoutSeconds = parsed
         }
-
-        // A wait begun while the folder cannot be supervised from here ends at once and says why
-        // (`AutovisorWaitStopReason.immediate`), shaped as any stopped wait is.
         let waitResult: AutovisorWaitResult
         if let stop = AutovisorWaitStopReason.immediate(for: externalAutovisorReadiness.state) {
             waitResult = .stopped(stop, keeping: after, waitedSeconds: 0)
         } else {
             waitResult = await autovisorEventFeed.waitForEvents(
-                agentID: agent.id,
-                sessionID: sessionID,
-                after: after,
-                taskIDs: taskIDs,
-                timeoutSeconds: timeoutSeconds
+                agentID: agent.id, sessionID: sessionID, after: after,
+                taskIDs: taskIDs, timeoutSeconds: timeoutSeconds
             )
         }
-
-        struct EventDTO: Codable {
-            var seq: Int?
-            var task_id: Int
-            var kind: String
-            var title: String
-            var role_id: String?
-            var question: String?
-            var pause_reason: String?
-            var by: String?
-            var error_message: String?
-            var round_summary: RoundSummaryDTO?
-        }
-        struct WaitData: Codable {
-            var folder_id: String
-            var events: [EventDTO]
-            var cursor: String?
-            var waited_seconds: Int
-            var timed_out: Bool
-            var cursor_reset_reason: String?
-            var stop_reason: String?
-            var tasks: [TaskHeartbeatSummary]?
-        }
-
         var textChunksToScan: [String] = []
-        let eventDTOs = waitResult.events.map { ev -> EventDTO in
-            let cleanTitle = MCPTextSanitizer.singleLine(ev.title)
-            let cleanQuestion = ev.question.map(MCPTextSanitizer.sanitizeData)
-            let cleanError = ev.errorMessage.map(MCPTextSanitizer.sanitizeData)
-            textChunksToScan.append(cleanTitle)
-            if let cleanQuestion { textChunksToScan.append(cleanQuestion) }
-            if let cleanError { textChunksToScan.append(cleanError) }
-
-            // The feed delivers only this agent's own tasks (`AutovisorEventFeed` checks the
-            // owner before it materializes an event), so a summary here is always the agent's
-            // own, in full. A foreign-task branch stood here until 2026-11-12 that no event could
-            // reach (S7d); `task_status` is where a foreign task's summary is redacted.
-            let summary = ev.roundSummary
-            if let rs = ev.roundSummary {
-                for br in rs.bash_runs {
-                    textChunksToScan.append(br.command)
-                    textChunksToScan.append(br.outcome)
-                }
-            }
-
-            return EventDTO(
-                seq: ev.seq,
-                task_id: ev.taskID,
-                kind: ev.kind.rawValue,
-                title: cleanTitle,
-                role_id: ev.roleID,
-                question: cleanQuestion,
-                pause_reason: ev.pauseReason?.rawValue,
-                by: ev.by.map(Self.wireActor),
-                error_message: cleanError,
-                round_summary: summary
-            )
-        }
-
+        let eventDTOs = waitResult.events.map { Self.makeWaitEventDTO($0, textChunksToScan: &textChunksToScan) }
         let folderID = (hasRealWorkFolder && !isFolderTransitionInProgress)
-            ? (snapshot?.projection.id.uuidString ?? "")
-            : ""
-        var heartbeatTasks: [TaskHeartbeatSummary]? = nil
-        if waitResult.timedOut && eventDTOs.isEmpty {
-            heartbeatTasks = buildHeartbeatTasks(agent: agent, taskIDs: taskIDs)
-            for hb in heartbeatTasks ?? [] {
-                if let detail = hb.awaiting_approval?.detail {
-                    textChunksToScan.append(detail)
-                }
-            }
-        }
+            ? (snapshot?.projection.id.uuidString ?? "") : ""
+        let heartbeatTasks = buildTimeoutHeartbeatTasks(
+            waitResult: waitResult, hasEvents: !eventDTOs.isEmpty, agent: agent,
+            taskIDs: taskIDs, textChunksToScan: &textChunksToScan
+        )
         let warnings = MCPToolResultMapper.injectionScan(in: textChunksToScan)
         return makeSuccessResult(
-            toolName: toolName,
-            args: args,
-            data: WaitData(
-                folder_id: folderID,
-                events: eventDTOs,
-                cursor: waitResult.cursor,
+            toolName: toolName, args: args,
+            data: WaitResponseData(
+                folder_id: folderID, events: eventDTOs, cursor: waitResult.cursor,
                 waited_seconds: max(0, Int(waitResult.waitedSeconds.rounded())),
                 timed_out: waitResult.timedOut,
                 cursor_reset_reason: waitResult.cursorResetReason?.rawValue,
@@ -999,6 +947,85 @@ extension NTMSOrchestrator {
         )
     }
 
+    private func parseWaitTaskIDs(toolName: String, args: [String: Any]) -> Result<Set<Int>?, ToolExecutionResult> {
+        guard let rawTaskIDs = args["task_ids"] else { return .success(nil) }
+        guard let array = rawTaskIDs as? [Any] else {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .invalidArgs,
+                message: "Invalid parameter 'task_ids': expected an array of integers.",
+                next: ExternalNextCall.fixArgument.hint(after: toolName, call: args, correcting: ["task_ids"])
+            ))
+        }
+        var parsed: Set<Int> = []
+        for item in array {
+            guard let id = optionalInt(["v": item], "v"), id >= 0 else {
+                return .failure(makeErrorResult(
+                    toolName: toolName, args: args, code: .invalidArgs,
+                    message: "Invalid parameter 'task_ids': task IDs must be non-negative integers.",
+                    next: ExternalNextCall.taskIDs.hint()
+                ))
+            }
+            parsed.insert(id)
+        }
+        return .success(parsed)
+    }
+
+    private func parseWaitTimeoutSeconds(toolName: String, args: [String: Any]) -> Result<TimeInterval, ToolExecutionResult> {
+        guard let rawTimeout = args["timeout_seconds"] else {
+            return .success(TimeInterval(HostedMCPConstants.defaultWaitSeconds))
+        }
+        guard let seconds = optionalInt(["v": rawTimeout], "v"),
+              (0...HostedMCPConstants.maxWaitSeconds).contains(seconds) else {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .invalidArgs,
+                message: "Invalid parameter 'timeout_seconds': must be an integer between 0 and \(HostedMCPConstants.maxWaitSeconds).",
+                next: ExternalNextCall.waitTimeout.hint(call: args)
+            ))
+        }
+        return .success(TimeInterval(seconds))
+    }
+
+    nonisolated private static func makeWaitEventDTO(
+        _ event: AutovisorEvent,
+        textChunksToScan: inout [String]
+    ) -> WaitEventDTO {
+        let cleanTitle = MCPTextSanitizer.singleLine(event.title)
+        let cleanQuestion = event.question.map(MCPTextSanitizer.sanitizeData)
+        let cleanError = event.errorMessage.map(MCPTextSanitizer.sanitizeData)
+        textChunksToScan.append(cleanTitle)
+        if let cleanQuestion { textChunksToScan.append(cleanQuestion) }
+        if let cleanError { textChunksToScan.append(cleanError) }
+        if let summary = event.roundSummary {
+            for bashRun in summary.bash_runs {
+                textChunksToScan.append(bashRun.command)
+                textChunksToScan.append(bashRun.outcome)
+            }
+        }
+        return WaitEventDTO(
+            seq: event.seq, task_id: event.taskID, kind: event.kind.rawValue,
+            title: cleanTitle, role_id: event.roleID, question: cleanQuestion,
+            pause_reason: event.pauseReason?.rawValue, by: event.by.map(Self.wireActor),
+            error_message: cleanError, round_summary: event.roundSummary
+        )
+    }
+
+    private func buildTimeoutHeartbeatTasks(
+        waitResult: AutovisorWaitResult,
+        hasEvents: Bool,
+        agent: AgentIdentity,
+        taskIDs: Set<Int>?,
+        textChunksToScan: inout [String]
+    ) -> [TaskHeartbeatSummary]? {
+        guard waitResult.timedOut, !hasEvents else { return nil }
+        let heartbeatTasks = buildHeartbeatTasks(agent: agent, taskIDs: taskIDs)
+        for task in heartbeatTasks {
+            if let detail = task.awaiting_approval?.detail {
+                textChunksToScan.append(detail)
+            }
+        }
+        return heartbeatTasks
+    }
+
     private func buildHeartbeatTasks(
         agent: AgentIdentity,
         taskIDs: Set<Int>?,
@@ -1006,81 +1033,126 @@ extension NTMSOrchestrator {
     ) -> [TaskHeartbeatSummary] {
         guard let summaries = snapshot?.tasksIndex.tasks else { return [] }
         let managerID = autovisorTaskID
-        var results: [TaskHeartbeatSummary] = []
-
-        for summary in summaries where summary.parentTaskID == nil && summary.id != managerID {
-            if let taskIDs, !taskIDs.contains(summary.id) { continue }
-
-            // Whose row it is the row says — an origin is written with its task and never changes
-            // — so another's row is skipped before anything is read for it. Until 2026-11-12
-            // (review R2) ownership was read off the hydrated task, and every poll loaded another
-            // agent's or the person's task at its gate, recovery included, to learn it.
-            guard Self.externalOriginDTO(for: summary.origin, agentID: agent.id).mine else { continue }
-            let task = statusBearingTask(for: summary)
-
-            if taskIDs == nil {
-                let isClosed = (task?.closedAt != nil) || summary.status == .done
-                if isClosed { continue }
-            }
-
-            let status = externalTaskStatus(for: summary, task: task).rawValue
-            let run = task?.runs.last
-
-            let team = task.map { resolvedTeam(for: $0) }
-            var runningStep: StepExecution? = nil
-            var toolCallCount = 0
-            var latestActivity: Date? = nil
-            var awaitingApprovalDTO: HeartbeatApprovalDTO? = nil
-
-            if let steps = run?.steps {
-                for step in steps {
-                    toolCallCount += step.toolCalls.count
-                    if runningStep == nil && step.status == .running {
-                        runningStep = step
-                    }
-                    let live = streamLastActivityAt(stepID: step.id, taskID: summary.id)
-                    let act = AutovisorStatus.lastActivity(step: step, lastStreamActivityAt: live)
-                    if latestActivity == nil || act > latestActivity! {
-                        latestActivity = act
-                    }
-                    if awaitingApprovalDTO == nil, let awaiting = awaitingApproval(taskID: summary.id, stepID: step.id) {
-                        awaitingApprovalDTO = HeartbeatApprovalDTO(kind: awaiting.kind, detail: awaiting.detail)
-                    }
-                }
-            }
-
-            let role: TeamRoleDefinition?
-            if let roleID = runningStep?.effectiveRoleID {
-                role = team?.findRole(byIdentifier: roleID)
-            } else {
-                role = nil
-            }
-            let phase = runningStep.flatMap { Self.planningPhase(of: $0, role: role) }
-            let elapsedSeconds: Int? = (task != nil)
-                ? (AutovisorStatus.taskElapsedSeconds(run: run, closedAt: task?.closedAt, now: now) ?? 0)
-                : nil
-            let toolCalls: Int? = (task != nil) ? toolCallCount : nil
-
-            if latestActivity == nil {
-                latestActivity = task?.updatedAt ?? summary.updatedAt
-            }
-            let lastActivityAt = latestActivity.map { JSONCoderFactory.iso8601Formatter.string(from: $0) }
-
-            results.append(TaskHeartbeatSummary(
-                task_id: summary.id,
-                status: status,
-                phase: phase,
-                elapsed_seconds: elapsedSeconds,
-                tool_call_count: toolCalls,
-                last_activity_at: lastActivityAt,
-                awaiting_approval: awaitingApprovalDTO
-            ))
+        return summaries.compactMap { summary in
+            makeHeartbeatTaskSummary(
+                summary: summary, managerID: managerID, agent: agent, taskIDs: taskIDs, now: now
+            )
         }
+    }
 
-        return results
+    private func makeHeartbeatTaskSummary(
+        summary: TaskSummary,
+        managerID: Int?,
+        agent: AgentIdentity,
+        taskIDs: Set<Int>?,
+        now: Date
+    ) -> TaskHeartbeatSummary? {
+        guard summary.parentTaskID == nil, summary.id != managerID else { return nil }
+        if let taskIDs, !taskIDs.contains(summary.id) { return nil }
+        guard Self.externalOriginDTO(for: summary.origin, agentID: agent.id).mine else { return nil }
+        let task = statusBearingTask(for: summary)
+        if taskIDs == nil && ((task?.closedAt != nil) || summary.status == .done) { return nil }
+        let run = task?.runs.last
+        let metrics = collectHeartbeatRunMetrics(run: run, taskID: summary.id)
+        let role = metrics.runningStep.flatMap { step in
+            task.map { resolvedTeam(for: $0) }?.findRole(byIdentifier: step.effectiveRoleID)
+        }
+        let phase = metrics.runningStep.flatMap { Self.planningPhase(of: $0, role: role) }
+        let elapsedSeconds = task.map { AutovisorStatus.taskElapsedSeconds(run: run, closedAt: $0.closedAt, now: now) ?? 0 }
+        let latestActivity = metrics.latestActivity ?? task?.updatedAt ?? summary.updatedAt
+        return TaskHeartbeatSummary(
+            task_id: summary.id,
+            status: externalTaskStatus(for: summary, task: task).rawValue,
+            phase: phase,
+            elapsed_seconds: elapsedSeconds,
+            tool_call_count: task != nil ? metrics.toolCallCount : nil,
+            last_activity_at: JSONCoderFactory.iso8601Formatter.string(from: latestActivity),
+            awaiting_approval: metrics.awaitingApprovalDTO
+        )
+    }
+
+    private func collectHeartbeatRunMetrics(
+        run: Run?,
+        taskID: Int
+    ) -> (runningStep: StepExecution?, toolCallCount: Int, latestActivity: Date?, awaitingApprovalDTO: HeartbeatApprovalDTO?) {
+        guard let steps = run?.steps else { return (nil, 0, nil, nil) }
+        var runningStep: StepExecution?
+        var toolCallCount = 0
+        var latestActivity: Date?
+        var awaitingApprovalDTO: HeartbeatApprovalDTO?
+        for step in steps {
+            toolCallCount += step.toolCalls.count
+            if runningStep == nil && step.status == .running { runningStep = step }
+            let live = streamLastActivityAt(stepID: step.id, taskID: taskID)
+            let activity = AutovisorStatus.lastActivity(step: step, lastStreamActivityAt: live)
+            if latestActivity.map({ activity > $0 }) ?? true { latestActivity = activity }
+            if awaitingApprovalDTO == nil, let awaiting = awaitingApproval(taskID: taskID, stepID: step.id) {
+                awaitingApprovalDTO = HeartbeatApprovalDTO(kind: awaiting.kind, detail: awaiting.detail)
+            }
+        }
+        return (runningStep, toolCallCount, latestActivity, awaitingApprovalDTO)
     }
 
     // MARK: - 6. task_result
+
+    private struct ResultIndexRow: Codable {
+        var name: String
+        var role_id: String
+        var path: String
+        var bytes: Int
+    }
+    private struct ResultDeliverableRow: Codable {
+        var name: String
+        var role_id: String
+        var path: String
+        var bytes: Int
+        var content: String
+    }
+    private struct ResultChangedFileRow: Codable {
+        var path: String
+        var tool: String
+        var count: Int
+    }
+    private struct ResultRecentMessageRow: Codable {
+        var at: String
+        var from: String
+        var kind: String
+        var text: String
+    }
+    private struct PendingArtifactRead: Sendable {
+        var rawName: String
+        var cleanName: String
+        var roleID: String
+        var relativePath: String?
+        var isDeliverable: Bool
+    }
+    private struct ResolvedArtifactRead: Sendable {
+        var rawName: String
+        var cleanName: String
+        var roleID: String
+        var resolvedPath: String
+        var byteCount: Int
+        var textContent: String?
+        var isDeliverable: Bool
+    }
+
+    private func withOwnedExternalTaskAndRoot(
+        toolName: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        within lifecycle: WorkFolderLifecycle,
+        body: (String, Int, NTMSTask, URL) async -> ToolExecutionResult
+    ) async -> ToolExecutionResult {
+        switch await validateAndLoadOwnedExternalTask(toolName: toolName, args: args, agent: agent, within: lifecycle) {
+        case .failure(let errorResult):
+            return errorResult
+        case .success(let validated):
+            guard let rootURL = workFolderURL else {
+                return Self.folderChangedReply(toolName: toolName, args: args)
+            }
+            return await body(validated.folderID, validated.taskID, validated.task, rootURL)
+        }
+    }
 
     func handleExternalTaskResult(
         args: [String: Any],
@@ -1088,260 +1160,227 @@ extension NTMSOrchestrator {
         within lifecycle: WorkFolderLifecycle
     ) async -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.taskResult
-        let folderID: String
-        let taskID: Int
-        let task: NTMSTask
-        switch await validateAndLoadOwnedExternalTask(toolName: toolName, args: args, agent: agent, within: lifecycle) {
-        case .failure(let errorResult):
-            return errorResult
-        case .success(let validated):
-            folderID = validated.folderID
-            taskID = validated.taskID
-            task = validated.task
-        }
-
-        let team = resolvedTeam(for: task)
-        let requiredNames = team.supervisorRequiredArtifacts
-        let requiredSet = Set(requiredNames)
-        guard let rootURL = workFolderURL else {
-            return Self.folderChangedReply(toolName: toolName, args: args)
-        }
-        let paths = NTMSPaths(workFolderRoot: rootURL)
-        let expectedTaskDir = paths.taskDir(taskID: taskID).resolvingSymlinksInPath().standardizedFileURL
-
-        struct IndexRow: Codable {
-            var name: String
-            var role_id: String
-            var path: String
-            var bytes: Int
-        }
-        struct DeliverableRow: Codable {
-            var name: String
-            var role_id: String
-            var path: String
-            var bytes: Int
-            var content: String
-        }
-        struct ChangedFileRow: Codable {
-            var path: String
-            var tool: String
-            var count: Int
-        }
-        /// A turn of the conversation, as `task_log` lists it (`AutovisorTaskTranscript`).
-        struct RecentMessageRow: Codable {
-            var at: String
-            var from: String
-            var kind: String
-            var text: String
-        }
-
-        var indexRows: [IndexRow] = []
-        var deliverableRows: [DeliverableRow] = []
-        var otherArtifactRows: [IndexRow] = []
-        var producedNames: Set<String> = []
-        var changedCounts: [String: Int] = [:]
-        var changedOrder: [(path: String, tool: String)] = []
-        var textChunksToScan: [String] = [task.title]
-
-        struct PendingArtifactRead: Sendable {
-            var rawName: String
-            var cleanName: String
-            var roleID: String
-            var relativePath: String?
-            var isDeliverable: Bool
-        }
-        struct ResolvedArtifactRead: Sendable {
-            var rawName: String
-            var cleanName: String
-            var roleID: String
-            var resolvedPath: String
-            var byteCount: Int
-            var textContent: String?
-            var isDeliverable: Bool
-        }
-
-        var pendingReads: [PendingArtifactRead] = []
-        if let run = task.runs.last {
-            for step in run.steps {
-                let roleID = step.effectiveRoleID
-                for art in step.artifacts {
-                    let cleanName = MCPTextSanitizer.singleLine(art.name)
-                    textChunksToScan.append(cleanName)
-                    producedNames.insert(art.name)
-                    pendingReads.append(PendingArtifactRead(
-                        rawName: art.name,
-                        cleanName: cleanName,
-                        roleID: roleID,
-                        relativePath: art.relativePath,
-                        isDeliverable: requiredSet.isEmpty || requiredSet.contains(art.name)
-                    ))
-                }
-            }
-        }
-
-        let nanoteamsDir = paths.nanoteamsDir
-        let resolvedArtifacts: [ResolvedArtifactRead] = if pendingReads.isEmpty {
-            []
-        } else {
-            await Task.detached(priority: .userInitiated) {
-                pendingReads.map { item in
-                    var resolvedPath = ""
-                    var byteCount = 0
-                    var textContent: String?
-                    if let rel = item.relativePath, !rel.isEmpty,
-                       !rel.split(separator: "/").contains("..") {
-                        let candidate = nanoteamsDir.appendingPathComponent(rel, isDirectory: false)
-                        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
-                        if SandboxPathResolver.isWithin(candidate: resolved, container: expectedTaskDir),
-                           resolved != expectedTaskDir {
-                            resolvedPath = resolved.path
-                            if let data = try? Data(contentsOf: resolved) {
-                                byteCount = data.count
-                                if !data.contains(0x00), let str = String(data: data, encoding: .utf8) {
-                                    textContent = MCPTextSanitizer.sanitizeData(str)
-                                }
-                            }
-                        }
-                    }
-                    return ResolvedArtifactRead(
-                        rawName: item.rawName,
-                        cleanName: item.cleanName,
-                        roleID: item.roleID,
-                        resolvedPath: resolvedPath,
-                        byteCount: byteCount,
-                        textContent: textContent,
-                        isDeliverable: item.isDeliverable
-                    )
-                }
-            }.value
-        }
-
-        guard hasRealWorkFolder,
-              !isFolderTransitionInProgress,
-              isCurrentFolderLifecycle(lifecycle),
-              snapshot?.projection.id.uuidString.caseInsensitiveCompare(folderID) == .orderedSame
-        else {
-            return Self.folderChangedReply(toolName: toolName, args: args)
-        }
-
-        for item in resolvedArtifacts {
-            if let textContent = item.textContent {
-                textChunksToScan.append(textContent)
-            }
-            let idxRow = IndexRow(
-                name: item.cleanName,
-                role_id: item.roleID,
-                path: item.resolvedPath,
-                bytes: item.byteCount
+        return await withOwnedExternalTaskAndRoot(
+            toolName: toolName, args: args, agent: agent, within: lifecycle
+        ) { folderID, taskID, task, rootURL in
+            let requiredNames = resolvedTeam(for: task).supervisorRequiredArtifacts
+            let paths = NTMSPaths(workFolderRoot: rootURL)
+            let expectedTaskDir = paths.taskDir(taskID: taskID).resolvingSymlinksInPath().standardizedFileURL
+            var textChunksToScan: [String] = [task.title]
+            let pending = Self.collectPendingArtifactReads(
+                for: task, requiredSet: Set(requiredNames), textChunksToScan: &textChunksToScan
             )
-            indexRows.append(idxRow)
+            let resolvedArtifacts = await Self.readPendingArtifacts(
+                pending.reads, nanoteamsDir: paths.nanoteamsDir, expectedTaskDir: expectedTaskDir
+            )
+            guard isFolderUnchanged(folderID: folderID, within: lifecycle) else {
+                return Self.folderChangedReply(toolName: toolName, args: args)
+            }
+            let rows = Self.partitionResolvedArtifactRows(resolvedArtifacts, textChunksToScan: &textChunksToScan)
+            let changedFiles = Self.collectChangedFileRows(for: task)
+            let recentMessages = Self.collectRecentMessageRows(for: task, textChunksToScan: &textChunksToScan)
+            let missing = requiredNames.filter { !pending.producedNames.contains($0) }
+            let next: NextHint? = task.isReadyForFinalAcceptance
+                ? AutovisorStatus.closeTaskHint(taskID: task.id, reason: LLMExecutionService.reviewReadyCloseReason)
+                : nil
+            let warnings = MCPToolResultMapper.injectionScan(in: textChunksToScan)
+            let envelopeJSON = Self.encodeOrderedTaskResultEnvelope(
+                folderID: folderID, task: task, status: externalTaskStatus(for: task).rawValue,
+                rows: rows, missing: missing, changedFiles: changedFiles,
+                recentMessages: recentMessages, meta: ToolResultMeta(warnings: warnings), next: next
+            )
+            return ToolExecutionResult(
+                toolName: toolName, argumentsJSON: encodeArgsToJSON(args),
+                outputJSON: envelopeJSON, isError: false
+            )
+        }
+    }
+
+    nonisolated private static func collectPendingArtifactReads(
+        for task: NTMSTask,
+        requiredSet: Set<String>,
+        textChunksToScan: inout [String]
+    ) -> (reads: [PendingArtifactRead], producedNames: Set<String>) {
+        var reads: [PendingArtifactRead] = []
+        var producedNames: Set<String> = []
+        guard let run = task.runs.last else { return ([], []) }
+        for step in run.steps {
+            for artifact in step.artifacts {
+                let cleanName = MCPTextSanitizer.singleLine(artifact.name)
+                textChunksToScan.append(cleanName)
+                producedNames.insert(artifact.name)
+                reads.append(PendingArtifactRead(
+                    rawName: artifact.name, cleanName: cleanName, roleID: step.effectiveRoleID,
+                    relativePath: artifact.relativePath,
+                    isDeliverable: requiredSet.isEmpty || requiredSet.contains(artifact.name)
+                ))
+            }
+        }
+        return (reads, producedNames)
+    }
+
+    nonisolated private static func readPendingArtifacts(
+        _ pendingReads: [PendingArtifactRead],
+        nanoteamsDir: URL,
+        expectedTaskDir: URL
+    ) async -> [ResolvedArtifactRead] {
+        guard !pendingReads.isEmpty else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            pendingReads.map { item in
+                Self.readSinglePendingArtifact(item, nanoteamsDir: nanoteamsDir, expectedTaskDir: expectedTaskDir)
+            }
+        }.value
+    }
+
+    nonisolated private static func readSinglePendingArtifact(
+        _ item: PendingArtifactRead,
+        nanoteamsDir: URL,
+        expectedTaskDir: URL
+    ) -> ResolvedArtifactRead {
+        var resolvedPath = ""
+        var byteCount = 0
+        var textContent: String?
+        if let relativePath = item.relativePath, !relativePath.isEmpty,
+           !relativePath.split(separator: "/").contains("..") {
+            let resolved = nanoteamsDir.appendingPathComponent(relativePath, isDirectory: false)
+                .resolvingSymlinksInPath().standardizedFileURL
+            if SandboxPathResolver.isWithin(candidate: resolved, container: expectedTaskDir),
+               resolved != expectedTaskDir {
+                resolvedPath = resolved.path
+                if let data = try? Data(contentsOf: resolved) {
+                    byteCount = data.count
+                    if !data.contains(0x00), let string = String(data: data, encoding: .utf8) {
+                        textContent = MCPTextSanitizer.sanitizeData(string)
+                    }
+                }
+            }
+        }
+        return ResolvedArtifactRead(
+            rawName: item.rawName, cleanName: item.cleanName, roleID: item.roleID,
+            resolvedPath: resolvedPath, byteCount: byteCount, textContent: textContent,
+            isDeliverable: item.isDeliverable
+        )
+    }
+
+    nonisolated private static func partitionResolvedArtifactRows(
+        _ resolvedArtifacts: [ResolvedArtifactRead],
+        textChunksToScan: inout [String]
+    ) -> (index: [ResultIndexRow], deliverables: [ResultDeliverableRow], others: [ResultIndexRow]) {
+        var indexRows: [ResultIndexRow] = []
+        var deliverableRows: [ResultDeliverableRow] = []
+        var otherArtifactRows: [ResultIndexRow] = []
+        for item in resolvedArtifacts {
+            if let textContent = item.textContent { textChunksToScan.append(textContent) }
+            let indexRow = ResultIndexRow(
+                name: item.cleanName, role_id: item.roleID, path: item.resolvedPath, bytes: item.byteCount
+            )
+            indexRows.append(indexRow)
             if item.isDeliverable {
-                deliverableRows.append(DeliverableRow(
-                    name: item.cleanName,
-                    role_id: item.roleID,
-                    path: item.resolvedPath,
-                    bytes: item.byteCount,
-                    content: item.textContent ?? ""
+                deliverableRows.append(ResultDeliverableRow(
+                    name: item.cleanName, role_id: item.roleID, path: item.resolvedPath,
+                    bytes: item.byteCount, content: item.textContent ?? ""
                 ))
             } else {
-                otherArtifactRows.append(idxRow)
+                otherArtifactRows.append(indexRow)
             }
         }
+        return (indexRows, deliverableRows, otherArtifactRows)
+    }
 
-        if let run = task.runs.last {
-            for step in run.steps {
-                for call in step.toolCalls where call.isError != true && ToolHandlerRegistry.fileWriteTools.contains(call.name) {
-                    // Under the tool's own names (`ToolCallArguments.displayArguments`): an executed
-                    // call is stored as its handler received it, but one stored as the model wrote
-                    // it may say `file_path` — the same write either way.
-                    guard let raw = JSONUtilities.parseJSONDictionary(call.argumentsJSON) else { continue }
-                    let dict = ToolCallArguments.displayArguments(raw, toolName: call.name)
-                    guard let path = (dict["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !path.isEmpty
-                    else { continue }
-                    let key = "\(call.name)\u{00}\(path)"
-                    if changedCounts[key] == nil {
-                        changedOrder.append((path: path, tool: call.name))
-                        changedCounts[key] = 1
-                    } else {
-                        changedCounts[key, default: 0] += 1
-                    }
+    nonisolated private static func collectChangedFileRows(for task: NTMSTask) -> [ResultChangedFileRow] {
+        guard let run = task.runs.last else { return [] }
+        var changedCounts: [String: Int] = [:]
+        var changedOrder: [(path: String, tool: String)] = []
+        for step in run.steps {
+            for call in step.toolCalls where call.isError != true && ToolHandlerRegistry.fileWriteTools.contains(call.name) {
+                guard let raw = JSONUtilities.parseJSONDictionary(call.argumentsJSON) else { continue }
+                let dict = ToolCallArguments.displayArguments(raw, toolName: call.name)
+                guard let path = (dict["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !path.isEmpty else { continue }
+                let key = "\(call.name)\u{00}\(path)"
+                if changedCounts[key] == nil {
+                    changedOrder.append((path: path, tool: call.name))
+                    changedCounts[key] = 1
+                } else {
+                    changedCounts[key, default: 0] += 1
                 }
             }
         }
-
-        // The latest ten turns of the conversation, by when they were said and with who said
-        // them — the same entries `task_log` lists. Until 2026-11-09 these were the last ten
-        // step messages in STEP order, each under its step's role: a Supervisor's revision read
-        // as the role's own words, and an early role's last note outranked a later one's.
-        let recentMessages = AutovisorTaskTranscript.entries(of: task)
-            .filter(\.kind.isConversational)
-            .suffix(10)
-            .map { entry -> RecentMessageRow in
-                textChunksToScan.append(entry.text)
-                return RecentMessageRow(
-                    at: JSONCoderFactory.iso8601Formatter.string(from: entry.at),
-                    from: entry.from,
-                    kind: entry.kind.rawValue,
-                    text: entry.text)
-            }
-        let missing = requiredNames.filter { !producedNames.contains($0) }
-        let changedFiles: [ChangedFileRow] = changedOrder.map { entry in
-            let key = "\(entry.tool)\u{00}\(entry.path)"
-            return ChangedFileRow(
-                path: entry.path,
-                tool: entry.tool,
-                count: changedCounts[key] ?? 1
+        return changedOrder.map { entry in
+            ResultChangedFileRow(
+                path: entry.path, tool: entry.tool,
+                count: changedCounts["\(entry.tool)\u{00}\(entry.path)"] ?? 1
             )
         }
+    }
 
-        let next: NextHint? = task.isReadyForFinalAcceptance
-            ? AutovisorStatus.closeTaskHint(taskID: task.id, reason: LLMExecutionService.reviewReadyCloseReason)
-            : nil
-        let warnings = MCPToolResultMapper.injectionScan(in: textChunksToScan)
-        let meta = ToolResultMeta(warnings: warnings)
+    nonisolated private static func collectRecentMessageRows(
+        for task: NTMSTask,
+        textChunksToScan: inout [String]
+    ) -> [ResultRecentMessageRow] {
+        AutovisorTaskTranscript.entries(of: task)
+            .filter(\.kind.isConversational)
+            .suffix(10)
+            .map { entry in
+                textChunksToScan.append(entry.text)
+                return ResultRecentMessageRow(
+                    at: JSONCoderFactory.iso8601Formatter.string(from: entry.at),
+                    from: entry.from, kind: entry.kind.rawValue, text: entry.text
+                )
+            }
+    }
 
-        // Serialize `data` with `"index"` first, before `"deliverables"` and `"changed_files"`,
-        // so clients that truncate large tool outputs from the tail always keep the path index (§8.1).
+    nonisolated private static func encodeOrderedTaskResultEnvelope(
+        folderID: String,
+        task: NTMSTask,
+        status: String,
+        rows: (index: [ResultIndexRow], deliverables: [ResultDeliverableRow], others: [ResultIndexRow]),
+        missing: [String],
+        changedFiles: [ResultChangedFileRow],
+        recentMessages: [ResultRecentMessageRow],
+        meta: ToolResultMeta,
+        next: NextHint?
+    ) -> String {
         let encoder = JSONCoderFactory.makeWireEncoder()
-        func encodeFragment<T: Encodable>(_ value: T) -> String {
+        func encodeFragment<Value: Encodable>(_ value: Value) -> String {
             guard let data = try? encoder.encode(value),
-                  let str = String(data: data, encoding: .utf8)
-            else { return "null" }
-            return str
+                  let string = String(data: data, encoding: .utf8) else { return "null" }
+            return string
         }
-
         let orderedDataPairs: [(String, String)] = [
             ("folder_id", encodeFragment(folderID)),
             ("task_id", encodeFragment(task.id)),
             ("title", encodeFragment(MCPTextSanitizer.singleLine(task.title))),
-            ("status", encodeFragment(externalTaskStatus(for: task).rawValue)),
-            ("index", encodeFragment(indexRows)),
-            ("deliverables", encodeFragment(deliverableRows)),
+            ("status", encodeFragment(status)),
+            ("index", encodeFragment(rows.index)),
+            ("deliverables", encodeFragment(rows.deliverables)),
             ("missing", encodeFragment(missing)),
-            ("other_artifacts", encodeFragment(otherArtifactRows)),
+            ("other_artifacts", encodeFragment(rows.others)),
             ("changed_files", encodeFragment(changedFiles)),
             ("changed_files_note", encodeFragment(Self.changedFilesBashNote)),
             ("recent_messages", encodeFragment(recentMessages)),
         ]
         let dataObjectJSON = "{" + orderedDataPairs.map { "\"\($0.0)\":\($0.1)" }.joined(separator: ",") + "}"
-        let envelopeJSON = "{"
+        return "{"
             + "\"data\":\(dataObjectJSON),"
             + "\"error\":null,"
             + "\"meta\":\(encodeFragment(meta)),"
             + "\"next\":\(encodeFragment(next)),"
             + "\"ok\":true"
             + "}"
-
-        return ToolExecutionResult(
-            toolName: toolName,
-            argumentsJSON: encodeArgsToJSON(args),
-            outputJSON: envelopeJSON,
-            isError: false
-        )
     }
 
     // MARK: - 7. read_artifact
+
+    private struct ReadArtifactData: Codable {
+        var folder_id: String
+        var task_id: Int
+        var name: String
+        var role_id: String
+        var path: String
+        var bytes: Int
+        var content: String
+    }
 
     func handleExternalReadArtifact(
         args: [String: Any],
@@ -1350,174 +1389,151 @@ extension NTMSOrchestrator {
     ) async -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.readArtifact
         guard let artifactName = (try? requiredNonEmptyString(args, "name"))?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            !artifactName.isEmpty
-        else {
+            .trimmingCharacters(in: .whitespacesAndNewlines), !artifactName.isEmpty else {
             return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .invalidArgs,
+                toolName: toolName, args: args, code: .invalidArgs,
                 message: "Missing required parameter: name",
                 next: ExternalNextCall.artifacts.hint(taskID: optionalInt(args, "task_id"))
             )
         }
         let targetRoleID = extractString(args, "role_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let folderID: String
-        let taskID: Int
-        let task: NTMSTask
+        let (folderID, taskID, task): (String, Int, NTMSTask)
         switch await validateAndLoadOwnedExternalTask(toolName: toolName, args: args, agent: agent, within: lifecycle) {
-        case .failure(let errorResult):
-            return errorResult
-        case .success(let validated):
-            folderID = validated.folderID
-            taskID = validated.taskID
-            task = validated.task
+        case .failure(let errorResult): return errorResult
+        case .success(let validated): (folderID, taskID, task) = validated
         }
-
-        // A task that never ran has no artifact to read: the same refusal as a wrong name, with
-        // nothing in `available`.
-        let steps = task.runs.last?.steps ?? []
-        if let targetRoleID, !targetRoleID.isEmpty,
-           !steps.contains(where: { $0.effectiveRoleID == targetRoleID }) {
-            // A wrong role id is its own mistake: answering "no such artifact, none available" would
-            // send the agent hunting for a name when the role was what it got wrong.
-            let roles = Self.uniqueInOrder(steps.filter { !$0.artifacts.isEmpty }.map(\.effectiveRoleID))
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .roleNotFound,
-                message: "Task #\(taskID) has no role '\(targetRoleID)' in its latest run.",
-                details: ["roles_with_artifacts": roles.isEmpty ? "(none)" : roles.joined(separator: ", ")],
-                next: ExternalNextCall.roles.hint(taskID: taskID)
-            )
+        let (artifact, roleID): (Artifact, String)
+        switch locateExternalArtifact(
+            toolName: toolName, args: args, taskID: taskID, steps: task.runs.last?.steps ?? [],
+            artifactName: artifactName, targetRoleID: targetRoleID
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let found): (artifact, roleID) = found
         }
-
-        let searched = steps.filter { step in
-            guard let targetRoleID, !targetRoleID.isEmpty else { return true }
-            return step.effectiveRoleID == targetRoleID
+        let resolvedFileURL: URL
+        switch resolveArtifactFileURL(toolName: toolName, args: args, taskID: taskID, artifact: artifact, artifactName: artifactName) {
+        case .failure(let errorResult): return errorResult
+        case .success(let url): resolvedFileURL = url
         }
-        var matchedStepRoleID: String?
-        var matchedArtifact: Artifact?
-        stepSearch: for step in searched.reversed() {
-            for candidate in step.artifacts.reversed() where Self.artifact(candidate, isNamed: artifactName) {
-                matchedStepRoleID = step.effectiveRoleID
-                matchedArtifact = candidate
-                break stepSearch
-            }
-        }
-        guard let artifact = matchedArtifact, let roleID = matchedStepRoleID else {
-            let available = Self.uniqueInOrder(searched.flatMap { $0.artifacts.map { MCPTextSanitizer.singleLine($0.name) } })
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .artifactNotFound,
-                message: "Artifact '\(artifactName)' not found on task #\(taskID).",
-                details: ["available": available.isEmpty ? "(none)" : available.joined(separator: ", ")],
-                next: ExternalNextCall.artifacts.hint(taskID: taskID)
-            )
-        }
-
-        guard let relPath = artifact.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !relPath.isEmpty,
-              !relPath.hasPrefix("/"),
-              !relPath.hasPrefix("~"),
-              !relPath.split(separator: "/").contains("..")
-        else {
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .commandFailed,
-                message: "Artifact '\(artifactName)' path is invalid or outside the task directory.",
-                next: ExternalNextCall.artifacts.hint(taskID: taskID)
-            )
-        }
-
-        guard let rootURL = workFolderURL else {
-            return Self.folderChangedReply(toolName: toolName, args: args)
-        }
-        let paths = NTMSPaths(workFolderRoot: rootURL)
-        let expectedTaskDir = paths.taskDir(taskID: taskID).resolvingSymlinksInPath().standardizedFileURL
-        let candidateURL = paths.nanoteamsDir.appendingPathComponent(relPath, isDirectory: false)
-        let resolvedFileURL = candidateURL.resolvingSymlinksInPath().standardizedFileURL
-
-        guard resolvedFileURL != expectedTaskDir,
-              SandboxPathResolver.isWithin(candidate: resolvedFileURL, container: expectedTaskDir)
-        else {
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .commandFailed,
-                message: "Artifact '\(artifactName)' resolves outside task #\(taskID)'s directory.",
-                next: ExternalNextCall.artifacts.hint(taskID: taskID)
-            )
-        }
-
-        // Read file off MainActor, then re-verify folder lifecycle (§8.1).
         let readResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Data(contentsOf: resolvedFileURL) }
         }.value
-
-        guard hasRealWorkFolder,
-              !isFolderTransitionInProgress,
-              isCurrentFolderLifecycle(lifecycle),
-              snapshot?.projection.id.uuidString.caseInsensitiveCompare(folderID) == .orderedSame
-        else {
+        guard isFolderUnchanged(folderID: folderID, within: lifecycle) else {
             return Self.folderChangedReply(toolName: toolName, args: args)
         }
+        return formatReadArtifactResult(
+            toolName: toolName, args: args, folderID: folderID, taskID: taskID,
+            artifact: artifact, artifactName: artifactName, roleID: roleID,
+            resolvedFileURL: resolvedFileURL, readResult: readResult
+        )
+    }
 
+    private func locateExternalArtifact(
+        toolName: String,
+        args: [String: Any],
+        taskID: Int,
+        steps: [StepExecution],
+        artifactName: String,
+        targetRoleID: String?
+    ) -> Result<(Artifact, String), ToolExecutionResult> {
+        let hasRoleFilter = targetRoleID.map { !$0.isEmpty } ?? false
+        if hasRoleFilter, let targetRoleID, !steps.contains(where: { $0.effectiveRoleID == targetRoleID }) {
+            let roles = Self.uniqueInOrder(steps.filter { !$0.artifacts.isEmpty }.map(\.effectiveRoleID))
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .roleNotFound,
+                message: "Task #\(taskID) has no role '\(targetRoleID)' in its latest run.",
+                details: ["roles_with_artifacts": roles.isEmpty ? "(none)" : roles.joined(separator: ", ")],
+                next: ExternalNextCall.roles.hint(taskID: taskID)
+            ))
+        }
+        let searched = hasRoleFilter ? steps.filter { $0.effectiveRoleID == targetRoleID } : steps
+        for step in searched.reversed() {
+            if let candidate = step.artifacts.reversed().first(where: { Self.artifact($0, isNamed: artifactName) }) {
+                return .success((candidate, step.effectiveRoleID))
+            }
+        }
+        let available = Self.uniqueInOrder(searched.flatMap { $0.artifacts.map { MCPTextSanitizer.singleLine($0.name) } })
+        return .failure(makeErrorResult(
+            toolName: toolName, args: args, code: .artifactNotFound,
+            message: "Artifact '\(artifactName)' not found on task #\(taskID).",
+            details: ["available": available.isEmpty ? "(none)" : available.joined(separator: ", ")],
+            next: ExternalNextCall.artifacts.hint(taskID: taskID)
+        ))
+    }
+
+    private func resolveArtifactFileURL(
+        toolName: String,
+        args: [String: Any],
+        taskID: Int,
+        artifact: Artifact,
+        artifactName: String
+    ) -> Result<URL, ToolExecutionResult> {
+        guard let relativePath = artifact.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !relativePath.isEmpty, !relativePath.hasPrefix("/"),
+              !relativePath.hasPrefix("~"), !relativePath.split(separator: "/").contains("..") else {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .commandFailed,
+                message: "Artifact '\(artifactName)' path is invalid or outside the task directory.",
+                next: ExternalNextCall.artifacts.hint(taskID: taskID)
+            ))
+        }
+        guard let rootURL = workFolderURL else {
+            return .failure(Self.folderChangedReply(toolName: toolName, args: args))
+        }
+        let paths = NTMSPaths(workFolderRoot: rootURL)
+        let expectedTaskDir = paths.taskDir(taskID: taskID).resolvingSymlinksInPath().standardizedFileURL
+        let resolvedFileURL = paths.nanoteamsDir.appendingPathComponent(relativePath, isDirectory: false)
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard resolvedFileURL != expectedTaskDir,
+              SandboxPathResolver.isWithin(candidate: resolvedFileURL, container: expectedTaskDir) else {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .commandFailed,
+                message: "Artifact '\(artifactName)' resolves outside task #\(taskID)'s directory.",
+                next: ExternalNextCall.artifacts.hint(taskID: taskID)
+            ))
+        }
+        return .success(resolvedFileURL)
+    }
+
+    private func formatReadArtifactResult(
+        toolName: String,
+        args: [String: Any],
+        folderID: String,
+        taskID: Int,
+        artifact: Artifact,
+        artifactName: String,
+        roleID: String,
+        resolvedFileURL: URL,
+        readResult: Result<Data, Error>
+    ) -> ToolExecutionResult {
         let fileData: Data
         switch readResult {
         case .failure(let error):
             return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .commandFailed,
+                toolName: toolName, args: args, code: .commandFailed,
                 message: "Could not read artifact '\(artifactName)' at \(resolvedFileURL.path): \(error.localizedDescription)",
                 next: ExternalNextCall.deliverableLog.hint(taskID: taskID)
             )
         case .success(let data):
             fileData = data
         }
-
         guard artifact.mimeType != "application/octet-stream",
               !fileData.contains(0x00),
-              let rawText = String(data: fileData, encoding: .utf8)
-        else {
+              let rawText = String(data: fileData, encoding: .utf8) else {
             return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .commandFailed,
+                toolName: toolName, args: args, code: .commandFailed,
                 message: "Artifact '\(artifactName)' is a binary file (\(fileData.count) bytes) at \(resolvedFileURL.path). Inspect it directly from disk.",
                 next: ExternalNextCall.artifacts.hint(taskID: taskID)
             )
         }
-
         let cleanContent = MCPTextSanitizer.sanitizeData(rawText)
         let cleanName = MCPTextSanitizer.singleLine(artifact.name)
         let warnings = MCPToolResultMapper.injectionScan(in: [cleanName, cleanContent])
-
-        struct ReadArtifactData: Codable {
-            var folder_id: String
-            var task_id: Int
-            var name: String
-            var role_id: String
-            var path: String
-            var bytes: Int
-            var content: String
-        }
-
         return makeSuccessResult(
-            toolName: toolName,
-            args: args,
+            toolName: toolName, args: args,
             data: ReadArtifactData(
-                folder_id: folderID,
-                task_id: taskID,
-                name: cleanName,
-                role_id: roleID,
-                path: resolvedFileURL.path,
-                bytes: fileData.count,
-                content: cleanContent
+                folder_id: folderID, task_id: taskID, name: cleanName, role_id: roleID,
+                path: resolvedFileURL.path, bytes: fileData.count, content: cleanContent
             ),
             meta: ToolResultMeta(warnings: warnings)
         )
@@ -1602,128 +1618,114 @@ extension NTMSOrchestrator {
         within lifecycle: WorkFolderLifecycle
     ) async -> ToolExecutionResult {
         let toolName = ExternalAutovisorToolNames.taskChanges
-        let folderID: String
-        let taskID: Int
-        let task: NTMSTask
-        switch await validateAndLoadOwnedExternalTask(toolName: toolName, args: args, agent: agent, within: lifecycle) {
-        case .failure(let errorResult):
-            return errorResult
-        case .success(let validated):
-            folderID = validated.folderID
-            taskID = validated.taskID
-            task = validated.task
+        return await withOwnedExternalTaskAndRoot(
+            toolName: toolName, args: args, agent: agent, within: lifecycle
+        ) { folderID, taskID, task, rootURL in
+            let currentRun = task.runs.last
+            let targetRound: Int?
+            let page: Int?
+            let filePath: String?
+            switch parseTaskChangesArguments(toolName: toolName, args: args, taskID: taskID, currentRun: currentRun) {
+            case .failure(let errorResult): return errorResult
+            case .success(let parsed): (targetRound, page, filePath) = parsed
+            }
+            let roundIsOpen = taskChangesRoundIsOpen(task: task, round: targetRound)
+            do {
+                let changes = try await taskSnapshotService.diffChanges(
+                    workFolder: rootURL, folderID: folderID, taskID: taskID,
+                    runID: currentRun?.id, round: targetRound, roundIsOpen: roundIsOpen,
+                    page: page, pageSize: 5, filePath: filePath
+                )
+                guard isCurrentFolderLifecycle(lifecycle) else {
+                    return Self.folderChangedReply(toolName: toolName, args: args)
+                }
+                let presented = TaskChangesPresentation.present(changes)
+                var warnings = TaskChangesWarnings.snapshotFailures(
+                    currentRun?.snapshotFailures ?? [], round: changes.round, roundIsOpen: roundIsOpen
+                )
+                warnings.append(contentsOf: presented.warnings)
+                warnings.append(contentsOf: MCPToolResultMapper.injectionScan(in: presented.scanTargets))
+                return makeSuccessResult(
+                    toolName: toolName, args: args, data: presented.result, meta: ToolResultMeta(warnings: warnings)
+                )
+            } catch {
+                return mapTaskChangesError(
+                    error, toolName: toolName, args: args, taskID: taskID, currentRun: currentRun, within: lifecycle
+                )
+            }
         }
+    }
 
-        let currentRun = task.runs.last
-
-        guard let rootURL = workFolderURL else {
-            return Self.folderChangedReply(toolName: toolName, args: args)
-        }
-
-        var round: Int? = nil
+    private func parseTaskChangesArguments(
+        toolName: String,
+        args: [String: Any],
+        taskID: Int,
+        currentRun: Run?
+    ) -> Result<(targetRound: Int?, page: Int?, filePath: String?), ToolExecutionResult> {
+        var round: Int?
         if let roundRaw = args["round"], !(roundRaw is NSNull) {
-            guard let r = optionalInt(args, "round"), r >= 1 else {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
+            guard let parsedRound = optionalInt(args, "round"), parsedRound >= 1 else {
+                return .failure(makeErrorResult(
+                    toolName: toolName, args: args, code: .invalidArgs,
                     message: TaskChangesRefusal.invalidRoundArgument,
                     next: ExternalNextCall.currentRound.hint(taskID: taskID, call: args)
-                )
+                ))
             }
-            round = r
+            round = parsedRound
         }
-        // The run's own round count says which rounds exist, and an omitted round is the run's
-        // CURRENT round — not the latest one that has a snapshot, which after a failed start
-        // was the round before (N2).
-        if let r = round, let currentRun, r > currentRun.round {
-            return TaskSnapshotService.roundDoesNotExist(round: r, taskID: taskID)
-                .errorResult(toolName: toolName, args: args)
+        if let round, let currentRun, round > currentRun.round {
+            return .failure(TaskSnapshotService.roundDoesNotExist(round: round, taskID: taskID)
+                .errorResult(toolName: toolName, args: args))
         }
-        let targetRound = round ?? currentRun?.round
-        let roundIsOpen = taskChangesRoundIsOpen(task: task, round: targetRound)
-
-        var page: Int? = nil
+        var page: Int?
         if let pageRaw = args["page"], !(pageRaw is NSNull) {
-            guard let p = optionalInt(args, "page"), p >= 1 else {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
+            guard let parsedPage = optionalInt(args, "page"), parsedPage >= 1 else {
+                return .failure(makeErrorResult(
+                    toolName: toolName, args: args, code: .invalidArgs,
                     message: TaskChangesRefusal.invalidPageArgument,
                     next: ExternalNextCall.firstPage.hint(taskID: taskID, call: args)
-                )
+                ))
             }
-            page = p
+            page = parsedPage
         }
-
-        let filePath = extractString(args, "file_path")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Refused here, where the call's own arguments are, so the hint keeps the round it asked
-        // for; `diffChanges` refuses the same shape for its other callers, with none to keep.
-        if let filePath, !filePath.isEmpty, TaskChangesRefusal.refuses(filePath: filePath) {
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .invalidArgs,
-                message: TaskChangesRefusal.invalidFilePath(filePath),
+        let rawFilePath = extractString(args, "file_path")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawFilePath, !rawFilePath.isEmpty, TaskChangesRefusal.refuses(filePath: rawFilePath) {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .invalidArgs,
+                message: TaskChangesRefusal.invalidFilePath(rawFilePath),
                 next: ExternalNextCall.fixArgument.hint(
-                    after: toolName, taskID: taskID, call: args, correcting: ["file_path"])
-            )
+                    after: toolName, taskID: taskID, call: args, correcting: ["file_path"]
+                )
+            ))
         }
+        let normalizedPath = (rawFilePath?.isEmpty == false) ? rawFilePath : nil
+        return .success((round ?? currentRun?.round, page, normalizedPath))
+    }
 
-        do {
-            let changes = try await taskSnapshotService.diffChanges(
-                workFolder: rootURL,
-                folderID: folderID,
-                taskID: taskID,
-                runID: currentRun?.id,
-                round: targetRound,
-                roundIsOpen: roundIsOpen,
-                page: page,
-                pageSize: 5,
-                filePath: (filePath?.isEmpty == false) ? filePath : nil
-            )
-            guard isCurrentFolderLifecycle(lifecycle) else {
-                return Self.folderChangedReply(toolName: toolName, args: args)
-            }
-            let presented = TaskChangesPresentation.present(changes)
-            var warnings = TaskChangesWarnings.snapshotFailures(
-                currentRun?.snapshotFailures ?? [], round: changes.round, roundIsOpen: roundIsOpen)
-            warnings.append(contentsOf: presented.warnings)
-            warnings.append(contentsOf: MCPToolResultMapper.injectionScan(in: presented.scanTargets))
-            let cleanChanges = presented.result
-
-            return makeSuccessResult(
-                toolName: toolName,
-                args: args,
-                data: cleanChanges,
-                meta: ToolResultMeta(warnings: warnings)
-            )
-        } catch let err as ExternalAutovisorError {
-            // An error after a folder transition is the transition's, not the old folder's (N16).
-            guard isCurrentFolderLifecycle(lifecycle) else {
-                return Self.folderChangedReply(toolName: toolName, args: args)
-            }
-            if let missingRound = err.missingRoundStart, currentRun != nil {
+    private func mapTaskChangesError(
+        _ error: Error,
+        toolName: String,
+        args: [String: Any],
+        taskID: Int,
+        currentRun: Run?,
+        within lifecycle: WorkFolderLifecycle
+    ) -> ToolExecutionResult {
+        guard isCurrentFolderLifecycle(lifecycle) else {
+            return Self.folderChangedReply(toolName: toolName, args: args)
+        }
+        if let externalError = error as? ExternalAutovisorError {
+            if let missingRound = externalError.missingRoundStart, currentRun != nil {
                 return Self.roundStartUnavailable(
-                    round: missingRound, failures: currentRun?.snapshotFailures ?? [],
-                    taskID: taskID
+                    round: missingRound, failures: currentRun?.snapshotFailures ?? [], taskID: taskID
                 ).errorResult(toolName: toolName, args: args)
             }
-            // A git failure the snapshot service named no call for (F6 L1).
-            return err.namingNext(ExternalNextCall.passLog.hint(taskID: taskID)).errorResult(toolName: toolName, args: args)
-        } catch {
-            guard isCurrentFolderLifecycle(lifecycle) else {
-                return Self.folderChangedReply(toolName: toolName, args: args)
-            }
-            return makeErrorResult(
-                toolName: toolName,
-                args: args,
-                code: .commandFailed,
-                message: error.localizedDescription,
-                next: ExternalNextCall.passLog.hint(taskID: taskID)
-            )
+            return externalError.namingNext(ExternalNextCall.passLog.hint(taskID: taskID))
+                .errorResult(toolName: toolName, args: args)
         }
+        return makeErrorResult(
+            toolName: toolName, args: args, code: .commandFailed,
+            message: error.localizedDescription, next: ExternalNextCall.passLog.hint(taskID: taskID)
+        )
     }
 
     /// The folder changed while a read ran: `FOLDER_CHANGED`, and `folder_status` next.
@@ -1781,6 +1783,13 @@ extension NTMSOrchestrator {
         /// that moment's entries a page had reached, so it takes them all — the one way a page
         /// holds more than `limit`.
         func slice(of moments: [Int]) -> Slice {
+            let (start, end) = computeSliceBounds(in: moments)
+            let nextBefore = computeNextBefore(start: start, in: moments)
+            let nextAfter = computeNextAfter(start: start, end: end, in: moments)
+            return Slice(range: start..<end, nextBefore: nextBefore, nextAfter: nextAfter)
+        }
+
+        private func computeSliceBounds(in moments: [Int]) -> (start: Int, end: Int) {
             let count = moments.count
             var start: Int
             var end: Int
@@ -1795,31 +1804,27 @@ extension NTMSOrchestrator {
                 start = moments.firstIndex { $0 > moment } ?? count
                 end = min(count, start + limit)
             }
-            switch anchor {
-            case .newest, .before:
-                while start > 0, start < end, moments[start - 1] == moments[start] { start -= 1 }
-            case .after:
+            if case .after = anchor {
                 while end < count, end > start, moments[end] == moments[end - 1] { end += 1 }
+            } else {
+                while start > 0, start < end, moments[start - 1] == moments[start] { start -= 1 }
             }
+            return (start, end)
+        }
 
-            let nextBefore: Int? = if start == 0 {
-                nil
-            } else if start < count {
-                moments[start]
-            } else {
-                // An empty page past the newest entry: everything recorded so far is older.
-                moments[count - 1] + 1
+        private func computeNextBefore(start: Int, in moments: [Int]) -> Int? {
+            if start == 0 { return nil }
+            if start < moments.count { return moments[start] }
+            return moments[moments.count - 1] + 1
+        }
+
+        private func computeNextAfter(start: Int, end: Int, in moments: [Int]) -> Int {
+            if end > start { return moments[end - 1] }
+            switch anchor {
+            case .newest: return 0
+            case .after(let moment): return moment
+            case .before(let moment): return max(0, moment - 1)
             }
-            let nextAfter: Int = if end > start {
-                moments[end - 1]
-            } else {
-                switch anchor {
-                case .newest: 0
-                case .after(let moment): moment
-                case .before(let moment): max(0, moment - 1)
-                }
-            }
-            return Slice(range: start..<end, nextBefore: nextBefore, nextAfter: nextAfter)
         }
     }
 
@@ -1828,14 +1833,10 @@ extension NTMSOrchestrator {
     /// `before` the parser could not read as no cursor at all — and the agent read the wrong page
     /// believing it had asked for it.
     nonisolated static func taskLogPage(from args: [String: Any]) -> Result<TaskLogPage, ExternalAutovisorError> {
-        // The same call with the argument fixed — its cursor kept unless the cursor is the fault.
         func fix(_ correcting: Set<String>) -> NextHint {
             ExternalNextCall.fixArgument.hint(
                 after: ExternalAutovisorToolNames.taskLog, taskID: optionalInt(args, "task_id"),
                 call: args, correcting: correcting)
-        }
-        func refused(_ message: String, correcting: Set<String>) -> Result<TaskLogPage, ExternalAutovisorError> {
-            .failure(ExternalAutovisorError(message, code: .invalidArgs, next: fix(correcting)))
         }
         func integer(_ key: String) -> Result<Int?, ExternalAutovisorError> {
             guard let raw = args[key], !(raw is NSNull) else { return .success(nil) }
@@ -1849,32 +1850,57 @@ extension NTMSOrchestrator {
         switch (integer("before"), integer("after"), integer("limit")) {
         case (.failure(let refusal), _, _), (_, .failure(let refusal), _), (_, _, .failure(let refusal)):
             return .failure(refusal)
-        case (.success(let b), .success(let a), .success(let l)):
-            (before, after, limit) = (b, a, l)
+        case (.success(let parsedBefore), .success(let parsedAfter), .success(let parsedLimit)):
+            (before, after, limit) = (parsedBefore, parsedAfter, parsedLimit)
         }
+        if let error = validateTaskLogPageBounds(before: before, after: after, limit: limit, fix: fix) {
+            return .failure(error)
+        }
+        return resolveTaskLogAnchor(before: before, after: after, limit: limit, fix: fix)
+    }
+
+    nonisolated private static func validateTaskLogPageBounds(
+        before: Int?,
+        after: Int?,
+        limit: Int?,
+        fix: (Set<String>) -> NextHint
+    ) -> ExternalAutovisorError? {
         if let limit, !(1...TaskLogPage.maxLimit).contains(limit) {
-            return refused(
-                "Invalid parameter 'limit': must be an integer between 1 and \(TaskLogPage.maxLimit).", correcting: ["limit"])
+            return ExternalAutovisorError(
+                "Invalid parameter 'limit': must be an integer between 1 and \(TaskLogPage.maxLimit).",
+                code: .invalidArgs, next: fix(["limit"]))
         }
         if let before, before < 1 {
-            return refused(
-                "Invalid parameter 'before': must be a next_before from an earlier page (1 or more).", correcting: ["before"])
+            return ExternalAutovisorError(
+                "Invalid parameter 'before': must be a next_before from an earlier page (1 or more).",
+                code: .invalidArgs, next: fix(["before"]))
         }
         if let after, after < 0 {
-            return refused(
-                "Invalid parameter 'after': must be a next_after from an earlier page (0 or more).", correcting: ["after"])
+            return ExternalAutovisorError(
+                "Invalid parameter 'after': must be a next_after from an earlier page (0 or more).",
+                code: .invalidArgs, next: fix(["after"]))
         }
-        let anchor: TaskLogPage.Anchor
+        return nil
+    }
+
+    nonisolated private static func resolveTaskLogAnchor(
+        before: Int?,
+        after: Int?,
+        limit: Int?,
+        fix: (Set<String>) -> NextHint
+    ) -> Result<TaskLogPage, ExternalAutovisorError> {
         switch (before, after) {
         case (.some, .some):
-            return refused(
+            return .failure(ExternalAutovisorError(
                 "Pass either 'before' or 'after', not both: 'before' pages back, 'after' reads on.",
-                correcting: ["before", "after"])
-        case (let before?, nil): anchor = .before(before)
-        case (nil, let after?): anchor = .after(after)
-        case (nil, nil): anchor = .newest
+                code: .invalidArgs, next: fix(["before", "after"])))
+        case (let before?, nil):
+            return .success(TaskLogPage(anchor: .before(before), limit: limit ?? TaskLogPage.defaultLimit))
+        case (nil, let after?):
+            return .success(TaskLogPage(anchor: .after(after), limit: limit ?? TaskLogPage.defaultLimit))
+        case (nil, nil):
+            return .success(TaskLogPage(anchor: .newest, limit: limit ?? TaskLogPage.defaultLimit))
         }
-        return .success(TaskLogPage(anchor: anchor, limit: limit ?? TaskLogPage.defaultLimit))
     }
 
     /// Whether `candidate` is the artifact `requested` names: its name, its file's name
@@ -1932,9 +1958,14 @@ extension NTMSOrchestrator {
     /// the model replies, in words or with a tool call, and for a step that is not running.
     nonisolated static func llmRetryNotice(of step: StepExecution) -> String? {
         guard step.status == .running else { return nil }
-        let msgs = step.llmConversation
-        guard let last = msgs.last else { return nil }
-        let candidate = last.isStreamingPlaceholder ? (msgs.count >= 2 ? msgs[msgs.count - 2] : nil) : last
+        let messages = step.llmConversation
+        guard let last = messages.last else { return nil }
+        let candidate: LLMMessage?
+        if last.isStreamingPlaceholder {
+            candidate = messages.count >= 2 ? messages[messages.count - 2] : nil
+        } else {
+            candidate = last
+        }
         guard let candidate,
               candidate.sourceContext == .serverError,
               step.toolCalls.last.map({ $0.createdAt <= candidate.createdAt }) ?? true

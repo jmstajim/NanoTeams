@@ -68,14 +68,16 @@ nonisolated final class MCPRedirectRefusingDelegate: NSObject, URLSessionTaskDel
     }
 
     private func record(_ redirect: MCPRefusedRedirect) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         refused = redirect
     }
 
     /// Reads and clears. Clearing matters: a refusal left behind would be reported against the
     /// next unrelated failure on the same session.
     func takeRefusedRedirect() -> MCPRefusedRedirect? {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         defer { refused = nil }
         return refused
     }

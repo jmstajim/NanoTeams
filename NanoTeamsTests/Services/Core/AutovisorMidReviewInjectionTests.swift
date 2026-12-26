@@ -31,13 +31,13 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// the wake takes the injection branch.
     private func enabledRunningManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
         }
-        sut.engineState[mgrID] = .running
-        return mgrID
+        sut.engineState[managerID] = .running
+        return managerID
     }
 
     /// Creates a NON-chat (Startup) task whose latest run has a failed step, so the
@@ -61,12 +61,12 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     // MARK: - Injection
 
     func testMidReview_failedTask_injectsOneNotice() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard let taskID = await makeFailedStartupTask() else { return }
 
         await sut.wakeAutovisorForEvents()
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1, "the mid-pass event must inject exactly one notice")
         XCTAssertEqual(queued.first?.targetRoleID, sut.autovisorRole?.id,
                        "the notice targets the manager role so its tool loop drains it")
@@ -99,34 +99,34 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// `isFromAutomatedSupervisor` → this fails and the human's own steering collapses into a
     /// dim `system: event` row.
     func testHumanMessageToManager_isSpeech_notAnEventNotice() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
 
         // `.running` ⇒ `autovisorMessageWake` returns `.nextIteration`, so this only queues.
         XCTAssertTrue(sut.sendMessageToAutovisor("look at the parser"))
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1)
         XCTAssertEqual(queued.first?.kind, .supervisorSpeech)
         XCTAssertEqual(queued.first?.isFromAutomatedSupervisor, false)
     }
 
     func testMidReview_sameCondition_secondWake_deduped() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeFailedStartupTask() != nil else { return }
 
         await sut.wakeAutovisorForEvents()
         await sut.wakeAutovisorForEvents()   // same still-failed task, e.g. next poll tick
 
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1,
                        "a persisting condition notifies once per occurrence, not per tick")
     }
 
     func testMidReview_conditionClears_thenReFires_reNotifies() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard let taskID = await makeFailedStartupTask() else { return }
 
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1)
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1)
 
         // Condition clears (step recovered to .done, task closed → derived .done) —
         // the prune drops its key. A closed task with a still-failed step would
@@ -136,7 +136,7 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
             task.closedAt = MonotonicClock.shared.now()
         }
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "no notice while nothing matches")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "no notice while nothing matches")
 
         // Re-fires (reopened, step failed again) → a NEW occurrence must re-notify.
         await sut.mutateTask(taskID: taskID) { task in
@@ -144,40 +144,40 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
             task.closedAt = nil
         }
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 2,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 2,
                        "a condition that cleared and re-fired is a new event")
     }
 
     func testMidReview_createdTrigger_notifiesOnceAndMarksSeen() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskCreated = true }
         let newID = await sut.createTask(title: "Fresh", supervisorTask: "x", makeActive: false)!
 
         await sut.wakeAutovisorForEvents()
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1)
         XCTAssertTrue(queued.first?.text.contains("New task") ?? false)
         XCTAssertTrue(sut.autovisorSeenTaskIDs.contains(newID),
                       "`created` has no clearing state transition — delivery marks it seen")
 
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1,
                        "a seen task must not re-notify as created")
     }
 
     func testMidReview_mixedConditions_secondNoticeListsOnlyNew() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard let firstID = await makeFailedStartupTask() else { return }
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1)
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1)
 
         // A SECOND condition arises while the first persists — the incremental
         // notice must contain only the new one, not re-list the notified one.
         guard let secondID = await makeFailedStartupTask() else { return }
         await sut.wakeAutovisorForEvents()
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 2)
         XCTAssertTrue(queued.last?.text.contains("Task #\(secondID)") ?? false)
         XCTAssertFalse(queued.last?.text.contains("Task #\(firstID)") ?? true,
@@ -185,7 +185,7 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     }
 
     func testMidReview_recentWakeStamp_doesNotSuppressInjection() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeFailedStartupTask() != nil else { return }
         // The realistic timing: the pass start stamped the debounce clock seconds
         // ago. Injection is deliberately debounce-exempt.
@@ -193,7 +193,7 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1,
                        "the wake debounce gates fresh passes only, never mid-review injection")
     }
 
@@ -219,13 +219,13 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// The feature flag is re-checked on every wake — turning the Autovisor off
     /// while a pass is still `.running` must stop injections immediately.
     func testMidReview_featureDisabledMidPass_noInjection() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeFailedStartupTask() != nil else { return }
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = false }
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertTrue(formState.queuedMessages(for: mgrID).isEmpty,
+        XCTAssertTrue(formState.queuedMessages(for: managerID).isEmpty,
                       "a disabled Autovisor must not receive event notices")
     }
 
@@ -233,16 +233,16 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// self-notify (the self-supervision analogue of `performAutovisorAction`'s
     /// self-guard).
     func testMidReview_managerOwnFailure_neverSelfNotifies() async {
-        let mgrID = await enabledRunningManager()
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        let managerID = await enabledRunningManager()
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(id: "r", role: .softwareEngineer, title: "Manager", status: .failed)
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .failed])]
         }
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertTrue(formState.queuedMessages(for: mgrID).isEmpty)
+        XCTAssertTrue(formState.queuedMessages(for: managerID).isEmpty)
         XCTAssertTrue(sut.autovisorNotifiedAttentionKeys.isEmpty,
                       "the manager's own state must not even enter the dedup bookkeeping")
     }
@@ -251,13 +251,13 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// queued message carrying both bullets — never two messages, and both
     /// per-condition keys are recorded.
     func testMidReview_sameTaskTwoTriggers_singleMessageWithBothBullets() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskCreated = true }
         guard let taskID = await makeFailedStartupTask() else { return }  // failed AND unseen
 
         await sut.wakeAutovisorForEvents()
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1, "simultaneous conditions combine into one notice")
         XCTAssertTrue(queued.first?.text.contains("failed") ?? false)
         XCTAssertTrue(queued.first?.text.contains("New task") ?? false)
@@ -269,13 +269,13 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// summary) — pin the injection path end-to-end for that trigger, including
     /// the actionable tool hint the manager is supposed to follow.
     func testMidReview_needsSupervisorEngineState_injectsAnswerHint() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         let qID = await sut.createTask(title: "Q", supervisorTask: "x", makeActive: false)!
         sut.engineState[qID] = .needsSupervisorInput
 
         await sut.wakeAutovisorForEvents()
 
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1)
         XCTAssertTrue(queued.first?.text.contains("Task #\(qID)") ?? false)
         XCTAssertTrue(queued.first?.text.contains("answer_task_question") ?? false)
@@ -299,19 +299,19 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// the level is quiet (seen) and the post-pass wake must NOT spawn a redundant
     /// fresh review for the already-delivered event.
     func testCreatedDeliveredMidPass_passEnds_noRedundantFreshWake() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskCreated = true }
         _ = await sut.createTask(title: "Fresh", supervisorTask: "x", makeActive: false)!
 
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "premise: delivered mid-pass")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "premise: delivered mid-pass")
 
-        sut.engineState[mgrID] = nil   // pass ended
+        sut.engineState[managerID] = nil   // pass ended
         await sut.wakeAutovisorForEvents()
 
         XCTAssertNil(sut.autovisorLastWakeAt,
                      "no fresh pass may fire for an event already delivered into the previous pass")
-        XCTAssertNotEqual(sut.taskEngineStates[mgrID], .running, "no manager run should have started")
+        XCTAssertNotEqual(sut.taskEngineStates[managerID], .running, "no manager run should have started")
     }
 
     // MARK: - Stuck trigger (poll-path injection + prune asymmetry)
@@ -341,19 +341,19 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// (`includeStuck: false`) — pruning it there would re-inject the same
     /// still-hung condition on every poll tick.
     func testMidReview_stuckNotice_survivesObserverWakesBetweenPollTicks() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeHungRunningTask() != nil else { return }
         let future = Date().addingTimeInterval(AutovisorConstants.stuckHangSeconds + 120)
 
         await sut.wakeAutovisorForEvents(now: future, includeStuck: true)   // poll tick
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertEqual(queued.count, 1, "the poll tick must inject the stuck notice mid-review")
         XCTAssertTrue(queued.first?.text.contains("stuck") ?? false)
 
         await sut.wakeAutovisorForEvents(now: future)                       // hot observer (no stuck eval)
         await sut.wakeAutovisorForEvents(now: future, includeStuck: true)   // next poll tick
 
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1,
                        "an observer wake must not erode the stuck dedup key — same hang, one notice")
     }
 
@@ -362,20 +362,20 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// the same task re-notifies. Dropping the `&& !stuckEvaluated` clause (a
     /// tempting "simplification") would pass every other test but fail this one.
     func testMidReview_stuckHangClears_thenRecurs_reNotifies() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeHungRunningTask() != nil else { return }
         let hung = Date().addingTimeInterval(AutovisorConstants.stuckHangSeconds + 120)
 
         await sut.wakeAutovisorForEvents(now: hung, includeStuck: true)
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "premise: first hang notified")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "premise: first hang notified")
 
         // Evaluated tick while the role is healthy (idle time at `Date()` is below
         // the hang threshold) → the key prunes; no new notice.
         await sut.wakeAutovisorForEvents(now: Date(), includeStuck: true)
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1)
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1)
 
         await sut.wakeAutovisorForEvents(now: hung.addingTimeInterval(600), includeStuck: true)
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 2,
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 2,
                        "a hang that cleared on an evaluated tick and recurred is a new event")
     }
 
@@ -385,25 +385,25 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// gates fresh passes. A regression leaking `autovisorNotifiedAttentionKeys`
     /// into the fresh-pass path would silence the condition permanently.
     func testFailedDeliveredMidPass_unaddressed_freshWakeFiresAfterPassEnds() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeFailedStartupTask() != nil else { return }
 
         await sut.wakeAutovisorForEvents()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "premise: delivered mid-pass")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "premise: delivered mid-pass")
         XCTAssertNil(sut.autovisorLastWakeAt)
 
-        sut.engineState[mgrID] = nil   // pass ended; the failure was never addressed
+        sut.engineState[managerID] = nil   // pass ended; the failure was never addressed
         await sut.wakeAutovisorForEvents()
 
         XCTAssertNotNil(sut.autovisorLastWakeAt,
                         "an unaddressed still-matching level must re-wake via a fresh pass")
-        sut.stopEngineForTask(mgrID)   // tidy the spawned manager run
+        sut.stopEngineForTask(managerID)   // tidy the spawned manager run
     }
 
     // MARK: - Pass-start seeding (self-retrigger guard)
 
     func testSeedAtPassStart_conditionPresentAtStart_doesNotInject() async {
-        let mgrID = await enabledRunningManager()
+        let managerID = await enabledRunningManager()
         guard await makeFailedStartupTask() != nil else { return }
 
         // The startRun manager hook runs this at every pass start: conditions
@@ -412,7 +412,7 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertFalse(sut.autovisorNotifiedAttentionKeys.isEmpty, "premise: the failed task was seeded")
 
         await sut.wakeAutovisorForEvents()
-        XCTAssertTrue(formState.queuedMessages(for: mgrID).isEmpty,
+        XCTAssertTrue(formState.queuedMessages(for: managerID).isEmpty,
                       "a condition present at pass start must not duplicate into the live chat")
     }
 
@@ -421,8 +421,8 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
     /// re-fires the observer → the second wake must NOT inject a duplicate notice
     /// for the very condition the pass was started for.
     func testEventWakePass_doesNotImmediatelySelfInject() async {
-        let mgrID = await enabledRunningManager()
-        sut.engineState[mgrID] = nil   // manager idle → first wake takes the fresh-pass path
+        let managerID = await enabledRunningManager()
+        sut.engineState[managerID] = nil   // manager idle → first wake takes the fresh-pass path
         guard await makeFailedStartupTask() != nil else { return }
 
         await sut.wakeAutovisorForEvents()           // fresh pass: startRun → seed
@@ -433,12 +433,12 @@ final class AutovisorMidReviewInjectionTests: NTMSOrchestratorTestBase, @uncheck
         // rerouting the second wake onto the (debounced) fresh-pass path and
         // letting the test pass even with the seed deleted. The seed already
         // happened in startRun, so the scenario stays faithful.
-        sut.stopEngineForTask(mgrID)
-        sut.engineState[mgrID] = .running            // the observer re-fires on this transition
+        sut.stopEngineForTask(managerID)
+        sut.engineState[managerID] = .running            // the observer re-fires on this transition
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertTrue(formState.queuedMessages(for: mgrID).isEmpty,
+        XCTAssertTrue(formState.queuedMessages(for: managerID).isEmpty,
                       "the pass-start seed must absorb the condition that triggered the pass")
-        sut.stopEngineForTask(mgrID)                 // tidy
+        sut.stopEngineForTask(managerID)                 // tidy
     }
 }

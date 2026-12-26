@@ -142,4 +142,22 @@ final class ErrorBannerViewTests: XCTestCase {
         let banner = ErrorBannerView(message: "2 of 5 files could not be attached.")
         XCTAssertEqual(banner.message, "2 of 5 files could not be attached.")
     }
+
+    func testStyle_errorTokens() {
+        let style = ErrorBannerView.Style.error
+        XCTAssertEqual(style.icon, "exclamationmark.triangle")
+        XCTAssertSameColor(style.iconColor, Colors.error)
+        XCTAssertSameColor(style.fill, Colors.errorTint)
+        XCTAssertSameColor(style.border, Colors.errorBorder)
+        XCTAssertSameColor(style.barColor, Colors.error)
+    }
+
+    func testStyle_infoTokens() {
+        let style = ErrorBannerView.Style.info
+        XCTAssertEqual(style.icon, "info.circle")
+        XCTAssertSameColor(style.iconColor, Colors.neutral)
+        XCTAssertSameColor(style.fill, Colors.neutralTint)
+        XCTAssertSameColor(style.border, Colors.neutralBorder)
+        XCTAssertSameColor(style.barColor, Colors.accent)
+    }
 }

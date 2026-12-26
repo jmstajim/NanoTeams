@@ -160,17 +160,26 @@ final class TeamEditCommitQueue {
 
     // MARK: - Reading
 
+    private func lifecycleScopedValue<Record, Value>(
+        from records: [NTMSID: Record],
+        for teamID: NTMSID,
+        editedIn lifecycle: WorkFolderLifecycle,
+        lifecyclePath: KeyPath<Record, WorkFolderLifecycle>,
+        valuePath: KeyPath<Record, Value>
+    ) -> Value? {
+        guard let record = records[teamID], record[keyPath: lifecyclePath] == lifecycle else { return nil }
+        return record[keyPath: valuePath]
+    }
+
     /// The value staged for `teamID` in `lifecycle` and not yet done writing — `nil` when there
     /// is none, or when it was staged in another folder.
     func draft(for teamID: NTMSID, editedIn lifecycle: WorkFolderLifecycle) -> Team? {
-        guard let draft = drafts[teamID], draft.lifecycle == lifecycle else { return nil }
-        return draft.team
+        lifecycleScopedValue(from: drafts, for: teamID, editedIn: lifecycle, lifecyclePath: \.lifecycle, valuePath: \.team)
     }
 
     /// Why the newest finished write of `teamID` failed, if it did, in this folder.
     func failure(for teamID: NTMSID, editedIn lifecycle: WorkFolderLifecycle) -> String? {
-        guard let failure = failures[teamID], failure.lifecycle == lifecycle else { return nil }
-        return failure.reason
+        lifecycleScopedValue(from: failures, for: teamID, editedIn: lifecycle, lifecyclePath: \.lifecycle, valuePath: \.reason)
     }
 
     /// Why the newest Team Editor action that writes the folder was refused, if it was, in this

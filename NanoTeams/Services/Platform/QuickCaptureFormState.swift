@@ -44,10 +44,14 @@ final class QuickCaptureFormState {
     var attachments: [StagedAttachment] = []
     var clippedTexts: [Clip] = []
 
+    private func refreshSubmittableFlag(_ text: String, updating flag: inout Bool) {
+        let computed = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard computed != flag else { return }
+        flag = computed
+    }
+
     private func refreshHasSubmittableText() {
-        let computed = !supervisorTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard computed != hasSubmittableText else { return }
-        hasSubmittableText = computed
+        refreshSubmittableFlag(supervisorTask, updating: &hasSubmittableText)
     }
 
     // MARK: - Answer Mode Sub-State
@@ -122,9 +126,7 @@ final class QuickCaptureFormState {
     @ObservationIgnored private(set) var answerFieldsOwnerKey: AnswerDraftKey?
 
     private func refreshHasSubmittableAnswerText() {
-        let computed = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard computed != hasSubmittableAnswerText else { return }
-        hasSubmittableAnswerText = computed
+        refreshSubmittableFlag(answerText, updating: &hasSubmittableAnswerText)
     }
 
     /// Unsent replies for branches no composer is currently holding — shared with the docked
@@ -551,39 +553,19 @@ final class QuickCaptureFormState {
     /// otherwise subscribe to per-keystroke invalidation through this
     /// path, rebuilding the whole `QuickCaptureFormView.body` per
     /// character.
+    private var hasAnswerComposerContent: Bool {
+        hasSubmittableAnswerText || !answerAttachments.isEmpty || !answerClippedTexts.isEmpty
+    }
+
     func canSubmit(mode: QuickCaptureMode) -> Bool {
         if case .supervisorAnswer(let session) = mode {
-            let payload = session.selected
-            // A ticked questionnaire with no prose beside it is a whole answer — the card IS
-            // the answer field there. Only the answer branch counts it, and only for the form
-            // actually on screen: the chat-working branch below queues a MESSAGE, which no
-            // questionnaire is.
-            return hasSubmittableAnswerText || !answerAttachments.isEmpty
-                || !answerClippedTexts.isEmpty || hasAnsweredInquiry(of: payload)
+            return hasAnswerComposerContent || hasAnsweredInquiry(of: session.selected)
         }
-        if case .autovisorReady = mode {
-            return hasSubmittableAnswerText || !answerAttachments.isEmpty
-                || !answerClippedTexts.isEmpty
-        }
-        if case .autovisorUnavailable = mode {
-            return false
-        }
-        // Chat-mode working lets the user queue the next message — same rules as answer mode.
-        // Non-chat working has no composer, so submit is always disabled there.
+        if case .autovisorReady = mode { return hasAnswerComposerContent }
+        if case .autovisorUnavailable = mode { return false }
         if let isChatMode = mode.liveTaskChatMode {
-            guard isChatMode else { return false }
-            return hasSubmittableAnswerText || !answerAttachments.isEmpty
-                || !answerClippedTexts.isEmpty
+            return isChatMode && hasAnswerComposerContent
         }
-        // A captured clip IS a request: ⌃⌥⌘K files text into `clippedTexts` and never into
-        // `supervisorTask`, and `AnswerTextBuilder` folds clips into the task body the title is
-        // derived from — so a clip-only draft submits fine, and refusing it left the panel
-        // showing a chip beside a dead send button. `hasTaskDraftContent` already counted the
-        // same clip as content worth confirming the discard of; the two disagreed.
-        //
-        // Attachments stay excluded on purpose: with no text and no clip the built body is
-        // empty, `createPreparedTaskAndStart` can derive no title and returns nil without a
-        // word — enabling the button there would trade a dead button for a dead press.
         return hasSubmittableText || hasSubmittableClip
     }
 

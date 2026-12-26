@@ -102,16 +102,16 @@ final class DelegationPausedEnvelopeTests: XCTestCase {
         let conversation = mutatedChild?.runs.last?.steps.first?.llmConversation ?? []
         XCTAssertEqual(conversation.count, 1,
                        "Exactly one supervisor turn must be appended")
-        let msg = conversation.first
-        XCTAssertEqual(msg?.role, .user,
+        let message = conversation.first
+        XCTAssertEqual(message?.role, .user,
                        "Injected message MUST use .user role — chat-protocol invariant; .supervisor isn't a wire role")
-        XCTAssertEqual(msg?.sourceRole, .supervisor,
+        XCTAssertEqual(message?.sourceRole, .supervisor,
                        "sourceRole must mark provenance for activity feed attribution")
-        XCTAssertEqual(msg?.sourceContext, .supervisorMessage,
+        XCTAssertEqual(message?.sourceContext, .supervisorMessage,
                        "sourceContext.supervisorMessage triggers the bubble's strip-prefix display branch")
-        XCTAssertTrue(msg?.content.hasPrefix(MessageSourceContext.supervisorMessagePrefix) ?? false,
+        XCTAssertTrue(message?.content.hasPrefix(MessageSourceContext.supervisorMessagePrefix) ?? false,
                       "Content MUST start with the canonical Supervisor: prefix so the child role's LLM identifies the speaker when the turn lands in a combined input string")
-        XCTAssertTrue(msg?.content.contains("use library X instead") ?? false,
+        XCTAssertTrue(message?.content.contains("use library X instead") ?? false,
                       "Original message text must be preserved after the prefix")
     }
 

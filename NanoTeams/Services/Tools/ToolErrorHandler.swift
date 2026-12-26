@@ -32,69 +32,58 @@ nonisolated enum ToolErrorHandler {
     static func envelope(
         for error: Error, toolName: String, args: [String: Any]
     ) -> ToolExecutionResult {
-        do {
-            throw error
-        } catch let error as ToolArgumentError {
+        if let result = argumentOrSandboxEnvelope(for: error, toolName: toolName, args: args) {
+            return result
+        }
+        if let result = processOrMCPEnvelope(for: error, toolName: toolName, args: args) {
+            return result
+        }
+        let (code, message) = classify(error)
+        return makeErrorResult(toolName: toolName, args: args, code: code, message: message)
+    }
+
+    private static func argumentOrSandboxEnvelope(
+        for error: Error, toolName: String, args: [String: Any]
+    ) -> ToolExecutionResult? {
+        if let argumentError = error as? ToolArgumentError {
             return makeErrorResult(
                 toolName: toolName, args: args,
-                code: .invalidArgs, message: error.localizedDescription
-            )
-        } catch SandboxPathError.restrictedPath {
+                code: .invalidArgs, message: argumentError.localizedDescription)
+        }
+        if case SandboxPathError.restrictedPath = error {
+            return makeErrorResult(
+                toolName: toolName, args: args, code: .fileNotFound, message: "File not found.")
+        }
+        if let pathError = error as? SandboxPathError {
             return makeErrorResult(
                 toolName: toolName, args: args,
-                code: .fileNotFound, message: "File not found."
-            )
-        } catch let error as SandboxPathError {
-            // An argument fault, not a decision: every remaining case is a path SHAPE the
-            // resolver refuses (absolute, `..`, outside the folder), and each message
-            // carries the one-token repair. It shipped as `PERMISSION_DENIED` until
-            // 2026-09-07 — a `_DENIED` code, which `ToolErrorNotePolicy` answers with
-            // "Do not retry this call" on top of a message that says how to retry it
-            // (playbook R1.8.1 / R3.5.3).
+                code: .invalidArgs, message: pathError.localizedDescription)
+        }
+        return nil
+    }
+
+    private static func processOrMCPEnvelope(
+        for error: Error, toolName: String, args: [String: Any]
+    ) -> ToolExecutionResult? {
+        if case ProcessRunnerError.cancelled = error {
+            return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
+        }
+        if let runnerError = error as? ProcessRunnerError {
+            let (code, message) = classify(processRunnerError: runnerError)
+            return makeErrorResult(toolName: toolName, args: args, code: code, message: message)
+        }
+        if let coercionError = error as? MCPArgumentCoercion.Failure {
             return makeErrorResult(
-                toolName: toolName, args: args,
-                code: .invalidArgs, message: error.localizedDescription
-            )
-        } catch ProcessRunnerError.cancelled {
-            // SIGTERMed `xcodebuild` / `git`. Route through the unified cancel
-            // envelope so MemoryTagStore and downstream classifiers see one
-            // wire shape regardless of which layer cancelled.
-            return makeCancelledResult(
-                toolName: toolName,
-                argumentsJSON: encodeArgsToJSON(args)
-            )
-        } catch let error as ProcessRunnerError {
-            let (code, message) = classify(processRunnerError: error)
-            return makeErrorResult(
-                toolName: toolName, args: args, code: code, message: message
-            )
-        } catch let error as MCPArgumentCoercion.Failure {
-            // An argument fault, and it names the one property at fault — so `INVALID_ARGS`,
-            // which is what makes the note policy print the tool's required list beside it.
-            // The generic arm would file it as `COMMAND_FAILED`, whose direction is "choose a
-            // different approach" for a call one edited value would fix.
-            return makeErrorResult(
-                toolName: toolName, args: args, code: .invalidArgs, message: error.message
-            )
-        } catch let error as MCPClientError {
-            // Before the generic arm, and it has to be: `MCPClientError` is a
-            // `LocalizedError`, so `classify` would take its message verbatim under
-            // `COMMAND_FAILED` — one code for "the server is not running", "the server
-            // refused your arguments" and "the server took too long", whose recoveries are
-            // three different things.
-            if case .cancelled = error {
+                toolName: toolName, args: args, code: .invalidArgs, message: coercionError.message)
+        }
+        if let mcpError = error as? MCPClientError {
+            if case .cancelled = mcpError {
                 return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
             }
-            let (code, message) = classify(mcpClientError: error)
-            return makeErrorResult(
-                toolName: toolName, args: args, code: code, message: message
-            )
-        } catch {
-            let (code, message) = classify(error)
-            return makeErrorResult(
-                toolName: toolName, args: args, code: code, message: message
-            )
+            let (code, message) = classify(mcpClientError: mcpError)
+            return makeErrorResult(toolName: toolName, args: args, code: code, message: message)
         }
+        return nil
     }
 
     // MARK: - Classification
@@ -188,8 +177,6 @@ nonisolated enum ToolErrorHandler {
         if let decoding = error as? DecodingError {
             return (.commandFailed, describe(decoding))
         }
-        // An LLM-server failure has a rendering of its own for this reader, on every arm: the
-        // person-facing text may name what only a person can do, or carry the server's words.
         if let llmError = error as? LLMClientError {
             return (.commandFailed, llmError.modelFacingDescription)
         }
@@ -197,48 +184,75 @@ nonisolated enum ToolErrorHandler {
            let text = localized.errorDescription, !text.isEmpty {
             return (.commandFailed, text)
         }
-
         let nsError = error as NSError
-        switch (nsError.domain, nsError.code) {
-        case (NSCocoaErrorDomain, 4), (NSCocoaErrorDomain, 260), (NSPOSIXErrorDomain, 2):
-            return (.fileNotFound, "File not found.")
-        case (NSCocoaErrorDomain, 257), (NSCocoaErrorDomain, 513), (NSPOSIXErrorDomain, 13):
-            return (.permissionDenied, "Permission denied.")
-        case (NSCocoaErrorDomain, 514):
-            return (.invalidArgs, "The path is not a valid file name.")
-        case (NSCocoaErrorDomain, 512):
-            // `fileWriteUnknown`. 514 is the invalid NAME; until 2026-11-08 this row claimed
-            // 512 was, so a write that failed for any unclassified reason told the model to fix
-            // its path.
-            return (.commandFailed, "The file could not be written.")
-        case (NSCocoaErrorDomain, 516):
-            return (.conflict, "A file already exists at that path.")
-        case (NSCocoaErrorDomain, 640), (NSPOSIXErrorDomain, 28):
-            return (.commandFailed, "No space left on the volume.")
-        case (NSPOSIXErrorDomain, 21):
-            return (.notAFile, "That path is a directory.")
-        case (NSCocoaErrorDomain, 3840):
-            return (.commandFailed, "The file's contents are not valid JSON.")
-        case (NSCocoaErrorDomain, 261):
-            return (.commandFailed,
-                    "The file could not be decoded with the requested text encoding.")
-        // Transport errors reach the wire from the vision, meeting, consultation and judge
-        // paths — `URLError`'s own text is localized like Cocoa's ("The request timed out."
-        // arrives in the system language), so the four the model can act on get stable
-        // English here, and the rest the domain-and-code handle below.
-        case (NSURLErrorDomain, NSURLErrorTimedOut):
-            return (.commandFailed, "The request timed out.")
-        case (NSURLErrorDomain, NSURLErrorCannotFindHost), (NSURLErrorDomain, NSURLErrorCannotConnectToHost),
-             (NSURLErrorDomain, NSURLErrorNetworkConnectionLost), (NSURLErrorDomain, NSURLErrorNotConnectedToInternet):
-            return (.commandFailed, "The server could not be reached.")
-        default:
-            // Not localized and not path-bearing, but still a handle: the domain and
-            // code are the only things anyone — model or Supervisor reading the card —
-            // can look up about an error nobody anticipated.
-            return (.commandFailed,
-                    "The tool failed with an unclassified system error "
-                        + "(\(nsError.domain) \(nsError.code)).")
+        return classifyNSError(nsError)
+    }
+
+    private struct NSErrorKey: Hashable {
+        let domain: String
+        let code: Int
+    }
+
+    private static let knownNSErrors: [NSErrorKey: (code: ToolErrorCode, message: String)] = [
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 4): (.fileNotFound, "File not found."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 260): (.fileNotFound, "File not found."),
+        NSErrorKey(domain: NSPOSIXErrorDomain, code: 2): (.fileNotFound, "File not found."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 257): (.permissionDenied, "Permission denied."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 513): (.permissionDenied, "Permission denied."),
+        NSErrorKey(domain: NSPOSIXErrorDomain, code: 13): (.permissionDenied, "Permission denied."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 514): (.invalidArgs, "The path is not a valid file name."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 512): (.commandFailed, "The file could not be written."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 516): (.conflict, "A file already exists at that path."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 640): (.commandFailed, "No space left on the volume."),
+        NSErrorKey(domain: NSPOSIXErrorDomain, code: 28): (.commandFailed, "No space left on the volume."),
+        NSErrorKey(domain: NSPOSIXErrorDomain, code: 21): (.notAFile, "That path is a directory."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 3840): (.commandFailed, "The file's contents are not valid JSON."),
+        NSErrorKey(domain: NSCocoaErrorDomain, code: 261): (
+            .commandFailed,
+            "The file could not be decoded with the requested text encoding."
+        ),
+        NSErrorKey(domain: NSURLErrorDomain, code: NSURLErrorTimedOut): (
+            .commandFailed, "The request timed out."
+        ),
+        NSErrorKey(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost): (
+            .commandFailed, "The server could not be reached."
+        ),
+        NSErrorKey(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost): (
+            .commandFailed, "The server could not be reached."
+        ),
+        NSErrorKey(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost): (
+            .commandFailed, "The server could not be reached."
+        ),
+        NSErrorKey(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet): (
+            .commandFailed, "The server could not be reached."
+        ),
+    ]
+
+    private static func classifyNSError(_ nsError: NSError) -> (code: ToolErrorCode, message: String) {
+        if let mapped = knownNSErrors[NSErrorKey(domain: nsError.domain, code: nsError.code)] {
+            return mapped
         }
+        return (
+            .commandFailed,
+            "The tool failed with an unclassified system error (\(nsError.domain) \(nsError.code))."
+        )
+    }
+
+    /// Formats a `DecodingError.Context` with bracketed array indices and dotted keys:
+    /// `"<debugDescription> (at `roles[0].name`)"`, or bare `debugDescription` when empty.
+    static func formatDecodingContext(_ context: DecodingError.Context) -> String {
+        guard !context.codingPath.isEmpty else { return context.debugDescription }
+        var path = ""
+        for key in context.codingPath {
+            if let index = key.intValue {
+                path += "[\(index)]"
+            } else if path.isEmpty {
+                path += key.stringValue
+            } else {
+                path += ".\(key.stringValue)"
+            }
+        }
+        return "\(context.debugDescription) (at `\(path)`)"
     }
 
     /// `DecodingError` in the model's terms: which key or type, not Foundation's

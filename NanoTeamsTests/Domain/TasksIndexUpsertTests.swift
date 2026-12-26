@@ -31,18 +31,18 @@ final class TasksIndexUpsertTests: XCTestCase {
     /// Covers all three exit paths, since the insert and the two replace branches each return
     /// separately. `previous` rides `UpsertOutcome` beside `moved` (next test).
     func testUpsert_returnsTheRowItReplaced() {
-        var idx = index([summary(1, 0), summary(2, 10)])
+        var tasksIndex = index([summary(1, 0), summary(2, 10)])
 
-        XCTAssertNil(idx.upsert(summary(9, 5)).previous, "a row seen for the first time replaced nothing")
+        XCTAssertNil(tasksIndex.upsert(summary(9, 5)).previous, "a row seen for the first time replaced nothing")
 
         // Replace branch #1: a moved stamp (remove + re-insert).
-        let movedStamp = idx.upsert(summary(2, -5, title: "touched"))
+        let movedStamp = tasksIndex.upsert(summary(2, -5, title: "touched"))
         XCTAssertEqual(movedStamp.previous?.title, "task-2", "the value handed back is the OLD row")
-        XCTAssertEqual(idx.tasks.first(where: { $0.id == 2 })?.title, "touched",
+        XCTAssertEqual(tasksIndex.tasks.first(where: { $0.id == 2 })?.title, "touched",
                        "…while the index holds the new one")
 
         // Replace branch #2: an unchanged stamp (converge write, replaced in place).
-        let sameStamp = idx.upsert(summary(1, 0, title: "converged"))
+        let sameStamp = tasksIndex.upsert(summary(1, 0, title: "converged"))
         XCTAssertEqual(sameStamp.previous?.title, "task-1",
                        "the in-place converge branch must return the old row too — it is the "
                            + "branch a recovery-sweep re-summarize takes")
@@ -59,35 +59,35 @@ final class TasksIndexUpsertTests: XCTestCase {
     /// fails the tail-row case instead; in the INSERT arm `moved: true` → `moved: false`
     /// fails `XCTAssertTrue(fresh.moved)`.
     func testUpsert_reportsWhetherTheRowMoved() {
-        var idx = index([summary(1, 0), summary(2, 10), summary(3, 20)])
+        var tasksIndex = index([summary(1, 0), summary(2, 10), summary(3, 20)])
 
         // Head row re-stamped newer: removed and re-inserted at the same index 0.
-        let head = idx.upsert(summary(1, -5, title: "head"))
+        let head = tasksIndex.upsert(summary(1, -5, title: "head"))
         XCTAssertFalse(head.moved, "a head row that stays at the head did not move")
         XCTAssertEqual(head.previous?.title, "task-1")
-        XCTAssertEqual(idx.tasks.map(\.id), [1, 2, 3], "anti-vacuum: the re-stamp really happened")
-        XCTAssertEqual(idx.tasks[0].title, "head")
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1, 2, 3], "anti-vacuum: the re-stamp really happened")
+        XCTAssertEqual(tasksIndex.tasks[0].title, "head")
 
         // Tail row re-stamped newest: jumps to the front.
-        let tail = idx.upsert(summary(3, -10))
+        let tail = tasksIndex.upsert(summary(3, -10))
         XCTAssertTrue(tail.moved)
-        XCTAssertEqual(idx.tasks.map(\.id), [3, 1, 2])
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [3, 1, 2])
 
         // Unchanged stamp: the converge write replaces in place.
-        let same = idx.upsert(summary(2, 10, title: "converged"))
+        let same = tasksIndex.upsert(summary(2, 10, title: "converged"))
         XCTAssertFalse(same.moved)
         XCTAssertEqual(same.previous?.title, "task-2")
 
         // First-seen id: it had no index, so it counts as moved.
-        let fresh = idx.upsert(summary(9, 999))
+        let fresh = tasksIndex.upsert(summary(9, 999))
         XCTAssertNil(fresh.previous)
         XCTAssertTrue(fresh.moved)
-        XCTAssertEqual(idx.tasks.map(\.id), [3, 1, 2, 9])
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [3, 1, 2, 9])
 
         // A middle row re-stamped to a value BETWEEN its neighbours: same index → not moved.
-        let between = idx.upsert(summary(2, 5))
+        let between = tasksIndex.upsert(summary(2, 5))
         XCTAssertFalse(between.moved)
-        XCTAssertEqual(idx.tasks.map(\.id), [3, 1, 2, 9])
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [3, 1, 2, 9])
     }
 
     /// The common case: the mutated row carries a fresh `MonotonicClock` stamp, so it is
@@ -95,12 +95,12 @@ final class TasksIndexUpsertTests: XCTestCase {
     ///
     /// RED: insert at `tasks.count` instead of `insertionSlot(for:)` -> the row lands last.
     func testUpsert_newestStamp_movesRowToTheFront() {
-        var idx = index([summary(1, 0), summary(2, 10), summary(3, 20)])
-        idx.upsert(summary(3, -5, title: "touched"))
+        var tasksIndex = index([summary(1, 0), summary(2, 10), summary(3, 20)])
+        tasksIndex.upsert(summary(3, -5, title: "touched"))
 
-        XCTAssertEqual(idx.tasks.map(\.id), [3, 1, 2])
-        XCTAssertEqual(idx.tasks[0].title, "touched")
-        XCTAssertEqual(idx.tasks.count, 3, "upsert replaces, never duplicates")
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [3, 1, 2])
+        XCTAssertEqual(tasksIndex.tasks[0].title, "touched")
+        XCTAssertEqual(tasksIndex.tasks.count, 3, "upsert replaces, never duplicates")
     }
 
     /// NOT every caller re-stamps. `refreshBackgroundTaskInMemory` is reached from the
@@ -109,32 +109,32 @@ final class TasksIndexUpsertTests: XCTestCase {
     ///
     /// RED: replace `insertionSlot(for:)` with `0` -> the untouched row jumps the queue.
     func testUpsert_unchangedStamp_staysInItsPlace() {
-        var idx = index([summary(1, 0), summary(2, 10), summary(3, 20)])
-        idx.upsert(summary(2, 10, title: "converged"))
+        var tasksIndex = index([summary(1, 0), summary(2, 10), summary(3, 20)])
+        tasksIndex.upsert(summary(2, 10, title: "converged"))
 
-        XCTAssertEqual(idx.tasks.map(\.id), [1, 2, 3])
-        XCTAssertEqual(idx.tasks[1].title, "converged")
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1, 2, 3])
+        XCTAssertEqual(tasksIndex.tasks[1].title, "converged")
     }
 
     /// A row older than everything present belongs at the end.
     func testUpsert_oldestStamp_landsLast() {
-        var idx = index([summary(1, 0), summary(2, 10)])
-        idx.upsert(summary(9, 999))
-        XCTAssertEqual(idx.tasks.map(\.id), [1, 2, 9])
+        var tasksIndex = index([summary(1, 0), summary(2, 10)])
+        tasksIndex.upsert(summary(9, 999))
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1, 2, 9])
     }
 
     /// An id that isn't in the index yet is an insert, not a no-op — `updateTaskOnly`
     /// reaches this for a task created by another process/window.
     func testUpsert_unknownID_isInsertedInOrder() {
-        var idx = index([summary(1, 0), summary(3, 20)])
-        idx.upsert(summary(2, 10))
-        XCTAssertEqual(idx.tasks.map(\.id), [1, 2, 3])
+        var tasksIndex = index([summary(1, 0), summary(3, 20)])
+        tasksIndex.upsert(summary(2, 10))
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1, 2, 3])
     }
 
     func testUpsert_emptyIndex_insertsTheOnlyRow() {
-        var idx = index([])
-        idx.upsert(summary(1, 0))
-        XCTAssertEqual(idx.tasks.map(\.id), [1])
+        var tasksIndex = index([])
+        tasksIndex.upsert(summary(1, 0))
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1])
     }
 
     /// The property the whole change rests on: whatever the caller hands it, the order
@@ -143,7 +143,7 @@ final class TasksIndexUpsertTests: XCTestCase {
     ///
     /// RED: any wrong comparison direction in `insertionSlot` -> the descending check trips.
     func testUpsert_manyMixedOperations_keepOrderDescending() {
-        var idx = index([])
+        var tasksIndex = index([])
         var seed: UInt64 = 0x2545F4914F6CDD1D
         func next() -> UInt64 { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed }
 
@@ -152,17 +152,17 @@ final class TasksIndexUpsertTests: XCTestCase {
             // Mix fresh stamps (the mutation path) with repeats of stamps already present
             // (the converge path) so ties are exercised, not just distinct values.
             let age = TimeInterval(Int(next() % 60)) - TimeInterval(step) * 0.5
-            idx.upsert(summary(id, age))
+            tasksIndex.upsert(summary(id, age))
 
-            let stamps = idx.tasks.map(\.updatedAt)
+            let stamps = tasksIndex.tasks.map(\.updatedAt)
             XCTAssertEqual(
                 stamps, stamps.sorted(by: >),
                 "order broke after upserting id \(id) at step \(step)")
             XCTAssertEqual(
-                Set(idx.tasks.map(\.id)).count, idx.tasks.count,
+                Set(tasksIndex.tasks.map(\.id)).count, tasksIndex.tasks.count,
                 "upsert duplicated id \(id) at step \(step)")
         }
-        XCTAssertFalse(idx.tasks.isEmpty, "anti-vacuum: the workload really populated the index")
+        XCTAssertFalse(tasksIndex.tasks.isEmpty, "anti-vacuum: the workload really populated the index")
     }
 
     /// `Array.sort` is introsort — unstable — so the five removed copies could reorder
@@ -173,12 +173,12 @@ final class TasksIndexUpsertTests: XCTestCase {
     /// removed and re-inserted at the back of its tie group, giving `[1, 3, 2]`.
     func testUpsert_tiedStamps_isDeterministicUnderRepetition() {
         let tied = [summary(1, 5), summary(2, 5), summary(3, 5)]
-        var idx = index(tied)
-        let before = idx.tasks.map(\.id)
+        var tasksIndex = index(tied)
+        let before = tasksIndex.tasks.map(\.id)
 
-        for _ in 0..<10 { idx.upsert(summary(2, 5)) }
+        for _ in 0..<10 { tasksIndex.upsert(summary(2, 5)) }
 
-        XCTAssertEqual(idx.tasks.map(\.id), before,
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), before,
                        "an unchanged row must land back where it was, not rotate its tie group")
     }
 
@@ -192,19 +192,19 @@ final class TasksIndexUpsertTests: XCTestCase {
     /// RED: delete `TasksIndexWorkProbe.noteFullScan()` from the one-argument `upsert(_:)` →
     /// the first assertion reads 0.
     func testUpsert_searchingSpellingIsOneScan_positionedSpellingIsNone() {
-        var idx = index([summary(1, 0), summary(2, 10), summary(3, 20)])
+        var tasksIndex = index([summary(1, 0), summary(2, 10), summary(3, 20)])
         TasksIndexWorkProbe.reset()
 
-        idx.upsert(summary(2, -5))
+        tasksIndex.upsert(summary(2, -5))
         XCTAssertEqual(TasksIndexWorkProbe.fullScans(), 1,
                        "the searching upsert(_:) walks the rows for its slot — if this is 0 the "
                            + "probe is not wired and every bound against it is vacuous")
 
-        idx.upsert(summary(3, -6), at: idx.tasks.firstIndex { $0.id == 3 })
+        tasksIndex.upsert(summary(3, -6), at: tasksIndex.tasks.firstIndex { $0.id == 3 })
         XCTAssertEqual(TasksIndexWorkProbe.fullScans(), 1,
                        "the positioned upsert(_:at:) does no pass of its own — the caller "
                            + "already paid for the slot")
-        XCTAssertEqual(idx.tasks.map(\.id), [3, 2, 1], "and both landed where their stamps say")
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [3, 2, 1], "and both landed where their stamps say")
     }
 
     /// `upsert(_:at:)` fed the FIRST row's position is indistinguishable from `upsert(_:)`:
@@ -240,8 +240,8 @@ final class TasksIndexUpsertTests: XCTestCase {
     /// The positioned spelling with `nil` is a plain insert — the arm `updateTaskOnly` takes
     /// for a task created by another process/window whose row the pass did not find.
     func testUpsert_atNil_isAnInsertInOrder() {
-        var idx = index([summary(1, 0), summary(3, 20)])
-        XCTAssertNil(idx.upsert(summary(2, 10), at: nil).previous)
-        XCTAssertEqual(idx.tasks.map(\.id), [1, 2, 3])
+        var tasksIndex = index([summary(1, 0), summary(3, 20)])
+        XCTAssertNil(tasksIndex.upsert(summary(2, 10), at: nil).previous)
+        XCTAssertEqual(tasksIndex.tasks.map(\.id), [1, 2, 3])
     }
 }

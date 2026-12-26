@@ -48,8 +48,8 @@ nonisolated enum ComputerUseMode: String, Codable, CaseIterable, Hashable, Senda
         .auto: ("Auto", "When the LLM judge is enabled, it approves or denies each action for you; when the judge is off, actions not blocked by your restrictions run without review."),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var settingDescription: String { Self.metadata[self]?.description ?? "" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var settingDescription: String { Self.metadata[self]!.description }
 }
 
 /// How strict the Auto judge should be when ruling on a computer-use action.
@@ -87,10 +87,10 @@ nonisolated enum ComputerUseRestrictionLevel: String, Codable, CaseIterable, Has
         ),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var settingDescription: String { Self.metadata[self]?.description ?? "" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var settingDescription: String { Self.metadata[self]!.description }
     /// Injected verbatim into the judge system prompt.
-    var judgeGuidance: String { Self.metadata[self]?.guidance ?? "" }
+    var judgeGuidance: String { Self.metadata[self]!.guidance }
 }
 
 // MARK: - Action
@@ -121,8 +121,7 @@ nonisolated enum ComputerUseAction: Hashable, Sendable {
     }
 
     private func normalizedTarget(_ target: String?) -> String? {
-        guard let t = target?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-        return t
+        Self.normalizedTargetSpec(target)
     }
 
     /// Single source of truth for the two arguments the permission gate and the
@@ -140,8 +139,7 @@ nonisolated enum ComputerUseAction: Hashable, Sendable {
 
     /// Nil-if-blank target spec, shared by both sides for the same reason.
     static func normalizedTargetSpec(_ raw: String?) -> String? {
-        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-        return t
+        raw.nonEmptyTrimmed
     }
 
     /// Compact one-liner for tight UI (logs / list rows). Type text is truncated for display —
@@ -271,18 +269,5 @@ nonisolated struct ComputerUsePolicy: Codable, Hashable, Sendable {
         self.raiseTargetWindowBeforeClick = try c.decodeIfPresent(Bool.self, forKey: .raiseTargetWindowBeforeClick) ?? true
         self.gateFirstCaptureOnly = try c.decodeIfPresent(Bool.self, forKey: .gateFirstCaptureOnly) ?? true
         self.judgeOverride = try c.decodeIfPresent(LLMOverride.self, forKey: .judgeOverride)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(mode, forKey: .mode)
-        try c.encode(judgeEnabled, forKey: .judgeEnabled)
-        try c.encode(restrictionLevel, forKey: .restrictionLevel)
-        try c.encode(targetAppAllowlist, forKey: .targetAppAllowlist)
-        try c.encode(blockedTypingPatterns, forKey: .blockedTypingPatterns)
-        try c.encode(blockedKeyCombos, forKey: .blockedKeyCombos)
-        try c.encode(raiseTargetWindowBeforeClick, forKey: .raiseTargetWindowBeforeClick)
-        try c.encode(gateFirstCaptureOnly, forKey: .gateFirstCaptureOnly)
-        try c.encodeIfPresent(judgeOverride, forKey: .judgeOverride)
     }
 }

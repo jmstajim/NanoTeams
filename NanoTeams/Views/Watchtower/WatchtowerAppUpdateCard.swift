@@ -69,8 +69,8 @@ struct WatchtowerAppUpdateCard: View {
             bodySection(lines: lines)
             footerRow(totalLineCount: lines.count)
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.accentTint)
         .overlay(alignment: .bottom) {
@@ -83,7 +83,7 @@ struct WatchtowerAppUpdateCard: View {
     // MARK: - Header
 
     private var headerRow: some View {
-        HStack(alignment: .top, spacing: Spacing.s) {
+        HStack(alignment: .top, spacing: Spacing.small) {
             if let title = release.displayTitle {
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                     HStack(spacing: Spacing.xs) {
@@ -184,7 +184,7 @@ struct WatchtowerAppUpdateCard: View {
     // MARK: - Footer
 
     private func footerRow(totalLineCount: Int) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if totalLineCount > Self.defaultVisibleLineCount {
                 Button {
                     withAnimation(reduceMotion ? nil : Animations.quick) {
@@ -202,7 +202,7 @@ struct WatchtowerAppUpdateCard: View {
                 .buttonStyle(.plain)
             }
 
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
 
             Button {
                 URLOpener.open(AppURLs.githubRepository) { store.lastErrorMessage = $0 }
@@ -232,26 +232,14 @@ struct WatchtowerAppUpdateCard: View {
 
 private struct SkipButton: View {
     let onSkip: () -> Void
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button {
-            onSkip()
-        } label: {
-            Image(systemName: "xmark")
-                .font(Typography.term2xs.weight(.semibold))
-                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
-                .frame(width: 22, height: 22)
-                .background(isHovered ? Colors.surfaceHover : Color.clear)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .accessibilityLabel("Skip this version")
-        .help("Skip this version")
-        .trackHover($isHovered)
-        .animation(reduceMotion ? nil : Animations.quick, value: isHovered)
+        BannerDismissButton(
+            accessibilityLabel: "Skip this version",
+            helpText: "Skip this version",
+            animatesHover: true,
+            onDismiss: onSkip
+        )
     }
 }
 
@@ -281,10 +269,10 @@ private struct UpdateCardPreviewHost<Content: View>: View {
 
     var body: some View {
         let _ = PreviewFixtures.applyTheme(theme)
-        VStack(spacing: Spacing.m) {
+        VStack(spacing: Spacing.medium) {
             content()
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: width)
         .background(Colors.surfacePrimary)
         .id(theme.rawValue)

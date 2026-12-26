@@ -231,6 +231,15 @@ final class ExternalNextCallTests: NTMSOrchestratorTestBase, @unchecked Sendable
         // `isError` with text that is no envelope: nothing to add a member to.
         let opaque = ToolExecutionResult(toolName: "t", argumentsJSON: "{}", outputJSON: "not json", isError: true)
         XCTAssertEqual(ExternalNextCall.ensuringNext(opaque, toolName: "t", args: [:]).outputJSON, "not json")
+
+        // Unknown tool name and unrecognized error code fall back to `.commandFailed` and omit undeclared args.
+        let unknownCodeEnvelope = #"{"ok":false,"error":{"code":"FUTURE_CODE","message":"m"}}"#
+        let unknownToolResult = ToolExecutionResult(
+            toolName: "unknown_tool", argumentsJSON: "{}", outputJSON: unknownCodeEnvelope, isError: true)
+        let unknownEnsured = ExternalNextCall.ensuringNext(
+            unknownToolResult, toolName: "unknown_tool", args: [:])
+        XCTAssertTrue(unknownEnsured.outputJSON.contains(ExternalAutovisorToolNames.folderStatus))
+        XCTAssertNil(ExternalNextCall.fixArgument.hint(after: "unknown_tool", taskID: 3).suggested_args)
     }
 
     /// The rewrite adds `next` and keeps the rest: code, message, details, meta, `ok`.

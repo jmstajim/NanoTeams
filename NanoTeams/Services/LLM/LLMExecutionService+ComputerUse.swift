@@ -137,43 +137,77 @@ extension LLMExecutionService {
                 started: started, conversationMessages: &conversationMessages, tracker: tracker)
 
         case .typeText(let text, let target):
-            // Cancelled mid-settle ⇒ type nothing, keep wireTranscript paired on Pause without
-            // persisting a red error banner/card (P0.4 / R4.2.3).
-            guard await activateTargetAndSettle(target: target) else {
-                appendCancelledToolMessage(for: result, to: &conversationMessages)
-                return true
-            }
-            computerUse.input.typeText(text)
+            return await runTypeTextAction(
+                text: text, target: target, key: key,
+                result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
+                started: started, conversationMessages: &conversationMessages, tracker: tracker)
+
+        case .pressKey(let keys, let target):
+            return await runPressKeyAction(
+                keys: keys, target: target, key: key,
+                result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
+                started: started, conversationMessages: &conversationMessages, tracker: tracker)
+        }
+    }
+
+    private func runTypeTextAction(
+        text: String,
+        target: String?,
+        key: TaskStepKey,
+        result: ToolExecutionResult,
+        toolCallID: UUID,
+        stepID: String,
+        taskID: Int,
+        started: ContinuousClock.Instant,
+        conversationMessages: inout [ChatMessage],
+        tracker: ToolCallTracker?
+    ) async -> Bool {
+        guard await activateTargetAndSettle(target: target) else {
+            appendCancelledToolMessage(for: result, to: &conversationMessages)
+            return true
+        }
+        computerUse.input.typeText(text)
+        executionStates[key]?.computerUseActionsSinceCapture += 1
+        await finalizeToolResult(
+            envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "type"]),
+            isError: false, result: result, toolCallID: toolCallID,
+            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+            tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+        return false
+    }
+
+    private func runPressKeyAction(
+        keys: String,
+        target: String?,
+        key: TaskStepKey,
+        result: ToolExecutionResult,
+        toolCallID: UUID,
+        stepID: String,
+        taskID: Int,
+        started: ContinuousClock.Instant,
+        conversationMessages: inout [ChatMessage],
+        tracker: ToolCallTracker?
+    ) async -> Bool {
+        guard await activateTargetAndSettle(target: target) else {
+            appendCancelledToolMessage(for: result, to: &conversationMessages)
+            return true
+        }
+        do {
+            try computerUse.input.pressKeys(keys)
             executionStates[key]?.computerUseActionsSinceCapture += 1
             await finalizeToolResult(
-                envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "type"]),
+                envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "key", "keys": keys]),
                 isError: false, result: result, toolCallID: toolCallID,
                 stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
                 tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
             return false
-
-        case .pressKey(let keys, let target):
-            guard await activateTargetAndSettle(target: target) else {
-                appendCancelledToolMessage(for: result, to: &conversationMessages)
-                return true
-            }
-            do {
-                try computerUse.input.pressKeys(keys)
-                executionStates[key]?.computerUseActionsSinceCapture += 1
-                await finalizeToolResult(
-                    envelope: makeSuccessEnvelope(data: ["status": "ok", "action": "key", "keys": keys]),
-                    isError: false, result: result, toolCallID: toolCallID,
-                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
-                    tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
-                return false
-            } catch {
-                await finalizeToolResult(
-                    envelope: makeErrorEnvelope(code: .invalidArgs, message: errorText(error)),
-                    isError: true, result: result, toolCallID: toolCallID,
-                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
-                    tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
-                return true
-            }
+        } catch {
+            await finalizeToolResult(
+                envelope: makeErrorEnvelope(code: .invalidArgs, message: errorText(error)),
+                isError: true, result: result, toolCallID: toolCallID,
+                stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
+            return true
         }
     }
 
@@ -635,21 +669,17 @@ extension LLMExecutionService {
         [RESULT]
         \(envelope)
         """)
-        await updateToolCallResult(stepID: stepID, taskID: taskID, toolCallID: toolCallID,
-                                   result: ToolExecutionResult(
-                                       providerID: result.providerID, toolName: result.toolName,
-                                       argumentsJSON: result.argumentsJSON, outputJSON: envelope, isError: isError))
-        tracker?.record(toolName: result.toolName, argumentsJSON: result.argumentsJSON,
-                        resultJSON: envelope, isError: isError)
+        let finalResult = ToolExecutionResult(
+            providerID: result.providerID, toolName: result.toolName,
+            argumentsJSON: result.argumentsJSON, outputJSON: envelope, isError: isError)
+        await updateToolCallResult(stepID: stepID, taskID: taskID, toolCallID: toolCallID, result: finalResult)
+        tracker?.record(
+            toolName: result.toolName, argumentsJSON: result.argumentsJSON,
+            resultJSON: envelope, isError: isError)
         logResolvedDeferredToolCall(
-            stepID: stepID,
-            taskID: taskID,
-            toolName: result.toolName,
-            argumentsJSON: result.argumentsJSON,
-            resultJSON: envelope,
-            isError: isError,
-            durationMS: durationMS
-        )
+            stepID: stepID, taskID: taskID, toolName: result.toolName,
+            argumentsJSON: result.argumentsJSON, resultJSON: envelope,
+            isError: isError, durationMS: durationMS)
     }
 
     /// Model-read: the ONE reader of a foreign error is `ToolErrorHandler.classify`, which

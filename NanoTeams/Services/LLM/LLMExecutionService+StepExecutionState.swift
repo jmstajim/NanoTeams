@@ -385,7 +385,7 @@ extension LLMExecutionService {
             // Inert until now, and only by an accident that lives in another file:
             // `PromptPrefixLedger.record` prices `appendedTokens` ONLY on the `.reused` branch,
             // so the boundary's own first request — a structural miss — reports 0 appended and
-            // dies on `shouldReportTruncation`'s material-append gate before the stale baseline
+            // dies on `truncationDeltaToReport`'s material-append gate before the stale baseline
             // is ever read. That zero is documented there as an optimization ("pointless on a
             // hit"), not as a safety property of this detector, so the protection is one
             // reasonable edit away from evaporating. Pinned by

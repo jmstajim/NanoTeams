@@ -30,9 +30,6 @@ final class AppTerminationDelegate: NSObject, NSApplicationDelegate {
     /// next to a user deciding the app is wedged.
     static let saveTimeout: Duration = .seconds(5)
 
-    /// Budget for the hosted loopback MCP server teardown branch inside `shutdownForTermination()` (§7.1).
-    static let hostedMCPShutdownBudget: Duration = .seconds(1)
-
     /// The shutdown step, installed by `NanoTeamsApp` once the orchestrator exists.
     ///
     /// `nil` until then — and a quit in that window is not an error: nothing has been opened,
@@ -63,54 +60,9 @@ final class AppTerminationDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// Runs `work`, giving up after `timeout`.
-    ///
-    /// A race between two unstructured tasks rather than a task group, because a group cannot
-    /// express it: the group only returns once every child has finished, and cancelling the
-    /// loser does not help — the work is a `Data.write(options: .atomic)` into an actor, which
-    /// observes no cancellation. On timeout the save is therefore ABANDONED, not stopped; it
-    /// finishes, or doesn't, into a process that is already exiting.
-    static func run(
-        _ work: @escaping @MainActor () async -> Void, budget timeout: Duration
-    ) async {
-        await run(work, within: timeout)
-    }
-
     static func run(
         _ work: @escaping @MainActor () async -> Void, within timeout: Duration
     ) async {
-        let gate = Gate()
-        Task { @MainActor in
-            await work()
-            gate.open()
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: timeout)
-            gate.open()
-        }
-        await gate.wait()
-    }
-
-    /// Opens once, for whichever racer gets there first.
-    ///
-    /// Both racers run on the main actor and `wait()` has no suspension point before it stores
-    /// the continuation, so "once" needs no lock and there is no window in which `open()` can
-    /// land between the `isOpen` check and the store.
-    @MainActor
-    private final class Gate {
-        private var continuation: CheckedContinuation<Void, Never>?
-        private var isOpen = false
-
-        func open() {
-            guard !isOpen else { return }
-            isOpen = true
-            continuation?.resume()
-            continuation = nil
-        }
-
-        func wait() async {
-            guard !isOpen else { return }
-            await withCheckedContinuation { continuation = $0 }
-        }
+        await BoundedAsyncShutdown.run(work, within: timeout)
     }
 }

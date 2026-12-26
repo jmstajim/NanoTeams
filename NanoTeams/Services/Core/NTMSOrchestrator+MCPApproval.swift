@@ -23,10 +23,8 @@ extension NTMSOrchestrator {
     /// freshly-republished card and wedge the step.
     // periphery:ignore - protocol conformance (LLMStateDelegate)
     func mcpApprovalDidEnd(taskID: Int, stepID: String, callKey: String, createdAt: Date) {
-        let key = TaskStepKey(taskID: taskID, stepID: stepID)
-        if let request = mcpApprovalRequests[key],
-           request.callKey == callKey, request.createdAt == createdAt {
-            mcpApprovalRequests[key] = nil
+        clearApprovalRequest(at: \.mcpApprovalRequests, taskID: taskID, stepID: stepID) {
+            $0.callKey == callKey && $0.createdAt == createdAt
         }
     }
 

@@ -77,7 +77,7 @@ nonisolated enum BenchmarkPrompt {
     /// ≥ 8 tokens and a window ≥ 50 ms — measured: LM Studio answers 1 000 000 tok/s for a
     /// one-token completion), which was the binding constraint on the old value and is not one
     /// here. What a run now costs is in `AppDefaults.benchmarkRepeats`.
-    static let outputCeiling = 8192
+    static let outputCeiling = BenchmarkTarget.outputCeiling
 
     /// How many times the reference paragraph is repeated to reach a realistic prompt depth.
     ///

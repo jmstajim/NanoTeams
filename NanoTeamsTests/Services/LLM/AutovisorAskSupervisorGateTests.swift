@@ -70,12 +70,12 @@ final class AutovisorAskSupervisorGateTests: XCTestCase {
 
     func testManagerTeam_plantedSupervisorAskToolIDs_areStrippedOnBackgroundPass() {
         var team = TeamTemplateFactory.autovisor()
-        guard let idx = team.roles.firstIndex(where: {
+        guard let index = team.roles.firstIndex(where: {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         }) else { return XCTFail("manager team must carry the manager role") }
-        team.roles[idx].toolIDs.append(contentsOf: ToolNames.supervisorAskTools.sorted())
+        team.roles[index].toolIDs.append(contentsOf: ToolNames.supervisorAskTools.sorted())
 
-        let managerName = team.roles[idx].name
+        let managerName = team.roles[index].name
         let backgroundSchemas = LLMExecutionService.resolveToolSchemas(
             for: .custom(id: managerName), team: team, approval: Self.backgroundApproval)
 
@@ -103,13 +103,13 @@ final class AutovisorAskSupervisorGateTests: XCTestCase {
         // `fallbackCustomRoleToolIDs` — which GRANTS ask_supervisor — with the
         // auto-inject gate skipped entirely (it lives inside `if let roleDefinition`).
         var team = TeamTemplateFactory.autovisor()
-        guard let idx = team.roles.firstIndex(where: {
+        guard let index = team.roles.firstIndex(where: {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         }) else { return XCTFail("manager team must carry the manager role") }
         // Perturb every identifier findRole matches on (id, systemRoleID, name).
-        team.roles[idx].id = "corrupted-id"
-        team.roles[idx].systemRoleID = "corrupted-system-id"
-        team.roles[idx].name = "Corrupted"
+        team.roles[index].id = "corrupted-id"
+        team.roles[index].systemRoleID = "corrupted-system-id"
+        team.roles[index].name = "Corrupted"
 
         let schemas = LLMExecutionService.resolveToolSchemas(for: .autovisor, team: team, approval: .available)
 
@@ -150,10 +150,10 @@ final class AutovisorAskSupervisorGateTests: XCTestCase {
         // (the builtin id survives templateID loss via systemRoleID resolution).
         var team = TeamTemplateFactory.autovisor()
         team.templateID = nil
-        guard let idx = team.roles.firstIndex(where: {
+        guard let index = team.roles.firstIndex(where: {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         }) else { return XCTFail("manager team must carry the manager role") }
-        team.roles[idx].toolIDs.append(contentsOf: ToolNames.supervisorAskTools.sorted())
+        team.roles[index].toolIDs.append(contentsOf: ToolNames.supervisorAskTools.sorted())
 
         let backgroundSchemas = LLMExecutionService.resolveToolSchemas(
             for: .autovisor, team: team, approval: Self.backgroundApproval)
@@ -481,11 +481,11 @@ final class AutovisorPromptTaughtResumeTests: XCTestCase {
             NativeLMStudioClient.buildToolSchemaBody(tools: [fakeMCPQuote], mode: .promptTaught)
         ).trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\n\n" + mcpBoundaryText, with: "")
-        var missingMCPMsgs = [ChatMessage(role: .system, content: "## Tool Calling\n" + withoutTrailingMCP)]
+        var missingMCPMessages = [ChatMessage(role: .system, content: "## Tool Calling\n" + withoutTrailingMCP)]
         XCTAssertTrue(
             NativeLMStudioClient.refreshPromptTaughtToolCatalogIfExpanded(
-                in: &missingMCPMsgs, tools: [fakeMCPQuote]))
-        XCTAssertTrue((missingMCPMsgs[0].content ?? "").hasSuffix("\n\n" + mcpBoundaryText))
+                in: &missingMCPMessages, tools: [fakeMCPQuote]))
+        XCTAssertTrue((missingMCPMessages[0].content ?? "").hasSuffix("\n\n" + mcpBoundaryText))
     }
 
     // MARK: - Step lifecycle integration
@@ -849,9 +849,9 @@ final class AutovisorPromptTaughtResumeTests: XCTestCase {
                 roleName _: String?
             ) -> AsyncThrowingStream<StreamEvent, Error> {
                 let turnIndex: Int = lock.withLock {
-                    let idx = recorded.count
+                    let index = recorded.count
                     recorded.append(Call(messages: messages, tools: tools))
-                    return idx
+                    return index
                 }
                 let script = turnIndex < replies.count
                     ? replies[turnIndex]
@@ -916,7 +916,7 @@ final class AutovisorPromptTaughtResumeTests: XCTestCase {
                         (taskID: taskID, roleID: stepID, content: text))
                     // Mirror `NTMSOrchestrator.consumeQueuedSupervisorMessage` persisting the
                     // human `.supervisorMessage` turn into `step.llmConversation`.
-                    let msg = LLMMessage(
+                    let message = LLMMessage(
                         role: .user,
                         content: text,
                         sourceRole: .supervisor,
@@ -924,9 +924,9 @@ final class AutovisorPromptTaughtResumeTests: XCTestCase {
                         authorLabel: nil,
                         isFromAutomatedSupervisor: false
                     )
-                    if let loc = localDelegate.taskToMutate?.locateStepInLatestRun(stepID: stepID) {
-                        localDelegate.taskToMutate?.runs[loc.runIndex].steps[loc.stepIndex]
-                            .llmConversation.append(msg)
+                    if let location = localDelegate.taskToMutate?.locateStepInLatestRun(stepID: stepID) {
+                        localDelegate.taskToMutate?.runs[location.runIndex].steps[location.stepIndex]
+                            .llmConversation.append(message)
                     }
                 }
             ),
@@ -1023,14 +1023,14 @@ final class AutovisorPromptTaughtResumeTests: XCTestCase {
                 stepID _: String?,
                 roleName _: String?
             ) -> AsyncThrowingStream<StreamEvent, Error> {
-                let idx: Int = lock.withLock {
+                let index: Int = lock.withLock {
                     let i = recordedTools.count
                     recordedTools.append(tools)
                     return i
                 }
                 return AsyncThrowingStream { continuation in
                     continuation.yield(StreamEvent(toolCallDeltas: [
-                        .init(index: 0, id: "call-\(idx)", name: ToolNames.waitForEvents, argumentsDelta: "{}"),
+                        .init(index: 0, id: "call-\(index)", name: ToolNames.waitForEvents, argumentsDelta: "{}"),
                     ]))
                     continuation.finish()
                 }

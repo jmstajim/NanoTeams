@@ -5,6 +5,22 @@ extension LLMExecutionService {
 
     // MARK: - Team Meetings
 
+    func withLiveCollaborationContext(
+        action: String,
+        stepID: String,
+        taskID: Int,
+        _ body: @MainActor (LLMExecutionDelegate, WorkFolderLifecycle) async -> CollaborationReply
+    ) async -> CollaborationReply {
+        guard let delegate else {
+            return .failed("Unable to \(action) — delegate not available.")
+        }
+        let lifecycle = delegate.currentFolderLifecycle
+        guard delegate.isCurrentFolderLifecycle(lifecycle), isExecutionLive(stepID: stepID, taskID: taskID) else {
+            return .failed("Unable to \(action) — no task context.")
+        }
+        return await body(delegate, lifecycle)
+    }
+
     func handleTeamMeeting(
         stepID: String,
         topic: String,
@@ -20,427 +36,568 @@ extension LLMExecutionService {
         config: LLMConfig,
         networkLogger: NetworkLogger? = nil
     ) async -> CollaborationReply {
-        guard let delegate else { return .failed("Unable to conduct meeting — delegate not available.") }
-        let tid = task.id
-        let lifecycle = delegate.currentFolderLifecycle
-        guard delegate.isCurrentFolderLifecycle(lifecycle), isExecutionLive(stepID: stepID, taskID: tid) else {
-            return .failed("Unable to conduct meeting — no task context.")
-        }
-        guard let workFolderRoot = delegate.workFolderURL else { return .failed("Unable to conduct meeting — no work folder.") }
+        let taskID = task.id
+        return await withLiveCollaborationContext(
+            action: "conduct meeting", stepID: stepID, taskID: taskID
+        ) { delegate, lifecycle in
+            guard let workFolderRoot = delegate.workFolderURL else {
+                return .failed("Unable to conduct meeting — no work folder.")
+            }
 
-        // Resolve team
+            let setupResult = prepareMeetingSetup(
+                stepID: stepID,
+                topic: topic,
+                participantIDs: participantIDs,
+                context: context,
+                kind: kind,
+                initiatingRole: initiatingRole,
+                initiatorSeat: initiatorSeat,
+                task: task,
+                runIndex: runIndex,
+                workFolderRoot: workFolderRoot,
+                lifecycle: lifecycle,
+                delegate: delegate
+            )
+            guard case .ready(let setup) = setupResult else {
+                if case .failed(let reply) = setupResult { return reply }
+                return .failed("Unable to conduct meeting.")
+            }
+
+            var meeting = TeamMeetingService.createMeeting(
+                topic: topic,
+                initiatedBy: initiatingRole,
+                participants: setup.participants,
+                context: context,
+                kind: kind
+            )
+            let activeIDs = Self.activeMeetingParticipantIDs(
+                participants: setup.participants, initiatingRole: initiatingRole, team: setup.team
+            )
+            delegate.setActiveMeetingParticipants(activeIDs, for: taskID)
+            defer {
+                Task { @MainActor in
+                    guard delegate.isCurrentFolderLifecycle(lifecycle) else { return }
+                    delegate.clearActiveMeetingParticipants(for: taskID)
+                }
+            }
+
+            return await runMeetingSession(
+                meeting: &meeting,
+                setup: setup,
+                stepID: stepID,
+                initiatingRole: initiatingRole,
+                task: task,
+                stepIndex: stepIndex,
+                client: client,
+                config: config,
+                delegate: delegate,
+                networkLogger: networkLogger
+            )
+        }
+    }
+
+    private struct MeetingSetup {
+        let workFolderRoot: URL
+        let team: Team?
+        let teamSettings: TeamSettings
+        let participants: [Role]
+        let coordinator: Role
+        let voteTargetRoleID: String?
+        let lifecycle: WorkFolderLifecycle
+        let run: Run
+        let isDefaultStorage: Bool
+    }
+
+    private enum MeetingSetupResult {
+        case ready(MeetingSetup)
+        case failed(CollaborationReply)
+    }
+
+    private enum MeetingRosterResult {
+        case ready(participants: [Role], coordinator: Role, voteTargetRoleID: String?)
+        case failed(CollaborationReply)
+    }
+
+    private func prepareMeetingSetup(
+        stepID: String,
+        topic _: String,
+        participantIDs: [String],
+        context _: String?,
+        kind _: TeamMeetingKind,
+        initiatingRole: Role,
+        initiatorSeat: TeamMeetingService.InitiatorSeat,
+        task: NTMSTask,
+        runIndex: Int,
+        workFolderRoot: URL,
+        lifecycle: WorkFolderLifecycle,
+        delegate: any LLMStateDelegate
+    ) -> MeetingSetupResult {
         let team = resolveTeam(task: task)
         let teamSettings = team?.settings ?? .default
+        if let unavailability = Self.meetingAvailabilityFailure(for: team) {
+            return .failed(.failed(unavailability))
+        }
+        let rosterResult = resolveMeetingParticipantsAndChair(
+            participantIDs: participantIDs,
+            initiatingRole: initiatingRole,
+            initiatorSeat: initiatorSeat,
+            stepID: stepID,
+            team: team,
+            teamSettings: teamSettings
+        )
+        guard case .ready(let participants, let coordinator, let voteTargetRoleID) = rosterResult else {
+            if case .failed(let reply) = rosterResult { return .failed(reply) }
+            return .failed(.failed("No valid participants for this meeting."))
+        }
+        let run = task.runs[runIndex]
+        let freshMeetings = Self.freshRunMeetings(
+            task: task, taskID: task.id, runIndex: runIndex, delegate: delegate
+        )
+        if TeamMeetingService.hasReachedMeetingLimit(meetings: freshMeetings, limits: teamSettings.limits) {
+            return .failed(.failed("Meeting limit reached for this run (\(teamSettings.limits.maxMeetingsPerRun)). Cannot conduct another meeting."))
+        }
+        let isDefaultStorage = workFolderRoot == NTMSOrchestrator.defaultStorageURL
+        return .ready(MeetingSetup(
+            workFolderRoot: workFolderRoot,
+            team: team,
+            teamSettings: teamSettings,
+            participants: participants,
+            coordinator: coordinator,
+            voteTargetRoleID: voteTargetRoleID,
+            lifecycle: lifecycle,
+            run: run,
+            isDefaultStorage: isDefaultStorage
+        ))
+    }
 
-        // The schema resolver already withholds `request_team_meeting` from a team that
-        // cannot meet (`Team.meetingAvailability`); this is the dispatcher's own refusal
-        // for a call that arrives anyway — a stale schema, an alias. Says what to do
-        // instead and names no settings pane (the model is the reader).
+    private nonisolated static func meetingAvailabilityFailure(for team: Team?) -> String? {
         switch team?.meetingAvailability ?? .available {
         case .switchedOff:
-            return .failed("Team meetings are off for this team. Continue without one.")
+            return "Team meetings are off for this team. Continue without one."
         case .noPartner:
-            return .failed("This team has no teammate to meet with. Continue without a meeting.")
+            return "This team has no teammate to meet with. Continue without a meeting."
         case .available:
-            break
+            return nil
         }
+    }
 
-        // Convert participant IDs to Roles, filtering against team constraints
-        let filteredParticipants = MeetingParticipantResolver.filterParticipants(
+    private func resolveMeetingParticipantsAndChair(
+        participantIDs: [String],
+        initiatingRole: Role,
+        initiatorSeat: TeamMeetingService.InitiatorSeat,
+        stepID: String,
+        team: Team?,
+        teamSettings: TeamSettings
+    ) -> MeetingRosterResult {
+        let filtered = MeetingParticipantResolver.filterParticipants(
             participantIDs: participantIDs,
             initiatingRole: initiatingRole,
             team: team,
             teamSettings: teamSettings
         )
-        var participants = filteredParticipants.participants
-        let rejectedReasons = filteredParticipants.rejectedReasons
-
-        if participants.isEmpty {
-            let available = MeetingParticipantResolver.availableTeammatesList(team: team, teamSettings: teamSettings, excludeRoleID: initiatingRole.baseID)
-            let rejected = rejectedReasons.isEmpty ? "" : " Rejected: \(rejectedReasons.joined(separator: ", "))."
-            return .failed("No valid participants for this meeting.\(rejected) Available teammates: \(available)")
+        if filtered.participants.isEmpty {
+            let available = MeetingParticipantResolver.availableTeammatesList(
+                team: team, teamSettings: teamSettings, excludeRoleID: initiatingRole.baseID
+            )
+            let rejected = filtered.rejectedReasons.isEmpty
+                ? ""
+                : " Rejected: \(filtered.rejectedReasons.joined(separator: ", "))."
+            return .failed(.failed("No valid participants for this meeting.\(rejected) Available teammates: \(available)"))
         }
-
-        // The chair runs THIS meeting: opens it, speaks after every round, takes the last
-        // turn and is the only role holding `conclude_meeting`. Normally the team's
-        // coordinator; for a `request_changes` vote, a stand-in when the coordinator is the
-        // requester or the target — the seat carries which. `handleChangeRequest` resolves
-        // the same function first and refuses the vote outright when nobody qualifies, so
-        // reaching `.noImpartialChair` here would mean the two disagreed; say so rather
-        // than silently seating whoever.
-        let voteTargetRoleID: String? = {
-            if case .presentsOnly(let targetRoleID) = initiatorSeat { return targetRoleID }
-            return nil
-        }()
+        let voteTargetRoleID: String?
+        if case .presentsOnly(let targetRoleID) = initiatorSeat {
+            voteTargetRoleID = targetRoleID
+        } else {
+            voteTargetRoleID = nil
+        }
         let chairResolution = effectiveCoordinator(
-            team: team, initiator: initiatingRole, requesterRoleID: stepID,
-            seat: initiatorSeat, targetRoleID: voteTargetRoleID)
+            team: team,
+            initiator: initiatingRole,
+            requesterRoleID: stepID,
+            seat: initiatorSeat,
+            targetRoleID: voteTargetRoleID
+        )
         guard case .chair(let coordinator) = chairResolution else {
-            return .failed(
+            return .failed(.failed(
                 "This vote has no impartial chair — every non-Supervisor role in the team is "
-                    + "either the requester or the target.")
+                    + "either the requester or the target."))
         }
-        // A stored coordinator id that no longer resolves is healed on open; if one
-        // slipped in since, surface a one-shot info message naming who coordinates now.
         reportOrphanCoordinatorIfNeeded(team: team)
-        // Two structural seats, both bypassing `invitableRoles` on purpose — convening and
-        // coordinating are not invitations. "No valid participants" above judged the
-        // INVITED list alone: a role that invited only itself still gets the roster back.
-        //
-        // The initiator, when its seat SPEAKS (`request_team_meeting`), goes to index 0: the
-        // meeting is its topic, so it takes the first turn after the coordinator's opening.
-        // A `request_changes` vote passes `.presentsOnly` — the requester must not vote on
-        // its own request. Until 2026-09-07 the initiator was filtered OUT ("you — the
-        // initiator") and never spoke in a meeting it convened.
+        let participants = Self.seatStructuralMeetingRoles(
+            filtered.participants,
+            initiatingRole: initiatingRole,
+            coordinator: coordinator,
+            initiatorSeat: initiatorSeat
+        )
+        return .ready(participants: participants, coordinator: coordinator, voteTargetRoleID: voteTargetRoleID)
+    }
+
+    private nonisolated static func seatStructuralMeetingRoles(
+        _ filteredParticipants: [Role],
+        initiatingRole: Role,
+        coordinator: Role,
+        initiatorSeat: TeamMeetingService.InitiatorSeat
+    ) -> [Role] {
+        var participants = filteredParticipants
         if case .speaks = initiatorSeat,
            !participants.contains(where: { $0.baseID == initiatingRole.baseID }) {
             participants.insert(initiatingRole, at: 0)
         }
-        // The coordinator — the rotation gives it the opening turn and the last one whether
-        // or not the initiator thought to invite it, so the record, the header and
-        // `agreedBy` must list it too. Appended last: `determineNextSpeaker` rotates over
-        // the participants MINUS the coordinator, so its position only affects the header.
         if !participants.contains(where: { $0.baseID == coordinator.baseID }) {
             participants.append(coordinator)
         }
+        return participants
+    }
 
-        // Re-read fresh task to get current meeting count (the `task` parameter
-        // is a snapshot captured at step start and doesn't reflect mutations from prior iterations).
-        let run = task.runs[runIndex]
-        let freshMeetings: [TeamMeeting]
-        if let freshTask = delegate.loadedTask(tid),
-           runIndex < freshTask.runs.count {
-            freshMeetings = freshTask.runs[runIndex].meetings
-        } else {
-            freshMeetings = run.meetings
+    private static func freshRunMeetings(
+        task: NTMSTask,
+        taskID: Int,
+        runIndex: Int,
+        delegate: any LLMStateDelegate
+    ) -> [TeamMeeting] {
+        if let freshTask = delegate.loadedTask(taskID), runIndex < freshTask.runs.count {
+            return freshTask.runs[runIndex].meetings
         }
-        if TeamMeetingService.hasReachedMeetingLimit(
-            meetings: freshMeetings, limits: teamSettings.limits
-        ) {
-            return .failed("Meeting limit reached for this run (\(teamSettings.limits.maxMeetingsPerRun)). Cannot conduct another meeting.")
+        return task.runs[runIndex].meetings
+    }
+
+    private nonisolated static func activeMeetingParticipantIDs(
+        participants: [Role],
+        initiatingRole: Role,
+        team: Team?
+    ) -> Set<String> {
+        var activeIDs: Set<String> = []
+        for participant in participants {
+            activeIDs.insert(team?.findRole(byIdentifier: participant.baseID)?.id ?? participant.baseID)
         }
+        activeIDs.insert(team?.findRole(byIdentifier: initiatingRole.baseID)?.id ?? initiatingRole.baseID)
+        return activeIDs
+    }
 
-        // Create meeting
-        var meeting = TeamMeetingService.createMeeting(
-            topic: topic, initiatedBy: initiatingRole, participants: participants, context: context,
-            kind: kind
-        )
-
-        // Signal UI
-        var allParticipantIDs: Set<String> = []
-        for p in participants {
-            allParticipantIDs.insert(team?.findRole(byIdentifier: p.baseID)?.id ?? p.baseID)
-        }
-        allParticipantIDs.insert(team?.findRole(byIdentifier: initiatingRole.baseID)?.id ?? initiatingRole.baseID)
-        delegate.setActiveMeetingParticipants(allParticipantIDs, for: tid)
-
-        defer {
-            Task { @MainActor in
-                guard delegate.isCurrentFolderLifecycle(lifecycle) else { return }
-                delegate.clearActiveMeetingParticipants(for: tid)
-            }
-        }
-
-        // Collect available artifacts
-        let step = run.steps[stepIndex]
+    private nonisolated static func collectMeetingArtifacts(run: Run, stepIndex: Int) -> [Artifact] {
         var availableArtifacts: [Artifact] = []
-        for i in 0..<stepIndex {
-            availableArtifacts.append(contentsOf: run.steps[i].artifacts)
+        for index in 0..<stepIndex {
+            availableArtifacts.append(contentsOf: run.steps[index].artifacts)
         }
-        availableArtifacts.append(contentsOf: step.artifacts)
+        availableArtifacts.append(contentsOf: run.steps[stepIndex].artifacts)
+        return availableArtifacts
+    }
 
-        // Per-role LLM config resolver. Async because the tool-calling mode is a capability
-        // probe of the SPEAKER's model — an override can point a participant at a model the
-        // initiator's mode says nothing about — resolved after the override, on the final config.
-        let meetingConfigResolver: (Role) async -> LLMConfig = { [weak self] speakerRole in
-            let roleDef = team?.findRole(byIdentifier: speakerRole.baseID)
-            let effective = Self.buildEffectiveConfig(
-                globalConfig: config, roleOverride: roleDef?.llmOverride
-            )
-            guard let self else { return effective }
-            return await self.withResolvedToolCallingMode(
-                effective, stepKey: TaskStepKey(taskID: tid, stepID: stepID))
-        }
-
-        // Build meeting context (still needed for tool loop fallback + turn completion)
+    private func runMeetingSession(
+        meeting: inout TeamMeeting,
+        setup: MeetingSetup,
+        stepID: String,
+        initiatingRole: Role,
+        task: NTMSTask,
+        stepIndex: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        delegate: any LLMStateDelegate,
+        networkLogger: NetworkLogger?
+    ) async -> CollaborationReply {
+        let taskID = task.id
+        let availableArtifacts = Self.collectMeetingArtifacts(run: setup.run, stepIndex: stepIndex)
         let meetingContext = TeamMeetingService.MeetingContext(
             initiatedBy: initiatingRole,
-            participants: participants,
+            participants: setup.participants,
             availableArtifacts: availableArtifacts,
             artifactReader: { [weak self] artifact in
                 guard let workFolderRoot = self?.delegate?.workFolderURL else { return nil }
                 return ArtifactService.readContent(artifact: artifact, workFolderRoot: workFolderRoot)
             },
-            team: team,
-            coordinatorRole: coordinator,
-            limits: teamSettings.limits,
-            // The same constructor the participants were built with, so `==` against the
-            // speaker in `buildTurnDirective` is sound (`Role.fromDefinition`).
-            voteTargetRole: voteTargetRoleID
-                .flatMap { team?.findRole(byIdentifier: $0) }
+            team: setup.team,
+            coordinatorRole: setup.coordinator,
+            limits: setup.teamSettings.limits,
+            voteTargetRole: setup.voteTargetRoleID
+                .flatMap { setup.team?.findRole(byIdentifier: $0) }
                 .map(Role.fromDefinition),
             globalContext: delegate.globalLLMContext
         )
+        let runtime = makeMeetingToolRuntime(
+            setup: setup, taskID: taskID, delegate: delegate, networkLogger: networkLogger
+        )
+        let toolContext = ToolExecutionContext(
+            workFolderRoot: setup.workFolderRoot,
+            taskID: taskID,
+            runID: setup.run.id,
+            roleID: stepID,
+            stepID: stepID
+        )
+        var toolsBySpeaker: [Role: [ToolSchema]] = [:]
+        var shouldContinue = true
+        do {
+            while shouldContinue {
+                if Task.isCancelled { throw CancellationError() }
+                if meeting.status == .pending { meeting.start() }
+                if TeamMeetingService.hasReachedTurnLimit(meeting: meeting, limits: setup.teamSettings.limits) {
+                    break
+                }
+                shouldContinue = try await runSingleMeetingTurn(
+                    meeting: &meeting,
+                    setup: setup,
+                    stepID: stepID,
+                    task: task,
+                    meetingContext: meetingContext,
+                    runtime: runtime,
+                    toolContext: toolContext,
+                    client: client,
+                    config: config,
+                    networkLogger: networkLogger,
+                    toolsBySpeaker: &toolsBySpeaker
+                )
+                await recordMeeting(stepID: stepID, taskID: taskID, meeting: meeting)
+            }
+            Self.applyTurnLimitFallbackIfNeeded(meeting: &meeting, coordinator: setup.coordinator)
+            await recordMeeting(stepID: stepID, taskID: taskID, meeting: meeting, within: setup.lifecycle)
+            return .ok(TeamMeetingService.generateMeetingResultForConversation(
+                meeting: meeting, context: meetingContext))
+        } catch is CancellationError {
+            meeting.cancel()
+            await recordMeeting(stepID: stepID, taskID: taskID, meeting: meeting, within: setup.lifecycle)
+            return .failed("Meeting cancelled.")
+        } catch {
+            meeting.cancel()
+            await recordMeeting(stepID: stepID, taskID: taskID, meeting: meeting, within: setup.lifecycle)
+            // Classified, never localized — feeds the initiator's tool result (R1.8.2).
+            return .failed("Meeting failed: \(ToolErrorHandler.classify(error).message)")
+        }
+    }
 
-        // Tool runtime for meeting tool calls
-        let paths = NTMSPaths(workFolderRoot: workFolderRoot)
-        let isDefaultStorage = workFolderRoot == NTMSOrchestrator.defaultStorageURL
-        let meetingToolCallsLogURL: URL? = delegate.loggingEnabled
-            ? paths.toolCallsJSONL(taskID: tid, runID: run.id,
-                                   ancestors: delegate.snapshot?.tasksIndex.ancestorIDs(of: tid) ?? [])
+    private func makeMeetingToolRuntime(
+        setup: MeetingSetup,
+        taskID: Int,
+        delegate: any LLMStateDelegate,
+        networkLogger: NetworkLogger?
+    ) -> ToolRuntime {
+        let paths = NTMSPaths(workFolderRoot: setup.workFolderRoot)
+        let logURL: URL? = delegate.loggingEnabled
+            ? paths.toolCallsJSONL(
+                taskID: taskID,
+                runID: setup.run.id,
+                ancestors: delegate.snapshot?.tasksIndex.ancestorIDs(of: taskID) ?? []
+            )
             : nil
         let (_, runtime) = ToolRegistry.defaultRegistry(
-            workFolderRoot: workFolderRoot, toolCallsLogURL: meetingToolCallsLogURL,
+            workFolderRoot: setup.workFolderRoot,
+            toolCallsLogURL: logURL,
             networkLogger: networkLogger,
-            isDefaultStorage: isDefaultStorage,
+            isDefaultStorage: setup.isDefaultStorage,
             searchExploratoryByDefault: delegate.searchExploratoryByDefault,
             readFileMaxLines: delegate.readFileMaxLines,
             searchMaxResults: delegate.searchMaxResults,
             searchContextBefore: delegate.searchContextBefore,
             searchContextAfter: delegate.searchContextAfter
         )
-        // The meeting's BASE context: `stepID` is the initiator's step — the meeting runs
-        // inside its tool loop and its card is the one that spins while a participant's
-        // build waits in the gate. `roleID` is rewritten per turn to the SPEAKER
-        // (`MeetingToolExecutor.turnContext`), so the log attributes a call to whoever made it.
-        let toolContext = ToolExecutionContext(
-            workFolderRoot: workFolderRoot, taskID: tid, runID: run.id, roleID: stepID,
-            stepID: stepID
+        return runtime
+    }
+
+    private func resolveMeetingSpeakerTools(
+        speaker: Role,
+        setup: MeetingSetup,
+        task: NTMSTask,
+        toolsBySpeaker: inout [Role: [ToolSchema]]
+    ) -> [ToolSchema] {
+        if let resolved = toolsBySpeaker[speaker] { return resolved }
+        let speakerTools = MeetingCoordinator.speakerTools(
+            base: Self.filterForGitAvailability(
+                Self.filterForDefaultStorage(
+                    toolSchemas(
+                        for: speaker,
+                        team: setup.team,
+                        humanPresent: approvalHumanPresent(
+                            task: task, supervisorMode: setup.teamSettings.supervisorMode)
+                    ),
+                    isDefaultStorage: setup.isDefaultStorage
+                ),
+                workFolderRoot: setup.workFolderRoot
+            ),
+            isCoordinator: speaker == setup.coordinator
         )
+        toolsBySpeaker[speaker] = speakerTools
+        return speakerTools
+    }
 
-        // Run meeting turns via consultation chats
-        let maxTurns = teamSettings.limits.maxMeetingTurns
-        var shouldContinue = true
-        // One tool resolution per speaker for the whole meeting — the meeting analogue of
-        // the step's one-resolution-per-entry rule (`SystemPromptStabilityTests`). Resolved
-        // per TURN until 2026-09-07: `filterForGitAvailability` read the filesystem each
-        // time, so a `git init` by a parallel role mid-meeting changed segment 0 (the tool
-        // catalog) and re-prefilled the whole discussion (R4.2.1).
-        var toolsBySpeaker: [Role: [ToolSchema]] = [:]
-
-        do {
-            while shouldContinue {
-                if Task.isCancelled { throw CancellationError() }
-
-                // Start meeting if pending
-                if meeting.status == .pending { meeting.start() }
-
-                // A limit already reached at entry — `maxMeetingTurns == 0` — means no turn
-                // is allowed; leave the loop and let the turn-limit fallback below record
-                // how the meeting ended. Until 2026-09-06 this arm `complete()`d the meeting
-                // with no decision and no `conclusionKind`, the one ending the card could not
-                // name. After a turn, `completeTurn` stops the loop before this check.
-                if TeamMeetingService.hasReachedTurnLimit(meeting: meeting, limits: teamSettings.limits) {
-                    break
-                }
-
-                // Determine next speaker — the last turn under the limit is always the
-                // coordinator's, so the `conclude_meeting` directive lands on a holder.
-                let speaker = MeetingStreamingService.determineNextSpeaker(
-                    meeting: meeting, participants: participants, coordinator: coordinator,
-                    maxTurns: maxTurns
-                )
-                let speakerConfig = await meetingConfigResolver(speaker)
-                let speakerTools: [ToolSchema]
-                if let resolved = toolsBySpeaker[speaker] {
-                    speakerTools = resolved
-                } else {
-                    speakerTools = MeetingCoordinator.speakerTools(
-                        base: Self.filterForGitAvailability(
-                            Self.filterForDefaultStorage(
-                                // `bash` and the computer-use tools are `excludedInMeetings`, so
-                                // the presence answer never changes a meeting schema; it is
-                                // threaded anyway because the resolver has no default for it.
-                                toolSchemas(
-                                    for: speaker, team: team,
-                                    humanPresent: approvalHumanPresent(
-                                        task: task, supervisorMode: teamSettings.supervisorMode)),
-                                isDefaultStorage: isDefaultStorage
-                            ),
-                            workFolderRoot: workFolderRoot
-                        ),
-                        isCoordinator: speaker == coordinator
+    private func runSingleMeetingTurn(
+        meeting: inout TeamMeeting,
+        setup: MeetingSetup,
+        stepID: String,
+        task: NTMSTask,
+        meetingContext: TeamMeetingService.MeetingContext,
+        runtime: ToolRuntime,
+        toolContext: ToolExecutionContext,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?,
+        toolsBySpeaker: inout [Role: [ToolSchema]]
+    ) async throws -> Bool {
+        let taskID = task.id
+        let speaker = MeetingStreamingService.determineNextSpeaker(
+            meeting: meeting,
+            participants: setup.participants,
+            coordinator: setup.coordinator,
+            maxTurns: setup.teamSettings.limits.maxMeetingTurns
+        )
+        let roleDef = setup.team?.findRole(byIdentifier: speaker.baseID)
+        let effective = Self.buildEffectiveConfig(globalConfig: config, roleOverride: roleDef?.llmOverride)
+        let speakerConfig = await withResolvedToolCallingMode(
+            effective, stepKey: TaskStepKey(taskID: taskID, stepID: stepID)
+        )
+        let speakerTools = resolveMeetingSpeakerTools(
+            speaker: speaker, setup: setup, task: task, toolsBySpeaker: &toolsBySpeaker
+        )
+        let turnMessages = MeetingStreamingService.buildMeetingMessages(
+            speaker: speaker,
+            meeting: meeting,
+            context: meetingContext,
+            tools: speakerTools,
+            toolCallingMode: speakerConfig.toolCallingMode
+        )
+        let meetingChainID = "meeting:\(taskID):\(setup.run.id):\(meeting.id.uuidString):\(speaker.baseID)"
+        let meetingRetryDelay = min(retryDelaySeconds, 2)
+        await recordMeetingPrefix(
+            chainID: meetingChainID,
+            speakerConfig: speakerConfig,
+            speakerTools: speakerTools,
+            messages: turnMessages
+        )
+        let streamResult = try await MeetingToolExecutor.streamParticipantResponseWithRetry(
+            messages: turnMessages,
+            client: client,
+            config: speakerConfig,
+            tools: speakerTools,
+            logger: networkLogger,
+            stepID: stepID,
+            retryDelaySeconds: meetingRetryDelay
+        )
+        let meetingStepKey = TaskStepKey(taskID: taskID, stepID: stepID)
+        let (finalContent, allThinking, finalEnding, toolSummaries, conclusion) =
+            try await MeetingToolExecutor.executeTurnToolLoop(
+                initialResult: streamResult,
+                conversationSoFar: turnMessages,
+                meetingContext: meetingContext,
+                client: client,
+                config: speakerConfig,
+                tools: speakerTools,
+                runtime: runtime,
+                toolContext: MeetingToolExecutor.turnContext(
+                    base: toolContext, speaker: speaker, team: setup.team),
+                stepID: stepID,
+                networkLogger: networkLogger,
+                cancellationRegistrar: { [weak self] batchTask in
+                    self?.registerMeetingToolBatchTask(batchTask, for: meetingStepKey)
+                },
+                recordPrefixChain: { [weak self] conversation in
+                    await self?.recordMeetingPrefix(
+                        chainID: meetingChainID,
+                        speakerConfig: speakerConfig,
+                        speakerTools: speakerTools,
+                        messages: conversation
                     )
-                    toolsBySpeaker[speaker] = speakerTools
-                }
+                },
+                transientRetryDelaySeconds: meetingRetryDelay
+            )
+        return Self.completeMeetingTurnOutcome(
+            meeting: &meeting,
+            speaker: speaker,
+            coordinator: setup.coordinator,
+            finalContent: finalContent,
+            allThinking: allThinking,
+            finalEnding: finalEnding,
+            toolSummaries: toolSummaries,
+            conclusion: conclusion,
+            context: meetingContext
+        )
+    }
 
-                // Build the speaker's meeting conversation: the team's MEETING
-                // template as system prompt + artifact grounding + one
-                // consolidated turn (header, discussion so far, directive).
-                // Meetings run on their own per-turn stateless stack — NOT the
-                // role's consultation chat, whose system prompt is the
-                // consultation template. Pre-fix, the user-editable meeting
-                // template never reached the wire on the initial call, and the
-                // tool follow-up swapped system prompts mid-turn.
-                let turnMessages = MeetingStreamingService.buildMeetingMessages(
-                    speaker: speaker,
-                    meeting: meeting,
-                    context: meetingContext,
-                    tools: speakerTools,
-                    toolCallingMode: speakerConfig.toolCallingMode
-                )
+    private func recordMeetingPrefix(
+        chainID: String,
+        speakerConfig: LLMConfig,
+        speakerTools: [ToolSchema],
+        messages: [ChatMessage]
+    ) async {
+        _ = await prefixLedger.record(
+            baseURL: speakerConfig.baseURLString,
+            model: speakerConfig.modelName,
+            owner: .chain(id: chainID),
+            messages: messages,
+            toolSchemaText: NativeLMStudioClient.toolSchemaTextForMeasurement(
+                tools: speakerTools,
+                messages: messages,
+                mode: speakerConfig.toolCallingMode)
+        )
+    }
 
-                // A meeting turn is a genuine accumulating chain, not a one-shot: its tool
-                // follow-ups continue this exact array (see `executeTurnToolLoop` below), so it
-                // both loses its own prefix and evicts other callers on the shared model.
-                // `LLMCallOwner` names it as a required `.chain` and it was never registered.
-                //
-                // Keyed by (task, run, meeting, SPEAKER). The speaker belongs in the key because
-                // each one gets its own system prompt — segment 0 differs by construction, so two
-                // speakers are two conversations and comparing them would manufacture a
-                // `systemPromptChanged` on every rotation. Within one speaker the wire is
-                // append-only (`buildMeetingMessages`), so this chain measures something real: the
-                // discussion should stay cached from that speaker's previous turn onward.
-                //
-                // Built ONCE here and handed to the follow-up loop rather than recomputed there,
-                // so a turn and its tool follow-ups land on the same chain.
-                let meetingChainID =
-                    "meeting:\(tid):\(run.id):\(meeting.id.uuidString):\(speaker.baseID)"
-                let meetingRetryDelay = min(retryDelaySeconds, 2)
-                _ = await prefixLedger.record(
-                    baseURL: speakerConfig.baseURLString,
-                    model: speakerConfig.modelName,
-                    owner: .chain(id: meetingChainID),
-                    messages: turnMessages,
-                    toolSchemaText: NativeLMStudioClient.toolSchemaTextForMeasurement(
-                        tools: speakerTools,
-                        messages: turnMessages,
-                        mode: speakerConfig.toolCallingMode))
-
-                let streamResult = try await MeetingToolExecutor.streamParticipantResponseWithRetry(
-                    messages: turnMessages,
-                    client: client,
-                    config: speakerConfig,
-                    tools: speakerTools,
-                    logger: networkLogger,
-                    stepID: stepID,
-                    retryDelaySeconds: meetingRetryDelay
-                )
-
-                // The cancellation registrar gives the orchestrator a handle
-                // on the in-flight detached batch so `cancelAllExecutions` can
-                // stop a meeting tool turn mid-run — without it, pause-during-
-                // meeting would silently run the batch to completion.
-                //
-                // Tool follow-ups CONTINUE the same conversation the initial
-                // stream was grounded on (full stateless render of the chat,
-                // including its system prompt and artifact context) — never a
-                // rebuilt stack with a different system prompt.
-                let meetingStepKey = TaskStepKey(taskID: tid, stepID: stepID)
-                let (finalContent, allThinking, finalEnding, toolSummaries, conclusion) =
-                    try await MeetingToolExecutor.executeTurnToolLoop(
-                        initialResult: streamResult,
-                        conversationSoFar: turnMessages,
-                        meetingContext: meetingContext,
-                        client: client,
-                        config: speakerConfig,
-                        tools: speakerTools,
-                        runtime: runtime,
-                        toolContext: MeetingToolExecutor.turnContext(
-                            base: toolContext, speaker: speaker, team: team),
-                        stepID: stepID,
-                        networkLogger: networkLogger,
-                        cancellationRegistrar: { [weak self] batchTask in
-                            guard let self else { return }
-                            if let batchTask {
-                                self.executionStates[meetingStepKey]?.currentToolBatchTask = batchTask
-                            } else if self.executionStates[meetingStepKey]?.currentToolBatchTask != nil {
-                                self.executionStates[meetingStepKey]?.currentToolBatchTask = nil
-                            }
-                        },
-                        recordPrefixChain: { [weak self] conversation in
-                            guard let self else { return }
-                            _ = await self.prefixLedger.record(
-                                baseURL: speakerConfig.baseURLString,
-                                model: speakerConfig.modelName,
-                                owner: .chain(id: meetingChainID),
-                                messages: conversation,
-                                toolSchemaText: NativeLMStudioClient.toolSchemaTextForMeasurement(
-                                    tools: speakerTools,
-                                    messages: conversation,
-                                    mode: speakerConfig.toolCallingMode))
-                        },
-                        transientRetryDelaySeconds: meetingRetryDelay
-                    )
-
-                // Complete the turn
-                let thinkingValue = allThinking.isEmpty ? nil : allThinking
-                let toolsValue = toolSummaries.isEmpty ? nil : toolSummaries
-                if let conclusion {
-                    // The coordinator ended the meeting. Its spoken turn is whatever it
-                    // said around the call, else the decision itself — never a blank line
-                    // under "Discussion so far" in the record.
-                    let spoken = ModelTokenCleaner.clean(finalContent).trimmingCharacters(in: .whitespacesAndNewlines)
-                    _ = TeamMeetingService.completeTurn(
-                        meeting: &meeting,
-                        speaker: speaker,
-                        content: spoken.isEmpty ? conclusion.decision : finalContent,
-                        thinking: thinkingValue,
-                        ending: finalEnding,
-                        toolSummaries: toolsValue,
-                        context: meetingContext,
-                        messageType: .conclusion
-                    )
-                    TeamMeetingService.concludeMeeting(
-                        meeting: &meeting,
-                        decision: conclusion.decision,
-                        rationale: conclusion.rationale,
-                        nextSteps: conclusion.nextSteps,
-                        concludedBy: coordinator
-                    )
-                    meeting.conclusionKind = .coordinatorCall
-                    shouldContinue = false
-                } else {
-                    shouldContinue = TeamMeetingService.completeTurn(
-                        meeting: &meeting,
-                        speaker: speaker,
-                        content: finalContent,
-                        thinking: thinkingValue,
-                        ending: finalEnding,
-                        toolSummaries: toolsValue,
-                        context: meetingContext
-                    )
-                }
-
-                // Persist after each turn for real-time UI
-                await recordMeeting(stepID: stepID, taskID: tid, meeting: meeting)
-            }
-
-            // Turn-limit fallback. The coordinator held the last turn and the
-            // `conclude_meeting` directive and still did not call it; the meeting must
-            // terminate (the initiator is blocked on it), so its last contribution is
-            // recorded as the decision and the record says how it ended —
-            // `conclusionKind` for the card, the "Concluded at the turn limit" line for
-            // the initiator's tool result.
-            if meeting.status == .inProgress {
-                let lastCoordinatorLine = meeting.messages.last(where: { $0.role == coordinator })?.content
-                let summary = lastCoordinatorLine
-                    ?? meeting.messages.last?.content
-                    ?? "Meeting ended after \(meeting.turnCount) turns without a decision."
-                TeamMeetingService.concludeMeeting(
-                    meeting: &meeting,
-                    decision: summary,
-                    rationale: "Turn limit reached without a conclude_meeting call.",
-                    nextSteps: nil,
-                    concludedBy: coordinator
-                )
-                meeting.conclusionKind = .turnLimitFallback
-            }
-
-            await recordMeeting(stepID: stepID, taskID: tid, meeting: meeting, within: lifecycle)
-            return .ok(TeamMeetingService.generateMeetingResultForConversation(
-                meeting: meeting, context: meetingContext))
-
-        } catch is CancellationError {
-            meeting.cancel()
-            await recordMeeting(stepID: stepID, taskID: tid, meeting: meeting, within: lifecycle)
-            return .failed("Meeting cancelled.")
-        } catch {
-            meeting.cancel()
-            await recordMeeting(stepID: stepID, taskID: tid, meeting: meeting, within: lifecycle)
-            // The initiator reads this as its tool result — classified, never localized (R1.8.2).
-            return .failed("Meeting failed: \(ToolErrorHandler.classify(error).message)")
+    private func registerMeetingToolBatchTask(_ batchTask: Task<[ToolExecutionResult], Never>?, for stepKey: TaskStepKey) {
+        if let batchTask {
+            executionStates[stepKey]?.currentToolBatchTask = batchTask
+        } else if executionStates[stepKey]?.currentToolBatchTask != nil {
+            executionStates[stepKey]?.currentToolBatchTask = nil
         }
+    }
+
+    private nonisolated static func completeMeetingTurnOutcome(
+        meeting: inout TeamMeeting,
+        speaker: Role,
+        coordinator: Role,
+        finalContent: String,
+        allThinking: String,
+        finalEnding: ModelReplyEnding,
+        toolSummaries: [MeetingToolSummary],
+        conclusion: TeamMeetingService.MeetingConclusion?,
+        context: TeamMeetingService.MeetingContext
+    ) -> Bool {
+        let thinkingValue = allThinking.isEmpty ? nil : allThinking
+        let toolsValue = toolSummaries.isEmpty ? nil : toolSummaries
+        guard let conclusion else {
+            return TeamMeetingService.completeTurn(
+                meeting: &meeting,
+                speaker: speaker,
+                content: finalContent,
+                thinking: thinkingValue,
+                ending: finalEnding,
+                toolSummaries: toolsValue,
+                context: context
+            )
+        }
+        let spoken = ModelTokenCleaner.clean(finalContent).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = TeamMeetingService.completeTurn(
+            meeting: &meeting,
+            speaker: speaker,
+            content: spoken.isEmpty ? conclusion.decision : finalContent,
+            thinking: thinkingValue,
+            ending: finalEnding,
+            toolSummaries: toolsValue,
+            context: context,
+            messageType: .conclusion
+        )
+        TeamMeetingService.concludeMeeting(
+            meeting: &meeting,
+            decision: conclusion.decision,
+            rationale: conclusion.rationale,
+            nextSteps: conclusion.nextSteps,
+            concludedBy: coordinator
+        )
+        meeting.conclusionKind = .coordinatorCall
+        return false
+    }
+
+    private nonisolated static func applyTurnLimitFallbackIfNeeded(
+        meeting: inout TeamMeeting,
+        coordinator: Role
+    ) {
+        guard meeting.status == .inProgress else { return }
+        let lastCoordinatorLine = meeting.messages.last(where: { $0.role == coordinator })?.content
+        let summary = lastCoordinatorLine
+            ?? meeting.messages.last?.content
+            ?? "Meeting ended after \(meeting.turnCount) turns without a decision."
+        TeamMeetingService.concludeMeeting(
+            meeting: &meeting,
+            decision: summary,
+            rationale: "Turn limit reached without a conclude_meeting call.",
+            nextSteps: nil,
+            concludedBy: coordinator
+        )
+        meeting.conclusionKind = .turnLimitFallback
     }
 
     // MARK: - Meeting Record

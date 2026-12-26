@@ -89,9 +89,11 @@ final class ImplicitStreamTargetStepPoolTests: XCTestCase, @unchecked Sendable {
         parentRun: Run, descendants: [ActivityFeedBuilder.DescendantTask]
     ) -> Set<UUID> {
         ActivityFeedBuilder.buildTimeline(
-            steps: parentRun.steps, run: parentRun,
-            activeTaskID: parentTaskID, descendantTasks: descendants,
-            stepArtifactContentCache: [:], debugModeEnabled: false,
+            input: ActivityFeedBuilder.TimelineInput(
+                steps: parentRun.steps, run: parentRun,
+                activeTaskID: parentTaskID, descendantTasks: descendants,
+                stepArtifactContentCache: [:], debugModeEnabled: false
+            ),
             isStreaming: { _ in false }
         ).implicitStreamTargetIDs
     }

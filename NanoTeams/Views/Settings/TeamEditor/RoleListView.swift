@@ -82,63 +82,28 @@ struct RoleListView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Toolbar: search + add
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 SearchFieldView(placeholder: "Filter roles...", text: $searchText)
 
                 if !isReadOnly {
-                    // Add role button
-                    Button {
-                        openRoleEditor(.create)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(Typography.termBase.weight(.bold))
-                            .foregroundStyle(Colors.accent)
-                            .frame(width: 28, height: 28)
-                            .background(Colors.accentTint)
-                            .overlay(
-                                Rectangle()
-                                    .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add role")
-                    .accessibilityLabel("Add role")
-
-                    // More actions menu
-                    Menu {
-                        Button {
-                            openRoleEditor(.create)
-                        } label: {
-                            Label("New Role", systemImage: "plus")
-                        }
-
-                        Button {
-                            handleImportRole()
-                        } label: {
-                            Label("Import Role...", systemImage: "square.and.arrow.down")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(Typography.subheadlineMedium)
-                            .foregroundStyle(Colors.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .fixedSize()
+                    TeamEditorListAddControls(
+                        addHelp: "Add role",
+                        newItemTitle: "New Role",
+                        importItemTitle: "Import Role...",
+                        onCreate: { openRoleEditor(.create) },
+                        onImport: handleImportRole
+                    )
                 }
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
 
             // Content
             if team.roles.isEmpty {
                 emptyState
             } else if filteredRoles.isEmpty {
-                noResultsState
+                NTMSSearchEmptyState(searchText: searchText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 roleList
             }
@@ -246,18 +211,13 @@ struct RoleListView: View {
     // MARK: - Empty State
 
     private var emptyState: some View {
-        TeamEditorEmptyStateView(
+        SettingsEmptyState(
             title: "No Roles",
-            icon: "person.text.rectangle",
+            systemImage: "person.text.rectangle",
             description: "Add roles to define the team's workflow",
             actionTitle: "Add First Role",
-            onAction: { openRoleEditor(.create) }
+            action: { openRoleEditor(.create) }
         )
-    }
-
-    private var noResultsState: some View {
-        NTMSSearchEmptyState(searchText: searchText)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Role List
@@ -291,15 +251,15 @@ struct RoleListView: View {
                         MonoLabel(text: "Off-Graph")
                         Spacer()
                     }
-                    .padding(.horizontal, Spacing.s)
-                    .padding(.top, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
+                    .padding(.top, Spacing.small)
 
                     ForEach(offGraphRoles) { role in
                         roleRow(for: role, showAddToGraph: true)
                     }
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
         }
     }
@@ -379,12 +339,6 @@ private struct SelectableRoleRow: View {
 
     @State private var isHovered = false
 
-    private var rowBackground: Color {
-        if isSelected { return Colors.accentTint }
-        if isHovered { return Colors.surfaceHover }
-        return .clear
-    }
-
     var body: some View {
         HStack(spacing: 0) {
             RoleListItemView(role: role, badges: badges)
@@ -398,30 +352,18 @@ private struct SelectableRoleRow: View {
                         .foregroundStyle(Colors.accent)
                         .contentShape(Rectangle())
                 }
-                .padding(.leading, Spacing.s)
+                .padding(.leading, Spacing.small)
                 .buttonStyle(.plain)
                 .help("Add \(role.name) to graph")
             }
         }
-        .padding(.horizontal, Spacing.s)
-        .frame(minHeight: Spacing.barHeight)
-        .background(rowBackground, ignoresSafeAreaEdges: [])
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(isSelected ? Colors.accent : .clear)
-                .frame(width: 2)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Colors.borderSubtle.opacity(0.55))
-                .frame(height: Spacing.hairline)
-        }
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-        // Higher-count gesture must come first so SwiftUI gives the double-tap
-        // priority and only falls through to single-tap after the disambig delay.
-        .onTapGesture(count: 2) { onEdit() }
-        .onTapGesture { onSelect() }
+        .modifier(SelectableListRowChrome(
+            isSelected: isSelected,
+            isHovered: isHovered,
+            onHover: { isHovered = $0 },
+            onSelect: onSelect,
+            onEdit: onEdit
+        ))
     }
 }
 
@@ -435,7 +377,7 @@ private struct RoleListItemView: View {
     private static let avatarSize: CGFloat = 28
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             // Role icon — bare glyph tinted with what used to be the
             // squircle background. Matches `ActivityFeedRoleAvatar`.
             Image(systemName: role.icon)
@@ -450,13 +392,13 @@ private struct RoleListItemView: View {
             // the outer spacer eats the slack and the inner one right-aligns
             // against a content-width container, parking the badges next to the name.
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     Text(role.name)
                         .font(Typography.subheadlineSemibold)
                         .foregroundStyle(Colors.textPrimary)
                         .lineLimit(1)
 
-                    Spacer(minLength: Spacing.s)
+                    Spacer(minLength: Spacing.small)
 
                     if !role.isSupervisor {
                         badgeCluster
@@ -473,7 +415,7 @@ private struct RoleListItemView: View {
 
     @ViewBuilder
     private var badgeCluster: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if role.usePlanningPhase {
                 Image(systemName: "brain.head.profile")
                     .font(Typography.term2xs)

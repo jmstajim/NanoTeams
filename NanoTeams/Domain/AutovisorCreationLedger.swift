@@ -108,71 +108,100 @@ nonisolated struct AutovisorCreationLedger: Sendable {
     ) -> Result<Reservation, RejectionReason> {
         switch actor {
         case .builtInManager:
-            let inFlight = builtInInFlightReservations.count
-            let effectiveRunning = runningCount + inFlight
-            if effectiveRunning >= tuning.maxConcurrentManagedTasks {
-                return .failure(
-                    .tooManyRunning(count: effectiveRunning, limit: tuning.maxConcurrentManagedTasks)
-                )
-            }
-            let effectiveCreated = builtInCreatedThisReview + inFlight
-            if effectiveCreated >= tuning.maxManagedTasksPerReview {
-                return .failure(
-                    .reviewCreationLimitReached(limit: tuning.maxManagedTasksPerReview)
-                )
-            }
-            let reservation = Reservation(id: UUID(), actor: actor, generation: generation)
-            builtInInFlightReservations.insert(reservation.id)
-            return .success(reservation)
-
+            return reserveBuiltInSlot(for: actor, tuning: tuning, runningCount: runningCount)
         case .externalAgent(let identity, _):
-            let windowMinutes = max(1, tuning.externalCreationWindowMinutes)
-            // Stamps are dropped past the RETENTION, not the window: they are what the store
-            // keeps across a relaunch, and a window raised later must still find them.
-            let retentionCutoff = now.addingTimeInterval(
-                -TimeInterval(ExternalCreationWindowStore.retentionMinutes(forWindow: windowMinutes) * 60))
-            if let existing = externalCreationTimestamps[identity.id] {
-                let pruned = existing.filter { $0 >= retentionCutoff }
-                if pruned.isEmpty {
-                    externalCreationTimestamps.removeValue(forKey: identity.id)
-                } else {
-                    externalCreationTimestamps[identity.id] = pruned
-                }
-            }
-
-            let inFlight = externalInFlightReservations[identity.id]?.count ?? 0
-            let effectiveRunning = runningCount + inFlight
-            if effectiveRunning >= tuning.maxConcurrentManagedTasks {
-                return .failure(
-                    .tooManyRunning(count: effectiveRunning, limit: tuning.maxConcurrentManagedTasks)
-                )
-            }
-
-            let effectiveOpen = openExternalCount + inFlight
-            if effectiveOpen >= tuning.maxOpenExternalTasks {
-                return .failure(
-                    .tooManyOpenTasks(count: effectiveOpen, limit: tuning.maxOpenExternalTasks)
-                )
-            }
-
-            let committedInWindow = externalWindowCount(for: identity.id, windowMinutes: windowMinutes, now: now)
-            let effectiveWindow = committedInWindow + inFlight
-            if effectiveWindow >= tuning.maxExternalCreationsPerWindow {
-                return .failure(
-                    .windowCreationLimitReached(
-                        limit: tuning.maxExternalCreationsPerWindow,
-                        windowMinutes: windowMinutes
-                    )
-                )
-            }
-
-            let reservation = Reservation(id: UUID(), actor: actor, generation: generation, requestKey: requestKey)
-            externalInFlightReservations[identity.id, default: []].insert(reservation.id)
-            if let requestKey {
-                externalInFlightRequestKeys[identity.id, default: []].insert(requestKey)
-            }
-            return .success(reservation)
+            return reserveExternalSlot(
+                for: actor, identityID: identity.id, tuning: tuning,
+                runningCount: runningCount, openExternalCount: openExternalCount,
+                requestKey: requestKey, now: now)
         }
+    }
+
+    private mutating func reserveBuiltInSlot(
+        for actor: AutovisorActor,
+        tuning: AutovisorTuning,
+        runningCount: Int
+    ) -> Result<Reservation, RejectionReason> {
+        let inFlight = builtInInFlightReservations.count
+        let effectiveRunning = runningCount + inFlight
+        if effectiveRunning >= tuning.maxConcurrentManagedTasks {
+            return .failure(
+                .tooManyRunning(count: effectiveRunning, limit: tuning.maxConcurrentManagedTasks))
+        }
+        let effectiveCreated = builtInCreatedThisReview + inFlight
+        if effectiveCreated >= tuning.maxManagedTasksPerReview {
+            return .failure(.reviewCreationLimitReached(limit: tuning.maxManagedTasksPerReview))
+        }
+        let reservation = Reservation(id: UUID(), actor: actor, generation: generation)
+        builtInInFlightReservations.insert(reservation.id)
+        return .success(reservation)
+    }
+
+    private mutating func pruneExternalTimestamps(for identityID: UUID, cutoff: Date) {
+        guard let existing = externalCreationTimestamps[identityID] else { return }
+        let pruned = existing.filter { $0 >= cutoff }
+        if pruned.isEmpty {
+            externalCreationTimestamps.removeValue(forKey: identityID)
+        } else {
+            externalCreationTimestamps[identityID] = pruned
+        }
+    }
+
+    private mutating func reserveExternalSlot(
+        for actor: AutovisorActor,
+        identityID: UUID,
+        tuning: AutovisorTuning,
+        runningCount: Int,
+        openExternalCount: Int,
+        requestKey: String?,
+        now: Date
+    ) -> Result<Reservation, RejectionReason> {
+        let windowMinutes = max(1, tuning.externalCreationWindowMinutes)
+        // Stamps are dropped past the RETENTION, not the window: they are what the store
+        // keeps across a relaunch, and a window raised later must still find them.
+        let retentionCutoff = now.addingTimeInterval(
+            -TimeInterval(Self.retentionMinutes(forWindow: windowMinutes) * 60))
+        pruneExternalTimestamps(for: identityID, cutoff: retentionCutoff)
+
+        let inFlight = externalInFlightReservations[identityID]?.count ?? 0
+        if let rejection = externalRejectionReason(
+            identityID: identityID, tuning: tuning, runningCount: runningCount,
+            openExternalCount: openExternalCount, inFlight: inFlight,
+            windowMinutes: windowMinutes, now: now)
+        {
+            return .failure(rejection)
+        }
+        let reservation = Reservation(id: UUID(), actor: actor, generation: generation, requestKey: requestKey)
+        externalInFlightReservations[identityID, default: []].insert(reservation.id)
+        if let requestKey {
+            externalInFlightRequestKeys[identityID, default: []].insert(requestKey)
+        }
+        return .success(reservation)
+    }
+
+    private func externalRejectionReason(
+        identityID: UUID,
+        tuning: AutovisorTuning,
+        runningCount: Int,
+        openExternalCount: Int,
+        inFlight: Int,
+        windowMinutes: Int,
+        now: Date
+    ) -> RejectionReason? {
+        let effectiveRunning = runningCount + inFlight
+        if effectiveRunning >= tuning.maxConcurrentManagedTasks {
+            return .tooManyRunning(count: effectiveRunning, limit: tuning.maxConcurrentManagedTasks)
+        }
+        let effectiveOpen = openExternalCount + inFlight
+        if effectiveOpen >= tuning.maxOpenExternalTasks {
+            return .tooManyOpenTasks(count: effectiveOpen, limit: tuning.maxOpenExternalTasks)
+        }
+        let effectiveWindow = externalWindowCount(for: identityID, windowMinutes: windowMinutes, now: now) + inFlight
+        if effectiveWindow >= tuning.maxExternalCreationsPerWindow {
+            return .windowCreationLimitReached(
+                limit: tuning.maxExternalCreationsPerWindow, windowMinutes: windowMinutes)
+        }
+        return nil
     }
 
     mutating func commit(_ reservation: Reservation, now: Date = MonotonicClock.shared.now()) {
@@ -203,6 +232,11 @@ nonisolated struct AutovisorCreationLedger: Sendable {
             }
             releaseRequestKey(of: reservation, for: identity.id)
         }
+    }
+
+    /// The retention for a folder whose window is `windowMinutes` long.
+    static func retentionMinutes(forWindow windowMinutes: Int) -> Int {
+        max(windowMinutes, AutovisorConstants.maxExternalCreationWindowMinutes)
     }
 
     private mutating func releaseRequestKey(of reservation: Reservation, for agentID: UUID) {

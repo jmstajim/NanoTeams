@@ -72,11 +72,11 @@ nonisolated enum EditedLineRange {
         var bEnd = before.endIndex
         var aEnd = after.endIndex
         while bEnd > b, aEnd > a {
-            let bPrev = before.index(before: bEnd)
-            let aPrev = after.index(before: aEnd)
-            guard before[bPrev] == after[aPrev] else { break }
-            bEnd = bPrev
-            aEnd = aPrev
+            let beforePrevious = before.index(before: bEnd)
+            let afterPrevious = after.index(before: aEnd)
+            guard before[beforePrevious] == after[afterPrevious] else { break }
+            bEnd = beforePrevious
+            aEnd = afterPrevious
         }
 
         let startLine = 1 + measure(before[before.startIndex..<b]).separators

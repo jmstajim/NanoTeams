@@ -24,9 +24,9 @@ nonisolated enum EndpointStatus: Equatable {
         isFetching: Bool
     ) -> EndpointStatus? {
         if isFetching { return nil }
-        if let err = fetchError?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !err.isEmpty {
-            return .error(err)
+        if let error = fetchError?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !error.isEmpty {
+            return .error(error)
         }
         return nil
     }
@@ -123,13 +123,13 @@ struct LLMEndpointEditor<TestSlot: View>: View {
     @ViewBuilder var testSlot: TestSlot
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             if urlVisible {
                 let canEditToken = LLMTokenField.canEdit(isEnabled: urlIsEnabled, baseURL: baseURL)
                 let resolvedTokenTip = tokenInheritedHint == LLMTokenField.defaultInheritedHint
                     ? LLMTokenField.inheritedHintTooltip
                     : tokenInheritedHint
-                VStack(alignment: .leading, spacing: canEditToken ? Spacing.s : 0) {
+                VStack(alignment: .leading, spacing: canEditToken ? Spacing.small : 0) {
                     VStack(alignment: .leading, spacing: Spacing.xs) {
                         HStack(spacing: Spacing.xs) {
                             Text("Server Address")
@@ -207,7 +207,7 @@ struct LLMEndpointEditor<TestSlot: View>: View {
             Spacer(minLength: 0)
         }
         .font(Typography.monoCaption)
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .background(
             RoundedRectangle.squircle(CornerRadius.small)
                 .fill(Colors.surfaceElevatedSubtle)
@@ -242,6 +242,47 @@ struct LLMEndpointEditor<TestSlot: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
+    }
+}
+
+// MARK: - Catalog-backed endpoint wrapper
+
+struct CatalogBackedEndpointEditor: View {
+    let modelCatalog: ModelCatalog
+    let fetchURL: String
+    let fetchProvider: LLMProvider
+    @Binding var baseURL: String
+    @Binding var modelName: String
+    @Binding var apiToken: String
+    let urlPrompt: String
+    let emptyModelLabel: String
+    var onTokenSaveError: ((Error) -> Void)? = nil
+    var onTokenLoadError: ((Error) -> Void)? = nil
+    let onSyncModels: (Bool) async -> Void
+
+    var body: some View {
+        let isFetching = modelCatalog.isFetching(fetchURL, provider: fetchProvider)
+        LLMEndpointEditor(
+            baseURL: $baseURL,
+            modelName: $modelName,
+            apiToken: $apiToken,
+            urlPrompt: urlPrompt,
+            emptyModelLabel: emptyModelLabel,
+            onTokenSaveError: onTokenSaveError,
+            onTokenLoadError: onTokenLoadError,
+            onURLCommit: {
+                Task { await onSyncModels(false) }
+            },
+            availableModels: modelCatalog.models(for: fetchURL, provider: fetchProvider),
+            isFetchingModels: isFetching,
+            status: EndpointStatus.resolve(
+                fetchError: modelCatalog.error(for: fetchURL, provider: fetchProvider),
+                isFetching: isFetching
+            ),
+            onRefreshModels: {
+                Task { await onSyncModels(true) }
+            }
+        )
     }
 }
 

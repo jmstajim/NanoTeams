@@ -5,7 +5,7 @@ private typealias JS = JSONSchema
 
 // MARK: - write_file
 
-nonisolated struct WriteFileTool: ToolHandler {
+nonisolated struct WriteFileTool: SandboxFileToolHandler {
     static let name = TN.writeFile
     static let schema = ToolSchema(
         name: TN.writeFile,
@@ -33,82 +33,75 @@ nonisolated struct WriteFileTool: ToolHandler {
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
     nonisolated(unsafe) let fileManager: FileManager
 
-    
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager)
-    }
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult {
+        let path = try requiredString(args, "path")
+        let content = try requiredString(args, "content")
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            let path = try requiredString(args, "path")
-            let content = try requiredString(args, "content")
-
-            let fileURL = try resolver.resolveFileURL(relativePath: path)
-            let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
-            var targetIsDir: ObjCBool = false
-            let targetExists = fileManager.fileExists(atPath: fileURL.path, isDirectory: &targetIsDir)
-            if trimmedPath.isEmpty
-                || trimmedPath == "."
-                || fileURL.standardizedFileURL == resolver.workFolderRoot.standardizedFileURL
-                || (targetExists && targetIsDir.boolValue) {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .notAFile,
-                    message: "Path '\(path)' is a directory, not a file — pass a relative file path inside the work folder.",
-                    next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
-                )
-            }
-
-            let parentDir = fileURL.deletingLastPathComponent()
-
-            var isDir: ObjCBool = false
-            let parentExists = fileManager.fileExists(atPath: parentDir.path, isDirectory: &isDir)
-
-            // Missing parents are created — what the description promises and what every
-            // caller gets. Until 2026-09-06 an undeclared `create_dirs` argument could switch
-            // that off, and the one branch it opened rejected the write with a hint to send
-            // the argument back — a parameter the schema never showed the model (R3.4.4).
-            // The rejection below names the parent RELATIVE to the work folder
-            // (`parentDir.path` was absolute — the one thing `SandboxPathResolver` is careful
-            // never to leak) and says what to send next (playbook R1.8.1).
-            let parentRelative = (path as NSString).deletingLastPathComponent
-            if !parentExists {
-                try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            } else if !isDir.boolValue {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .notADirectory,
-                    message: "Parent path is not a directory: \(parentRelative) is a file — name a directory path.",
-                    next: NextHint.listingParent(of: parentRelative)
-                )
-            }
-
-            let fileExisted = fileManager.fileExists(atPath: fileURL.path)
-            // Written through a directory this holds open and has verified, so neither the
-            // directory nor the name can be swapped for a link under the write (#376).
-            try VerifiedFile.writeAtomically(Data(content.utf8), to: fileURL, resolver: resolver)
-
-            struct WriteFileData: Codable {
-                var path: String
-                var size: Int
-                var created: Bool
-            }
-
-            return makeSuccessResult(
+        let fileURL = try resolver.resolveFileURL(relativePath: path)
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        var targetIsDir: ObjCBool = false
+        let targetExists = fileManager.fileExists(atPath: fileURL.path, isDirectory: &targetIsDir)
+        if trimmedPath.isEmpty
+            || trimmedPath == "."
+            || fileURL.standardizedFileURL == resolver.workFolderRoot.standardizedFileURL
+            || (targetExists && targetIsDir.boolValue) {
+            return makeErrorResult(
                 toolName: Self.name, args: args,
-                data: WriteFileData(
-                    path: path,
-                    size: content.utf8.count,
-                    created: !fileExisted
-                )
+                code: .notAFile,
+                message: "Path '\(path)' is a directory, not a file — pass a relative file path inside the work folder.",
+                next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
             )
         }
+
+        let parentDir = fileURL.deletingLastPathComponent()
+
+        var isDir: ObjCBool = false
+        let parentExists = fileManager.fileExists(atPath: parentDir.path, isDirectory: &isDir)
+
+        // Missing parents are created — what the description promises and what every
+        // caller gets. Until 2026-09-06 an undeclared `create_dirs` argument could switch
+        // that off, and the one branch it opened rejected the write with a hint to send
+        // the argument back — a parameter the schema never showed the model (R3.4.4).
+        // The rejection below names the parent RELATIVE to the work folder
+        // (`parentDir.path` was absolute — the one thing `SandboxPathResolver` is careful
+        // never to leak) and says what to send next (playbook R1.8.1).
+        let parentRelative = (path as NSString).deletingLastPathComponent
+        if !parentExists {
+            try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } else if !isDir.boolValue {
+            return makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .notADirectory,
+                message: "Parent path is not a directory: \(parentRelative) is a file — name a directory path.",
+                next: NextHint.listingParent(of: parentRelative)
+            )
+        }
+
+        let fileExisted = fileManager.fileExists(atPath: fileURL.path)
+        // Written through a directory this holds open and has verified, so neither the
+        // directory nor the name can be swapped for a link under the write (#376).
+        try VerifiedFile.writeAtomically(Data(content.utf8), to: fileURL, resolver: resolver)
+
+        struct WriteFileData: Codable {
+            var path: String
+            var size: Int
+            var created: Bool
+        }
+
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: WriteFileData(
+                path: path,
+                size: content.utf8.count,
+                created: !fileExisted
+            )
+        )
     }
 }
 
 // MARK: - edit_file
 
-nonisolated struct EditFileTool: ToolHandler {
+nonisolated struct EditFileTool: SandboxFileToolHandler {
     static let name = TN.editFile
     static let schema = ToolSchema(
         name: TN.editFile,
@@ -136,264 +129,276 @@ nonisolated struct EditFileTool: ToolHandler {
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
     nonisolated(unsafe) let fileManager: FileManager
 
-    
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager)
+    private struct EditMatchOutcome {
+        let newContent: String
+        let count: Int
+        let matchedIgnoringTrailingWhitespace: Bool
+        let matchedIgnoringIndentation: Bool
+        let matchedIgnoringInteriorWhitespace: Bool
+        let indentationPassedThroughLines: Int
     }
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            let path = try requiredString(args, "path")
-            // Both stay on `requiredString`, for DIFFERENT reasons. `new_text`
-            // because replacing a span with nothing is how a deletion is spelled.
-            // `old_text` because the fallback below already diagnoses an empty
-            // anchor better than a generic emptiness guard could — measured, the
-            // envelope carries `old_text is whitespace-only — anchor on adjacent
-            // non-blank lines instead`, which prescribes the recovery. Adding
-            // "must not be empty" ahead of it would replace a specific diagnosis
-            // with a vaguer one.
-            let oldText = try requiredString(args, "old_text")
-            let newText = try requiredString(args, "new_text")
-            let replaceAll = optionalBool(args, "replace_all", default: false)
-
-            let fileURL = try resolver.resolveFileURL(relativePath: path)
-
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .fileNotFound, message: "File not found: \(path)",
-                    next: NextHint.listingParent(of: path)
-                )
-            }
-            if isDir.boolValue {
-                let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .notAFile,
-                    message: "Path is a directory: \(path) — edit_file modifies files only; name a file inside it.",
-                    next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
-                )
-            }
-
-            guard let content = String(
-                data: try VerifiedFile.readData(fileURL, resolver: resolver), encoding: .utf8)
-            else {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .commandFailed,
-                    message: "File is not valid UTF-8 — appears to be binary or in another encoding: \(path). Choose a text file, or use write_file to replace this one whole."
-                )
-            }
-
-            // Each repair is paired with the replacement it belongs to, and a repaired
-            // anchor is only ever used together with its repaired replacement.
-            // A model that pasted the `read_lines` gutter (or JSON-escaped its slashes)
-            // into `old_text` pasted it into `new_text` too — that is the same habit,
-            // one call apart — so repairing only the anchor located the right region
-            // and then wrote the gutter INTO the file under `ok:true`. The pairing is
-            // also why the repair stays conditional: a replacement that legitimately
-            // contains `│` or `\/` and needed no repair to match is spliced verbatim.
-            let stripped = Self.stripLineNumberPrefixes(oldText)
-            let unescaped = Self.unescapeJSONSequences(oldText)
-            var candidates = [EditCandidate(old: oldText, new: newText)]
-            if !stripped.isEmpty && stripped != oldText {
-                candidates.append(EditCandidate(old: stripped, new: Self.stripLineNumberPrefixes(newText)))
-            }
-            if unescaped != oldText {
-                candidates.append(EditCandidate(old: unescaped, new: Self.unescapeJSONSequences(newText)))
-            }
-
-            let newContent: String
-            let count: Int
-            var matchedIgnoringTrailingWhitespace = false
-            var matchedIgnoringIndentation = false
-            var matchedIgnoringInteriorWhitespace = false
-            var indentationPassedThroughLines = 0
-            // Selection goes through range(of:) — the same primitive the
-            // single-replacement arm splices with — so "located but could not be
-            // replaced" is unrepresentable. The previous shape selected via
-            // contains() and re-searched, which needed a defensive arm for the two
-            // primitives disagreeing; measured (macOS 26, NFC anchor over NFD
-            // content) they agree, and if a future Foundation ever splits them,
-            // a range miss now falls through to the tolerant path's honest
-            // anchorNotFound instead of an unactionable "Internal error".
-            var selected: (winner: EditCandidate, range: Range<String.Index>)?
-            // Ambiguity is checked on the EXACT path too, not just the tolerant one below.
-            // Without this an `old_text` occurring N times without `replace_all` silently
-            // edited the FIRST occurrence and reported `replacements_made: 1` under `ok:true` —
-            // a wrong-location write with no signal, which is a worse failure than any refusal.
-            // Same index-0 rule as `whitespaceTolerantEdit`: the model's literal anchor being
-            // ambiguous is terminal, while a TRANSFORMED candidate's ambiguity only disqualifies
-            // that candidate (it exists to repair an absent anchor, so a later one may still be
-            // unique).
-            var exactAmbiguousCount: Int?
-            for (index, candidate) in candidates.enumerated() {
-                guard let range = content.range(of: candidate.old) else { continue }
-                if !replaceAll {
-                    let occurrences = content.components(separatedBy: candidate.old).count - 1
-                    if occurrences > 1 {
-                        if index == 0 {
-                            return Self.exactAmbiguityError(args: args, count: occurrences)
-                        }
-                        if exactAmbiguousCount == nil { exactAmbiguousCount = occurrences }
-                        continue
-                    }
-                }
-                selected = (candidate, range)
-                break
-            }
-            if selected == nil, let exactAmbiguousCount {
-                return Self.exactAmbiguityError(args: args, count: exactAmbiguousCount)
-            }
-            if let (winner, range) = selected {
-                if replaceAll {
-                    count = content.components(separatedBy: winner.old).count - 1
-                    newContent = content.replacingOccurrences(of: winner.old, with: winner.new)
-                } else {
-                    count = 1
-                    newContent = content.replacingCharacters(in: range, with: winner.new)
-                }
-            } else {
-                switch Self.whitespaceTolerantEdit(
-                    content: content, candidates: candidates, replaceAll: replaceAll
-                ) {
-                case .replaced(let replacedContent, let replacedCount, let kind):
-                    newContent = replacedContent
-                    count = replacedCount
-                    switch kind {
-                    case .trailingWhitespace: matchedIgnoringTrailingWhitespace = true
-                    case .indentation(let leadingRewritten, let passedThrough):
-                        matchedIgnoringIndentation = leadingRewritten
-                        indentationPassedThroughLines = passedThrough
-                    case .interiorWhitespace(let alsoReindented, let passedThrough):
-                        matchedIgnoringInteriorWhitespace = true
-                        matchedIgnoringIndentation = alsoReindented
-                        indentationPassedThroughLines = passedThrough
-                    }
-                case .ambiguous(let matchCount):
-                    return makeErrorResult(
-                        toolName: Self.name, args: args,
-                        code: .anchorAmbiguous,
-                        message: "old_text matches \(matchCount) regions when ignoring trailing whitespace — include more surrounding lines to disambiguate."
-                    )
-                case .notFound(let diagnosis):
-                    return makeErrorResult(
-                        toolName: Self.name, args: args,
-                        code: .anchorNotFound,
-                        message: diagnosis.message(path: path),
-                        details: diagnosis.details
-                    )
-                }
-            }
-
-            if newContent != content {
-                try VerifiedFile.writeAtomically(
-                    Data(newContent.utf8), to: fileURL, resolver: resolver)
-            }
-
-            struct EditFileData: Codable {
-                var path: String
-                var replacements_made: Int
-                // Disclosed only when the fuzzy fallback fired, so the model knows
-                // the file's bytes differed from its anchor (nil → omitted from JSON).
-                var matched_ignoring_trailing_whitespace: Bool?
-                // Separate from the flag above because the repair is different in
-                // kind: trailing whitespace is spliced away, whereas an indentation
-                // match REWRITES the replacement's leading whitespace into the
-                // file's convention. A model that sees this knows its own
-                // indentation was not what landed.
-                var matched_ignoring_indentation: Bool?
-                // The window matched only when runs of spaces/tabs INSIDE the line
-                // were collapsed, and the FILE's spacing was kept for every line the
-                // replacement merely reproduced — the model's interior padding is
-                // NOT what landed there. Composes with the flag above when the
-                // anchor also drifted in leading whitespace.
-                var matched_ignoring_interior_whitespace: Bool?
-                // Where the change landed, in the numbering of the file as it now is —
-                // i.e. the numbering `read_lines` would report. Nil when the edit was a
-                // byte-level no-op (the tolerant tiers can splice back what was already
-                // there), because there is no line to point at and the accompanying
-                // warning already says the file is unchanged.
-                //
-                // DISPLAY ONLY. These two are deliberately NOT forwarded by
-                // `MemoryTagStore.processEdit`, so they never reach the model — see the
-                // note there. They exist for the activity-feed card and the exported
-                // conversation log, where a human is deciding where to look next.
-                var start_line: Int?
-                var end_line: Int?
-            }
-
-            let editedSpan = EditedLineRange.compute(before: content, after: newContent)
-
-            // No silent repair: the model is told that part of its replacement was
-            // rewritten into the file's convention and part was left alone, because
-            // the two halves are indistinguishable from its side and the next anchor
-            // it builds from memory depends on knowing which is which.
-            var warnings: [String] = []
-            if indentationPassedThroughLines > 0 {
-                // The rewrite clause is conditional: either tier can pass lines
-                // through under an identity emission (leadingRewritten false), and a
-                // warning claiming a rewrite would contradict the same envelope's
-                // omitted `matched_ignoring_indentation` flag. "New", not "appended":
-                // the pass-through set is whatever paired with no window line —
-                // appended, inserted mid-window, or a rewritten line — and a warning
-                // must not assert a position it did not check.
-                let rewriteClause = matchedIgnoringIndentation
-                    ? "Anchor indentation was rewritten to match the file. " : ""
-                warnings.append(
-                    rewriteClause
-                        + "\(indentationPassedThroughLines) new line"
-                        + (indentationPassedThroughLines == 1 ? "" : "s")
-                        + " kept your own indentation — the anchor showed no depth for "
-                        + (indentationPassedThroughLines == 1 ? "it" : "them") + ". "
-                        + "Re-read the region if it must match the file's style."
-                )
-            }
-            // A tolerant-tier edit whose only difference WAS the whitespace collapses
-            // into a byte-level no-op: the file's spacing wins on both sides, so the
-            // envelope's `replacements_made: 1` would otherwise present a formatting
-            // change that never landed as a clean success — and a formatting-intent
-            // model would retry forever with no signal to react to. Worded per tier:
-            // the interior tier owns spacing runs, the indentation tier leading
-            // whitespace, and naming the wrong one sends the model to fix the wrong
-            // characters.
-            if newContent == content {
-                if matchedIgnoringInteriorWhitespace && oldText != newText {
-                    warnings.append(
-                        "The edit left the file unchanged: old_text and new_text differ only "
-                            + "inside whitespace runs, where the file's own spacing wins. To change "
-                            + "spacing itself, old_text must match the file exactly."
-                    )
-                } else if matchedIgnoringIndentation && oldText != newText {
-                    warnings.append(
-                        "The edit left the file unchanged: old_text and new_text differ only "
-                            + "in leading whitespace, where the file's own indentation wins. To "
-                            + "change indentation itself, old_text must match the file exactly."
-                    )
-                } else if matchedIgnoringTrailingWhitespace && oldText != newText {
-                    warnings.append("The edit left the file unchanged: old_text and new_text differ only in trailing whitespace.")
-                } else {
-                    return makeErrorResult(
-                        toolName: Self.name, args: args, code: .invalidArgs,
-                        message: "old_text and new_text are identical — no changes were written; pass different text in new_text to modify the file."
-                    )
-                }
-            }
-
-            return makeSuccessResult(
-                toolName: Self.name, args: args,
-                data: EditFileData(
-                    path: path, replacements_made: count,
-                    matched_ignoring_trailing_whitespace: matchedIgnoringTrailingWhitespace ? true : nil,
-                    matched_ignoring_indentation: matchedIgnoringIndentation ? true : nil,
-                    matched_ignoring_interior_whitespace: matchedIgnoringInteriorWhitespace ? true : nil,
-                    start_line: editedSpan?.startLine,
-                    end_line: editedSpan?.endLine
-                ),
-                meta: ToolResultMeta(warnings: warnings)
-            )
+    private static func readEditableFileContent(
+        at fileURL: URL, path: String, args: [String: Any],
+        resolver: SandboxPathResolver, fileManager: FileManager
+    ) throws -> Result<String, ToolExecutionResult> {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+            return .failure(makeErrorResult(
+                toolName: name, args: args,
+                code: .fileNotFound, message: "File not found: \(path)",
+                next: NextHint.listingParent(of: path)
+            ))
         }
+        if isDir.boolValue {
+            let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(makeErrorResult(
+                toolName: name, args: args,
+                code: .notAFile,
+                message: "Path is a directory: \(path) — edit_file modifies files only; name a file inside it.",
+                next: NextHint.listing(trimmedPath.isEmpty ? "." : path)
+            ))
+        }
+        guard let content = String(
+            data: try VerifiedFile.readData(fileURL, resolver: resolver), encoding: .utf8)
+        else {
+            return .failure(makeErrorResult(
+                toolName: name, args: args,
+                code: .commandFailed,
+                message: "File is not valid UTF-8 — appears to be binary or in another encoding: \(path). Choose a text file, or use write_file to replace this one whole."
+            ))
+        }
+        return .success(content)
+    }
+
+    private static func buildEditCandidates(oldText: String, newText: String) -> [EditCandidate] {
+        let stripped = stripLineNumberPrefixes(oldText)
+        let unescaped = unescapeJSONSequences(oldText)
+        var candidates = [EditCandidate(old: oldText, new: newText)]
+        if !stripped.isEmpty && stripped != oldText {
+            candidates.append(EditCandidate(old: stripped, new: stripLineNumberPrefixes(newText)))
+        }
+        if unescaped != oldText {
+            candidates.append(EditCandidate(old: unescaped, new: unescapeJSONSequences(newText)))
+        }
+        return candidates
+    }
+
+    private static func applyExactOrTolerantEdit(
+        content: String,
+        candidates: [EditCandidate],
+        path: String,
+        replaceAll: Bool,
+        args: [String: Any]
+    ) -> Result<EditMatchOutcome, ToolExecutionResult> {
+        switch selectExactCandidate(in: content, candidates: candidates, replaceAll: replaceAll) {
+        case .ambiguous(let count):
+            return .failure(exactAmbiguityError(args: args, count: count))
+        case .matched(let winner, let range):
+            let count = replaceAll ? (content.components(separatedBy: winner.old).count - 1) : 1
+            let newContent = replaceAll
+                ? content.replacingOccurrences(of: winner.old, with: winner.new)
+                : content.replacingCharacters(in: range, with: winner.new)
+            return .success(EditMatchOutcome(
+                newContent: newContent, count: count,
+                matchedIgnoringTrailingWhitespace: false,
+                matchedIgnoringIndentation: false,
+                matchedIgnoringInteriorWhitespace: false,
+                indentationPassedThroughLines: 0))
+        case .none:
+            return applyTolerantOutcome(
+                whitespaceTolerantEdit(content: content, candidates: candidates, replaceAll: replaceAll),
+                path: path, args: args)
+        }
+    }
+
+    private enum ExactCandidateSelection {
+        case matched(EditCandidate, Range<String.Index>)
+        case ambiguous(Int)
+        case none
+    }
+
+    private static func selectExactCandidate(
+        in content: String, candidates: [EditCandidate], replaceAll: Bool
+    ) -> ExactCandidateSelection {
+        var transformedAmbiguousCount: Int?
+        for (index, candidate) in candidates.enumerated() {
+            guard let range = content.range(of: candidate.old) else { continue }
+            if !replaceAll {
+                let occurrences = content.components(separatedBy: candidate.old).count - 1
+                if occurrences > 1 {
+                    if index == 0 { return .ambiguous(occurrences) }
+                    if transformedAmbiguousCount == nil { transformedAmbiguousCount = occurrences }
+                    continue
+                }
+            }
+            return .matched(candidate, range)
+        }
+        return transformedAmbiguousCount.map(ExactCandidateSelection.ambiguous) ?? .none
+    }
+
+    private static func applyTolerantOutcome(
+        _ tolerant: TolerantEditOutcome, path: String, args: [String: Any]
+    ) -> Result<EditMatchOutcome, ToolExecutionResult> {
+        switch tolerant {
+        case .replaced(let replacedContent, let replacedCount, let kind):
+            return .success(makeTolerantMatchOutcome(
+                content: replacedContent, count: replacedCount, kind: kind))
+        case .ambiguous(let matchCount):
+            return .failure(makeErrorResult(
+                toolName: name, args: args,
+                code: .anchorAmbiguous,
+                message: "old_text matches \(matchCount) regions when ignoring trailing whitespace — include more surrounding lines to disambiguate."
+            ))
+        case .notFound(let diagnosis):
+            return .failure(makeErrorResult(
+                toolName: name, args: args,
+                code: .anchorNotFound,
+                message: diagnosis.message(path: path),
+                details: diagnosis.details
+            ))
+        }
+    }
+
+    private static func makeTolerantMatchOutcome(
+        content: String, count: Int, kind: TolerantMatchKind
+    ) -> EditMatchOutcome {
+        switch kind {
+        case .trailingWhitespace:
+            return EditMatchOutcome(
+                newContent: content, count: count,
+                matchedIgnoringTrailingWhitespace: true,
+                matchedIgnoringIndentation: false,
+                matchedIgnoringInteriorWhitespace: false,
+                indentationPassedThroughLines: 0)
+        case .indentation(let leadingRewritten, let passedThrough):
+            return EditMatchOutcome(
+                newContent: content, count: count,
+                matchedIgnoringTrailingWhitespace: false,
+                matchedIgnoringIndentation: leadingRewritten,
+                matchedIgnoringInteriorWhitespace: false,
+                indentationPassedThroughLines: passedThrough)
+        case .interiorWhitespace(let alsoReindented, let passedThrough):
+            return EditMatchOutcome(
+                newContent: content, count: count,
+                matchedIgnoringTrailingWhitespace: false,
+                matchedIgnoringIndentation: alsoReindented,
+                matchedIgnoringInteriorWhitespace: true,
+                indentationPassedThroughLines: passedThrough)
+        }
+    }
+
+    private static func buildNoOpWarning(
+        outcome: EditMatchOutcome, oldText: String, newText: String
+    ) -> String? {
+        guard oldText != newText else { return nil }
+        if outcome.matchedIgnoringInteriorWhitespace {
+            return "The edit left the file unchanged: old_text and new_text differ only "
+                + "inside whitespace runs, where the file's own spacing wins. To change "
+                + "spacing itself, old_text must match the file exactly."
+        }
+        if outcome.matchedIgnoringIndentation {
+            return "The edit left the file unchanged: old_text and new_text differ only "
+                + "in leading whitespace, where the file's own indentation wins. To "
+                + "change indentation itself, old_text must match the file exactly."
+        }
+        if outcome.matchedIgnoringTrailingWhitespace {
+            return "The edit left the file unchanged: old_text and new_text differ only in trailing whitespace."
+        }
+        return nil
+    }
+
+    private static func buildPassThroughWarning(outcome: EditMatchOutcome) -> String? {
+        let count = outcome.indentationPassedThroughLines
+        guard count > 0 else { return nil }
+        let rewriteClause = outcome.matchedIgnoringIndentation
+            ? "Anchor indentation was rewritten to match the file. " : ""
+        let noun = count == 1 ? "line" : "lines"
+        let pronoun = count == 1 ? "it" : "them"
+        return rewriteClause
+            + "\(count) new \(noun) kept your own indentation — the anchor showed no depth for \(pronoun). "
+            + "Re-read the region if it must match the file's style."
+    }
+
+    private struct EditFileData: Codable {
+        var path: String
+        var replacements_made: Int
+        var matched_ignoring_trailing_whitespace: Bool?
+        var matched_ignoring_indentation: Bool?
+        var matched_ignoring_interior_whitespace: Bool?
+        var start_line: Int?
+        var end_line: Int?
+    }
+
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult {
+        let path = try requiredString(args, "path")
+        let oldText = try requiredString(args, "old_text")
+        let newText = try requiredString(args, "new_text")
+        let replaceAll = optionalBool(args, "replace_all", default: false)
+        let fileURL = try resolver.resolveFileURL(relativePath: path)
+        let content: String
+        switch try Self.readEditableFileContent(
+            at: fileURL, path: path, args: args, resolver: resolver, fileManager: fileManager
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let loaded): content = loaded
+        }
+        let candidates = Self.buildEditCandidates(oldText: oldText, newText: newText)
+        let outcome: EditMatchOutcome
+        switch Self.applyExactOrTolerantEdit(
+            content: content, candidates: candidates, path: path,
+            replaceAll: replaceAll, args: args
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let applied): outcome = applied
+        }
+        var warnings = [Self.buildPassThroughWarning(outcome: outcome)].compactMap { $0 }
+        if let rejection = try Self.commitEditOutcome(
+            outcome, originalContent: content, oldText: oldText, newText: newText,
+            fileURL: fileURL, resolver: resolver, args: args, warnings: &warnings
+        ) {
+            return rejection
+        }
+        let editedSpan = EditedLineRange.compute(before: content, after: outcome.newContent)
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: EditFileData(
+                path: path, replacements_made: outcome.count,
+                matched_ignoring_trailing_whitespace: outcome.matchedIgnoringTrailingWhitespace ? true : nil,
+                matched_ignoring_indentation: outcome.matchedIgnoringIndentation ? true : nil,
+                matched_ignoring_interior_whitespace: outcome.matchedIgnoringInteriorWhitespace ? true : nil,
+                start_line: editedSpan?.startLine,
+                end_line: editedSpan?.endLine
+            ),
+            meta: ToolResultMeta(warnings: warnings)
+        )
+    }
+
+    private static func commitEditOutcome(
+        _ outcome: EditMatchOutcome,
+        originalContent: String,
+        oldText: String,
+        newText: String,
+        fileURL: URL,
+        resolver: SandboxPathResolver,
+        args: [String: Any],
+        warnings: inout [String]
+    ) throws -> ToolExecutionResult? {
+        if outcome.newContent == originalContent {
+            guard let noOpWarning = buildNoOpWarning(
+                outcome: outcome, oldText: oldText, newText: newText
+            ) else {
+                return makeErrorResult(
+                    toolName: Self.name, args: args, code: .invalidArgs,
+                    message: "old_text and new_text are identical — no changes were written; pass different text in new_text to modify the file."
+                )
+            }
+            warnings.append(noOpWarning)
+            return nil
+        }
+        try VerifiedFile.writeAtomically(
+            Data(outcome.newContent.utf8), to: fileURL, resolver: resolver)
+        return nil
     }
 
     /// The exact path's ambiguity refusal. Same `ANCHOR_AMBIGUOUS` code as the tolerant path — so
@@ -602,95 +607,65 @@ nonisolated struct EditFileTool: ToolHandler {
         func message(path: String) -> String {
             switch self {
             case .whitespaceOnlyAnchor:
-                // The anchor is MALFORMED, not mistranscribed, so the character-level
-                // sentence does not apply — and pasted in front of this one it said the
-                // opposite thing.
                 return "old_text is whitespace-only, so it cannot identify a location in "
                     + "\(path). Anchor on the nearest non-blank lines above and below the "
                     + "span you want to change, and put the blank lines inside old_text."
-
             case .anchorLongerThanFile(let anchorLines, let fileLines):
                 return "old_text has \(anchorLines) lines but \(path) has \(fileLines), so it "
                     + "cannot match anywhere. Re-read the file and copy a span that fits it."
-
             case .indentationMismatch(let lines, let fileText, let replaceAllRequested):
-                // The phrase "ignoring indentation" is load-bearing — existing pins
-                // are calibrated on it. The bytes are still handed over: they are
-                // evidence, and cheap.
-                //
-                // What they are NOT is an instruction to count spaces. An earlier
-                // message closed with "copy those lines byte-for-byte", and
-                // MeditationApp task 28 measured what that buys: three consecutive
-                // retries, the model reading the eight-space line back as "9 leading
-                // spaces" in its own reasoning. The cure for ambiguity — the ONE
-                // state on this route now — is more surrounding lines, not a
-                // character-level correction. When `replace_all` was requested, mirror
-                // Tier 3.5 so the caller is not told to make the target unique.
-                let detailAndAdvice: String
-                if replaceAllRequested {
-                    detailAndAdvice = "the occurrences differ in their indentation, so replace_all "
-                        + "cannot treat them as one — edit each occurrence separately, anchored "
-                        + "with a neighbouring line. "
-                } else {
-                    detailAndAdvice = "the anchor fits several regions that differ only in their "
-                        + "indentation, so editing one would be a wrong-location guess. "
-                        + "Include a neighbouring line in old_text to make the target unique. "
-                }
-                return "old_text not found in \(path). Lines match ignoring indentation near "
-                    + "line\(lines.count > 1 ? "s" : "") "
-                    + lines.prefix(3).map(String.init).joined(separator: ", ")
-                    + " — "
-                    + detailAndAdvice
-                    + "The first region's exact text is:\n\(fileText)"
-
+                return Self.indentationMismatchMessage(
+                    path: path, lines: lines, fileText: fileText, replaceAllRequested: replaceAllRequested)
             case .interiorWhitespaceMismatch(let lines, let fileText, let cause):
-                // Located but ambiguous — the one refusal left on this route. The
-                // advice is per-cause: a `replace_all` caller asked for every
-                // occurrence on purpose and must not be told to make the target
-                // unique. The file's bytes are DATA either way, not an instruction
-                // to copy: task 28 measured that a model told to copy bytes
-                // re-counts the spaces and misses; extending the anchor needs no
-                // space-counting.
-                //
-                // Wording constraints (pinned by the census + advice sweeps in
-                // `EditFileRealRunRegressionTests`): must not contain the census
-                // classifiers ("ignoring indentation" / "none of its lines appear" /
-                // "but line") nor the advice phrases ("whitespace and indentation" /
-                // "check leading whitespace").
-                let advice: String
-                switch cause {
-                case .ambiguous(replaceAllRequested: false):
-                    advice = "Include a neighbouring line in old_text to make the target unique."
-                case .ambiguous(replaceAllRequested: true):
-                    advice = "The occurrences differ in their spacing, so replace_all cannot "
-                        + "treat them as one — edit each occurrence separately, anchored with "
-                        + "a neighbouring line."
-                }
-                return "old_text nearly matches \(path) at line\(lines.count > 1 ? "s" : "") "
-                    + lines.prefix(3).map(String.init).joined(separator: ", ")
-                    + " — only the spacing inside the line differs (runs of spaces between words). "
-                    + "The file's exact text there is:\n\(fileText)\n"
-                    + advice
-
+                return Self.interiorWhitespaceMessage(path: path, lines: lines, fileText: fileText, cause: cause)
             case .diverges(let anchorLine, let fileLine, let modelText, let fileText):
-                // Name BOTH sides. The model cannot diff its anchor against a file it
-                // is not looking at, and "line \(anchorLine + 1) of your old_text" is
-                // the only coordinate it holds.
                 let found = fileText.map { "the file has `\($0)`" } ?? "the file ends"
                 return "old_text starts matching \(path) at line \(fileLine - anchorLine + 1), "
                     + "but line \(anchorLine + 1) of your old_text is `\(modelText)` while "
                     + "\(found) at line \(fileLine + 1). Re-read that region — your copy is stale."
-
             case .absent:
-                // Deliberately silent about whitespace: none of these lines are in the
-                // file under ANY spelling, so a whitespace correction cannot help and
-                // naming it costs a round trip. The gutter advice survives because a
-                // partially-guttered anchor lands here (stripLineNumberPrefixes bails
-                // on the first non-matching line, so the repair never fires).
                 return "old_text not found: none of its lines appear in \(path). "
                     + "Re-read the file before editing — this is not a whitespace problem. "
                     + "(If you copied from read_lines output, drop the line-number gutter.)"
             }
+        }
+
+        private static func indentationMismatchMessage(
+            path: String, lines: [Int], fileText: String, replaceAllRequested: Bool
+        ) -> String {
+            let detailAndAdvice: String
+            if replaceAllRequested {
+                detailAndAdvice = "the occurrences differ in their indentation, so replace_all "
+                    + "cannot treat them as one — edit each occurrence separately, anchored "
+                    + "with a neighbouring line. "
+            } else {
+                detailAndAdvice = "the anchor fits several regions that differ only in their "
+                    + "indentation, so editing one would be a wrong-location guess. "
+                    + "Include a neighbouring line in old_text to make the target unique. "
+            }
+            let plural = lines.count > 1 ? "s" : ""
+            return "old_text not found in \(path). Lines match ignoring indentation near "
+                + "line\(plural) \(lines.prefix(3).map(String.init).joined(separator: ", "))"
+                + " — \(detailAndAdvice)The first region's exact text is:\n\(fileText)"
+        }
+
+        private static func interiorWhitespaceMessage(
+            path: String, lines: [Int], fileText: String, cause: InteriorRefusalCause
+        ) -> String {
+            let advice: String
+            switch cause {
+            case .ambiguous(replaceAllRequested: false):
+                advice = "Include a neighbouring line in old_text to make the target unique."
+            case .ambiguous(replaceAllRequested: true):
+                advice = "The occurrences differ in their spacing, so replace_all cannot "
+                    + "treat them as one — edit each occurrence separately, anchored with "
+                    + "a neighbouring line."
+            }
+            let plural = lines.count > 1 ? "s" : ""
+            return "old_text nearly matches \(path) at line\(plural) "
+                + "\(lines.prefix(3).map(String.init).joined(separator: ", "))"
+                + " — only the spacing inside the line differs (runs of spaces between words). "
+                + "The file's exact text there is:\n\(fileText)\n\(advice)"
         }
     }
 
@@ -705,19 +680,10 @@ nonisolated struct EditFileTool: ToolHandler {
     /// notably, an empty `newText` then deletes the matched lines rather than
     /// leaving a blank line. Replacement lines adopt `\r` endings when the
     /// matched window is CRLF, so the file's line-ending convention survives.
-    static func whitespaceTolerantEdit(
-        content: String, candidates: [EditCandidate], replaceAll: Bool
-    ) -> TolerantEditOutcome {
-        let contentLines = content.components(separatedBy: "\n")
-        // `components(separatedBy:)` on content ending in a newline leaves a trailing
-        // "" that marks the terminator — it is not a line, and the longer-than-file
-        // diagnostic below already excludes it. `windowMatches` used to count it as
-        // matchable, so an anchor carrying a blank line the file does NOT have matched
-        // the sentinel and consumed the file's final newline under `ok:true`. The same
-        // phantom line cannot be "not a line" for counting and "a line" for matching.
-        let scanBound = contentLines.last == "" ? contentLines.count - 1 : contentLines.count
-        // A whitespace-only anchor would match any blank run anywhere — refuse it.
-        let lineCandidates: [(lines: [String], hadTerminator: Bool, newText: String)] = candidates
+    private typealias LineCandidate = (lines: [String], hadTerminator: Bool, newText: String)
+
+    private static func makeLineCandidates(from candidates: [EditCandidate]) -> [LineCandidate] {
+        candidates
             .map { candidate in
                 let split = splitAnchorLines(candidate.old)
                 return (lines: split.lines, hadTerminator: split.hadTerminator, newText: candidate.new)
@@ -725,178 +691,135 @@ nonisolated struct EditFileTool: ToolHandler {
             .filter { candidate in
                 candidate.lines.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             }
+    }
 
-        if lineCandidates.isEmpty {
-            return .notFound(.whitespaceOnlyAnchor)
-        }
-
+    private static func tryTrailingWhitespaceTier(
+        contentLines: [String],
+        scanBound: Int,
+        lineCandidates: [LineCandidate],
+        replaceAll: Bool
+    ) -> TolerantEditOutcome? {
         var ambiguousCount: Int?
         for (index, candidate) in lineCandidates.enumerated() {
-            let (oldLines, hadTerminator, newText) = candidate
             let matches = windowMatches(
-                contentLines: contentLines, oldLines: oldLines, scanBound: scanBound, trim: trimTrailing)
+                contentLines: contentLines, oldLines: candidate.lines, scanBound: scanBound, trim: trimTrailing)
             guard !matches.isEmpty else { continue }
             if !replaceAll && matches.count > 1 {
-                // Index 0 is the model's literal anchor: it demonstrably exists in
-                // several places, so editing a TRANSFORMED variant's unique match
-                // instead would be a wrong-location guess — terminal ambiguity.
-                // A transformed candidate (gutter-stripped / unescaped) exists to
-                // repair an ABSENT anchor; its ambiguity is recorded and the next
-                // candidate may still match uniquely.
                 if index == 0 { return .ambiguous(count: matches.count) }
                 if ambiguousCount == nil { ambiguousCount = matches.count }
                 continue
             }
-            let newLines = replacementLines(newText: newText, hadTerminator: hadTerminator)
+            let newLines = replacementLines(newText: candidate.newText, hadTerminator: candidate.hadTerminator)
             let windows = replaceAll ? matches : [matches[0]]
             return .replaced(
                 newContent: spliceWindows(
                     contentLines: contentLines, windows: windows,
-                    oldLineCount: oldLines.count, newLines: newLines),
+                    oldLineCount: candidate.lines.count, newLines: newLines),
                 count: windows.count,
                 kind: .trailingWhitespace
             )
         }
+        return ambiguousCount.map(TolerantEditOutcome.ambiguous)
+    }
 
-        if let ambiguousCount {
-            return .ambiguous(count: ambiguousCount)
+    private static func windowSnippet(
+        contentLines: [String], start: Int, lineCount: Int
+    ) -> String {
+        contentLines[start..<(start + lineCount)]
+            .map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+            .joined(separator: "\n")
+    }
+
+    private static func tryReindentedTier(
+        contentLines: [String],
+        scanBound: Int,
+        lineCandidates: [LineCandidate],
+        tier: ReindentTier,
+        replaceAll: Bool
+    ) -> TolerantEditOutcome? {
+        let trim: (String) -> String
+        if tier == .leading {
+            trim = Self.trimBoth
+        } else {
+            trim = Self.collapseInterior
         }
-
-        // TIER 3 — the window exists but its LEADING whitespace differs.
-        //
-        // The scan below already existed; it only ever produced a hint. Promoting it
-        // is what closes the real loop: a file whose indentation is irregular (5-space
-        // doc comments beside 4-space members — MeditationApp, inherited from earlier
-        // agent runs) is read faithfully and then re-emitted by the model in canonical
-        // form, so the anchor misses forever and the model starts perturbing spaces.
-        //
-        // A UNIQUE window always translates (per-line — see `reindentToFileConvention`).
-        // The one refusal left is ambiguity: several windows may each need a different
-        // translation, and picking one would be a wrong-location guess.
-        for (oldLines, hadTerminator, newText) in lineCandidates {
+        for candidate in lineCandidates {
             let matches = windowMatches(
-                contentLines: contentLines, oldLines: oldLines, scanBound: scanBound, trim: trimBoth)
+                contentLines: contentLines, oldLines: candidate.lines, scanBound: scanBound, trim: trim)
             guard !matches.isEmpty else { continue }
-
-            if matches.count == 1, let start = matches.first {
-                let fileWindow = Array(contentLines[start..<(start + oldLines.count)])
-                let newLines = replacementLines(newText: newText, hadTerminator: hadTerminator)
-                let reindented = reindentToFileConvention(
-                    newLines: newLines, anchorLines: oldLines, fileLines: fileWindow,
-                    tier: .leading)
-                return .replaced(
-                    newContent: spliceWindows(
-                        contentLines: contentLines, windows: [start],
-                        oldLineCount: oldLines.count, newLines: reindented.lines),
-                    count: 1,
-                    kind: .indentation(
-                        leadingRewritten: reindented.leadingRewritten,
-                        passedThroughLines: reindented.passedThroughCount)
-                )
+            guard matches.count == 1, let start = matches.first else {
+                let snippet = windowSnippet(
+                    contentLines: contentLines, start: matches[0], lineCount: candidate.lines.count)
+                let lines = matches.prefix(3).map { $0 + 1 }
+                return .notFound(tier == .leading
+                    ? .indentationMismatch(lines: lines, fileText: snippet, replaceAllRequested: replaceAll)
+                    : .interiorWhitespaceMismatch(
+                        lines: lines, fileText: snippet, cause: .ambiguous(replaceAllRequested: replaceAll)))
             }
-
-            // Several windows — hand back the first one's exact bytes.
-            return .notFound(.indentationMismatch(
-                lines: matches.prefix(3).map { $0 + 1 },
-                fileText: contentLines[matches[0]..<(matches[0] + oldLines.count)]
-                    .map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-                    .joined(separator: "\n"),
-                replaceAllRequested: replaceAll
-            ))
+            let fileWindow = Array(contentLines[start..<(start + candidate.lines.count)])
+            let newLines = replacementLines(newText: candidate.newText, hadTerminator: candidate.hadTerminator)
+            let reindented = reindentToFileConvention(
+                newLines: newLines, anchorLines: candidate.lines, fileLines: fileWindow, tier: tier)
+            let kind: TolerantMatchKind = tier == .leading
+                ? .indentation(leadingRewritten: reindented.leadingRewritten, passedThroughLines: reindented.passedThroughCount)
+                : .interiorWhitespace(alsoReindented: reindented.leadingRewritten, passedThroughLines: reindented.passedThroughCount)
+            return .replaced(
+                newContent: spliceWindows(
+                    contentLines: contentLines, windows: [start],
+                    oldLineCount: candidate.lines.count, newLines: reindented.lines),
+                count: 1,
+                kind: kind
+            )
         }
+        return nil
+    }
 
-        // TIER 3.5 — the window exists but runs of spaces/tabs INSIDE the line differ.
-        //
-        // The motivating shape is an aligned-constant block (CubeCraft task 5, run 0):
-        // the file pads `= 1.05;  //` to a comment column that varies per line, the
-        // model re-emits the line with its own padding, and no earlier tier can see
-        // the match — leading and trailing trims leave interior runs significant.
-        // Measured there: after the miss the model re-read the exact bytes and STILL
-        // emitted one extra interior space, so no diagnosis can break that loop; only
-        // a repair can. Placement is provably non-shadowing: tier 3 returns
-        // unconditionally for the first candidate with a non-empty trimBoth window,
-        // so this scan is reachable only for inputs that previously ended in
-        // `.diverges` or `.absent` — and it must sit ABOVE `bestPartialMatch`,
-        // because a full collapsed window is stronger evidence than a partial
-        // trimBoth prefix.
-        //
-        // Two rules keep it as safe as the tiers above it:
-        // - A UNIQUE window is required; several collapse-located windows return a
-        //   typed diagnosis (routing it back to `.absent` would re-emit "this is
-        //   not a whitespace problem" for a window the tool just located). The gate
-        //   is not vacuous: collapsing merges lines that trimBoth keeps distinct —
-        //   the motivating file has such a pair.
-        // - The FILE's bytes win for every replacement line that merely REPRODUCES
-        //   its window line (the paired arm of `reindentToFileConvention`): tier 2
-        //   splices trailing dirt away and tier 3 rewrites the model's leading
-        //   whitespace into the file's convention, so a tier that wrote the MODEL's
-        //   interior padding over the file's would invert the ladder's own
-        //   invariant — and un-align the very block it matched. Only genuinely new
-        //   lines carry the model's bytes.
-        for (oldLines, hadTerminator, newText) in lineCandidates {
-            let matches = windowMatches(
-                contentLines: contentLines, oldLines: oldLines, scanBound: scanBound,
-                trim: collapseInterior)
-            guard !matches.isEmpty else { continue }
-
-            if matches.count == 1, let start = matches.first {
-                let fileWindow = Array(contentLines[start..<(start + oldLines.count)])
-                let rawNewLines = replacementLines(newText: newText, hadTerminator: hadTerminator)
-                let reindented = reindentToFileConvention(
-                    newLines: rawNewLines, anchorLines: oldLines, fileLines: fileWindow,
-                    tier: .interior)
-                return .replaced(
-                    newContent: spliceWindows(
-                        contentLines: contentLines, windows: [start],
-                        oldLineCount: oldLines.count, newLines: reindented.lines),
-                    count: 1,
-                    kind: .interiorWhitespace(
-                        // True only when a line's leading whitespace actually
-                        // CHANGED — the common interior-only case must not disclose
-                        // a re-indent that never happened.
-                        alsoReindented: reindented.leadingRewritten,
-                        passedThroughLines: reindented.passedThroughCount)
-                )
-            }
-
-            return .notFound(.interiorWhitespaceMismatch(
-                lines: matches.prefix(3).map { $0 + 1 },
-                fileText: contentLines[matches[0]..<(matches[0] + oldLines.count)]
-                    .map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-                    .joined(separator: "\n"),
-                cause: .ambiguous(replaceAllRequested: replaceAll)
-            ))
+    private static func diagnoseNotFound(
+        contentLines: [String], scanBound: Int, lineCandidates: [LineCandidate]
+    ) -> NotFoundDiagnosis {
+        if lineCandidates.allSatisfy({ $0.lines.count > scanBound }) {
+            return .anchorLongerThanFile(anchorLines: lineCandidates[0].lines.count, fileLines: scanBound)
         }
-
-        // Don't count the split sentinel after the file's final newline as a line —
-        // the same rule `scanBound` applies when matching.
-        let fileLineCount = scanBound
-        if lineCandidates.allSatisfy({ $0.lines.count > fileLineCount }) {
-            return .notFound(.anchorLongerThanFile(
-                anchorLines: lineCandidates[0].lines.count, fileLines: fileLineCount))
-        }
-
-        // Nothing matched as a window. Distinguish "your copy is stale" from "this
-        // text was never here" — they take different recoveries, and conflating them
-        // is what sent a model chasing whitespace through 21 of 31 failures.
-        for (oldLines, _, _) in lineCandidates {
+        for candidate in lineCandidates {
             guard let partial = bestPartialMatch(
-                contentLines: contentLines, oldLines: oldLines, scanBound: scanBound)
+                contentLines: contentLines, oldLines: candidate.lines, scanBound: scanBound),
+                  partial.matched < candidate.lines.count
             else { continue }
-            // A full match would have been caught by tier 3 above, so this is
-            // unreachable — but it guards an index, and an out-of-range read here
-            // is a trap that `ToolErrorHandler` cannot catch.
-            guard partial.matched < oldLines.count else { continue }
             let fileIndex = partial.start + partial.matched
-            return .notFound(.diverges(
+            return .diverges(
                 anchorLine: partial.matched,
                 fileLine: fileIndex,
-                modelText: trimBoth(oldLines[partial.matched]),
+                modelText: trimBoth(candidate.lines[partial.matched]),
                 fileText: fileIndex < scanBound ? trimBoth(contentLines[fileIndex]) : nil
-            ))
+            )
         }
+        return .absent
+    }
 
-        return .notFound(.absent)
+    static func whitespaceTolerantEdit(
+        content: String, candidates: [EditCandidate], replaceAll: Bool
+    ) -> TolerantEditOutcome {
+        let contentLines = content.components(separatedBy: "\n")
+        let scanBound = contentLines.last == "" ? contentLines.count - 1 : contentLines.count
+        let lineCandidates = makeLineCandidates(from: candidates)
+        guard !lineCandidates.isEmpty else { return .notFound(.whitespaceOnlyAnchor) }
+        if let trailing = tryTrailingWhitespaceTier(
+            contentLines: contentLines, scanBound: scanBound,
+            lineCandidates: lineCandidates, replaceAll: replaceAll) {
+            return trailing
+        }
+        if let leading = tryReindentedTier(
+            contentLines: contentLines, scanBound: scanBound,
+            lineCandidates: lineCandidates, tier: .leading, replaceAll: replaceAll) {
+            return leading
+        }
+        if let interior = tryReindentedTier(
+            contentLines: contentLines, scanBound: scanBound,
+            lineCandidates: lineCandidates, tier: .interior, replaceAll: replaceAll) {
+            return interior
+        }
+        return .notFound(diagnoseNotFound(
+            contentLines: contentLines, scanBound: scanBound, lineCandidates: lineCandidates))
     }
 
     /// Splices `newLines` over each window, preserving the file's line-ending
@@ -1002,53 +925,48 @@ nonisolated struct EditFileTool: ToolHandler {
     /// run 0 to cost 10 of 24 `edit_file` calls, every one of which the model later
     /// achieved anyway by re-anchoring; the per-line result is the same edit
     /// without the burned round-trips.
-    static func reindentToFileConvention(
-        newLines: [String], anchorLines: [String], fileLines: [String], tier: ReindentTier
-    ) -> Reindented {
-        let key: (String) -> String
-        switch tier {
-        case .leading: key = trimBoth
-        case .interior: key = collapseInterior
-        }
-
+    private static func buildIndentationMap(
+        anchorLines: [String], fileLines: [String]
+    ) -> [String: String] {
         var map: [String: String] = [:]
         var conflicted: Set<String> = []
-        for (anchor, file) in zip(anchorLines, fileLines) {
-            // A blank line carries no depth information, and the two sides disagree
-            // about blank lines constantly (the file has "", the model wrote spaces).
-            guard !trimBoth(anchor).isEmpty else { continue }
+        for (anchor, file) in zip(anchorLines, fileLines) where !trimBoth(anchor).isEmpty {
             let mapKey = leadingWhitespace(anchor)
             let value = leadingWhitespace(file)
             if let existing = map[mapKey], existing != value { conflicted.insert(mapKey) }
             map[mapKey] = value
         }
-        // A conflicted key answers two ways at once — unusable for lines that have
-        // nothing to pair with, so it is dropped rather than refusing the edit:
-        // dropping just routes the affected unpaired lines to the model's own bytes.
         for mapKey in conflicted { map.removeValue(forKey: mapKey) }
+        return map
+    }
 
-        // newIndex → file line it reproduces. Keys are precomputed once (the same
-        // rule `windowMatches` applies): the greedy scan probes each file line up
-        // to once per replacement line, and `collapseInterior` walks the string.
+    private static func pairReplacementLines(
+        newLines: [String], fileLines: [String], key: (String) -> String
+    ) -> [Int: String] {
         let newKeys = newLines.map(key)
         let fileKeys = fileLines.map(key)
-        var pairedFileLine: [Int: String] = [:]
+        var paired: [Int: String] = [:]
         if newLines.count == fileLines.count {
             for index in newLines.indices where newKeys[index] == fileKeys[index] {
-                pairedFileLine[index] = fileLines[index]
+                paired[index] = fileLines[index]
             }
-        } else {
-            var cursor = 0
-            for index in newLines.indices {
-                let target = newKeys[index]
-                var probe = cursor
-                while probe < fileLines.count, fileKeys[probe] != target { probe += 1 }
-                guard probe < fileLines.count else { continue }
-                pairedFileLine[index] = fileLines[probe]
-                cursor = probe + 1
-            }
+            return paired
         }
+        var cursor = 0
+        for index in newLines.indices {
+            guard let probe = fileKeys[cursor...].firstIndex(of: newKeys[index]) else { continue }
+            paired[index] = fileLines[probe]
+            cursor = probe + 1
+        }
+        return paired
+    }
 
+    private static func emitReindentedLines(
+        newLines: [String],
+        pairedFileLine: [Int: String],
+        map: [String: String],
+        tier: ReindentTier
+    ) -> (lines: [String], passedThrough: Int) {
         let unpairedTranslatable = newLines.indices.allSatisfy { index in
             if pairedFileLine[index] != nil { return true }
             let line = newLines[index]
@@ -1056,23 +974,12 @@ nonisolated struct EditFileTool: ToolHandler {
             let prefix = leadingWhitespace(line)
             return prefix.isEmpty || map[prefix] != nil
         }
-
         var out: [String] = []
         out.reserveCapacity(newLines.count)
         var passedThrough = 0
         for (index, line) in newLines.enumerated() {
             if let fileLine = pairedFileLine[index] {
-                // Emitted file bytes are stripped of a trailing CR — `spliceWindows`
-                // owns the line-ending convention and re-attaches it per window, so
-                // keeping the CR here would write `\r\r\n`.
-                switch tier {
-                case .interior:
-                    out.append(stripTrailingCR(fileLine))
-                case .leading:
-                    out.append(
-                        leadingWhitespace(fileLine)
-                            + line.dropFirst(leadingWhitespace(line).count))
-                }
+                out.append(reindentedPairedLine(newLine: line, fileLine: fileLine, tier: tier))
                 continue
             }
             if trimBoth(line).isEmpty {
@@ -1087,14 +994,36 @@ nonisolated struct EditFileTool: ToolHandler {
                 if !prefix.isEmpty { passedThrough += 1 }
             }
         }
-        // Blank lines are excluded for the same reason the map skips them: their
-        // whitespace is not indentation, and normalising a model's phantom spaces
-        // on a blank line into the file's "" must not disclose a re-indent.
+        return (out, passedThrough)
+    }
+
+    private static func reindentedPairedLine(
+        newLine: String, fileLine: String, tier: ReindentTier
+    ) -> String {
+        if tier == .interior {
+            return stripTrailingCR(fileLine)
+        }
+        return leadingWhitespace(fileLine) + newLine.dropFirst(leadingWhitespace(newLine).count)
+    }
+
+    static func reindentToFileConvention(
+        newLines: [String], anchorLines: [String], fileLines: [String], tier: ReindentTier
+    ) -> Reindented {
+        let key: (String) -> String
+        if tier == .leading {
+            key = Self.trimBoth
+        } else {
+            key = Self.collapseInterior
+        }
+        let map = buildIndentationMap(anchorLines: anchorLines, fileLines: fileLines)
+        let pairedFileLine = pairReplacementLines(newLines: newLines, fileLines: fileLines, key: key)
+        let emitted = emitReindentedLines(
+            newLines: newLines, pairedFileLine: pairedFileLine, map: map, tier: tier)
         return Reindented(
-            lines: out,
-            passedThroughCount: passedThrough,
-            leadingRewritten: zip(out, newLines).contains { emitted, raw in
-                !trimBoth(raw).isEmpty && leadingWhitespace(emitted) != leadingWhitespace(raw)
+            lines: emitted.lines,
+            passedThroughCount: emitted.passedThrough,
+            leadingRewritten: zip(emitted.lines, newLines).contains { emittedLine, raw in
+                !trimBoth(raw).isEmpty && leadingWhitespace(emittedLine) != leadingWhitespace(raw)
             })
     }
 
@@ -1220,7 +1149,7 @@ nonisolated struct EditFileTool: ToolHandler {
 
 // MARK: - delete_file
 
-nonisolated struct DeleteFileTool: ToolHandler {
+nonisolated struct DeleteFileTool: SandboxFileToolHandler {
     static let name = TN.deleteFile
     static let schema = ToolSchema(
         name: TN.deleteFile,
@@ -1241,61 +1170,54 @@ nonisolated struct DeleteFileTool: ToolHandler {
     // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
     nonisolated(unsafe) let fileManager: FileManager
 
-    
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager)
-    }
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult {
+        let path = try requiredString(args, "path")
+        let mustExist = optionalBool(args, "must_exist", default: true)
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            let path = try requiredString(args, "path")
-            let mustExist = optionalBool(args, "must_exist", default: true)
+        let fileURL = try resolver.resolveFileURL(relativePath: path)
 
-            let fileURL = try resolver.resolveFileURL(relativePath: path)
+        // Use non-symlink-following `attributesOfItem(atPath:)` (backed by `lstat`) so a
+        // dangling symlink is recognised as an existing non-directory entry and removed by
+        // `VerifiedFile.removeFile`, rather than falsely reported as missing.
+        let itemAttributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
+        let exists = itemAttributes != nil
+        let isDirectory = (itemAttributes?[.type] as? FileAttributeType) == .typeDirectory
 
-            // Use non-symlink-following `attributesOfItem(atPath:)` (backed by `lstat`) so a
-            // dangling symlink is recognised as an existing non-directory entry and removed by
-            // `VerifiedFile.removeFile`, rather than falsely reported as missing.
-            let itemAttributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
-            let exists = itemAttributes != nil
-            let isDirectory = (itemAttributes?[.type] as? FileAttributeType) == .typeDirectory
+        struct DeleteData: Codable {
+            var path: String
+            var deleted: Bool
+        }
 
-            struct DeleteData: Codable {
-                var path: String
-                var deleted: Bool
-            }
-
-            if !exists {
-                if mustExist {
-                    return makeErrorResult(
-                        toolName: Self.name, args: args,
-                        code: .fileNotFound,
-                        message: "File not found: \(path) — nothing to delete; check the path.",
-                        next: NextHint.listingParent(of: path)
-                    )
-                } else {
-                    return makeSuccessResult(
-                        toolName: Self.name, args: args,
-                        data: DeleteData(path: path, deleted: false)
-                    )
-                }
-            }
-
-            if isDirectory {
+        if !exists {
+            if mustExist {
                 return makeErrorResult(
                     toolName: Self.name, args: args,
-                    code: .notAFile,
-                    message: "Path is a directory: \(path) — delete_file removes files only; name a file inside it.",
-                    next: NextHint.listing(path)
+                    code: .fileNotFound,
+                    message: "File not found: \(path) — nothing to delete; check the path.",
+                    next: NextHint.listingParent(of: path)
+                )
+            } else {
+                return makeSuccessResult(
+                    toolName: Self.name, args: args,
+                    data: DeleteData(path: path, deleted: false)
                 )
             }
+        }
 
-            try VerifiedFile.removeFile(fileURL, resolver: resolver)
-
-            return makeSuccessResult(
+        if isDirectory {
+            return makeErrorResult(
                 toolName: Self.name, args: args,
-                data: DeleteData(path: path, deleted: true)
+                code: .notAFile,
+                message: "Path is a directory: \(path) — delete_file removes files only; name a file inside it.",
+                next: NextHint.listing(path)
             )
         }
+
+        try VerifiedFile.removeFile(fileURL, resolver: resolver)
+
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: DeleteData(path: path, deleted: true)
+        )
     }
 }

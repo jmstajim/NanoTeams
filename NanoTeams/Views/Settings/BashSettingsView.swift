@@ -27,20 +27,25 @@ struct BashSettingsView: View {
     private var mode: BashExecutionMode { config.bashMode }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Spacing.s) {
-                introCard
-                executionCard
-                if BashSettingsVisibility.showsPolicySections(mode: mode) {
-                    llmJudgeCard
-                    sandboxCard
-                    rulesCard
-                }
+        @Bindable var config = config
+        SettingsPageScrollContainer {
+            SettingsIntroHeader(
+                title: "Shell command execution",
+                info: "The `bash` tool lets a role run shell commands through your login shell. It is **off for every role by default** — grant it per-role in the Team Editor (Tools → Shell). Every command is then checked against the policy below before it runs.",
+                accessibilityLabel: "About shell command execution"
+            )
+            SettingsExecutionModeCard(
+                header: "Execution",
+                info: config.bashMode.settingDescription,
+                selection: $config.bashMode,
+                title: \.displayName
+            )
+            if BashSettingsVisibility.showsPolicySections(mode: mode) {
+                llmJudgeCard
+                sandboxCard
+                rulesCard
             }
-            .padding(Spacing.m)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
         .sheet(isPresented: $showJudgePreview) {
             BashJudgePreviewSheet()
         }
@@ -50,37 +55,12 @@ struct BashSettingsView: View {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
-    // MARK: - Intro
-
-    private var introCard: some View {
-        HStack(spacing: Spacing.xs) {
-            Text("Shell command execution")
-                .font(Typography.subheadlineSemibold)
-                .foregroundStyle(Colors.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            InfoTip(
-                "The `bash` tool lets a role run shell commands through your login shell. It is **off for every role by default** — grant it per-role in the Team Editor (Tools → Shell). Every command is then checked against the policy below before it runs.",
-                accessibilityLabel: "About shell command execution"
-            )
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Spacing.xs)
-        .padding(.bottom, Spacing.xs)
-        .infoTipHoverScope()
-    }
-
-    // MARK: - Execution
-
-    private var executionCard: some View {
-        @Bindable var config = config
-        return SettingsCard(
-            header: "Execution",
-            info: config.bashMode.settingDescription
-        ) {
-            TerminalSegmentedPicker(
-                selection: $config.bashMode,
-                options: BashExecutionMode.allCases.map { ($0, $0.displayName) })
-        }
+    private func toggleDescription(isOn: Bool, onText: String, offText: String) -> some View {
+        Text(isOn ? onText : offText)
+            .font(Typography.caption)
+            .foregroundStyle(isOn ? Colors.textSecondary : Colors.warning)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 16 + Spacing.small + Spacing.xs)
     }
 
     // MARK: - LLM Judge
@@ -90,36 +70,24 @@ struct BashSettingsView: View {
     private var llmJudgeCard: some View {
         @Bindable var config = config
         return SettingsCard(header: "LLM Judge") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Enable LLM judge",
                     icon: "checkmark.seal",
                     isOn: $config.bashJudgeEnabled)
 
-                Text(config.bashJudgeEnabled
-                    ? "Applies to Auto verdicts; when enabled, strictness and the model override also apply to “Ask AI” while you approve a command."
-                    : "LLM judge is off — in Auto mode, every command not blocked by a deny rule runs without AI review. Manual and Semi-automatic still ask you, and “Ask AI” stays available using the role's model.")
-                    .font(Typography.caption)
-                    .foregroundStyle(config.bashJudgeEnabled ? Colors.textSecondary : Colors.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 16 + Spacing.s + Spacing.xs)
+                toggleDescription(
+                    isOn: config.bashJudgeEnabled,
+                    onText: "Applies to Auto verdicts; when enabled, strictness and the model override also apply to “Ask AI” while you approve a command.",
+                    offText: "LLM judge is off — in Auto mode, every command not blocked by a deny rule runs without AI review. Manual and Semi-automatic still ask you, and “Ask AI” stays available using the role's model."
+                )
 
                 if BashSettingsVisibility.showsJudgeDetails(mode: mode, judgeEnabled: config.bashJudgeEnabled) {
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
-                        HStack(spacing: Spacing.xs) {
-                            Text("Judge strictness")
-                                .font(Typography.caption.weight(.medium))
-                                .foregroundStyle(Colors.textSecondary)
-                            InfoTip(
-                                config.bashRestrictionLevel.settingDescription,
-                                accessibilityLabel: "About judge strictness")
-                            Spacer(minLength: 0)
-                        }
-                        .infoTipHoverScope()
-                        TerminalSegmentedPicker(
-                            selection: $config.bashRestrictionLevel,
-                            options: BashRestrictionLevel.allCases.map { ($0, $0.displayName) })
-                    }
+                    SettingsJudgeStrictnessSection(
+                        selection: $config.bashRestrictionLevel,
+                        description: config.bashRestrictionLevel.settingDescription,
+                        options: BashRestrictionLevel.allCases.map { ($0, $0.displayName) }
+                    )
 
                     SettingsPillButton(title: "View judge prompt", icon: "doc.text.magnifyingglass") {
                         showJudgePreview = true
@@ -157,19 +125,17 @@ struct BashSettingsView: View {
     private var sandboxCard: some View {
         @Bindable var config = config
         return SettingsCard(header: "Sandbox") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Confine commands in a sandbox",
                     icon: "shield",
                     isOn: $config.bashSandboxEnabled)
 
-                Text(config.bashSandboxEnabled
-                    ? "Wraps each command in a macOS Seatbelt profile that enforces the folder access rules below. Reads, process spawning, and network stay available."
-                    : "Commands run without Seatbelt confinement — folder access rules are not enforced at runtime.")
-                    .font(Typography.caption)
-                    .foregroundStyle(config.bashSandboxEnabled ? Colors.textSecondary : Colors.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 16 + Spacing.s + Spacing.xs)
+                toggleDescription(
+                    isOn: config.bashSandboxEnabled,
+                    onText: "Wraps each command in a macOS Seatbelt profile that enforces the folder access rules below. Reads, process spawning, and network stay available.",
+                    offText: "Commands run without Seatbelt confinement — folder access rules are not enforced at runtime."
+                )
 
                 if BashSettingsVisibility.showsSandboxDetails(mode: mode, sandboxEnabled: config.bashSandboxEnabled) {
                     SettingsItemHeader(
@@ -186,7 +152,7 @@ struct BashSettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     SettingsDisclosureRow(title: "Advanced", icon: "gearshape.2", isExpanded: $showSandboxAdvanced) {
-                        VStack(alignment: .leading, spacing: Spacing.s) {
+                        VStack(alignment: .leading, spacing: Spacing.small) {
                             SettingsToggleRow(
                                 title: "Allow unsandboxed fallback",
                                 icon: "exclamationmark.shield",
@@ -196,7 +162,7 @@ struct BashSettingsView: View {
                                 .font(Typography.caption)
                                 .foregroundStyle(Colors.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.leading, 16 + Spacing.s + Spacing.xs)
+                                .padding(.leading, 16 + Spacing.small + Spacing.xs)
                         }
                         .padding(.top, Spacing.xs)
                     }
@@ -225,7 +191,7 @@ struct BashSettingsView: View {
         @Bindable var config = config
         return SettingsCard(header: "Rules") {
             SettingsDisclosureRow(title: "Custom command rules", icon: "slider.horizontal.3", isExpanded: $showCustomRules) {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     Text(Self.rulesHelp)
                         .font(Typography.caption)
                         .foregroundStyle(Colors.textSecondary)

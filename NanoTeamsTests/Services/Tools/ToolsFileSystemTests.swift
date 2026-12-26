@@ -1941,11 +1941,11 @@ final class ToolsFileSystemTests: XCTestCase {
         let aliasCall = StepToolCall(
             name: "search",
             argumentsJSON: "{\"query\": \"TargetLine\", \"dir\": \"sub\", \"include\": \"*.swift\", \"limit\": 5, \"ignore_case\": false, \"C\": 1}")
-        let aliasRes = await runtime.executeAll(context: context, toolCalls: [aliasCall])[0]
-        XCTAssertFalse(aliasRes.isError, aliasRes.outputJSON)
-        let aliasObj = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(aliasRes.outputJSON.utf8)) as? [String: Any])
-        let aliasData = try XCTUnwrap(aliasObj["data"] as? [String: Any])
+        let aliasResult = await runtime.executeAll(context: context, toolCalls: [aliasCall])[0]
+        XCTAssertFalse(aliasResult.isError, aliasResult.outputJSON)
+        let aliasObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(aliasResult.outputJSON.utf8)) as? [String: Any])
+        let aliasData = try XCTUnwrap(aliasObject["data"] as? [String: Any])
         XCTAssertEqual(aliasData["count"] as? Int, 1, "dir=sub and ignore_case=false should yield 1 exact match")
         let group = try XCTUnwrap((aliasData["matches"] as? [[String: Any]])?.first)
         XCTAssertEqual(group["file"] as? String, "sub/code.swift")
@@ -1956,9 +1956,9 @@ final class ToolsFileSystemTests: XCTestCase {
         let excludeCall = StepToolCall(
             name: "search",
             argumentsJSON: "{\"query\": \"TargetLine\", \"exclude\": \"*.md\"}")
-        let excludeRes = await runtime.executeAll(context: context, toolCalls: [excludeCall])[0]
-        XCTAssertTrue(excludeRes.isError, "exclude must be refused rather than silently ignored: \(excludeRes.outputJSON)")
-        XCTAssertTrue(excludeRes.outputJSON.contains("exclude"), excludeRes.outputJSON)
+        let excludeResult = await runtime.executeAll(context: context, toolCalls: [excludeCall])[0]
+        XCTAssertTrue(excludeResult.isError, "exclude must be refused rather than silently ignored: \(excludeResult.outputJSON)")
+        XCTAssertTrue(excludeResult.outputJSON.contains("exclude"), excludeResult.outputJSON)
     }
 
     func testReadLines_directHandlerNonPositiveStartLine_returnsInvalidArgs() async throws {

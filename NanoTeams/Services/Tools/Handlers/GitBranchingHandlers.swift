@@ -3,6 +3,28 @@ import Foundation
 private typealias TN = ToolNames
 private typealias JS = JSONSchema
 
+// MARK: - Git Tool Protocol
+
+nonisolated protocol GitToolHandler: ToolHandler {
+    var resolver: SandboxPathResolver { get }
+    init(workFolderRoot: URL, resolver: SandboxPathResolver)
+    func handleProtected(args: [String: Any]) async throws -> ToolExecutionResult
+}
+
+nonisolated extension GitToolHandler {
+    static var blockedInDefaultStorage: Bool { true }
+
+    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
+        Self(workFolderRoot: dependencies.workFolderRoot, resolver: dependencies.resolver)
+    }
+
+    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
+        await GitErrorClassifier.runProtected(toolName: Self.name, args: args, resolver: resolver) {
+            try await handleProtected(args: args)
+        }
+    }
+}
+
 // MARK: - Git Error Classifier (shared helper)
 
 nonisolated enum GitErrorClassifier {
@@ -105,11 +127,122 @@ nonisolated enum GitErrorClassifier {
             message: "This work folder is not a git repository. Skip all git_* tools for this run — this folder isn't under version control. Continue with file edits, builds, and tests; submit your deliverables when done."
         )
     }
+
+    /// Runs a git tool body under the standard error envelope after enforcing #382:
+    /// a work folder that IS a credential store (`~/.ssh`, `~/.claude`) is never touched by git.
+    static func runProtected(
+        toolName: String,
+        args: [String: Any],
+        resolver: SandboxPathResolver,
+        body: () async throws -> ToolExecutionResult
+    ) async -> ToolExecutionResult {
+        await ToolErrorHandler.execute(toolName: toolName, args: args) {
+            if resolver.hidesRoot { throw SandboxPathError.protectedWorkFolder }
+            return try await body()
+        }
+    }
+
+    /// Returns a classified failure envelope (or `notARepositoryError` when `subject` is `nil`
+    /// and stderr indicates no git repository), falling back to `.commandFailed`.
+    static func failureResult(
+        stderr: String,
+        fallbackMessage: String? = nil,
+        toolName: String,
+        args: [String: Any],
+        subject: String? = nil
+    ) -> ToolExecutionResult {
+        if let subject {
+            if let classified = classify(stderr: stderr, toolName: toolName, args: args, subject: subject) {
+                return classified
+            }
+        } else if isNotARepository(stderr: stderr) {
+            return notARepositoryError(toolName: toolName, args: args)
+        }
+        return makeErrorResult(
+            toolName: toolName, args: args, code: .commandFailed, message: fallbackMessage ?? stderr)
+    }
+
+    /// Validates a required primary operand and an optional secondary operand, builds the git
+    /// argument vector, and executes it via `ProcessRunner.runRoleGit`.
+    static func withTwoOperandCommand(
+        subcommand: String,
+        flag: String? = nil,
+        primary: (value: String, name: String),
+        secondary: (value: String, name: String)?,
+        in workFolderRoot: URL,
+        toolName: String,
+        args: [String: Any],
+        handleResult: (ProcessRunner.Result) -> ToolExecutionResult
+    ) throws -> ToolExecutionResult {
+        switch try runTwoOperandCommand(
+            subcommand: subcommand, flag: flag, primary: primary, secondary: secondary,
+            in: workFolderRoot, toolName: toolName, args: args
+        ) {
+        case .failure(let rejection): return rejection
+        case .success(let ran): return handleResult(ran)
+        }
+    }
+
+    static func runTwoOperandCommand(
+        subcommand: String,
+        flag: String? = nil,
+        primary: (value: String, name: String),
+        secondary: (value: String, name: String)?,
+        in workFolderRoot: URL,
+        toolName: String,
+        args: [String: Any]
+    ) throws -> Result<ProcessRunner.Result, ToolExecutionResult> {
+        let checkedPrimary = validatedOperand(
+            primary.value, named: primary.name, toolName: toolName, args: args)
+        if let rejection = checkedPrimary.rejection { return .failure(rejection) }
+        let checkedSecondary = secondary.map {
+            validatedOperand($0.value, named: $0.name, toolName: toolName, args: args)
+        }
+        if let rejection = checkedSecondary?.rejection { return .failure(rejection) }
+        var gitArgs = [subcommand]
+        if let flag { gitArgs.append(flag) }
+        gitArgs.append(checkedPrimary.value)
+        if let secondaryValue = checkedSecondary?.value {
+            gitArgs.append(secondaryValue)
+        }
+        return .success(try ProcessRunner.runRoleGit(gitArgs, in: workFolderRoot))
+    }
+
+    static func conflictResultIfReported(
+        output: String, toolName: String, args: [String: Any], omitEmptyDetails: Bool
+    ) -> ToolExecutionResult? {
+        guard output.contains("CONFLICT") || output.contains("Merge conflict") else { return nil }
+        let conflictFiles = GitConflictParser.conflictedPaths(in: output)
+        let details = (omitEmptyDetails && conflictFiles.isEmpty)
+            ? [:] : ["conflicts": conflictFiles.joined(separator: ", ")]
+        return makeErrorResult(
+            toolName: toolName, args: args,
+            code: .conflict,
+            message: GitConflictParser.conflictMessage(paths: conflictFiles),
+            details: details
+        )
+    }
+
+    /// Checks the git index (`ls-files -u`) after a seemingly successful merge/pull.
+    /// With `merge.autoStash` / `rebase.autoStash`, git can conflict applying the stash and exit 0.
+    static func conflictResultIfUnmerged(
+        in workFolderRoot: URL, toolName: String, args: [String: Any]
+    ) -> ToolExecutionResult? {
+        let unmerged = (try? ProcessRunner.runRoleGit(["ls-files", "-u"], in: workFolderRoot))
+            .map { GitConflictParser.unmergedPaths(inLsFilesOutput: $0.stdout) } ?? []
+        guard !unmerged.isEmpty else { return nil }
+        return makeErrorResult(
+            toolName: toolName, args: args,
+            code: .conflict,
+            message: GitConflictParser.conflictMessage(paths: unmerged),
+            details: ["conflicts": unmerged.joined(separator: ", ")]
+        )
+    }
 }
 
 // MARK: - git_checkout
 
-nonisolated struct GitCheckoutTool: ToolHandler {
+nonisolated struct GitCheckoutTool: GitToolHandler {
     static let name = TN.gitCheckout
     static let schema = ToolSchema(
         name: TN.gitCheckout,
@@ -124,72 +257,46 @@ nonisolated struct GitCheckoutTool: ToolHandler {
         )
     )
     static let category: ToolCategory = .gitWrite
-    static let blockedInDefaultStorage = true
 
     let workFolderRoot: URL
     let resolver: SandboxPathResolver
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(workFolderRoot: dependencies.workFolderRoot, resolver: dependencies.resolver)
-    }
+    func handleProtected(args: [String: Any]) async throws -> ToolExecutionResult {
+        let branch = try requiredString(args, "branch")
+        let create = optionalBool(args, "create", default: false)
+        let from = optionalString(args, "from")
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            // A work folder that IS a credential store (`~/.ssh`, `~/.claude` opened as a
-            // project) is no more git's to touch than the file tools' — asked by every git tool,
-            // not only by the five that take paths (#382).
-            if resolver.hidesRoot { throw SandboxPathError.protectedWorkFolder }
-            let branch = try requiredString(args, "branch")
-            let create = optionalBool(args, "create", default: false)
-            let from = optionalString(args, "from")
+        // `from` is a START POINT, which only exists for a branch being created —
+        // `git checkout <branch> <start>` means nothing. It used to be dropped SILENTLY,
+        // so `git_checkout(branch: "main", from: "v1.0")` reported success while checking
+        // out plain `main`: the model asked to land on a specific commit, was told it had,
+        // and every later read described a tree it never selected. An argument accepted and
+        // ignored is the mirror of advertise-then-reject — say so instead.
+        if from != nil, !create {
+            return makeErrorResult(
+                toolName: Self.name, args: args, code: .invalidArgs,
+                message: "`from` is a start point for a NEW branch and applies only with "
+                    + "`create: true`. To move onto an existing commit or branch, pass it as "
+                    + "`branch` instead."
+            )
+        }
 
-            // `from` is a START POINT, which only exists for a branch being created —
-            // `git checkout <branch> <start>` means nothing. It used to be dropped SILENTLY,
-            // so `git_checkout(branch: "main", from: "v1.0")` reported success while checking
-            // out plain `main`: the model asked to land on a specific commit, was told it had,
-            // and every later read described a tree it never selected. An argument accepted and
-            // ignored is the mirror of advertise-then-reject — say so instead.
-            if from != nil, !create {
-                return makeErrorResult(
-                    toolName: Self.name, args: args, code: .invalidArgs,
-                    message: "`from` is a start point for a NEW branch and applies only with "
-                        + "`create: true`. To move onto an existing commit or branch, pass it as "
-                        + "`branch` instead."
-                )
-            }
+        let currentResult = try ProcessRunner.runRoleGit(["branch", "--show-current"], in: workFolderRoot)
+        let previousBranch = currentResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let currentResult = try ProcessRunner.runRoleGit(["branch", "--show-current"], in: workFolderRoot)
-            let previousBranch = currentResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            let checkedBranch = GitErrorClassifier.validatedOperand(
-                branch, named: "branch", toolName: Self.name, args: args)
-            if let rejection = checkedBranch.rejection { return rejection }
-            let checkedFrom = from.map {
-                GitErrorClassifier.validatedOperand($0, named: "from", toolName: Self.name, args: args)
-            }
-            if let rejection = checkedFrom?.rejection { return rejection }
-
-            var gitArgs = ["checkout"]
-            if create {
-                gitArgs.append("-b")
-            }
-            gitArgs.append(checkedBranch.value)
-            if let from = checkedFrom?.value {
-                gitArgs.append(from)
-            }
-
-            let result = try ProcessRunner.runRoleGit(gitArgs, in: workFolderRoot)
-
+        return try GitErrorClassifier.withTwoOperandCommand(
+            subcommand: "checkout",
+            flag: create ? "-b" : nil,
+            primary: (value: branch, name: "branch"),
+            secondary: from.map { (value: $0, name: "from") },
+            in: workFolderRoot,
+            toolName: Self.name,
+            args: args
+        ) { result in
             guard result.success else {
-                if let classified = GitErrorClassifier.classify(
+                return GitErrorClassifier.failureResult(
                     stderr: result.stderr, toolName: Self.name, args: args,
                     subject: "Branch '\(branch)'"
-                ) {
-                    return classified
-                }
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .commandFailed, message: result.stderr
                 )
             }
 
@@ -208,7 +315,7 @@ nonisolated struct GitCheckoutTool: ToolHandler {
 
 // MARK: - git_merge
 
-nonisolated struct GitMergeTool: ToolHandler {
+nonisolated struct GitMergeTool: GitToolHandler {
     static let name = TN.gitMerge
     static let schema = ToolSchema(
         name: TN.gitMerge,
@@ -223,117 +330,81 @@ nonisolated struct GitMergeTool: ToolHandler {
         )
     )
     static let category: ToolCategory = .gitWrite
-    static let blockedInDefaultStorage = true
 
     let workFolderRoot: URL
     let resolver: SandboxPathResolver
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(workFolderRoot: dependencies.workFolderRoot, resolver: dependencies.resolver)
+    func handleProtected(args: [String: Any]) async throws -> ToolExecutionResult {
+        let branch = try requiredString(args, "branch")
+        let noFf = optionalBool(args, "no_ff", default: false)
+        let squash = optionalBool(args, "squash", default: false)
+
+        let checkedBranch = GitErrorClassifier.validatedOperand(
+            branch, named: "branch", toolName: Self.name, args: args)
+        if let rejection = checkedBranch.rejection { return rejection }
+
+        var gitArgs = ["merge"]
+        if noFf {
+            gitArgs.append("--no-ff")
+        }
+        if squash {
+            gitArgs.append("--squash")
+        }
+        gitArgs.append(checkedBranch.value)
+
+        let result = try ProcessRunner.runRoleGit(gitArgs, in: workFolderRoot)
+
+        // The EXIT STATUS decides, and it is consulted first. `git merge` exits non-zero on
+        // a conflict, so a merge that SUCCEEDED cannot be one no matter what its output
+        // happened to contain — and its output contains whatever the branch is called.
+        // Probing the text first meant merging a branch named e.g. `fix-CONFLICT-handling`
+        // could report `CONFLICT` for a merge that landed cleanly, leaving the model to
+        // "resolve" conflicts that do not exist. Only once git has said it failed is the
+        // text worth reading, and then only to tell a conflict from every other failure.
+        //
+        // Same reasoning as `GitErrorClassifier.isNotARepository`, which is deliberately
+        // anchored so a path containing its marker text can't trigger it.
+        guard result.success else {
+            return Self.mergeFailureResult(
+                result: result, branch: branch, args: args)
+        }
+        struct MergeData: Codable {
+            var success: Bool
+            var merged_branch: String
+            var conflicts: [String]
+        }
+        if let conflict = GitErrorClassifier.conflictResultIfUnmerged(
+            in: workFolderRoot, toolName: Self.name, args: args
+        ) {
+            return conflict
+        }
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: MergeData(success: result.success, merged_branch: branch, conflicts: [])
+        )
     }
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            // A work folder that IS a credential store (`~/.ssh`, `~/.claude` opened as a
-            // project) is no more git's to touch than the file tools' — asked by every git tool,
-            // not only by the five that take paths (#382).
-            if resolver.hidesRoot { throw SandboxPathError.protectedWorkFolder }
-            let branch = try requiredString(args, "branch")
-            let noFf = optionalBool(args, "no_ff", default: false)
-            let squash = optionalBool(args, "squash", default: false)
-
-            let checkedBranch = GitErrorClassifier.validatedOperand(
-                branch, named: "branch", toolName: Self.name, args: args)
-            if let rejection = checkedBranch.rejection { return rejection }
-
-            var gitArgs = ["merge"]
-            if noFf {
-                gitArgs.append("--no-ff")
-            }
-            if squash {
-                gitArgs.append("--squash")
-            }
-            gitArgs.append(checkedBranch.value)
-
-            let result = try ProcessRunner.runRoleGit(gitArgs, in: workFolderRoot)
-
-            // The EXIT STATUS decides, and it is consulted first. `git merge` exits non-zero on
-            // a conflict, so a merge that SUCCEEDED cannot be one no matter what its output
-            // happened to contain — and its output contains whatever the branch is called.
-            // Probing the text first meant merging a branch named e.g. `fix-CONFLICT-handling`
-            // could report `CONFLICT` for a merge that landed cleanly, leaving the model to
-            // "resolve" conflicts that do not exist. Only once git has said it failed is the
-            // text worth reading, and then only to tell a conflict from every other failure.
-            //
-            // Same reasoning as `GitErrorClassifier.isNotARepository`, which is deliberately
-            // anchored so a path containing its marker text can't trigger it.
-            guard result.success else {
-                let output = result.stdout + result.stderr
-                if output.contains("CONFLICT") || output.contains("Merge conflict") {
-                    // Name the files, like `git_pull` does. Without `details.conflicts`
-                    // this arm told the model "Merge conflicts detected" and nothing
-                    // else — the error envelope carries no `data`, and the guidance
-                    // builder's default arm reads only `message`, so a merge conflict
-                    // arrived with no way to find out where it was.
-                    let conflictFiles = GitConflictParser.conflictedPaths(in: output)
-                    return makeErrorResult(
-                        toolName: Self.name, args: args,
-                        code: .conflict,
-                        message: GitConflictParser.conflictMessage(paths: conflictFiles),
-                        details: conflictFiles.isEmpty
-                            ? [:] : ["conflicts": conflictFiles.joined(separator: ", ")]
-                    )
-                }
-                // Every OTHER git failure — an unknown branch, a detached HEAD, an
-                // unborn ref — used to fall through to the success envelope below
-                // carrying `success: false`. The model's signal is `ok`, so
-                // `{"ok":true,"data":{"success":false}}` reads as "the merge worked".
-                // Same guard the siblings in this file (`git_checkout`, `git_branch`)
-                // have always had; `git_merge` was the one that skipped it.
-                if let classified = GitErrorClassifier.classify(
-                    stderr: result.stderr, toolName: Self.name, args: args,
-                    subject: "Branch '\(branch)'"
-                ) {
-                    return classified
-                }
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .commandFailed,
-                    message: result.stderr.isEmpty ? output : result.stderr
-                )
-            }
-
-            struct MergeData: Codable {
-                var success: Bool
-                var merged_branch: String
-                var conflicts: [String]
-            }
-
-            // Exit 0 is not proof of a merged tree — `merge.autoStash` completes the merge,
-            // conflicts applying the stash, and still exits 0 (measured on `git_pull`, which
-            // merges the same way). The index is authoritative; a text probe is not.
-            let unmerged = (try? ProcessRunner.runRoleGit(["ls-files", "-u"], in: workFolderRoot))
-                .map { GitConflictParser.unmergedPaths(inLsFilesOutput: $0.stdout) } ?? []
-            if !unmerged.isEmpty {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .conflict,
-                    message: GitConflictParser.conflictMessage(paths: unmerged),
-                    details: ["conflicts": unmerged.joined(separator: ", ")]
-                )
-            }
-
-            return makeSuccessResult(
-                toolName: Self.name, args: args,
-                data: MergeData(success: result.success, merged_branch: branch, conflicts: [])
-            )
+    private static func mergeFailureResult(
+        result: ProcessRunner.Result, branch: String, args: [String: Any]
+    ) -> ToolExecutionResult {
+        let output = result.stdout + result.stderr
+        if let conflict = GitErrorClassifier.conflictResultIfReported(
+            output: output, toolName: Self.name, args: args, omitEmptyDetails: true
+        ) {
+            return conflict
         }
+        return GitErrorClassifier.failureResult(
+            stderr: result.stderr,
+            fallbackMessage: result.stderr.isEmpty ? output : result.stderr,
+            toolName: Self.name, args: args,
+            subject: "Branch '\(branch)'"
+        )
     }
 }
 
 // MARK: - git_branch
 
-nonisolated struct GitBranchTool: ToolHandler {
+nonisolated struct GitBranchTool: GitToolHandler {
     static let name = TN.gitBranch
     static let schema = ToolSchema(
         name: TN.gitBranch,
@@ -352,7 +423,6 @@ nonisolated struct GitBranchTool: ToolHandler {
         )
     )
     static let category: ToolCategory = .gitWrite
-    static let blockedInDefaultStorage = true
 
     /// The verbs, in the order the schema advertises them — one source for the `enum:` the
     /// model reads, the `requiredEnum` guard and the exhaustive dispatch below.
@@ -363,118 +433,132 @@ nonisolated struct GitBranchTool: ToolHandler {
     let workFolderRoot: URL
     let resolver: SandboxPathResolver
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(workFolderRoot: dependencies.workFolderRoot, resolver: dependencies.resolver)
-    }
+    func handleProtected(args: [String: Any]) async throws -> ToolExecutionResult {
+        let action = try requiredEnum(args, "action", as: BranchAction.self)
+        let name = try requiredString(args, "name")
+        let from = optionalString(args, "from")
+        let newName = optionalString(args, "new_name")
+        let force = optionalBool(args, "force", default: false)
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            // A work folder that IS a credential store (`~/.ssh`, `~/.claude` opened as a
-            // project) is no more git's to touch than the file tools' — asked by every git tool,
-            // not only by the five that take paths (#382).
-            if resolver.hidesRoot { throw SandboxPathError.protectedWorkFolder }
-            let action = try requiredEnum(args, "action", as: BranchAction.self)
-            let name = try requiredString(args, "name")
-            let from = optionalString(args, "from")
-            let newName = optionalString(args, "new_name")
-            let force = optionalBool(args, "force", default: false)
+        let checked = Self.validateBranchOperands(
+            name: name, from: from, newName: newName, args: args)
+        if let rejection = checked.rejection { return rejection }
 
-            var gitArgs = ["branch"]
+        let command = Self.buildBranchGitArgs(
+            action: action,
+            checkedName: checked.name,
+            checkedFrom: checked.from,
+            checkedNewName: checked.newName,
+            force: force,
+            args: args
+        )
+        if let rejection = command.rejection { return rejection }
 
-            // Three verbs share one argument set, and until 2026-08-10 only ONE of the
-            // four arguments was honoured by every verb it reaches.
-            //
-            // `force` is meaningful for all three — measured against git: `git branch feat`
-            // over an existing branch is `fatal: a branch named 'feat' already exists`
-            // (exit 128) while `--force` succeeds, and `-m old feat` fails identically
-            // while `-M` succeeds. Only `delete` consulted it. So git handed the model the
-            // exact remedy in its own error text, the model set `force: true`, and the
-            // argument was dropped — producing a byte-identical failure on every retry,
-            // with the loop detector's "change your arguments" advice pointing at an
-            // argument that had already been changed.
-            //
-            // `from` and `new_name` each apply to exactly one verb, and were read and
-            // silently discarded by the other two. That is the defect `git_checkout`
-            // above already refuses to ship, in the same file, in the same words: an
-            // argument accepted and ignored is the mirror of advertise-then-reject.
-            // Rejections live inside each arm; a verb outside the enum never reaches the
-            // switch — `requiredEnum` refuses it first, naming the three that exist.
-            // Every caller-supplied operand first: git reads a leading `-` as an option (#382).
-            let checkedName = GitErrorClassifier.validatedOperand(
-                name, named: "name", toolName: Self.name, args: args)
-            if let rejection = checkedName.rejection { return rejection }
-            let checkedFrom = from.map {
-                GitErrorClassifier.validatedOperand($0, named: "from", toolName: Self.name, args: args)
-            }
-            if let rejection = checkedFrom?.rejection { return rejection }
-            let checkedNewName = newName.map {
-                GitErrorClassifier.validatedOperand($0, named: "new_name", toolName: Self.name, args: args)
-            }
-            if let rejection = checkedNewName?.rejection { return rejection }
-
-            switch action {
-            case .create:
-                if let rejection = rejectInapplicable("new_name", supplied: newName != nil, appliesTo: ["rename"], toolName: Self.name, args: args) {
-                    return rejection
-                }
-                if force {
-                    gitArgs.append("--force")
-                }
-                gitArgs.append(checkedName.value)
-                if let from = checkedFrom?.value {
-                    gitArgs.append(from)
-                }
-
-            case .delete:
-                if let rejection = rejectInapplicable("from", supplied: from != nil, appliesTo: ["create"], toolName: Self.name, args: args) {
-                    return rejection
-                }
-                if let rejection = rejectInapplicable("new_name", supplied: newName != nil, appliesTo: ["rename"], toolName: Self.name, args: args) {
-                    return rejection
-                }
-                gitArgs.append(force ? "-D" : "-d")
-                gitArgs.append(checkedName.value)
-
-            case .rename:
-                if let rejection = rejectInapplicable("from", supplied: from != nil, appliesTo: ["create"], toolName: Self.name, args: args) {
-                    return rejection
-                }
-                guard let newName = newName else {
-                    return makeErrorResult(
-                        toolName: Self.name, args: args,
-                        code: .invalidArgs, message: "Set new_name for the rename action."
-                    )
-                }
-                gitArgs.append(force ? "-M" : "-m")
-                gitArgs.append(checkedName.value)
-                gitArgs.append(checkedNewName?.value ?? newName)
-            }
-
-            let result = try ProcessRunner.runRoleGit(gitArgs, in: workFolderRoot)
-
-            guard result.success else {
-                if let classified = GitErrorClassifier.classify(
-                    stderr: result.stderr, toolName: Self.name, args: args,
-                    subject: "Branch '\(name)'"
-                ) {
-                    return classified
-                }
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .commandFailed, message: result.stderr
-                )
-            }
-
-            struct BranchData: Codable {
-                var action: String
-                var name: String
-                var new_name: String?
-            }
-
-            return makeSuccessResult(
-                toolName: Self.name, args: args,
-                data: BranchData(action: action.rawValue, name: name, new_name: newName)
+        let result = try ProcessRunner.runRoleGit(command.gitArgs, in: workFolderRoot)
+        guard result.success else {
+            return GitErrorClassifier.failureResult(
+                stderr: result.stderr, toolName: Self.name, args: args,
+                subject: "Branch '\(name)'"
             )
         }
+
+        struct BranchData: Codable {
+            var action: String
+            var name: String
+            var new_name: String?
+        }
+
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: BranchData(action: action.rawValue, name: name, new_name: newName)
+        )
+    }
+
+    private static func validateBranchOperands(
+        name: String, from: String?, newName: String?, args: [String: Any]
+    ) -> (name: String, from: String?, newName: String?, rejection: ToolExecutionResult?) {
+        let checkedName = GitErrorClassifier.validatedOperand(
+            name, named: "name", toolName: Self.name, args: args)
+        if let rejection = checkedName.rejection {
+            return (checkedName.value, nil, nil, rejection)
+        }
+        let checkedFrom = from.map {
+            GitErrorClassifier.validatedOperand($0, named: "from", toolName: Self.name, args: args)
+        }
+        if let rejection = checkedFrom?.rejection {
+            return (checkedName.value, nil, nil, rejection)
+        }
+        let checkedNewName = newName.map {
+            GitErrorClassifier.validatedOperand($0, named: "new_name", toolName: Self.name, args: args)
+        }
+        if let rejection = checkedNewName?.rejection {
+            return (checkedName.value, checkedFrom?.value, nil, rejection)
+        }
+        return (checkedName.value, checkedFrom?.value, checkedNewName?.value, nil)
+    }
+
+    private static func buildBranchGitArgs(
+        action: BranchAction,
+        checkedName: String,
+        checkedFrom: String?,
+        checkedNewName: String?,
+        force: Bool,
+        args: [String: Any]
+    ) -> (gitArgs: [String], rejection: ToolExecutionResult?) {
+        switch action {
+        case .create:
+            return buildCreateBranchArgs(
+                name: checkedName, from: checkedFrom, hasNewName: checkedNewName != nil, force: force, args: args)
+        case .delete:
+            return buildDeleteBranchArgs(
+                name: checkedName, hasFrom: checkedFrom != nil, hasNewName: checkedNewName != nil, force: force, args: args)
+        case .rename:
+            return buildRenameBranchArgs(
+                name: checkedName, hasFrom: checkedFrom != nil, newName: checkedNewName, force: force, args: args)
+        }
+    }
+
+    private static func buildCreateBranchArgs(
+        name: String, from: String?, hasNewName: Bool, force: Bool, args: [String: Any]
+    ) -> (gitArgs: [String], rejection: ToolExecutionResult?) {
+        if let rejection = rejectInapplicable(
+            "new_name", supplied: hasNewName, appliesTo: ["rename"], toolName: Self.name, args: args) {
+            return ([], rejection)
+        }
+        var gitArgs = ["branch"]
+        if force { gitArgs.append("--force") }
+        gitArgs.append(name)
+        if let from { gitArgs.append(from) }
+        return (gitArgs, nil)
+    }
+
+    private static func buildDeleteBranchArgs(
+        name: String, hasFrom: Bool, hasNewName: Bool, force: Bool, args: [String: Any]
+    ) -> (gitArgs: [String], rejection: ToolExecutionResult?) {
+        if let rejection = rejectInapplicable(
+            "from", supplied: hasFrom, appliesTo: ["create"], toolName: Self.name, args: args) {
+            return ([], rejection)
+        }
+        if let rejection = rejectInapplicable(
+            "new_name", supplied: hasNewName, appliesTo: ["rename"], toolName: Self.name, args: args) {
+            return ([], rejection)
+        }
+        return (["branch", force ? "-D" : "-d", name], nil)
+    }
+
+    private static func buildRenameBranchArgs(
+        name: String, hasFrom: Bool, newName: String?, force: Bool, args: [String: Any]
+    ) -> (gitArgs: [String], rejection: ToolExecutionResult?) {
+        if let rejection = rejectInapplicable(
+            "from", supplied: hasFrom, appliesTo: ["create"], toolName: Self.name, args: args) {
+            return ([], rejection)
+        }
+        guard let newName else {
+            return ([], makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .invalidArgs, message: "Set new_name for the rename action."
+            ))
+        }
+        return (["branch", force ? "-M" : "-m", name, newName], nil)
     }
 }

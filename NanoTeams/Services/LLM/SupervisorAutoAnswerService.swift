@@ -403,10 +403,47 @@ nonisolated enum SupervisorAutoAnswerService {
         logger: NetworkLogger? = nil,
         stepID: String? = nil
     ) async throws -> Reply? {
+        guard let messages = makePromptMessages(
+            question: question,
+            inquiry: inquiry,
+            task: task,
+            runIndex: runIndex,
+            stepIndex: stepIndex,
+            artifactReader: artifactReader
+        ) else {
+            return .unavailable
+        }
+        do {
+            guard let collected = try await streamAutoAnswer(
+                messages: messages, client: client, config: config, logger: logger, stepID: stepID
+            ) else {
+                return .unavailable
+            }
+            let answer = ModelReplyChannels.answer(
+                content: collected.content,
+                reasoning: collected.reasoning,
+                ending: collected.ending,
+                prepare: { ConversationRepairService.cleanHarmonyTokens($0) })
+            return answer.isEmpty ? .unavailable : .answered(answer)
+        } catch {
+            if CancellationClassifier.isCancellation(error) { return nil }
+            if let refusal = error as? LLMClientError, refusal.refusesTheConfiguration { throw refusal }
+            return .unavailable
+        }
+    }
+
+    private static func makePromptMessages(
+        question: String,
+        inquiry: SupervisorInquiry?,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        artifactReader: @escaping (Artifact) -> String?
+    ) -> [ChatMessage]? {
         guard task.runs.indices.contains(runIndex),
               task.runs[runIndex].steps.indices.contains(stepIndex)
         else {
-            return .unavailable
+            return nil
         }
         // Nothing to answer: no message and no form. Unreachable through the tools — both
         // refuse an empty ask (`requiredNonEmptyString`; a form's headline is derived when
@@ -415,85 +452,46 @@ nonisolated enum SupervisorAutoAnswerService {
         guard inquiry != nil
             || !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            return .unavailable
+            return nil
         }
-
         let user = userTurn(
             task: task, runIndex: runIndex, stepIndex: stepIndex,
             question: question, inquiry: inquiry, artifactReader: artifactReader)
-
-        let messages: [ChatMessage] = [
+        return [
             ChatMessage(role: .system, content: inquiry == nil ? systemPrompt : questionnaireSystemPrompt),
             ChatMessage(role: .user, content: user),
         ]
+    }
 
+    private struct StreamedAutoAnswer {
+        let content: String
+        let reasoning: String
+        let ending: ModelReplyEnding
+    }
+
+    private static func streamAutoAnswer(
+        messages: [ChatMessage],
+        client: any LLMClient,
+        config: LLMConfig,
+        logger: NetworkLogger?,
+        stepID: String?
+    ) async throws -> StreamedAutoAnswer? {
         var collected = ""
         var reasoning = ""
         var ending = ModelReplyEnding()
         var contentLoop = OneShotContentLoopGuard()
-        do {
-            // prefix-cache-owner: registered by the caller —
-            // `LLMExecutionService+TaskStateMutations` notes `.oneShot("supervisor auto-answer")`.
-            // Logged into the asking step's run log under the Supervisor's name: the answer
-            // becomes that step's tool result, and a request that shapes the wire must be
-            // readable from the wire log (until 2026-09-07 it was invisible there).
-            let effectiveConfig = try await client.resolvingServedModel(for: config)
-            for try await event in client.streamChat(
-                config: effectiveConfig, messages: messages, tools: [],
-                logger: logger, stepID: stepID, roleName: answererRoleName)
-            {
-                // A repetition loop in either reasoning or visible content ends the read here.
-                guard ending.note(event), contentLoop.note(event.contentDelta) else { break }
-                if !event.contentDelta.isEmpty {
-                    collected += event.contentDelta
-                }
-                // Reasoning models put the whole decision here and leave `content` empty.
-                // Neither client ever routes it into `contentDelta` — `SSEEventParser` maps
-                // `reasoning.delta` to `.thinkingDelta`, and both parsers' `ThinkTagSplitter`
-                // actively pulls inline `<think>…</think>` OUT of content — so dropping it
-                // meant the answer was replaced by the fallback when a real decision had just
-                // been made. `+TeammateConsultation` and both judges already recover it.
-                if !event.thinkingDelta.isEmpty {
-                    reasoning += event.thinkingDelta
-                }
-            }
-        } catch {
-            // A Pause is not a failure. `cancelStepExecution` awaits the running task before
-            // clearing the execution state, so the state is still live here and the caller's
-            // `recordAutoSupervisorAnswer` would happily persist whatever we return — stamping
-            // the fallback onto the step as an auto answer, clearing `needsSupervisorInput` and
-            // resolving, on the user's behalf, the question they paused to consider.
-            if CancellationClassifier.isCancellation(error) { return nil }
-            // A refusal of the CONFIGURATION is not a failed answer: this request runs on the
-            // step's own config, so the role's next request meets the same refusal. Answered with
-            // the fallback, it recorded a Supervisor decision nobody made — written into the
-            // wire as the ask's result, and replayed after the person fixed the model. Thrown, the
-            // step fails with the refusal's remedy (`startStepExecution`'s outer `catch`).
-            if let refusal = error as? LLMClientError, refusal.refusesTheConfiguration { throw refusal }
-            return .unavailable
+        // prefix-cache-owner: registered by the caller —
+        // `LLMExecutionService+TaskStateMutations` notes `.oneShot("supervisor auto-answer")`.
+        let effectiveConfig = try await client.resolvingServedModel(for: config)
+        for try await event in client.streamChat(
+            config: effectiveConfig, messages: messages, tools: [],
+            logger: logger, stepID: stepID, roleName: answererRoleName)
+        {
+            guard ending.note(event), contentLoop.note(event.contentDelta) else { break }
+            if !event.contentDelta.isEmpty { collected += event.contentDelta }
+            if !event.thinkingDelta.isEmpty { reasoning += event.thinkingDelta }
         }
-
-        // Cleaned for the same reason `VisionAnalysisService` and `TeamGenerationService`
-        // clean: this string is JSON-encoded into the `ask_supervisor` tool result (resent
-        // every later iteration) AND persisted to `step.supervisorAnswer`, which the feed
-        // renders as the Supervisor speaking. Nothing downstream sanitizes either copy.
-        //
-        // A CUT reply is no decision at all, whichever channel it filled (`ModelReplyEnding`):
-        // the contract is one to three sentences, and a reply the server stopped at its limit or
-        // the loop detector stopped mid-repeat is a runaway, not a long decision. Adopted, it
-        // was delivered whole — measured on Splash 2026-11-30 (run pt1): 130,695 tokens of
-        // reasoning over 445.7 s, stopped by `finish_reason: length` with empty content, became
-        // the answer; the role's next request did not fit the window, compaction kept the
-        // answer verbatim as the Supervisor's words (R3.9.5), and the step failed. The seam
-        // alone refuses only the reasoning of a cut reply; a reply looping in CONTENT until the
-        // limit would have carried the same size through it. So an adopted answer is always a
-        // reply the model finished itself.
-        guard !ending.wasCut, !contentLoop.hasLoop else { return .unavailable }
-        let answer = ModelReplyChannels.answer(
-            content: collected,
-            reasoning: reasoning,
-            ending: ending,
-            prepare: { ConversationRepairService.cleanHarmonyTokens($0) })
-        return answer.isEmpty ? .unavailable : .answered(answer)
+        guard !ending.wasCut, !contentLoop.hasLoop else { return nil }
+        return StreamedAutoAnswer(content: collected, reasoning: reasoning, ending: ending)
     }
 }

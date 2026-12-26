@@ -257,11 +257,18 @@ struct ExternalAgentSheet: View {
             handoffBlock($0, isReissue: isReissue, port: port, executablePath: executablePath, home: home)
         }
         let toCopy = blocks.count(where: \.mustBeCopied)
+        let banner: String?
+        switch toCopy {
+        case 0:
+            banner = nil
+        case 1:
+            banner = "Copy the token now: its file could not be written, and it cannot be shown again."
+        default:
+            banner = "Copy the tokens now: their files could not be written, and they cannot be shown again."
+        }
         return IssuedPresentation(
             blocks: blocks,
-            banner: toCopy == 0 ? nil
-                : toCopy == 1 ? "Copy the token now: its file could not be written, and it cannot be shown again."
-                : "Copy the tokens now: their files could not be written, and they cannot be shown again.",
+            banner: banner,
             // Who copies the token and who reads it from its file — not said where no token
             // is in a file: there the banner and the block's own line say all there is.
             tokenNote: blocks.contains { !$0.isFailure } ? tokenNote : nil,
@@ -344,7 +351,7 @@ struct ExternalAgentSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     if let errorMessage { errorBanner(errorMessage) }
                     switch stage {
                     case .add: addForm
@@ -353,7 +360,7 @@ struct ExternalAgentSheet: View {
                     case .connection(let row): connection(row)
                     }
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
@@ -384,7 +391,7 @@ struct ExternalAgentSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             MonoLabel(text: title, rule: true)
             Spacer()
             switch stage {
@@ -412,8 +419,8 @@ struct ExternalAgentSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
     }
 
     private var isRevealing: Bool {
@@ -434,7 +441,7 @@ struct ExternalAgentSheet: View {
     private var addForm: some View {
         let duplicate = ExternalAgentsSettingsPresentation.duplicateLabel(
             Self.effectiveName(draft: nameDraft), among: existingAgents)
-        return VStack(alignment: .leading, spacing: Spacing.s) {
+        return VStack(alignment: .leading, spacing: Spacing.small) {
             labelled("Name") {
                 // The placeholder is the name Add will use when the field is left alone. No
                 // `onSubmit`: Return reaches the header's default button (as in
@@ -461,7 +468,7 @@ struct ExternalAgentSheet: View {
     // MARK: - Reissue
 
     private func reissueConfirmation(_ target: ReissueTarget) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             Text(target.title)
                 .font(Typography.subheadlineSemibold)
                 .foregroundStyle(Colors.textPrimary)
@@ -476,7 +483,7 @@ struct ExternalAgentSheet: View {
         let presentation = Self.issuedPresentation(
             tokens: tokens, isReissue: isReissue, port: port, executablePath: executablePath, home: clientHome,
             rolesAreRunning: rolesAreRunning)
-        return VStack(alignment: .leading, spacing: Spacing.m) {
+        return VStack(alignment: .leading, spacing: Spacing.medium) {
             if let text = presentation.banner {
                 banner(text, glyph: TerminalGlyph.review, tint: Colors.warningTint, ink: Colors.warning)
             }
@@ -496,7 +503,7 @@ struct ExternalAgentSheet: View {
     }
 
     private func handoffView(_ block: HandoffBlock, isReissue: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(Self.parts(of: block, isReissue: isReissue), id: \.self) { part in
                 switch part {
                 case .name:
@@ -518,7 +525,7 @@ struct ExternalAgentSheet: View {
     /// Where the token went and what is left to do, with the one chance to copy it beside the
     /// words that say who needs to.
     private func tokenRow(_ block: HandoffBlock) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             if block.isFailure {
                 StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
             }
@@ -540,7 +547,7 @@ struct ExternalAgentSheet: View {
     // MARK: - Connection
 
     private func connection(_ row: ExternalAgentRow) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach(Self.connectionParts, id: \.self) { part in
                 switch part {
                 case .setupPrompt:
@@ -568,8 +575,8 @@ struct ExternalAgentSheet: View {
     private func setupPromptBlock(for id: UUID, shortID: String) -> some View {
         let prompt = ExternalAgentsSetupPrompt.text(
             port: port, executablePath: executablePath, home: clientHome, agentShortID: shortID)
-        return VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        return VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Text(Self.setupPromptTitle)
                     .font(Typography.subheadlineSemibold)
                     .foregroundStyle(Colors.textPrimary)
@@ -584,13 +591,13 @@ struct ExternalAgentSheet: View {
             }
             caption(Self.setupPromptNote)
             SettingsDisclosureRow(
-                title: "Show the prompt", icon: "text.alignleft", isExpanded: isPromptShown(id)
+                title: "Show the prompt", icon: "text.alignleft", isExpanded: foldBinding(.prompt, for: id)
             ) {
                 Text(prompt)
                     .font(Typography.termSm)
                     .foregroundStyle(Colors.textPrimary)
                     .textSelection(.enabled)
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Colors.surfaceElevated)
                     .overlay(
@@ -599,7 +606,7 @@ struct ExternalAgentSheet: View {
                     )
             }
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceCard)
         .overlay(
@@ -613,11 +620,11 @@ struct ExternalAgentSheet: View {
     /// configuration is written.
     private func byHandBlock(_ fields: [Facts.Field], owner: UUID) -> some View {
         SettingsDisclosureRow(
-            title: Self.byHandTitle, icon: "wrench.and.screwdriver", isExpanded: areFactsShown(owner)
+            title: Self.byHandTitle, icon: "wrench.and.screwdriver", isExpanded: foldBinding(.facts, for: owner)
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 ForEach(Facts.groups(fields)) { group in
-                    VStack(alignment: .leading, spacing: Spacing.s) {
+                    VStack(alignment: .leading, spacing: Spacing.small) {
                         MonoLabel(text: group.title, rule: true)
                         ForEach(group.fields) { field in
                             let key = "\(owner.uuidString)/\(field.id)"
@@ -634,39 +641,39 @@ struct ExternalAgentSheet: View {
         }
     }
 
-    /// One agent's fold as a binding into the set that holds the open ones. Read and written
-    /// through the property itself, not `$shownPromptIDs`: a `@State` reached only through its
-    /// projection reads as unused to the dead-code scan (DEBTS D-B29).
-    private func isPromptShown(_ id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { shownPromptIDs.contains(id) },
-            set: { shown in
-                if shown { shownPromptIDs.insert(id) } else { shownPromptIDs.remove(id) }
-            })
+    private enum FoldKind {
+        case prompt
+        case facts
     }
 
-    private func areFactsShown(_ owner: UUID) -> Binding<Bool> {
+    /// One agent's fold as a binding into the set that holds the open ones. Read and written
+    /// through the properties themselves, not `$shownPromptIDs` / `$shownFactIDs`: a `@State`
+    /// reached only through its projection reads as unused to the dead-code scan (DEBTS D-B29).
+    private func foldBinding(_ kind: FoldKind, for id: UUID) -> Binding<Bool> {
         Binding(
-            get: { shownFactIDs.contains(owner) },
+            get: {
+                switch kind {
+                case .prompt: shownPromptIDs.contains(id)
+                case .facts: shownFactIDs.contains(id)
+                }
+            },
             set: { shown in
-                if shown { shownFactIDs.insert(owner) } else { shownFactIDs.remove(owner) }
-            })
+                switch kind {
+                case .prompt:
+                    if shown { shownPromptIDs.insert(id) } else { shownPromptIDs.remove(id) }
+                case .facts:
+                    if shown { shownFactIDs.insert(id) } else { shownFactIDs.remove(id) }
+                }
+            }
+        )
     }
 
     private func labelled(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-            content()
-        }
+        SettingsLabelledField(title, content: content)
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+        SettingsCaptionText(text: text)
     }
 
     private func errorBanner(_ text: String) -> some View {
@@ -674,20 +681,14 @@ struct ExternalAgentSheet: View {
     }
 
     private func banner(_ text: String, glyph: String, tint: Color, ink: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-            StatusGlyph(glyph: glyph, color: ink)
-            Text(text)
-                .font(Typography.captionSemibold)
-                .foregroundStyle(Colors.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(Spacing.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint)
-        .overlay(
-            Rectangle()
-                .strokeBorder(ink.opacity(0.45), lineWidth: Spacing.hairline)
+        SettingsStatusBanner(
+            text: text,
+            glyph: glyph,
+            tint: tint,
+            ink: ink,
+            textFont: Typography.captionSemibold,
+            textColor: Colors.textPrimary,
+            borderOpacity: 0.45
         )
     }
 

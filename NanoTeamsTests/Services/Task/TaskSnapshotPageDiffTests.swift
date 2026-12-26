@@ -56,6 +56,7 @@ final class TaskSnapshotPageDiffTests: XCTestCase {
             ([0xF0, 0x9F, 0x8E, 0xA8, 0x80], "🎨<0x80>"),                   // stray continuation
             ([0xE2, 0x82, 0x41], "<0xE2><0x82>A"),                         // third byte not a continuation
             ([0xF0, 0x9F, 0x8E, 0x41], "<0xF0><0x9F><0x8E>A"),             // fourth byte not one
+            ([0xF1, 0x41], "<0xF1>A"),                                     // 4-byte lead outside special ranges
         ]
         for (bytes, expected) in cases {
             let decoded = TaskSnapshotService.losslessText(Data(bytes))

@@ -459,11 +459,11 @@ final class TaskMutationServiceTests: XCTestCase {
 
     func testRemoveLLMMessage_missingStep_isSafeNoOp() throws {
         var (task, stepID) = try createTaskWithStep()
-        let msg = LLMMessage(role: .user, content: "x")
-        TaskMutationService.appendLLMMessage(msg, to: stepID, in: &task)
+        let message = LLMMessage(role: .user, content: "x")
+        TaskMutationService.appendLLMMessage(message, to: stepID, in: &task)
 
         // Unknown step id → locate fails → no-op (no crash, conversation intact).
-        TaskMutationService.removeLLMMessage(id: msg.id, from: "no_such_step", in: &task)
+        TaskMutationService.removeLLMMessage(id: message.id, from: "no_such_step", in: &task)
 
         let step = task.runs.last?.steps.first { $0.id == stepID }
         XCTAssertEqual(step?.llmConversation.count, 1, "Removing from a missing step must be a safe no-op")
@@ -476,8 +476,8 @@ final class TaskMutationServiceTests: XCTestCase {
 
         // Pre-create empty LLMMessage (like beginStreaming does)
         let messageID = UUID()
-        let emptyMsg = LLMMessage(id: messageID, role: .assistant, content: "")
-        TaskMutationService.appendLLMMessage(emptyMsg, to: stepID, in: &task)
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        TaskMutationService.appendLLMMessage(emptyMessage, to: stepID, in: &task)
 
         // Commit with final content
         TaskMutationService.commitStreamingContent(
@@ -488,9 +488,9 @@ final class TaskMutationServiceTests: XCTestCase {
 
         let step = task.runs.last?.steps.first { $0.id == stepID }
         // LLMMessage updated in-place
-        let llmMsg = step?.llmConversation.first { $0.id == messageID }
-        XCTAssertEqual(llmMsg?.content, "Full content here")
-        XCTAssertEqual(llmMsg?.thinking, "Some thinking")
+        let llmMessage = step?.llmConversation.first { $0.id == messageID }
+        XCTAssertEqual(llmMessage?.content, "Full content here")
+        XCTAssertEqual(llmMessage?.thinking, "Some thinking")
         // StepMessage created
         XCTAssertEqual(step?.messages.count, 1)
         XCTAssertEqual(step?.messages.first?.content, "Full content here")
@@ -501,8 +501,8 @@ final class TaskMutationServiceTests: XCTestCase {
         var (task, stepID) = try createTaskWithStep()
 
         let messageID = UUID()
-        let emptyMsg = LLMMessage(id: messageID, role: .assistant, content: "")
-        TaskMutationService.appendLLMMessage(emptyMsg, to: stepID, in: &task)
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        TaskMutationService.appendLLMMessage(emptyMessage, to: stepID, in: &task)
 
         // Commit with empty content (cancelled before any tokens)
         TaskMutationService.commitStreamingContent(
@@ -590,8 +590,8 @@ final class TaskMutationServiceTests: XCTestCase {
         var (task, stepID) = try createTaskWithStep()
 
         let messageID = UUID()
-        let emptyMsg = LLMMessage(id: messageID, role: .assistant, content: "")
-        TaskMutationService.appendLLMMessage(emptyMsg, to: stepID, in: &task)
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        TaskMutationService.appendLLMMessage(emptyMessage, to: stepID, in: &task)
         let startCreatedAt = task.runs.last!.steps[0]
             .llmConversation.first { $0.id == messageID }!.createdAt
 
@@ -618,8 +618,8 @@ final class TaskMutationServiceTests: XCTestCase {
         var (task, stepID) = try createTaskWithStep()
 
         let messageID = UUID()
-        let emptyMsg = LLMMessage(id: messageID, role: .assistant, content: "")
-        TaskMutationService.appendLLMMessage(emptyMsg, to: stepID, in: &task)
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        TaskMutationService.appendLLMMessage(emptyMessage, to: stepID, in: &task)
         let startCreatedAt = task.runs.last!.steps[0]
             .llmConversation.first { $0.id == messageID }!.createdAt
 
@@ -657,10 +657,10 @@ final class TaskMutationServiceTests: XCTestCase {
             role: .softwareEngineer, in: &task
         )
 
-        let msg = task.runs.last?.steps.first { $0.id == stepID }?
+        let message = task.runs.last?.steps.first { $0.id == stepID }?
             .llmConversation.first { $0.id == realID }
         XCTAssertEqual(
-            msg?.createdAt, originalCreatedAt,
+            message?.createdAt, originalCreatedAt,
             "A commit for a different messageID must not re-stamp an unrelated message")
     }
 
@@ -688,12 +688,12 @@ final class TaskMutationServiceTests: XCTestCase {
         TaskMutationService.appendToolCall(toolCall, to: stepID, in: &task)
 
         let step = task.runs.last?.steps.first { $0.id == stepID }
-        let msg = step?.llmConversation.first { $0.id == messageID }
+        let message = step?.llmConversation.first { $0.id == messageID }
         let call = step?.toolCalls.first { $0.id == toolCall.id }
-        XCTAssertNotNil(msg)
+        XCTAssertNotNil(message)
         XCTAssertNotNil(call)
         XCTAssertLessThan(
-            msg!.createdAt, call!.createdAt,
+            message!.createdAt, call!.createdAt,
             "Re-stamped assistant turn must sort before the tool call it produced (commit precedes appendToolCalls)")
     }
 
@@ -739,10 +739,10 @@ final class TaskMutationServiceTests: XCTestCase {
             stepID: "no_such_step", messageID: messageID,
             content: "should not apply", thinking: nil, role: .softwareEngineer, in: &task)
 
-        let msg = task.runs.last?.steps.first { $0.id == stepID }?
+        let message = task.runs.last?.steps.first { $0.id == stepID }?
             .llmConversation.first { $0.id == messageID }
-        XCTAssertEqual(msg?.content, "original", "Unknown stepID must be a no-op — no message mutated")
-        XCTAssertEqual(msg?.createdAt, before, "Unknown stepID must not re-stamp")
+        XCTAssertEqual(message?.content, "original", "Unknown stepID must be a no-op — no message mutated")
+        XCTAssertEqual(message?.createdAt, before, "Unknown stepID must not re-stamp")
     }
 
     /// Degenerate commit (cancelled before any tokens): empty content + nil thinking.
@@ -761,10 +761,10 @@ final class TaskMutationServiceTests: XCTestCase {
             content: "", thinking: nil, role: .softwareEngineer, in: &task)
 
         let step = task.runs.last?.steps.first { $0.id == stepID }
-        let msg = step?.llmConversation.first { $0.id == messageID }
-        XCTAssertEqual(msg?.content, "")
-        XCTAssertNil(msg?.thinking)
-        XCTAssertGreaterThan(msg!.createdAt, before, "Re-stamp is unconditional once the message is found")
+        let message = step?.llmConversation.first { $0.id == messageID }
+        XCTAssertEqual(message?.content, "")
+        XCTAssertNil(message?.thinking)
+        XCTAssertGreaterThan(message!.createdAt, before, "Re-stamp is unconditional once the message is found")
         XCTAssertEqual(step?.messages.count, 0, "Empty content must not create a StepMessage")
     }
 
@@ -786,12 +786,12 @@ final class TaskMutationServiceTests: XCTestCase {
             content: "answer", thinking: "",   // empty string → must NOT overwrite
             role: .softwareEngineer, in: &task)
 
-        let msg = task.runs.last?.steps.first { $0.id == stepID }?
+        let message = task.runs.last?.steps.first { $0.id == stepID }?
             .llmConversation.first { $0.id == messageID }
-        XCTAssertEqual(msg?.content, "answer")
-        XCTAssertEqual(msg?.thinking, "prior reasoning",
+        XCTAssertEqual(message?.content, "answer")
+        XCTAssertEqual(message?.thinking, "prior reasoning",
                        "Empty-string thinking must not overwrite existing thinking")
-        XCTAssertGreaterThan(msg!.createdAt, before, "Re-stamp happens regardless of the thinking guard")
+        XCTAssertGreaterThan(message!.createdAt, before, "Re-stamp happens regardless of the thinking guard")
     }
 
     // MARK: - Edge Cases

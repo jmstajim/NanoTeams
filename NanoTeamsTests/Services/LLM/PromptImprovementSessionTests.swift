@@ -765,4 +765,17 @@ final class PromptImprovementSessionTests: XCTestCase {
         XCTAssertEqual(field.text, "original")
         XCTAssertEqual(session.phase, .idle)
     }
+
+    func testDefaultStreamProvider_failsFastOnInvalidBaseURL() async {
+        let session = PromptImprovementSession()
+        let field = Field("original")
+        let badConfig = LLMConfig(provider: .lmStudio, baseURLString: "http://[::1", modelName: "m")
+
+        session.start(config: badConfig, read: { field.read() }, write: { field.write($0) })
+        await waitUntil(!session.isImproving)
+
+        XCTAssertEqual(session.phase, .failed(message: "Invalid LLM base URL: http://[::1"))
+        XCTAssertEqual(field.text, "original")
+        XCTAssertNotNil(session.errorMessage)
+    }
 }

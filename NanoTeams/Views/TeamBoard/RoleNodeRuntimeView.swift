@@ -50,9 +50,27 @@ struct RoleNodeRuntimeView: View {
         return status.displayColor(isInMeeting: isInMeeting, isPaused: isPaused)
     }
 
+    private func effectiveBorderColor(for style: RoleNodeStyle) -> Color {
+        if isSelected { return Colors.accent }
+        if status == .idle { return Colors.borderSubtle }
+        return style.borderColor
+    }
+
+    private var cardFill: Color {
+        if isSelected { return Colors.accentTint }
+        if isHovered { return Colors.surfaceHover }
+        return Colors.surfaceCard
+    }
+
+    private var stateAnimation: Animation? {
+        if resizeMonitor.isResizing { return nil }
+        if reduceMotion { return Animations.reducedMotion }
+        return Animations.quick
+    }
+
     var body: some View {
         let style = nodeStyle
-        let effectiveBorderColor = isSelected ? Colors.accent : (status == .idle ? Colors.borderSubtle : style.borderColor)
+        let effectiveBorderColor = effectiveBorderColor(for: style)
         let effectiveBorderWidth: CGFloat = isSelected ? 2 : max(Spacing.hairline, style.borderWidth)
 
         Button(action: onSelect) {
@@ -90,14 +108,14 @@ struct RoleNodeRuntimeView: View {
                         .foregroundStyle(statusDisplayColor)
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xsPlus)
             .frame(minWidth: 108, maxWidth: Self.nodeMaxWidth, minHeight: 54, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 ZStack {
                     Rectangle()
-                        .fill(isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Colors.surfaceCard))
+                        .fill(cardFill)
                     Rectangle()
                         .strokeBorder(effectiveBorderColor, lineWidth: effectiveBorderWidth)
                 }
@@ -154,18 +172,8 @@ struct RoleNodeRuntimeView: View {
         }
         .accessibilityLabel("\(roleName), \(statusDisplayName)")
         .accessibilityHint("Tap to view role details. Right-click for more actions.")
-        .animation(
-            resizeMonitor.isResizing
-                ? nil
-                : (reduceMotion ? Animations.reducedMotion : Animations.quick),
-            value: isSelected
-        )
-        .animation(
-            resizeMonitor.isResizing
-                ? nil
-                : (reduceMotion ? Animations.reducedMotion : Animations.quick),
-            value: isHovered
-        )
+        .animation(stateAnimation, value: isSelected)
+        .animation(stateAnimation, value: isHovered)
     }
 
     // MARK: - Node Style

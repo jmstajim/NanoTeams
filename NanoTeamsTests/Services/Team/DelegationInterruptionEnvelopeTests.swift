@@ -20,9 +20,9 @@ final class DelegationInterruptionEnvelopeTests: XCTestCase {
     func testEnvelope_parsesAsAFailure() {
         let json = DelegationInterruptionEnvelope.envelope(childTaskID: 42)
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return XCTFail("not JSON: \(json)") }
-        XCTAssertEqual(obj["ok"] as? Bool, false)
+        XCTAssertEqual(object["ok"] as? Bool, false)
     }
 
     /// RED: drop the child id from `details` → the model cannot tell WHICH of its
@@ -38,10 +38,10 @@ final class DelegationInterruptionEnvelopeTests: XCTestCase {
     /// RED: emit the bare envelope as the tool message → the `[CALL]` header is gone and the
     /// result names nothing the model can locate.
     func testToolMessage_restatesTheCallItAnswers() {
-        let msg = DelegationInterruptionEnvelope.toolMessage(childTaskID: 7)
-        XCTAssertTrue(msg.contains("[CALL] \(ToolNames.delegateToTeam)"), msg)
-        XCTAssertTrue(msg.contains("[RESULT]"), msg)
-        XCTAssertTrue(msg.contains("7"), msg)
+        let message = DelegationInterruptionEnvelope.toolMessage(childTaskID: 7)
+        XCTAssertTrue(message.contains("[CALL] \(ToolNames.delegateToTeam)"), message)
+        XCTAssertTrue(message.contains("[RESULT]"), message)
+        XCTAssertTrue(message.contains("7"), message)
     }
 
     /// One wire shape, one producer. `commitCollaborationOutcome` held this as a literal until

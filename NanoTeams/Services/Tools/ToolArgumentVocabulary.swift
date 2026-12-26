@@ -84,49 +84,25 @@ nonisolated enum ToolArgumentVocabulary {
     ) -> Outcome {
         var out = args
         let sortedVocabulary = vocabulary.sorted { $0.key < $1.key }
-        var aliasesByArgument: [String: [String]] = [:]
-        var multiAliases: [(alias: String, targets: [String])] = []
-        for (alias, kind) in sortedVocabulary {
-            switch kind {
-            case .alias(let argument, _, _), .booleanAlias(let argument, _):
-                aliasesByArgument[argument, default: []].append(alias)
-            case .aliasMultiple(let targets):
-                multiAliases.append((alias, targets))
-                for target in Set(targets).sorted() { aliasesByArgument[target, default: []].append(alias) }
-            case .readByHandler, .ignored:
-                continue
-            }
-        }
+        let index = indexAliases(from: sortedVocabulary)
         dropBlankAliases(sortedVocabulary: sortedVocabulary, out: &out)
-        // Two spellings of one argument are never resolved by picking one (R3.3.4).
-        for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
-            let spellings = ([argument] + aliases).filter { carriesAValue(out[$0]) }
-            guard spellings.count < 2 else {
-                return .refused(message: twoSpellingsMessage(
-                    tool: toolName, argument: argument, spellings: spellings))
-            }
+        if let conflict = findTwoSpellingConflict(
+            toolName: toolName,
+            aliasesByArgument: index.aliasesByArgument,
+            in: out
+        ) {
+            return .refused(message: conflict)
         }
         let renames = applyResolvedAliases(
-            aliasesByArgument: aliasesByArgument, multiAliases: multiAliases,
-            vocabulary: vocabulary, out: &out)
-
+            aliasesByArgument: index.aliasesByArgument,
+            multiAliases: index.multiAliases,
+            vocabulary: vocabulary,
+            out: &out
+        )
         var notes: [String] = []
         if !renames.isEmpty { notes.append(renameNote(tool: toolName, renames: renames)) }
-        var unknown: [String] = []
-        for key in out.keys.sorted() where !declared.contains(key) && key != ToolRuntime.rawInputKey {
-            switch vocabulary[key] {
-            case .readByHandler?, .alias?, .booleanAlias?, .aliasMultiple?:
-                // An alias still here is one the loop above left on purpose — none is: every
-                // alias was renamed, removed as blank, or refused. Kept for exhaustiveness.
-                continue
-            case .ignored(let reason)?:
-                out.removeValue(forKey: key)
-                notes.append(ignoredNote(key: key, reason: reason))
-            case nil:
-                // `null` is JSON's word for "not sent" — the type gate reads it the same way.
-                if out[key] is NSNull { out.removeValue(forKey: key) } else { unknown.append(key) }
-            }
-        }
+        let unknown = collectUnknownArguments(
+            declared: declared, vocabulary: vocabulary, out: &out, notes: &notes)
         guard unknown.isEmpty else {
             return .refused(message: unknownArgumentsMessage(
                 tool: toolName, keys: unknown, accepted: declared.sorted()))
@@ -149,8 +125,11 @@ nonisolated enum ToolArgumentVocabulary {
             guard let number = value as? NSNumber else {
                 return .refused(message: notTextMessage(key: key, received: ToolArgumentError.jsonTypeName(of: value)))
             }
-            out[key] = CFGetTypeID(number) == CFBooleanGetTypeID()
-                ? (number.boolValue ? "true" : "false") : number.stringValue
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                out[key] = number.boolValue ? "true" : "false"
+            } else {
+                out[key] = number.stringValue
+            }
             notes.append(readAsTextNote(key: key))
         }
         return .applied(args: out, notes: notes)
@@ -260,6 +239,66 @@ nonisolated enum ToolArgumentVocabulary {
     // MARK: - Alias Resolution
 
     /// Drops aliases sent blank or `null` before conflict checks so empty inputs never trigger a refusal.
+    private static func indexAliases(
+        from sortedVocabulary: [(key: String, value: UndeclaredArgument)]
+    ) -> (aliasesByArgument: [String: [String]], multiAliases: [(alias: String, targets: [String])]) {
+        var aliasesByArgument: [String: [String]] = [:]
+        var multiAliases: [(alias: String, targets: [String])] = []
+        for (alias, kind) in sortedVocabulary {
+            switch kind {
+            case .alias(let argument, _, _), .booleanAlias(let argument, _):
+                aliasesByArgument[argument, default: []].append(alias)
+            case .aliasMultiple(let targets):
+                multiAliases.append((alias, targets))
+                for target in Set(targets).sorted() {
+                    aliasesByArgument[target, default: []].append(alias)
+                }
+            case .readByHandler, .ignored:
+                continue
+            }
+        }
+        return (aliasesByArgument, multiAliases)
+    }
+
+    private static func findTwoSpellingConflict(
+        toolName: String,
+        aliasesByArgument: [String: [String]],
+        in args: [String: Any]
+    ) -> String? {
+        for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
+            let spellings = ([argument] + aliases).filter { carriesAValue(args[$0]) }
+            if spellings.count >= 2 {
+                return twoSpellingsMessage(tool: toolName, argument: argument, spellings: spellings)
+            }
+        }
+        return nil
+    }
+
+    private static func collectUnknownArguments(
+        declared: Set<String>,
+        vocabulary: [String: UndeclaredArgument],
+        out: inout [String: Any],
+        notes: inout [String]
+    ) -> [String] {
+        var unknown: [String] = []
+        for key in out.keys.sorted() where !declared.contains(key) && key != ToolRuntime.rawInputKey {
+            switch vocabulary[key] {
+            case .readByHandler?, .alias?, .booleanAlias?, .aliasMultiple?:
+                continue
+            case .ignored(let reason)?:
+                out.removeValue(forKey: key)
+                notes.append(ignoredNote(key: key, reason: reason))
+            case nil:
+                if out[key] is NSNull {
+                    out.removeValue(forKey: key)
+                } else {
+                    unknown.append(key)
+                }
+            }
+        }
+        return unknown
+    }
+
     private static func dropBlankAliases(
         sortedVocabulary: [(key: String, value: UndeclaredArgument)],
         out: inout [String: Any]
@@ -283,44 +322,70 @@ nonisolated enum ToolArgumentVocabulary {
         var renames: [(from: String, to: String, detail: String?)] = []
         for (argument, aliases) in aliasesByArgument.sorted(by: { $0.key < $1.key }) {
             for alias in aliases where carriesAValue(out[alias]) {
-                switch vocabulary[alias] {
-                case .alias(_, let detail, let sets)?:
-                    out[argument] = out.removeValue(forKey: alias)
-                    var setAny = false
-                    for (key, value) in sets where !carriesAValue(out[key]) {
-                        out[key] = value
-                        setAny = true
-                    }
-                    renames.append((alias, argument, sets.isEmpty || setAny ? detail : nil))
-                case .booleanAlias(_, let invert)?:
-                    let raw = out.removeValue(forKey: alias)
-                    if let boolVal = coerceBool(raw) {
-                        let finalVal = invert ? !boolVal : boolVal
-                        out[argument] = finalVal
-                        let detail = invert ? "Inverted to `\(argument): \(finalVal)`." : nil
-                        renames.append((alias, argument, detail))
-                    } else {
-                        // Leave uncoercible value under target key so `argumentTypeViolations`
-                        // reports the boolean type fault alongside the rename note.
-                        out[argument] = raw
-                        renames.append((alias, argument, nil))
-                    }
-                case .aliasMultiple?, .readByHandler?, .ignored?, nil:
-                    continue
+                if let rename = applySingleAlias(
+                    alias: alias, argument: argument, kind: vocabulary[alias], out: &out) {
+                    renames.append(rename)
                 }
             }
         }
+        applyMultiAliases(multiAliases, out: &out, renames: &renames)
+        return renames
+    }
 
+    private static func applySingleAlias(
+        alias: String,
+        argument: String,
+        kind: UndeclaredArgument?,
+        out: inout [String: Any]
+    ) -> (from: String, to: String, detail: String?)? {
+        switch kind {
+        case .alias(_, let detail, let sets)?:
+            out[argument] = out.removeValue(forKey: alias)
+            let setAny = applyImpliedArguments(sets, out: &out)
+            return (alias, argument, sets.isEmpty || setAny ? detail : nil)
+        case .booleanAlias(_, let invert)?:
+            return applyBooleanAlias(alias: alias, argument: argument, invert: invert, out: &out)
+        case .aliasMultiple?, .readByHandler?, .ignored?, nil:
+            return nil
+        }
+    }
+
+    private static func applyImpliedArguments(
+        _ sets: [String: String], out: inout [String: Any]
+    ) -> Bool {
+        var setAny = false
+        for (key, value) in sets where !carriesAValue(out[key]) {
+            out[key] = value
+            setAny = true
+        }
+        return setAny
+    }
+
+    private static func applyBooleanAlias(
+        alias: String, argument: String, invert: Bool, out: inout [String: Any]
+    ) -> (from: String, to: String, detail: String?) {
+        let raw = out.removeValue(forKey: alias)
+        guard let boolValue = coerceBool(raw) else {
+            out[argument] = raw
+            return (alias, argument, nil)
+        }
+        let finalValue = invert ? !boolValue : boolValue
+        out[argument] = finalValue
+        let detail = invert ? "Inverted to `\(argument): \(finalValue)`." : nil
+        return (alias, argument, detail)
+    }
+
+    private static func applyMultiAliases(
+        _ multiAliases: [(alias: String, targets: [String])],
+        out: inout [String: Any],
+        renames: inout [(from: String, to: String, detail: String?)]
+    ) {
         for (alias, targets) in multiAliases where carriesAValue(out[alias]) {
             guard !targets.isEmpty else { continue }
             let value = out.removeValue(forKey: alias)
-            for target in targets {
-                out[target] = value
-            }
+            for target in targets { out[target] = value }
             renames.append((alias, formattedTargets(targets), nil))
         }
-
-        return renames
     }
 
     /// Formats multiple targets so `renameNote`'s `` `\($0.to)` `` renders

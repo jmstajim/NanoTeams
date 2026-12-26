@@ -66,46 +66,54 @@ nonisolated enum NativeToolTurnPairing {
     /// message re-scans the list (`coverage/tools/algorithmic_complexity.py`, axis a1).
     static func pairs(in messages: [ChatMessage]) -> [Int: Pair] {
         var out: [Int: Pair] = [:]
-        var pending: [ChatToolCall] = []
-        var positionByID: [String: Int] = [:]
-        var claimed: Set<Int> = []
-        var cursor = 0
+        var state = PairingState()
         for (index, message) in messages.enumerated() {
             switch message.role {
             case .assistant:
-                pending = message.toolCalls ?? []
-                positionByID = [:]
-                for (position, call) in pending.enumerated() where positionByID[call.id] == nil {
-                    positionByID[call.id] = position
-                }
-                claimed = []
-                cursor = 0
+                state.reset(for: message.toolCalls ?? [])
             case .tool:
-                if let id = message.toolCallID,
-                   let position = positionByID[id], !claimed.contains(position)
-                {
-                    claimed.insert(position)
-                    out[index] = Pair(id: pending[position].id, name: pending[position].name)
-                } else if message.toolCallID == nil {
-                    // The first call of the turn no earlier result has claimed. The cursor
-                    // only moves forward, so the walk is amortised over the turn's calls.
-                    while cursor < pending.count, claimed.contains(cursor) { cursor += 1 }
-                    if cursor < pending.count {
-                        claimed.insert(cursor)
-                        out[index] = Pair(id: pending[cursor].id, name: pending[cursor].name)
-                        cursor += 1
-                    } else {
-                        out[index] = Pair(id: "unpaired_tool_\(index)", name: nil)
-                    }
-                } else {
-                    // An id nothing in the preceding turn made, or one already answered: keep
-                    // what the message says and let the server decide.
-                    out[index] = Pair(id: message.toolCallID ?? "unpaired_tool_\(index)", name: nil)
-                }
+                out[index] = state.claimPair(for: message, at: index)
             case .user, .system:
                 continue
             }
         }
         return out
+    }
+
+    private struct PairingState {
+        var pending: [ChatToolCall] = []
+        var positionByID: [String: Int] = [:]
+        var claimed: Set<Int> = []
+        var cursor = 0
+
+        mutating func reset(for calls: [ChatToolCall]) {
+            pending = calls
+            positionByID = [:]
+            for (position, call) in pending.enumerated() where positionByID[call.id] == nil {
+                positionByID[call.id] = position
+            }
+            claimed = []
+            cursor = 0
+        }
+
+        mutating func claimPair(for message: ChatMessage, at index: Int) -> Pair {
+            if let id = message.toolCallID,
+               let position = positionByID[id], !claimed.contains(position)
+            {
+                claimed.insert(position)
+                return Pair(id: pending[position].id, name: pending[position].name)
+            }
+            guard message.toolCallID == nil else {
+                return Pair(id: message.toolCallID ?? "unpaired_tool_\(index)", name: nil)
+            }
+            while cursor < pending.count, claimed.contains(cursor) { cursor += 1 }
+            guard cursor < pending.count else {
+                return Pair(id: "unpaired_tool_\(index)", name: nil)
+            }
+            claimed.insert(cursor)
+            let pair = Pair(id: pending[cursor].id, name: pending[cursor].name)
+            cursor += 1
+            return pair
+        }
     }
 }

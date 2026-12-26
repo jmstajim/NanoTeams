@@ -109,19 +109,47 @@ extension LLMExecutionService {
         }
     }
 
+    // MARK: - Current Step Mutation Helper
+
+    @discardableResult
+    func mutateCurrentRunAndStep(
+        stepID: String,
+        taskID: Int,
+        _ apply: (inout Run, Int) -> Void
+    ) async -> Bool {
+        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return false }
+        var didApply = false
+        let mutated = await delegate.mutateTask(taskID: taskID) { task in
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
+            else { return }
+            apply(&task.runs[runIndex], stepIndex)
+            didApply = true
+        }
+        return mutated && didApply
+    }
+
+    @discardableResult
+    func mutateCurrentStep(
+        stepID: String,
+        taskID: Int,
+        touchUpdatedAt: Bool = true,
+        _ apply: (inout StepExecution) -> Void
+    ) async -> Bool {
+        await mutateCurrentRunAndStep(stepID: stepID, taskID: taskID) { run, stepIndex in
+            apply(&run.steps[stepIndex])
+            if touchUpdatedAt {
+                run.steps[stepIndex].updatedAt = MonotonicClock.shared.now()
+            }
+        }
+    }
+
     // MARK: - Scratchpad
 
     func updateScratchpad(stepID: String, taskID: Int, content: String) async {
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last else { return }
-            guard let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-
-            task.runs[runIndex].steps[stepIndex].scratchpad = trimmed.isEmpty ? nil : trimmed
-            task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
+        await mutateCurrentStep(stepID: stepID, taskID: taskID) { step in
+            step.scratchpad = trimmed.isEmpty ? nil : trimmed
         }
     }
 
@@ -190,42 +218,34 @@ extension LLMExecutionService {
         stepID: String, taskID: Int, question: String, answer: String,
         inquiry: SupervisorInquiry? = nil, inquiryAnswer: SupervisorInquiryAnswer? = nil
     ) async {
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
         let cleanQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAnswer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last else { return }
-            guard let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-
-            task.runs[runIndex].steps[stepIndex].supervisorQuestion =
-                cleanQuestion.isEmpty ? nil : cleanQuestion
-            task.runs[runIndex].steps[stepIndex].supervisorAnswer = cleanAnswer.isEmpty ? nil : cleanAnswer
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerAttachmentPaths = []
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerWasAuto = true
+        await mutateCurrentStep(stepID: stepID, taskID: taskID) { step in
+            step.supervisorQuestion = cleanQuestion.isEmpty ? nil : cleanQuestion
+            step.supervisorAnswer = cleanAnswer.isEmpty ? nil : cleanAnswer
+            step.supervisorAnswerAttachmentPaths = []
+            step.supervisorAnswerWasAuto = true
             // Deliberately NOT armed. This path answers INSIDE the live tool loop —
             // `handleSupervisorAutoAnswer` puts the answer into `conversationMessages`
             // itself and returns `.continueLoop`, so the step never suspends and the
             // re-entry seam has nothing to deliver. Arming it would make a later
             // pause/resume of the same step append the answer a SECOND time, which is
             // the defect this flag closes on the parked path.
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerPendingDelivery = false
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerAuthor = nil
-            task.runs[runIndex].steps[stepIndex].needsSupervisorInput = false
+            step.supervisorAnswerPendingDelivery = false
+            step.supervisorAnswerAuthor = nil
+            step.needsSupervisorInput = false
             // Assignment, not a conditional write: a plain ask after a form must CLEAR the
             // previous round's questionnaire, or the feed keeps rendering a card whose
             // questions this answer never addressed. Below the delivery flag, not between it
             // and the answer — those two are one decision, and
             // `SupervisorAnswerDeliveryPinTests` reads their adjacency as the evidence.
-            task.runs[runIndex].steps[stepIndex].supervisorInquiry = inquiry
-            task.runs[runIndex].steps[stepIndex].supervisorInquiryAnswer = inquiryAnswer
+            step.supervisorInquiry = inquiry
+            step.supervisorInquiryAnswer = inquiryAnswer
 
-            if task.runs[runIndex].steps[stepIndex].status == .needsSupervisorInput {
-                task.runs[runIndex].steps[stepIndex].status = .pending
+            if step.status == .needsSupervisorInput {
+                step.status = .pending
             }
-
-            task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
         }
     }
 
@@ -247,37 +267,27 @@ extension LLMExecutionService {
         // The liveness gate matters doubly here: a post-teardown call would not just
         // mis-write — it would flip a closed/paused task back to `.needsSupervisorInput`
         // and fire the queued-message backstop, which auto-resumes the run.
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return false }
         let clean = question.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var didApply = false
-        let mutated = await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last else { return }
-            guard let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-
-            task.runs[runIndex].steps[stepIndex].supervisorQuestion = clean.isEmpty ? nil : clean
+        let success = await mutateCurrentStep(stepID: stepID, taskID: taskID) { step in
+            step.supervisorQuestion = clean.isEmpty ? nil : clean
             // Written together with the headline so the pair can never describe two different
             // questions. `nil` on a plain ask CLEARS a previous round's form, which is the
             // whole reason this is an assignment rather than a conditional write: a role that
             // asks a form and then asks plainly must not leave the old card standing.
-            task.runs[runIndex].steps[stepIndex].supervisorInquiry = inquiry
-            task.runs[runIndex].steps[stepIndex].supervisorAnswer = nil  // Clear stale answer from previous Q&A
-            task.runs[runIndex].steps[stepIndex].supervisorInquiryAnswer = nil
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerAttachmentPaths = []
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerWasAuto = false
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerPendingDelivery = false
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerAuthor = nil
-            task.runs[runIndex].steps[stepIndex].needsSupervisorInput = true
-            task.runs[runIndex].steps[stepIndex].status = .needsSupervisorInput
-
-            task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
-            didApply = true
+            step.supervisorInquiry = inquiry
+            step.supervisorAnswer = nil  // Clear stale answer from previous Q&A
+            step.supervisorInquiryAnswer = nil
+            step.supervisorAnswerAttachmentPaths = []
+            step.supervisorAnswerWasAuto = false
+            step.supervisorAnswerPendingDelivery = false
+            step.supervisorAnswerAuthor = nil
+            step.needsSupervisorInput = true
+            step.status = .needsSupervisorInput
         }
 
         executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?.runningTask = nil
-        let success = mutated && didApply
-        if success {
+        if success, let delegate {
             // Backstop trigger: when a parallel role (CLAUDE.md "`TeamEngine`
             // runs ready roles in parallel, not serially") lands a question
             // while the engine is already `.needsSupervisorInput` (held there

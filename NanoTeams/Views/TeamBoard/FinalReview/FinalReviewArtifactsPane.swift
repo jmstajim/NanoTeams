@@ -24,8 +24,8 @@ struct FinalReviewArtifactsPane: View {
                     .lineLimit(1)
                     .foregroundStyle(Colors.textSecondary)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
             .background(Colors.surfaceBackground)
 
             TerminalDivider()
@@ -46,8 +46,8 @@ struct FinalReviewArtifactsPane: View {
                             MonoLabel(text: "Additional Artifacts", rule: true)
                             Spacer()
                         }
-                        .padding(.horizontal, Spacing.s)
-                        .padding(.top, Spacing.s)
+                        .padding(.horizontal, Spacing.small)
+                        .padding(.top, Spacing.small)
                         .padding(.bottom, Spacing.xxs)
 
                         ForEach(additionalItems) { item in
@@ -60,7 +60,7 @@ struct FinalReviewArtifactsPane: View {
                         }
                     }
                 }
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
             }
         }
@@ -81,12 +81,6 @@ private struct SelectableArtifactReviewRow: View {
 
     @State private var isHovered = false
 
-    private var rowBackground: Color {
-        if isSelected { return Colors.accentTint }
-        if isHovered { return Colors.surfaceHover }
-        return .clear
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             HStack(spacing: Spacing.xsPlus) {
@@ -102,12 +96,15 @@ private struct SelectableArtifactReviewRow: View {
             }
 
             byline
-                .padding(.leading, Spacing.m + Spacing.xs)
+                .padding(.leading, Spacing.medium + Spacing.xs)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs + 1)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(rowBackground, in: Rectangle())
+        .background(
+            InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered),
+            in: Rectangle()
+        )
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(isSelected ? Colors.accent : Color.clear)

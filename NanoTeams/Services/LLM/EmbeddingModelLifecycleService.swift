@@ -62,6 +62,43 @@ final class EmbeddingModelLifecycleService {
     /// Swap path: a different config is loaded — unload it first. If the
     /// unload throws, we throw `priorUnloadFailedDuringSwap` WITHOUT clearing
     /// local state; the server may still hold the prior instance and we
+    private func adoptExistingInstance(
+        matches: [LoadedModelInstance], for config: EmbeddingConfig
+    ) async {
+        let sameServerPriorID: String? = loaded.flatMap { prior in
+            prior.config.baseURLString.normalizedBaseURL
+                == config.baseURLString.normalizedBaseURL
+                ? prior.instanceID : nil
+        }
+        let adopted = matches.first { $0.instanceID == sameServerPriorID } ?? matches[0]
+        let priorIsAdopted = sameServerPriorID != nil && adopted.instanceID == sameServerPriorID
+        if let prior = loaded, !priorIsAdopted {
+            await unloadPriorDuringAdoption(prior)
+        }
+        loaded = LoadedState(config: config, instanceID: adopted.instanceID)
+        await reapSiblings(
+            matches,
+            ofModel: config.modelName,
+            base: config.baseURLString,
+            excluding: adopted.instanceID,
+            client: client
+        )
+    }
+
+    private func unloadPriorDuringAdoption(_ prior: LoadedState) async {
+        do {
+            try await client.unloadModel(
+                provider: .lmStudio, instanceID: prior.instanceID,
+                baseURLString: prior.config.baseURLString
+            )
+        } catch {
+            onWarning?(
+                "Couldn't unload previous embedding model '\(prior.config.modelName)' on \(prior.config.baseURLString): " +
+                    "\(error.localizedDescription). It may still consume VRAM until the server is restarted."
+            )
+        }
+    }
+
     /// must remember its id for a future retry.
     ///
     /// Throws on load failure with `loaded` reflecting reality (cleared if
@@ -93,53 +130,7 @@ final class EmbeddingModelLifecycleService {
             ChatModelEnsurer.sameModel($0.modelName, config.modelName)
         }
         if !matches.isEmpty {
-            // Prefer re-adopting the instance we already hold when it lives on
-            // the server we just listed: a client-side-only config change
-            // (batchSize/requestTimeout) must not unload a live instance and
-            // then point local state at its dead id.
-            let sameServerPriorID: String? = loaded.flatMap { prior in
-                prior.config.baseURLString.normalizedBaseURL
-                    == config.baseURLString.normalizedBaseURL
-                    ? prior.instanceID : nil
-            }
-            let adopted = matches.first { $0.instanceID == sameServerPriorID } ?? matches[0]
-            let priorIsAdopted = sameServerPriorID != nil
-                && adopted.instanceID == sameServerPriorID
-
-            // If we previously held a DIFFERENT instance (model/URL change),
-            // unload it first — the server already has the one we want.
-            if let prior = loaded, !priorIsAdopted {
-                do {
-                    try await client.unloadModel(
-                        provider: .lmStudio, instanceID: prior.instanceID,
-                        baseURLString: prior.config.baseURLString
-                    )
-                } catch {
-                    // Adoption is more valuable than a perfect prior-unload —
-                    // the prior may live on the same server we're about to
-                    // adopt from, and the next reconcile will clean up. Still
-                    // surface so the user knows VRAM may not have been
-                    // reclaimed on the prior endpoint.
-                    onWarning?(
-                        "Couldn't unload previous embedding model '\(prior.config.modelName)' on \(prior.config.baseURLString): " +
-                            "\(error.localizedDescription). It may still consume VRAM until the server is restarted."
-                    )
-                }
-            }
-            loaded = LoadedState(config: config, instanceID: adopted.instanceID)
-
-            // Reap sibling duplicates (the `:2`/`:3` pile-up a past
-            // listing-failure session left behind). Soft-warn on failure —
-            // the goal state ("model available") already holds, and failing
-            // Exploratory Search over VRAM hygiene would be backwards. Reuse
-            // the listing we already have (`matches`).
-            await reapSiblings(
-                matches,
-                ofModel: config.modelName,
-                base: config.baseURLString,
-                excluding: adopted.instanceID,
-                client: client
-            )
+            await adoptExistingInstance(matches: matches, for: config)
             return
         }
 

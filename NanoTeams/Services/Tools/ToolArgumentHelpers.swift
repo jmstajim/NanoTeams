@@ -194,8 +194,8 @@ nonisolated func optionalString(_ args: [String: Any], _ key: String) -> String?
 /// coercion lets downstream validators (whitelists, ID matchers) produce the
 /// actionable error. Trims whitespace; returns nil for absent / empty results.
 nonisolated func extractString(_ args: [String: Any], _ key: String) -> String? {
-    func nonEmpty(_ s: String) -> String? {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    func nonEmpty(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
     func lookup(in dict: [String: Any]) -> String? {
@@ -225,22 +225,22 @@ nonisolated func extractString(_ args: [String: Any], _ key: String) -> String? 
 /// `Int(1e300)` is a runtime crash, and that literal can arrive straight from
 /// a model's JSON.
 nonisolated private func coerceInt(_ value: Any?) -> Int? {
-    if let num = value as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+    if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
         return nil
     }
-    if let intVal = value as? Int {
-        return intVal
+    if let intValue = value as? Int {
+        return intValue
     }
-    if let doubleVal = value as? Double {
-        return Int(exactly: doubleVal.rounded(.towardZero))
+    if let doubleValue = value as? Double {
+        return Int(exactly: doubleValue.rounded(.towardZero))
     }
-    if let stringVal = value as? String {
-        let trimmed = stringVal.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let intVal = Int(trimmed) {
-            return intVal
+    if let stringValue = value as? String {
+        let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let intValue = Int(trimmed) {
+            return intValue
         }
-        if let doubleVal = Double(trimmed) {
-            return Int(exactly: doubleVal.rounded(.towardZero))
+        if let doubleValue = Double(trimmed) {
+            return Int(exactly: doubleValue.rounded(.towardZero))
         }
     }
     return nil
@@ -251,8 +251,8 @@ nonisolated func optionalInt(_ args: [String: Any], _ key: String) -> Int? {
 }
 
 nonisolated func requiredInt(_ args: [String: Any], _ key: String) throws -> Int {
-    if let intVal = coerceInt(args[key]) {
-        return intVal
+    if let intValue = coerceInt(args[key]) {
+        return intValue
     }
     // Present but uncoercible is a different failure than absent — say so.
     // JSON `null` counts as absent: the model omitted a value, it didn't
@@ -275,15 +275,17 @@ nonisolated func requiredInt(_ args: [String: Any], _ key: String) throws -> Int
 /// drop). Only unambiguous spellings are honored; anything else keeps the
 /// caller's default rather than inventing truthiness for a destructive flag.
 nonisolated func coerceBool(_ value: Any?) -> Bool? {
-    if let num = value as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
-        return num.boolValue
+    if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+        return number.boolValue
     }
-    if let intVal = value as? Int {
+    if let intValue = value as? Int {
         // Exactly 0/1 — an out-of-range int is ambiguous garbage, not a boolean.
-        return intVal == 1 ? true : (intVal == 0 ? false : nil)
+        if intValue == 1 { return true }
+        if intValue == 0 { return false }
+        return nil
     }
-    if let stringVal = value as? String {
-        switch stringVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    if let stringValue = value as? String {
+        switch stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "true", "yes", "1": return true
         case "false", "no", "0": return false
         default: return nil
@@ -311,45 +313,66 @@ nonisolated func argumentTypeViolations(args: [String: Any], schema: JSONSchema)
     var violations: [String] = []
     for key in properties.keys.sorted() {
         guard let value = args[key], !(value is NSNull), let property = properties[key] else { continue }
-        let received = ToolArgumentError.jsonTypeName(of: value)
-        switch property.type {
-        case "boolean":
-            if coerceBool(value) == nil {
-                violations.append("`\(key)` must be a boolean — send true or false; received \(received).")
-            }
-        case "integer":
-            guard let intValue = coerceInt(value) else {
-                violations.append("`\(key)` must be an integer; received \(received).")
-                break
-            }
-            if let min = property.minimum, let max = property.maximum, (intValue < min || intValue > max) {
-                violations.append("`\(key)` must be between \(min) and \(max); received \(intValue).")
-            } else if let min = property.minimum, intValue < min {
-                violations.append("`\(key)` must be >= \(min); received \(intValue).")
-            } else if let max = property.maximum, intValue > max {
-                violations.append("`\(key)` must be <= \(max); received \(intValue).")
-            }
-        case "string":
-            if let violation = stringEnumViolation(key: key, value: value, property: property, received: received) {
-                violations.append(violation)
-            }
-        case "array":
-            if coerceStringArray(value) == nil, !(value is [Any]) {
-                // "of strings" only when the schema says so. Every built-in tool's array IS
-                // of strings, so the phrase was true until an external MCP server declared
-                // one of objects — and then the refusal named a shape the server does not
-                // want, which is a false diagnosis (playbook R1.8.5) in the one message the
-                // model has to act on.
-                let element = property.items?.type == "string" ? " of strings" : ""
-                violations.append("`\(key)` must be an array\(element); received \(received).")
-            } else if let violation = stringArrayEnumViolation(key: key, value: value, property: property) {
-                violations.append(violation)
-            }
-        default:
-            continue
+        if let violation = propertyViolation(key: key, value: value, property: property) {
+            violations.append(violation)
         }
     }
     return violations
+}
+
+nonisolated private func propertyViolation(
+    key: String, value: Any, property: JSONSchemaProperty
+) -> String? {
+    let received = ToolArgumentError.jsonTypeName(of: value)
+    switch property.type {
+    case "boolean":
+        return coerceBool(value) == nil
+            ? "`\(key)` must be a boolean — send true or false; received \(received)."
+            : nil
+    case "integer":
+        return integerViolation(key: key, value: value, property: property, received: received)
+    case "string":
+        return stringEnumViolation(key: key, value: value, property: property, received: received)
+    case "array":
+        return arrayViolation(key: key, value: value, property: property, received: received)
+    default:
+        return nil
+    }
+}
+
+nonisolated private func integerViolation(
+    key: String, value: Any, property: JSONSchemaProperty, received: String
+) -> String? {
+    guard let intValue = coerceInt(value) else {
+        return "`\(key)` must be an integer; received \(received)."
+    }
+    return integerBoundViolation(
+        key: key, intValue: intValue, minimum: property.minimum, maximum: property.maximum)
+}
+
+nonisolated private func integerBoundViolation(
+    key: String, intValue: Int, minimum: Int?, maximum: Int?
+) -> String? {
+    if let minimum, let maximum, intValue < minimum || intValue > maximum {
+        return "`\(key)` must be between \(minimum) and \(maximum); received \(intValue)."
+    }
+    if let minimum, intValue < minimum {
+        return "`\(key)` must be >= \(minimum); received \(intValue)."
+    }
+    if let maximum, intValue > maximum {
+        return "`\(key)` must be <= \(maximum); received \(intValue)."
+    }
+    return nil
+}
+
+nonisolated private func arrayViolation(
+    key: String, value: Any, property: JSONSchemaProperty, received: String
+) -> String? {
+    if coerceStringArray(value) == nil, !(value is [Any]) {
+        let element = property.items?.type == "string" ? " of strings" : ""
+        return "`\(key)` must be an array\(element); received \(received)."
+    }
+    return stringArrayEnumViolation(key: key, value: value, property: property)
 }
 
 /// Best-effort `[String]` extraction. A one-element list emitted as a bare
@@ -360,11 +383,11 @@ nonisolated func argumentTypeViolations(args: [String: Any], schema: JSONSchema)
 nonisolated private func coerceStringArray(_ value: Any?) -> [String]? {
     // Exact match first, so an explicitly empty list stays empty rather than
     // collapsing to nil.
-    if let arrayVal = value as? [String] {
-        return arrayVal
+    if let arrayValue = value as? [String] {
+        return arrayValue
     }
-    if let stringVal = value as? String {
-        let trimmed = stringVal.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let stringValue = value as? String {
+        let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : [trimmed]
     }
     if let anyArray = value as? [Any] {
@@ -454,37 +477,38 @@ nonisolated func normalizingEnumArguments(_ args: [String: Any], schema: JSONSch
     var out = args
     for (key, property) in properties {
         guard let value = out[key], !(value is NSNull) else { continue }
-        switch property.type {
-        case "string":
-            guard let allowed = property.enumValues, !allowed.isEmpty,
-                  let raw = value as? String else { continue }
-            let lookup = canonicalEnumLookup(allowed)
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let canonical = lookup[trimmed] {
-                out[key] = canonical
-            }
-        case "array":
-            guard property.items?.type == "string",
-                  let allowed = property.items?.enumValues, !allowed.isEmpty else { continue }
-            let lookup = canonicalEnumLookup(allowed)
-            if let rawList = value as? [String] {
-                var normalizedList: [String] = []
-                normalizedList.reserveCapacity(rawList.count)
-                for elem in rawList {
-                    let trimmed = elem.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    normalizedList.append(lookup[trimmed] ?? elem)
-                }
-                out[key] = normalizedList
-            } else if let raw = value as? String {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let canonical = lookup[trimmed] {
-                    out[key] = canonical
-                }
-            }
-        default:
-            continue
-        }
+        out[key] = normalizedEnumValue(value, for: property)
     }
     return out
+}
+
+nonisolated private func normalizedEnumValue(_ value: Any, for property: JSONSchemaProperty) -> Any {
+    switch property.type {
+    case "string":
+        guard let allowed = property.enumValues, !allowed.isEmpty,
+              let raw = value as? String else { return value }
+        return canonicalEnumValue(raw, lookup: canonicalEnumLookup(allowed))
+    case "array":
+        guard property.items?.type == "string",
+              let allowed = property.items?.enumValues, !allowed.isEmpty else { return value }
+        return normalizedEnumArrayValue(value, lookup: canonicalEnumLookup(allowed))
+    default:
+        return value
+    }
+}
+
+nonisolated private func canonicalEnumValue(_ raw: String, lookup: [String: String]) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lookup[trimmed] ?? raw
+}
+
+nonisolated private func normalizedEnumArrayValue(_ value: Any, lookup: [String: String]) -> Any {
+    if let rawList = value as? [String] {
+        return rawList.map { canonicalEnumValue($0, lookup: lookup) }
+    }
+    if let raw = value as? String {
+        return canonicalEnumValue(raw, lookup: lookup)
+    }
+    return value
 }
 

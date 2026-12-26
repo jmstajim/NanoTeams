@@ -250,10 +250,10 @@ final class ToolArgumentVocabularyTests: XCTestCase {
         XCTAssertTrue(notesTrue[0].contains("`ignore_case` as `case_sensitive`"), notesTrue[0])
         XCTAssertTrue(V.isNote(notesTrue[0]), notesTrue[0])
 
-        guard case .applied(let invertedStr, _) = V.apply(
+        guard case .applied(let invertedString, _) = V.apply(
             toolName: "search", args: ["query": "x", "ignore_case": "no"], declared: dec, vocabulary: vocab)
         else { return XCTFail("expected applied") }
-        XCTAssertEqual(invertedStr["case_sensitive"] as? Bool, true, "ignore_case=no -> case_sensitive=true")
+        XCTAssertEqual(invertedString["case_sensitive"] as? Bool, true, "ignore_case=no -> case_sensitive=true")
 
         guard case .applied(let nonInverted, let notesPlain) = V.apply(
             toolName: "search", args: ["query": "x", "exact_case": "yes"], declared: dec, vocabulary: vocab)

@@ -1,8 +1,10 @@
 import Foundation
+@testable import NanoTeams
 
 /// The test bundle's principal class. XCTest instantiates the bundle's `NSPrincipalClass` once per
 /// test host — on the main thread, before the first test — which makes it the one hook that reaches
-/// every test class without any of them saying so. Its only job is `MainQueueKeepAlive.install()`.
+/// every test class without any of them saying so. It installs `MainQueueKeepAlive` and registers
+/// `ToolDefinitionRecord.registerDefaultSchemas()` for standalone unit tests.
 ///
 /// The key is `INFOPLIST_KEY_NSPrincipalClass = NanoTeamsTestBundlePrincipal` in both NanoTeamsTests
 /// configurations of `project.pbxproj`, and it names the `@objc` name below: rename one, rename the
@@ -13,6 +15,7 @@ import Foundation
 final class TestBundlePrincipal: NSObject {
     override init() {
         super.init()
+        ToolDefinitionRecord.registerDefaultSchemas()
         MainQueueKeepAlive.install()
     }
 }

@@ -175,7 +175,7 @@ nonisolated final class FileSystemWatcher: @unchecked Sendable {
                     guard let info = info, numEvents > 0 else { return }
                     let watcher = Unmanaged<FileSystemWatcher>.fromOpaque(info).takeUnretainedValue()
                     watcher.handleCallback(
-                        numEvents: numEvents,
+                        eventCount: numEvents,
                         eventPaths: eventPaths,
                         eventFlags: eventFlags
                     )
@@ -303,14 +303,14 @@ nonisolated final class FileSystemWatcher: @unchecked Sendable {
     /// FSEvents callback entry point (runs on `queue`). Decodes the default C-array
     /// (`char **`) eventPaths and hands the batch to `shouldWake`.
     fileprivate func handleCallback(
-        numEvents: Int,
+        eventCount: Int,
         eventPaths: UnsafeMutableRawPointer,
         eventFlags: UnsafePointer<FSEventStreamEventFlags>
     ) {
         let paths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>?.self)
         let dirFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
         let mustScanFlag = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)
-        let events = (0..<numEvents).map { i in
+        let events = (0..<eventCount).map { i in
             Event(path: paths[i].map { String(cString: $0) },
                   isDirectory: (eventFlags[i] & dirFlag) != 0,
                   mustScanSubDirs: (eventFlags[i] & mustScanFlag) != 0)

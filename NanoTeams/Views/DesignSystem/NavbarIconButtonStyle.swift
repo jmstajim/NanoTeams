@@ -16,7 +16,7 @@ import SwiftUI
 /// `.nt-iconbtn:hover { background: var(--nt-hover); color: var(--nt-text); }`
 ///
 /// Square 28×28pt cell — matches the `.terminalSecondary` button's
-/// `minHeight: Spacing.l + Spacing.s` (28pt) so the navbar's pause / resume
+/// `minHeight: Spacing.large + Spacing.small` (28pt) so the navbar's pause / resume
 /// affordance and the action cluster sit on the same baseline. DS specifies
 /// `control-h-sm = 24px`, `control-h = 30px` — 28pt slots between the two,
 /// chosen to lock baseline alignment with the existing secondary button.
@@ -32,9 +32,17 @@ struct NavbarIconButtonStyle: ButtonStyle {
         @State private var isHovered = false
 
         var body: some View {
-            configuration.label
+            let opacity: Double
+            if !isEnabled {
+                opacity = 0.4
+            } else if configuration.isPressed {
+                opacity = 0.7
+            } else {
+                opacity = 1
+            }
+            return configuration.label
                 .modifier(NavbarIconCellChrome(isHovered: isHovered))
-                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+                .opacity(opacity)
                 .trackHover($isHovered)
         }
     }
@@ -61,10 +69,10 @@ private struct NavbarIconCellChrome: ViewModifier {
             // DS color binding — `color: var(--nt-text-2)` at rest, brightens to
             // `var(--nt-text)` on hover (IconButton.jsx).
             .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
-            // 28pt cell = `Spacing.l + Spacing.s` — the `.terminalSecondary`
+            // 28pt cell = `Spacing.large + Spacing.small` — the `.terminalSecondary`
             // button's minHeight, so the navbar icon cells and the pause/resume
             // secondary button share one baseline and can't drift if the grid retunes.
-            .frame(width: Spacing.l + Spacing.s, height: Spacing.l + Spacing.s)
+            .frame(width: Spacing.large + Spacing.small, height: Spacing.large + Spacing.small)
             .background(isHovered ? Colors.surfaceHover : .clear)
             .overlay(
                 Rectangle()

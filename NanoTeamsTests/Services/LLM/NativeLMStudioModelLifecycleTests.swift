@@ -38,9 +38,9 @@ final class NativeLMStudioModelLifecycleTests: XCTestCase {
 
     private func decodeJSON(_ data: Data?) -> [String: Any] {
         guard let data,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
-        return obj
+        return object
     }
 
     // MARK: - load happy path

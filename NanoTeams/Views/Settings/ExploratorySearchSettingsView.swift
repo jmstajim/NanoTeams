@@ -11,7 +11,7 @@ struct ExploratorySearchSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 ExploratorySearchToggleCard(
                     config: config,
                     onChanged: {
@@ -51,7 +51,7 @@ struct ExploratorySearchSettingsView: View {
 
                 ExploratorySearchThresholdsCard(config: config)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

@@ -38,6 +38,27 @@ nonisolated enum JudgePromptSkeleton {
         """
     }
 
+    /// The full system prompt shared by fenced tool-call judges.
+    static func judgeSystemPrompt(
+        identity: String,
+        inputs: String,
+        extraGuidance: [String] = [],
+        restrictionDisplayName: String,
+        restrictionGuidance: String,
+        noun: String = "call",
+        exampleReason: String
+    ) -> String {
+        var lines = [identity, inputs]
+        lines.append(contentsOf: extraGuidance)
+        lines.append(contentsOf: [
+            "Restriction level: \(restrictionDisplayName)",
+            restrictionGuidance,
+            certaintyConstraint(noun: noun),
+            outputContract(noun: noun, exampleReason: exampleReason),
+        ])
+        return lines.joined(separator: "\n")
+    }
+
     /// The two characters that would break a JSON string literal, escaped. Control characters
     /// are not: the reason is a fixed sentence of this app's, and no judge's contains one. The
     /// escape leaves every current reason byte-identical.

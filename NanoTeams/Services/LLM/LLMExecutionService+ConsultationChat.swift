@@ -20,8 +20,10 @@ extension LLMExecutionService {
             let newArtifacts = collectNewArtifacts(
                 run: run, alreadyInjected: chat.injectedArtifactIDs
             )
-            if let updateMsg = buildArtifactUpdateMessage(newArtifacts) {
-                chat.messages.append(LLMMessage(role: .user, content: updateMsg))
+            if let updateMessage = PromptBuilder.buildArtifactSection(
+                heading: "New artifacts", artifacts: newArtifacts, cap: 1500,
+                artifactReader: readArtifactContent) {
+                chat.messages.append(LLMMessage(role: .user, content: updateMessage))
                 chat.injectedArtifactIDs.formUnion(newArtifacts.map(\.id))
             }
             return chat
@@ -47,13 +49,17 @@ extension LLMExecutionService {
 
         // Inject the role's own artifacts
         let roleStep = run.steps.first(where: { $0.effectiveRoleID == roleID })
-        if let artifactContext = buildOwnArtifactsContext(roleStep?.artifacts ?? []) {
+        if let artifactContext = PromptBuilder.buildArtifactSection(
+            heading: "Your artifacts", artifacts: roleStep?.artifacts ?? [], cap: 2000,
+            artifactReader: readArtifactContent) {
             messages.append(LLMMessage(role: .user, content: artifactContext))
         }
 
         // Inject upstream artifacts
         let upstreamArtifacts = collectUpstreamArtifacts(run: run, excludeRoleID: roleID)
-        if let context = buildUpstreamArtifactsContext(upstreamArtifacts) {
+        if let context = PromptBuilder.buildArtifactSection(
+            heading: "Available team artifacts", artifacts: upstreamArtifacts, cap: 1500,
+            artifactReader: readArtifactContent) {
             messages.append(LLMMessage(role: .user, content: context))
         }
 
@@ -154,24 +160,6 @@ extension LLMExecutionService {
     // required-artifacts block: one `## `/`### ` shape and one "(content not available)"
     // for an unreadable body, on every path a model reads artifacts (R1.3.2). Each returns
     // `nil` for no artifacts, so no caller appends a heading over nothing.
-
-    private func buildOwnArtifactsContext(_ artifacts: [Artifact]) -> String? {
-        PromptBuilder.buildArtifactSection(
-            heading: "Your artifacts", artifacts: artifacts, cap: 2000,
-            artifactReader: readArtifactContent)
-    }
-
-    private func buildUpstreamArtifactsContext(_ artifacts: [Artifact]) -> String? {
-        PromptBuilder.buildArtifactSection(
-            heading: "Available team artifacts", artifacts: artifacts, cap: 1500,
-            artifactReader: readArtifactContent)
-    }
-
-    private func buildArtifactUpdateMessage(_ artifacts: [Artifact]) -> String? {
-        PromptBuilder.buildArtifactSection(
-            heading: "New artifacts", artifacts: artifacts, cap: 1500,
-            artifactReader: readArtifactContent)
-    }
 
     func readArtifactContent(_ artifact: Artifact) -> String? {
         guard let workFolderRoot = delegate?.workFolderURL else { return nil }

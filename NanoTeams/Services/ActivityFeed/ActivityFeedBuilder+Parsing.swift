@@ -8,99 +8,82 @@ nonisolated extension ActivityFeedBuilder {
     /// Returns the cleaned text (nil if empty after stripping) and extracted file paths.
     /// All header patterns are line-anchored — bare phrases inside body text don't trigger.
     static func stripAttachedFiles(from text: String) -> (text: String?, paths: [String], clippedTexts: [String]) {
-        var remaining = text
-        var paths: [String] = []
-        var clippedTexts: [String] = []
+        let attachedSection = extractAttachedFilePaths(from: text)
+        let withoutEmbedded = stripEmbeddedFileSection(from: attachedSection.remaining)
+        let clipSection = extractClippedSections(from: withoutEmbedded)
+        let skillSection = extractSkillSections(from: clipSection.remaining)
+        let trimmed = skillSection.remaining.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed.isEmpty ? nil : trimmed, attachedSection.paths, clipSection.clips + skillSection.clips)
+    }
 
-        // Extract "## Attached Files" section (line-anchored).
-        let fileSepPattern = "^## Attached Files$"
-        if let regex = try? NSRegularExpression(pattern: fileSepPattern, options: [.anchorsMatchLines]) {
-            let nsRemaining = remaining as NSString
-            let matches = regex.matches(in: remaining, range: NSRange(location: 0, length: nsRemaining.length))
-            if let firstMatch = matches.first {
-                let after = nsRemaining.substring(from: firstMatch.range.upperBound)
-                remaining = nsRemaining.substring(to: firstMatch.range.location)
-                paths = after
-                    .components(separatedBy: .newlines)
-                    .compactMap { line -> String? in
-                        let trimmed = line.trimmingCharacters(in: .whitespaces)
-                        guard trimmed.hasPrefix("- ") else { return nil }
-                        let path = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                        return path.isEmpty ? nil : path
-                    }
+    private static func matches(pattern: String, in text: String) -> (nsText: NSString, matches: [NSTextCheckingResult]) {
+        let nsText = text as NSString
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else {
+            return (nsText, [])
+        }
+        let found = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        return (nsText, found)
+    }
+
+    private static func extractAttachedFilePaths(from text: String) -> (remaining: String, paths: [String]) {
+        let scanned = matches(pattern: "^## Attached Files$", in: text)
+        guard let firstMatch = scanned.matches.first else { return (text, []) }
+        let after = scanned.nsText.substring(from: firstMatch.range.upperBound)
+        let remaining = scanned.nsText.substring(to: firstMatch.range.location)
+        let paths = after
+            .components(separatedBy: .newlines)
+            .compactMap { line -> String? in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("- ") else { return nil }
+                let path = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                return path.isEmpty ? nil : path
+            }
+        return (remaining, paths)
+    }
+
+    private static func stripEmbeddedFileSection(from text: String) -> String {
+        let scanned = matches(pattern: "^## Attached File: [^\n]+$", in: text)
+        guard let firstMatch = scanned.matches.first else { return text }
+        return scanned.nsText.substring(to: firstMatch.range.location)
+    }
+
+    private static func extractClippedSections(from text: String) -> (remaining: String, clips: [String]) {
+        let scanned = matches(pattern: "^## Clipped Text(?: \u{2014} [^\n]+)?$", in: text)
+        guard let firstMatch = scanned.matches.first else { return (text, []) }
+        let headerRanges = scanned.matches.map(\.range)
+        let clips = sectionBodies(in: scanned.nsText, headerRanges: headerRanges).compactMap { body -> String? in
+            let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return (scanned.nsText.substring(to: firstMatch.range.location), clips)
+    }
+
+    private static func extractSkillSections(from text: String) -> (remaining: String, clips: [String]) {
+        let scanned = matches(pattern: SkillConstants.stripPattern, in: text)
+        guard let firstMatch = scanned.matches.first else { return (text, []) }
+        let headerRanges = scanned.matches.map(\.range)
+        let bodies = sectionBodies(in: scanned.nsText, headerRanges: headerRanges)
+        var clips: [String] = []
+        for (headerRange, rawBody) in zip(headerRanges, bodies) {
+            let headerLine = scanned.nsText.substring(with: headerRange)
+            let name = String(headerLine.dropFirst(SkillConstants.promptHeaderPrefix.count))
+                .trimmingCharacters(in: .whitespaces)
+            let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, !body.isEmpty {
+                clips.append(SkillClip(name: name, body: body).encoded())
             }
         }
+        return (scanned.nsText.substring(to: firstMatch.range.location), clips)
+    }
 
-        // Strip "## Attached File: filename" sections (embedded file contents) — before clips
-        // so embedded file content doesn't leak into the last clip's body.
-        let embeddedFilePattern = "^## Attached File: [^\n]+$"
-        if let regex = try? NSRegularExpression(pattern: embeddedFilePattern, options: [.anchorsMatchLines]) {
-            let nsRemaining = remaining as NSString
-            let matches = regex.matches(in: remaining, range: NSRange(location: 0, length: nsRemaining.length))
-            if let firstMatch = matches.first {
-                remaining = nsRemaining.substring(to: firstMatch.range.location)
-            }
+    private static func sectionBodies(in nsText: NSString, headerRanges: [NSRange]) -> [String] {
+        headerRanges.enumerated().map { position, headerRange in
+            let contentStart = headerRange.upperBound
+            let contentEnd = position + 1 < headerRanges.count
+                ? headerRanges[position + 1].location
+                : nsText.length
+            return nsText.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
         }
-
-        // Extract "## Clipped Text" / "## Clipped Text — metadata" sections (line-anchored).
-        let clipPattern = "^## Clipped Text(?: \u{2014} [^\n]+)?$"
-        if let regex = try? NSRegularExpression(pattern: clipPattern, options: [.anchorsMatchLines]) {
-            let nsRemaining = remaining as NSString
-            let matches = regex.matches(in: remaining, range: NSRange(location: 0, length: nsRemaining.length))
-            if !matches.isEmpty {
-                // Collect clip content between headers (or after last header until end).
-                let headerRanges = matches.map { $0.range }
-                for i in 0..<headerRanges.count {
-                    let contentStart = headerRanges[i].upperBound
-                    let contentEnd = i + 1 < headerRanges.count
-                        ? headerRanges[i + 1].location
-                        : nsRemaining.length
-                    let clip = nsRemaining.substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !clip.isEmpty {
-                        clippedTexts.append(clip)
-                    }
-                }
-                // Remove all clip sections from remaining text.
-                if let firstMatch = headerRanges.first {
-                    remaining = nsRemaining.substring(to: firstMatch.location)
-                }
-            }
-        }
-
-        // Extract "## Skill: <name>" sections (line-anchored). Runs AFTER the clip
-        // block: skills precede clips in built strings, so cutting clips first
-        // leaves [text][skills]. Each section is re-encoded as a SkillClip
-        // (display form) and appended to clippedTexts, so the same cell renderers
-        // that parse staged clips render feed chips — the tuple shape is unchanged.
-        if let regex = try? NSRegularExpression(pattern: SkillConstants.stripPattern, options: [.anchorsMatchLines]) {
-            let nsRemaining = remaining as NSString
-            let matches = regex.matches(in: remaining, range: NSRange(location: 0, length: nsRemaining.length))
-            if !matches.isEmpty {
-                for i in 0..<matches.count {
-                    let headerRange = matches[i].range
-                    let headerLine = nsRemaining.substring(with: headerRange)
-                    let name = String(headerLine.dropFirst(SkillConstants.promptHeaderPrefix.count))
-                        .trimmingCharacters(in: .whitespaces)
-                    let contentStart = headerRange.upperBound
-                    let contentEnd = i + 1 < matches.count
-                        ? matches[i + 1].range.location
-                        : nsRemaining.length
-                    let body = nsRemaining
-                        .substring(with: NSRange(location: contentStart, length: contentEnd - contentStart))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty, !body.isEmpty {
-                        clippedTexts.append(SkillClip(name: name, body: body).encoded())
-                    }
-                }
-                if let firstMatch = matches.first {
-                    remaining = nsRemaining.substring(to: firstMatch.range.location)
-                }
-            }
-        }
-
-        let trimmed = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.isEmpty ? nil : trimmed, paths, clippedTexts)
     }
 
     /// Reads a step's persisted artifact file contents into a set (untruncated, raw
@@ -217,13 +200,13 @@ nonisolated extension ActivityFeedBuilder {
     /// `NSTextView` across the streaming → committed flip. Branching at
     /// the dispatcher between `EmptyView()` and `MessageBubbleView` would
     /// cross `_ConditionalContent` arms and remount the text view.
-    static func shouldSuppressEmptySupervisorMessage(_ msg: LLMMessage) -> Bool {
-        guard msg.sourceContext == .supervisorMessage else { return false }
-        let hasThinking = msg.thinking
+    static func shouldSuppressEmptySupervisorMessage(_ message: LLMMessage) -> Bool {
+        guard message.sourceContext == .supervisorMessage else { return false }
+        let hasThinking = message.thinking
             .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             ?? false
         if hasThinking { return false }
-        let inputs = bubbleDisplayInputs(raw: msg.displayContent, isSupervisorMessage: true)
+        let inputs = bubbleDisplayInputs(raw: message.displayContent, isSupervisorMessage: true)
         let textEmpty = inputs.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return textEmpty && inputs.paths.isEmpty && inputs.clippedTexts.isEmpty
     }

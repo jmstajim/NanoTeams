@@ -140,27 +140,27 @@ final class MeetingCoordinatorTests: XCTestCase {
 
     func testBuildTurnMessage_includesTopicAndParticipants() {
         let (meeting, context) = makeMeetingAndContext(topic: "Design review")
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .techLead,
             meeting: meeting,
             context: context
         )
-        XCTAssertTrue(msg.contains("Design review"))
-        XCTAssertTrue(msg.contains("## Team meeting"))
+        XCTAssertTrue(message.contains("Design review"))
+        XCTAssertTrue(message.contains("## Team meeting"))
     }
 
     func testBuildTurnMessage_includesAdditionalContext() {
         var (meeting, context) = makeMeetingAndContext(topic: "API design")
         meeting.context = "We need to decide on REST vs GraphQL"
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .techLead,
             meeting: meeting,
             context: context
         )
-        XCTAssertTrue(msg.contains("REST vs GraphQL"))
-        XCTAssertTrue(msg.contains("### Context\nWe need to decide on REST vs GraphQL"),
-                      "the context is a nested heading under `## Team meeting`, not a `Context:` label: \(msg)")
-        XCTAssertFalse(msg.contains("Context: "), msg)
+        XCTAssertTrue(message.contains("REST vs GraphQL"))
+        XCTAssertTrue(message.contains("### Context\nWe need to decide on REST vs GraphQL"),
+                      "the context is a nested heading under `## Team meeting`, not a `Context:` label: \(message)")
+        XCTAssertFalse(message.contains("Context: "), message)
     }
 
     func testBuildTurnDirective_changeRequestVote_carriesTheVoteContractEveryTurn() {
@@ -177,12 +177,12 @@ final class MeetingCoordinatorTests: XCTestCase {
 
     func testBuildTurnMessage_noMessages_noDiscussionSection() {
         let (meeting, context) = makeMeetingAndContext(topic: "First topic")
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .techLead,
             meeting: meeting,
             context: context
         )
-        XCTAssertFalse(msg.contains("Discussion so far"))
+        XCTAssertFalse(message.contains("Discussion so far"))
     }
 
     func testBuildTurnMessage_withMessages_includesDiscussion() {
@@ -192,13 +192,13 @@ final class MeetingCoordinatorTests: XCTestCase {
             role: .productManager, content: "I think we should...",
             messageType: .proposal
         ))
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .techLead,
             meeting: meeting,
             context: context
         )
-        XCTAssertTrue(msg.contains("Discussion so far"))
-        XCTAssertTrue(msg.contains("I think we should..."))
+        XCTAssertTrue(message.contains("Discussion so far"))
+        XCTAssertTrue(message.contains("I think we should..."))
     }
 
     func testBuildTurnMessage_coordinatorNearEnd_wrapUpMessage() {
@@ -212,22 +212,22 @@ final class MeetingCoordinatorTests: XCTestCase {
                 messageType: .discussion
             ))
         }
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: context.coordinatorRole,
             meeting: meeting,
             context: context
         )
-        XCTAssertTrue(msg.contains("Final turns: summarize"))
+        XCTAssertTrue(message.contains("Final turns: summarize"))
     }
 
     func testBuildTurnMessage_nonCoordinator_genericMessage() {
         let (meeting, context) = makeMeetingAndContext(topic: "Topic")
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .softwareEngineer,
             meeting: meeting,
             context: context
         )
-        XCTAssertTrue(msg.contains("Be concise and focused"))
+        XCTAssertTrue(message.contains("Be concise and focused"))
     }
 
     func testBuildTurnMessage_discussionClub_concisenessVaries() {
@@ -236,10 +236,10 @@ final class MeetingCoordinatorTests: XCTestCase {
             topic: "Discussion", limits: limits, templateID: "discussionClub"
         )
         // Early turn (0 messages, turnNumber=1): "3-5 sentences"
-        let earlyMsg = Self.composedTurnMessage(
+        let earlyMessage = Self.composedTurnMessage(
             speaker: .theAgreeable, meeting: meeting, context: context
         )
-        XCTAssertTrue(earlyMsg.contains("3-5 sentences"))
+        XCTAssertTrue(earlyMessage.contains("3-5 sentences"))
 
         // Late turn: add enough messages for final remarks
         for _ in 0..<8 {
@@ -249,10 +249,10 @@ final class MeetingCoordinatorTests: XCTestCase {
                 messageType: .discussion
             ))
         }
-        let lateMsg = Self.composedTurnMessage(
+        let lateMessage = Self.composedTurnMessage(
             speaker: .theAgreeable, meeting: meeting, context: context
         )
-        XCTAssertTrue(lateMsg.contains("Final remarks only"))
+        XCTAssertTrue(lateMessage.contains("Final remarks only"))
     }
 
     // MARK: - buildTurnMessage: Auto mode (initiator IS the coordinator)
@@ -324,12 +324,12 @@ final class MeetingCoordinatorTests: XCTestCase {
                 messageType: .discussion
             ))
         }
-        let msg = Self.composedTurnMessage(
+        let message = Self.composedTurnMessage(
             speaker: .softwareEngineer, meeting: meeting, context: context
         )
-        XCTAssertTrue(msg.contains("Provide your input"))
-        XCTAssertFalse(msg.contains("Final turns"))
-        XCTAssertFalse(msg.contains("As coordinator"))
+        XCTAssertTrue(message.contains("Provide your input"))
+        XCTAssertFalse(message.contains("Final turns"))
+        XCTAssertFalse(message.contains("As coordinator"))
     }
 
     // MARK: - Helpers

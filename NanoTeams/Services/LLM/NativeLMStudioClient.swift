@@ -16,7 +16,7 @@ import Foundation
 /// - SSE uses named `event:` lines (18 event types) instead of JSON `type` field
 /// - Token stats come from `stats.tokens_in/tokens_out`
 /// - Models endpoint is `/api/v1/models`
-nonisolated struct NativeLMStudioClient: LLMClient {
+nonisolated struct NativeLMStudioClient: LoggedStreamLLMClient {
 
     let session: any NetworkSession
     let tokenResolver: any LLMTokenResolver
@@ -38,231 +38,132 @@ nonisolated struct NativeLMStudioClient: LLMClient {
 
     // MARK: - Public API
 
-    func streamChat(
+    private struct NativeStreamAccumulator: LLMHTTP.StreamAccumulatorState {
+        var content = ""
+        var thinking = ""
+        var usage: TokenUsage?
+        var prefill: ServerPrefillReport?
+        var generationRate: Double?
+        var reasoningTokens: Int?
+        var loggedToolCalls: [StreamEvent.ToolCallDelta] { [] }
+
+        mutating func apply(
+            _ event: SSEEventParser.ParsedEvent,
+            continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+        ) throws {
+            switch event {
+            case .contentDelta(let delta):
+                content += delta
+                continuation.yield(StreamEvent(contentDelta: delta))
+            case .thinkingDelta(let delta):
+                thinking += delta
+                continuation.yield(StreamEvent(thinkingDelta: delta))
+            case .chatEnd(let eventUsage, let eventPrefill, let rate, let eventReasoningTokens):
+                usage = eventUsage
+                prefill = eventPrefill
+                generationRate = rate
+                reasoningTokens = eventReasoningTokens
+            case .error(let message):
+                throw LLMClientError.providerError(message)
+            case .processingProgress(let progress):
+                continuation.yield(StreamEvent(processingProgress: progress))
+            case .ignored:
+                break
+            }
+        }
+
+        var hasTerminalMetrics: Bool {
+            usage != nil || prefill != nil || generationRate != nil || reasoningTokens != nil
+        }
+    }
+
+    func runStreamChat(
         config: LLMConfig,
         messages: [ChatMessage],
         tools: [ToolSchema],
-        logger: NetworkLogger? = nil,
-        stepID: String? = nil,
-        roleName: String? = nil
-    ) -> AsyncThrowingStream<StreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            // `Task.detached` (vs `Task { … }`) runs on the global executor
-            // instead of inheriting the caller's actor. The caller is
-            // `@MainActor LLMExecutionService.performStreamingCall`, so an
-            // inheriting Task would do per-chunk UTF-8 decode and line-
-            // splitting (`bytes.lines`) on the main thread. Detaching moves
-            // all SSE parsing off main; the consumer's `continuation.yield`
-            // still hops events back to whichever actor iterates the
-            // AsyncThrowingStream.
-            let streamTask = Task.detached {
-                var requestRecord: NetworkLogRecord?
-                var startTime = Date()
-                var capturedResidency: ClientResidencyFacts?
-                // Accumulators for network logging — outside the `do` so the interrupted
-                // record can carry them.
-                var accumulatedContent = ""
-                var accumulatedThinking = ""
-                // Census this request so the model-switch hook refuses to
-                // unload the instance while it is streaming. Bracketed here
-                // rather than around the HTTP call so the load itself is
-                // covered too. `defer` can't `await`, hence the unstructured
-                // Task — it does not inherit cancellation, so the decrement
-                // lands even when the stream is cancelled.
-                await self.modelEnsurer.beginRequest(
-                    modelName: config.modelName, baseURLString: config.baseURLString)
-                defer {
-                    let ensurer = self.modelEnsurer
-                    let model = config.modelName
-                    let base = config.baseURLString
-                    Task { await ensurer.endRequest(modelName: model, baseURLString: base) }
-                }
-                do {
-                    guard let baseURL = URL(string: config.baseURLString) else {
-                        throw LLMClientError.invalidBaseURL(config.baseURLString)
-                    }
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async {
+        await modelEnsurer.beginRequest(
+            modelName: config.modelName, baseURLString: config.baseURLString)
+        defer {
+            let ensurer = modelEnsurer
+            Task { await ensurer.endRequest(modelName: config.modelName, baseURLString: config.baseURLString) }
+        }
+        await LLMHTTP.runLoggedStream(
+            target: LLMHTTP.LoggedStreamTarget(
+                pathComponents: ["api", "v1", "chat"], config: config,
+                session: session, tokenResolver: tokenResolver,
+                logger: logger, stepID: stepID, roleName: roleName,
+                continuation: continuation),
+            payload: Self.buildRequest(config: config, messages: messages, tools: tools),
+            initial: NativeStreamAccumulator(),
+            prepare: { try await ensureLoadedAndReport(config: config, continuation: continuation) },
+            consume: { bytes, accumulator in
+                try await consumeSSEStream(bytes: bytes, into: &accumulator, continuation: continuation)
+            },
+            finish: { accumulator, http, residency, requestRecord, startTime in
+                finishNativeStream(
+                    accumulator: accumulator, residency: residency,
+                    statusCode: http.statusCode, logger: logger, requestRecord: requestRecord,
+                    startTime: startTime, continuation: continuation)
+            })
+    }
 
-                    // Explicit adopt-or-load BEFORE the request so LM Studio
-                    // never JIT-loads the model (JIT instances get Auto-Evicted
-                    // by each other). Already-loaded → no-op.
-                    let ensureStart = Date()
-                    let ensureOutcome = try await self.modelEnsurer.ensureLoaded(
-                        modelName: config.modelName,
-                        baseURLString: config.baseURLString,
-                        client: self
-                    )
-                    // A load we performed ourselves is the ONLY evidence of a reload available on
-                    // this provider: LM Studio reports `model_load_time_seconds` as 0 on every
-                    // warm row, and its residency is ours to manage. Emitted before any network
-                    // work so it survives a request that then fails. `.adopted` and `.skipped`
-                    // say nothing — the instance was already there, cache and all.
-                    if case .loaded = ensureOutcome {
-                        capturedResidency = ClientResidencyFacts(
-                            appLoadedModelForThisRequest: true,
-                            appModelLoadMs: Date().timeIntervalSince(ensureStart) * 1000)
-                        continuation.yield(StreamEvent(clientResidency: capturedResidency))
-                    }
+    private func ensureLoadedAndReport(
+        config: LLMConfig,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async throws -> ClientResidencyFacts? {
+        let ensureStart = Date()
+        let outcome = try await modelEnsurer.ensureLoaded(
+            modelName: config.modelName, baseURLString: config.baseURLString, client: self)
+        guard case .loaded = outcome else { return nil }
+        let residency = ClientResidencyFacts(
+            appLoadedModelForThisRequest: true,
+            appModelLoadMs: Date().timeIntervalSince(ensureStart) * 1000)
+        continuation.yield(StreamEvent(clientResidency: residency))
+        return residency
+    }
 
-                    var url = baseURL
-                    url.append(path: "api")
-                    url.append(path: "v1")
-                    url.append(path: "chat")
-
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-                    // Reasoning/MoE models can spend minutes producing the first token on
-                    // large prompts. URLRequest's 60s default would otherwise cause the
-                    // request to time out before any content arrives. 0 = wait indefinitely.
-                    request.timeoutInterval = config.requestTimeoutSeconds > 0
-                        ? TimeInterval(config.requestTimeoutSeconds)
-                        : TimeInterval(Int32.max)
-
-                    let payload = Self.buildRequest(
-                        config: config,
-                        messages: messages,
-                        tools: tools
-                    )
-
-                    let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
-                    request.httpBody = bodyData
-
-                    if let logger {
-                        // What this request runs on, once per (log, server, model) — the
-                        // seam every caller's wire traffic passes through.
-                        logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
-                        requestRecord = NetworkLogger.createRequestRecord(
-                            url: url, method: "POST", body: bodyData,
-                            stepID: stepID, roleName: roleName)
-                        logger.append(requestRecord!)
-                    }
-
-                    try Task.checkCancellation()
-
-                    startTime = Date()
-                    let (bytes, response) = try await self.session.sessionBytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw LLMClientError.missingResponse
-                    }
-
-                    if !(200..<300).contains(http.statusCode) {
-                        if http.statusCode == 429 {
-                            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
-                                .flatMap(Double.init)
-                            throw LLMClientError.rateLimited(retryAfter: retryAfter)
-                        }
-                        var errorBody = ""
-                        for try await line in bytes.lines {
-                            errorBody += line + "\n"
-                            if errorBody.count > 500 { break }
-                        }
-                        let body = errorBody.isEmpty
-                            ? nil
-                            : errorBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                        throw LLMClientError.badHTTPStatus(http.statusCode, body)
-                    }
-
-                    var capturedUsage: TokenUsage?
-                    var capturedPrefill: ServerPrefillReport?
-                    var capturedGenerationRate: Double?
-                    var capturedReasoningTokens: Int?
-
-                    var sseParser = SSEEventParser()
-
-                    func handle(_ event: SSEEventParser.ParsedEvent) throws {
-                        switch event {
-                        case .contentDelta(let content):
-                            accumulatedContent += content
-                            continuation.yield(StreamEvent(contentDelta: content))
-                        case .thinkingDelta(let content):
-                            accumulatedThinking += content
-                            continuation.yield(StreamEvent(thinkingDelta: content))
-                        case .chatEnd(let usage, let prefill, let rate, let reasoningTokens):
-                            capturedUsage = usage
-                            capturedPrefill = prefill
-                            capturedGenerationRate = rate
-                            capturedReasoningTokens = reasoningTokens
-                        case .error(let message):
-                            throw LLMClientError.providerError(message)
-                        case .processingProgress(let progress):
-                            continuation.yield(StreamEvent(processingProgress: progress))
-                        case .ignored:
-                            break
-                        }
-                    }
-
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        // One frame can carry several events: `message.delta` runs the
-                        // `<think>` splitter, so a chunk that closes the leading think span
-                        // is a thinking delta AND a content delta (the Ollama client's shape).
-                        for event in sseParser.parse(line: line) {
-                            try handle(event)
-                        }
-                    }
-                    // Transport ended — drain any held-back partial-tag text.
-                    for event in sseParser.finalize() {
-                        try handle(event)
-                    }
-
-                    // Emit final event with usage + the server's account of how it prefilled and
-                    // how fast it decoded.
-                    if capturedUsage != nil || capturedPrefill != nil
-                        || capturedGenerationRate != nil || capturedReasoningTokens != nil {
-                        continuation.yield(StreamEvent(
-                            tokenUsage: capturedUsage, serverPrefill: capturedPrefill,
-                            serverGenerationTokensPerSecond: capturedGenerationRate,
-                            serverReasoningOutputTokens: capturedReasoningTokens))
-                    }
-
-                    // Log response
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        let responseRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: http.statusCode,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: []),
-                            error: nil,
-                            inputTokens: capturedUsage?.inputTokens,
-                            outputTokens: capturedUsage?.outputTokens,
-                            serverPrefill: capturedPrefill,
-                            clientResidency: capturedResidency
-                        )
-                        logger.append(responseRecord)
-                    }
-
-                    continuation.finish()
-                } catch {
-                    // One arm for a transport failure, a provider error chunk and a
-                    // cancellation alike: the record carries what had streamed by then.
-                    // Until 2026-09-13 a Swift cancellation logged nothing and a URL-layer
-                    // one logged `cancelled` with no body, so a request cut off at the
-                    // run's timeout after minutes of reasoning left the log blank.
-                    if let logger, let reqRecord = requestRecord {
-                        let durationMs = Date().timeIntervalSince(startTime) * 1000
-                        let errorRecord = NetworkLogger.createResponseRecord(
-                            for: reqRecord,
-                            statusCode: 0,
-                            durationMs: durationMs,
-                            body: NetworkLogger.streamedBodyText(
-                                thinking: accumulatedThinking, content: accumulatedContent,
-                                toolCalls: []),
-                            error: error
-                        )
-                        logger.append(errorRecord)
-                    }
-                    continuation.finish(throwing: error)
-                }
-            }
-
-            continuation.onTermination = { @Sendable _ in
-                streamTask.cancel()
+    private func consumeSSEStream(
+        bytes: URLSession.AsyncBytes,
+        into accumulator: inout NativeStreamAccumulator,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async throws {
+        var sseParser = SSEEventParser()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            for event in sseParser.parse(line: line) {
+                try accumulator.apply(event, continuation: continuation)
             }
         }
+        for event in sseParser.finalize() {
+            try accumulator.apply(event, continuation: continuation)
+        }
+    }
+
+    private func finishNativeStream(
+        accumulator: NativeStreamAccumulator,
+        residency: ClientResidencyFacts?,
+        statusCode: Int,
+        logger: NetworkLogger?,
+        requestRecord: NetworkLogRecord?,
+        startTime: Date,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) {
+        if accumulator.hasTerminalMetrics {
+            continuation.yield(StreamEvent(
+                tokenUsage: accumulator.usage, serverPrefill: accumulator.prefill,
+                serverGenerationTokensPerSecond: accumulator.generationRate,
+                serverReasoningOutputTokens: accumulator.reasoningTokens))
+        }
+        LLMHTTP.finishLoggedStream(
+            logger: logger, requestRecord: requestRecord, startTime: startTime,
+            statusCode: statusCode, thinking: accumulator.thinking, content: accumulator.content,
+            toolCalls: [], usage: accumulator.usage, serverPrefill: accumulator.prefill,
+            clientResidency: residency, continuation: continuation)
     }
 
     func fetchModels(config: LLMConfig, visionOnly: Bool) async throws -> [LLMModelInfo] {
@@ -284,8 +185,7 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     /// model isn't in the list; a listed model without `capabilities.vision`
     /// is a definitive `false`.
     func modelSupportsVision(config: LLMConfig) async -> Bool? {
-        guard let info = await nativeModelInfo(config: config) else { return nil }
-        return info.capabilities?.vision == true
+        await nativeCapability(config: config, \.vision)
     }
 
     /// Whether `config.modelName` was trained for tool use, per the native model list's
@@ -294,24 +194,22 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     /// capability object), and a model not in the list. A listed model whose capability
     /// object omits the key is a definitive `false`.
     func toolCallingSupport(config: LLMConfig) async -> Bool? {
+        await nativeCapability(config: config, \.trainedForToolUse)
+    }
+
+    private func nativeCapability(
+        config: LLMConfig, _ capability: KeyPath<NativeModelListResponse.ModelCapabilities, Bool?>
+    ) async -> Bool? {
         guard let info = await nativeModelInfo(config: config) else { return nil }
-        return info.capabilities?.trainedForToolUse == true
+        return info.capabilities?[keyPath: capability] == true
     }
 
     /// One `GET /api/v1/models` + native decode, matched on `key`. Shared by the two
     /// capability probes so they cannot disagree about which entry answers for a model.
     private func nativeModelInfo(config: LLMConfig) async -> NativeModelListResponse.NativeModelInfo? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        let url = baseURL.appendingPathComponent("api/v1/models")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let native = try? JSONCoderFactory.makeWireDecoder().decode(NativeModelListResponse.self, from: data)
+        guard let native = await LLMHTTP.getDecoded(
+            NativeModelListResponse.self, path: "api/v1/models", config: config,
+            session: session, tokenResolver: tokenResolver)
         else { return nil }
         return native.models.first(where: { $0.key == config.modelName })
     }
@@ -331,17 +229,9 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     /// Deliberately does NOT reuse `listLoadedInstances` — that filters to loaded
     /// entries only and drops the context-length fields.
     func modelContextLength(config: LLMConfig) async -> Int? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        let url = baseURL.appendingPathComponent("api/v0/models")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let decoded = try? JSONCoderFactory.makeWireDecoder().decode(V0ModelListResponse.self, from: data)
+        guard let decoded = await LLMHTTP.getDecoded(
+            V0ModelListResponse.self, path: "api/v0/models", config: config,
+            session: session, tokenResolver: tokenResolver)
         else { return nil }
 
         let target = Self.canonicalModelName(config.modelName)
@@ -349,8 +239,8 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         guard !matches.isEmpty else { return nil }
 
         if let loaded = matches.first(where: { $0.state == "loaded" }) {
-            if let ctx = loaded.loadedContextLength { return ctx }
-            if let ctx = loaded.maxContextLength { return ctx }
+            if let contextLength = loaded.loadedContextLength { return contextLength }
+            if let contextLength = loaded.maxContextLength { return contextLength }
         }
         return matches.compactMap(\.maxContextLength).first
     }
@@ -365,17 +255,9 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     /// per-model sampling config is not observable over REST (only the GUI
     /// shows it) — the card's footer states that instead of guessing.
     func modelLoadDetails(config: LLMConfig) async -> ModelLoadDetails? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        let url = baseURL.appendingPathComponent("api/v0/models")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let decoded = try? JSONCoderFactory.makeWireDecoder().decode(V0ModelListResponse.self, from: data)
+        guard let decoded = await LLMHTTP.getDecoded(
+            V0ModelListResponse.self, path: "api/v0/models", config: config,
+            session: session, tokenResolver: tokenResolver)
         else { return nil }
 
         let target = Self.canonicalModelName(config.modelName)
@@ -387,27 +269,17 @@ nonisolated struct NativeLMStudioClient: LLMClient {
         var fields: [ModelLoadDetails.Field] = []
         let isLoaded = entry.state == "loaded"
         fields.append(.init(label: "State", value: isLoaded ? "Loaded" : "Not loaded"))
-        if let ctx = entry.loadedContextLength {
-            fields.append(.init(label: "Loaded context length", value: String(ctx)))
+        if let loadedContext = entry.loadedContextLength {
+            fields.append(.init(label: "Loaded context length", value: String(loadedContext)))
         }
-        if let maxCtx = entry.maxContextLength {
-            fields.append(.init(label: "Max context length", value: String(maxCtx)))
+        if let maxContext = entry.maxContextLength {
+            fields.append(.init(label: "Max context length", value: String(maxContext)))
         }
-        if let quant = entry.quantization, !quant.isEmpty {
-            fields.append(.init(label: ModelLoadDetails.quantizationLabel, value: quant))
-        }
-        if let arch = entry.arch, !arch.isEmpty {
-            fields.append(.init(label: "Architecture", value: arch))
-        }
-        if let type = entry.type, !type.isEmpty {
-            fields.append(.init(label: "Type", value: type))
-        }
-        if let compat = entry.compatibilityType, !compat.isEmpty {
-            fields.append(.init(label: ModelLoadDetails.formatLabel, value: compat))
-        }
-        if let publisher = entry.publisher, !publisher.isEmpty {
-            fields.append(.init(label: "Publisher", value: publisher))
-        }
+        ModelLoadDetails.appendNonEmptyField(ModelLoadDetails.quantizationLabel, value: entry.quantization, to: &fields)
+        ModelLoadDetails.appendNonEmptyField("Architecture", value: entry.arch, to: &fields)
+        ModelLoadDetails.appendNonEmptyField("Type", value: entry.type, to: &fields)
+        ModelLoadDetails.appendNonEmptyField(ModelLoadDetails.formatLabel, value: entry.compatibilityType, to: &fields)
+        ModelLoadDetails.appendNonEmptyField("Publisher", value: entry.publisher, to: &fields)
         return ModelLoadDetails(fields: fields)
     }
 
@@ -502,25 +374,13 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     func loadModel(
         provider _: LLMProvider, modelName: String, baseURLString: String
     ) async throws -> String {
-        guard let baseURL = URL(string: baseURLString) else {
-            throw LLMClientError.invalidBaseURL(baseURLString)
-        }
-        let url = baseURL.appendingPathComponent("api/v1/models/load")
-
-        let encoder = JSONCoderFactory.makeWireEncoder()
-        let body = try encoder.encode(LoadModelRequest(model: modelName, echo_load_config: true))
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
-        request.timeoutInterval = 600
-        request.httpBody = body
-
-        let (data, response) = try await self.session.sessionData(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMClientError.missingResponse
-        }
+        let (data, http) = try await LLMHTTP.postJSON(
+            path: "api/v1/models/load",
+            payload: LoadModelRequest(model: modelName, echo_load_config: true),
+            timeout: 600,
+            baseURLString: baseURLString,
+            session: session,
+            tokenResolver: tokenResolver)
 
         let decoder = JSONCoderFactory.makeWireDecoder()
         if (200..<300).contains(http.statusCode) {
@@ -552,25 +412,13 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     func unloadModel(
         provider _: LLMProvider, instanceID: String, baseURLString: String
     ) async throws {
-        guard let baseURL = URL(string: baseURLString) else {
-            throw LLMClientError.invalidBaseURL(baseURLString)
-        }
-        let url = baseURL.appendingPathComponent("api/v1/models/unload")
-
-        let encoder = JSONCoderFactory.makeWireEncoder()
-        let body = try encoder.encode(UnloadModelRequest(instance_id: instanceID))
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
-        request.timeoutInterval = 30
-        request.httpBody = body
-
-        let (data, response) = try await self.session.sessionData(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMClientError.missingResponse
-        }
+        let (data, http) = try await LLMHTTP.postJSON(
+            path: "api/v1/models/unload",
+            payload: UnloadModelRequest(instance_id: instanceID),
+            timeout: 30,
+            baseURLString: baseURLString,
+            session: session,
+            tokenResolver: tokenResolver)
 
         if (200..<300).contains(http.statusCode) { return }
 
@@ -654,12 +502,12 @@ nonisolated struct NativeLMStudioClient: LLMClient {
     /// `:\d+` to recover the canonical model name used to match against
     /// `EmbeddingConfig.modelName`.
     static func canonicalModelName(_ id: String) -> String {
-        guard let colonIdx = id.lastIndex(of: ":") else { return id }
-        let suffix = id[id.index(after: colonIdx)...]
+        guard let colonIndex = id.lastIndex(of: ":") else { return id }
+        let suffix = id[id.index(after: colonIndex)...]
         guard !suffix.isEmpty, suffix.allSatisfy(\.isASCII), suffix.allSatisfy(\.isNumber) else {
             return id
         }
-        return String(id[..<colonIdx])
+        return String(id[..<colonIndex])
     }
 
 }

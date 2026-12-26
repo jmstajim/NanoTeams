@@ -49,7 +49,7 @@ nonisolated enum CompactionPolicy {
         /// The server's own prompt count crossed `ContextBudgetPolicy.stepBudget`.
         case budgetExceeded
         /// The server stopped processing everything we send
-        /// (`ContextBudgetPolicy.shouldReportTruncation`).
+        /// (`ContextBudgetPolicy.truncationDeltaToReport`).
         case serverTruncation
         /// The server refused the request outright as an overflow. Compacts WITHOUT asking
         /// the model for a summary — that request would not fit either.
@@ -559,46 +559,60 @@ nonisolated enum CompactionPolicy {
     ) -> String? {
         var totalWireBytes = 0
         for message in messages {
-            totalWireBytes += message.content?.utf8.count ?? 0
-            totalWireBytes += message.reasoning?.utf8.count ?? 0
-            for call in message.toolCalls ?? [] {
-                totalWireBytes += call.name.utf8.count + call.argumentsJSON.utf8.count
-            }
+            totalWireBytes += wireByteCount(of: message)
         }
+        let best = largestDiscardedToolResult(in: messages, discarded: discarded)
+            ?? largestFallbackToolCall(in: toolCalls)
+        guard let best, meetsOversizedBlameFloor(bytes: best.bytes, totalWireBytes: totalWireBytes) else {
+            return nil
+        }
+        return best.name
+    }
 
+    private struct ToolOutputSize {
+        let name: String
+        let bytes: Int
+    }
+
+    private static func wireByteCount(of message: ChatMessage) -> Int {
+        var bytes = (message.content?.utf8.count ?? 0) + (message.reasoning?.utf8.count ?? 0)
+        for call in message.toolCalls ?? [] {
+            bytes += call.name.utf8.count + call.argumentsJSON.utf8.count
+        }
+        return bytes
+    }
+
+    private static func largestDiscardedToolResult(
+        in messages: [ChatMessage], discarded: Range<Int>
+    ) -> ToolOutputSize? {
         var namesByID: [String: String] = [:]
-        for index in discarded {
-            guard messages[index].role == .assistant,
-                  let calls = messages[index].toolCalls
-            else { continue }
-            for call in calls {
+        for index in discarded where messages[index].role == .assistant {
+            for call in messages[index].toolCalls ?? [] {
                 namesByID[call.id] = call.name
             }
         }
-        var bestName: String?
-        var bestBytes = 0
+        var best: ToolOutputSize?
         for index in discarded where messages[index].role == .tool {
             let bytes = (messages[index].content ?? "").utf8.count
-            if bytes > bestBytes, let id = messages[index].toolCallID, let name = namesByID[id] {
-                bestBytes = bytes
-                bestName = name
-            }
+            guard bytes > (best?.bytes ?? 0),
+                  let id = messages[index].toolCallID,
+                  let name = namesByID[id] else { continue }
+            best = ToolOutputSize(name: name, bytes: bytes)
         }
-        if bestName == nil,
-           let fallback = toolCalls.max(by: {
-               ($0.resultJSON?.utf8.count ?? 0) < ($1.resultJSON?.utf8.count ?? 0)
-           })
-        {
-            bestName = fallback.name
-            bestBytes = fallback.resultJSON?.utf8.count ?? 0
-        }
-        guard let candidate = bestName,
-              bestBytes > 0,
-              bestBytes >= oversizedToolBlameMinBytes
-              || (totalWireBytes > 0
-                  && bestBytes * 100 >= totalWireBytes * oversizedToolBlameMinPercent)
-        else { return nil }
-        return candidate
+        return best
+    }
+
+    private static func largestFallbackToolCall(in toolCalls: [StepToolCall]) -> ToolOutputSize? {
+        guard let fallback = toolCalls.max(by: {
+            ($0.resultJSON?.utf8.count ?? 0) < ($1.resultJSON?.utf8.count ?? 0)
+        }) else { return nil }
+        return ToolOutputSize(name: fallback.name, bytes: fallback.resultJSON?.utf8.count ?? 0)
+    }
+
+    private static func meetsOversizedBlameFloor(bytes: Int, totalWireBytes: Int) -> Bool {
+        guard bytes > 0 else { return false }
+        if bytes >= oversizedToolBlameMinBytes { return true }
+        return totalWireBytes > 0 && bytes * 100 >= totalWireBytes * oversizedToolBlameMinPercent
     }
 
     /// Deterministic fallback summary when the server refused the prompt as an overflow and no
@@ -626,25 +640,24 @@ nonisolated enum CompactionPolicy {
     private static let maxDigestItemsPerCategory = 20
 
     private static func toolActivityDigestLines(from toolCalls: [StepToolCall]) -> [String] {
-        var filesRead: [String] = []
-        var filesReadSeen = Set<String>()
-        var filesModified: [String] = []
-        var filesModifiedSeen = Set<String>()
-        var artifactsSubmitted: [String] = []
-        var artifactsSeen = Set<String>()
-        var completedTools: [String] = []
-        var completedToolsSeen = Set<String>()
-
-        func appendUnique(_ value: String?, to list: inout [String], seen: inout Set<String>) {
-            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !trimmed.isEmpty,
-                  list.count < maxDigestItemsPerCategory,
-                  seen.insert(trimmed).inserted
-            else { return }
-            list.append(trimmed)
-        }
-
+        var accumulator = ToolActivityDigestAccumulator()
         for call in toolCalls where call.isError != true {
+            accumulator.record(call)
+        }
+        return accumulator.renderLines()
+    }
+
+    private struct ToolActivityDigestAccumulator {
+        private var filesRead: [String] = []
+        private var filesReadSeen = Set<String>()
+        private var filesModified: [String] = []
+        private var filesModifiedSeen = Set<String>()
+        private var artifactsSubmitted: [String] = []
+        private var artifactsSeen = Set<String>()
+        private var completedTools: [String] = []
+        private var completedToolsSeen = Set<String>()
+
+        mutating func record(_ call: StepToolCall) {
             appendUnique(call.name, to: &completedTools, seen: &completedToolsSeen)
             let args = JSONUtilities.parseJSONDictionary(call.argumentsJSON)
             switch call.name {
@@ -659,19 +672,30 @@ nonisolated enum CompactionPolicy {
             }
         }
 
-        var out: [String] = []
-        if !filesRead.isEmpty {
-            out.append("- Files read: \(filesRead.joined(separator: ", "))")
+        func renderLines() -> [String] {
+            var out: [String] = []
+            if !filesRead.isEmpty {
+                out.append("- Files read: \(filesRead.joined(separator: ", "))")
+            }
+            if !filesModified.isEmpty {
+                out.append("- Files modified: \(filesModified.joined(separator: ", "))")
+            }
+            if !artifactsSubmitted.isEmpty {
+                out.append("- Artifacts submitted: \(artifactsSubmitted.joined(separator: ", "))")
+            }
+            if out.isEmpty, !completedTools.isEmpty {
+                out.append("- Completed tool calls: \(completedTools.joined(separator: ", "))")
+            }
+            return out
         }
-        if !filesModified.isEmpty {
-            out.append("- Files modified: \(filesModified.joined(separator: ", "))")
+
+        private func appendUnique(_ value: String?, to list: inout [String], seen: inout Set<String>) {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  list.count < maxDigestItemsPerCategory,
+                  seen.insert(trimmed).inserted
+            else { return }
+            list.append(trimmed)
         }
-        if !artifactsSubmitted.isEmpty {
-            out.append("- Artifacts submitted: \(artifactsSubmitted.joined(separator: ", "))")
-        }
-        if out.isEmpty, !completedTools.isEmpty {
-            out.append("- Completed tool calls: \(completedTools.joined(separator: ", "))")
-        }
-        return out
     }
 }

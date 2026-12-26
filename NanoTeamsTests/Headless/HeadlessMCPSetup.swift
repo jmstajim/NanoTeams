@@ -131,9 +131,9 @@ enum HeadlessMCPSetup {
     static func grantConfiguredServers(to team: inout Team, servers: [HeadlessMCPServer]) {
         let grants = servers.compactMap { MCPServerSlug($0.slug).map { MCPToolNaming.serverGrant(slug: $0.rawValue) } }
         guard !grants.isEmpty else { return }
-        for idx in team.roles.indices where !team.roles[idx].isSupervisor {
-            for grant in grants where !team.roles[idx].toolIDs.contains(grant) {
-                team.roles[idx].toolIDs.append(grant)
+        for index in team.roles.indices where !team.roles[index].isSupervisor {
+            for grant in grants where !team.roles[index].toolIDs.contains(grant) {
+                team.roles[index].toolIDs.append(grant)
             }
         }
     }

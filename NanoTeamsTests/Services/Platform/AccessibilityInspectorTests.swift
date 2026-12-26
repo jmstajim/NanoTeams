@@ -11,14 +11,14 @@ final class AccessibilityInspectorTests: XCTestCase {
         role: String = "AXButton", label: String = "Id",
         x: Int, y: Int, w: Int, h: Int, web: Bool = false
     ) -> AXElementInfo {
-        let c = AccessibilityInspector.clampedCenter(x: x, y: y, w: w, h: h, pixelWidth: 10_000, pixelHeight: 10_000)
-        return AXElementInfo(role: role, label: label, x: x, y: y, w: w, h: h, cx: c.cx, cy: c.cy, web: web)
+        let c = AccessibilityInspector.clampedCenter(x: x, y: y, width: w, height: h, pixelWidth: 10_000, pixelHeight: 10_000)
+        return AXElementInfo(role: role, label: label, x: x, y: y, width: w, height: h, cx: c.cx, cy: c.cy, web: web)
     }
 
     // MARK: - clampedCenter
 
     func testClampedCenter_fullyInside_isGeometricCenter() {
-        let c = AccessibilityInspector.clampedCenter(x: 10, y: 20, w: 100, h: 50, pixelWidth: 500, pixelHeight: 500)
+        let c = AccessibilityInspector.clampedCenter(x: 10, y: 20, width: 100, height: 50, pixelWidth: 500, pixelHeight: 500)
         XCTAssertEqual(c.cx, 60)
         XCTAssertEqual(c.cy, 45)
     }
@@ -26,26 +26,26 @@ final class AccessibilityInspectorTests: XCTestCase {
     func testClampedCenter_straddlingLeftEdge_centersVisiblePart() {
         // Element starts off-image (x = -40); its geometric center (10) differs from the
         // center of the VISIBLE strip [0, 60) — the visible center is the clickable one.
-        let c = AccessibilityInspector.clampedCenter(x: -40, y: 10, w: 100, h: 20, pixelWidth: 500, pixelHeight: 500)
+        let c = AccessibilityInspector.clampedCenter(x: -40, y: 10, width: 100, height: 20, pixelWidth: 500, pixelHeight: 500)
         XCTAssertEqual(c.cx, 30)
         XCTAssertEqual(c.cy, 20)
     }
 
     func testClampedCenter_straddlingRightEdge_staysInsideImage() {
-        let c = AccessibilityInspector.clampedCenter(x: 450, y: 0, w: 100, h: 10, pixelWidth: 500, pixelHeight: 500)
+        let c = AccessibilityInspector.clampedCenter(x: 450, y: 0, width: 100, height: 10, pixelWidth: 500, pixelHeight: 500)
         XCTAssertEqual(c.cx, 475)
         XCTAssertLessThan(c.cx, 500)
         XCTAssertEqual(c.cy, 5)
     }
 
     func testClampedCenter_onePixelElementAtFarCorner_clampsToLastPixel() {
-        let c = AccessibilityInspector.clampedCenter(x: 499, y: 499, w: 1, h: 1, pixelWidth: 500, pixelHeight: 500)
+        let c = AccessibilityInspector.clampedCenter(x: 499, y: 499, width: 1, height: 1, pixelWidth: 500, pixelHeight: 500)
         XCTAssertEqual(c.cx, 499)
         XCTAssertEqual(c.cy, 499)
     }
 
     func testClampedCenter_elementCoveringWholeImage_isImageCenter() {
-        let c = AccessibilityInspector.clampedCenter(x: -100, y: -100, w: 700, h: 700, pixelWidth: 500, pixelHeight: 500)
+        let c = AccessibilityInspector.clampedCenter(x: -100, y: -100, width: 700, height: 700, pixelWidth: 500, pixelHeight: 500)
         XCTAssertEqual(c.cx, 250)
         XCTAssertEqual(c.cy, 250)
     }

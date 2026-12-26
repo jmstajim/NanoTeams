@@ -79,8 +79,8 @@ final class TaskServiceTests: XCTestCase {
     func testSwitchTaskToExisting() throws {
         _ = try initializeProject()
 
-        let (ctx1, _) = try service.createTask(at: tempDir, title: "Task 1", supervisorTask: "Goal 1")
-        let task1ID = ctx1.activeTask!.id
+        let (context1, _) = try service.createTask(at: tempDir, title: "Task 1", supervisorTask: "Goal 1")
+        let task1ID = context1.activeTask!.id
 
         _ = try service.createTask(at: tempDir, title: "Task 2", supervisorTask: "Goal 2")
 
@@ -120,8 +120,8 @@ final class TaskServiceTests: XCTestCase {
     func testRemoveTask() throws {
         _ = try initializeProject()
 
-        let (ctx, _) = try service.createTask(at: tempDir, title: "Task to Remove", supervisorTask: "Goal")
-        let taskID = ctx.activeTask!.id
+        let (context, _) = try service.createTask(at: tempDir, title: "Task to Remove", supervisorTask: "Goal")
+        let taskID = context.activeTask!.id
 
         let result = try service.removeTask(at: tempDir, taskID: taskID)
 
@@ -132,8 +132,8 @@ final class TaskServiceTests: XCTestCase {
     func testRemoveOneOfMultipleTasks() throws {
         _ = try initializeProject()
 
-        let (ctx1, _) = try service.createTask(at: tempDir, title: "Task 1", supervisorTask: "Goal 1")
-        let task1ID = ctx1.activeTask!.id
+        let (context1, _) = try service.createTask(at: tempDir, title: "Task 1", supervisorTask: "Goal 1")
+        let task1ID = context1.activeTask!.id
 
         _ = try service.createTask(at: tempDir, title: "Task 2", supervisorTask: "Goal 2")
 
@@ -262,8 +262,8 @@ final class TaskServiceTests: XCTestCase {
     func testCreateTaskPersistsToFileSystem() throws {
         _ = try initializeProject()
 
-        let (ctx, _) = try service.createTask(at: tempDir, title: "Persistent Task", supervisorTask: "Goal")
-        let taskID = ctx.activeTask!.id
+        let (context, _) = try service.createTask(at: tempDir, title: "Persistent Task", supervisorTask: "Goal")
+        let taskID = context.activeTask!.id
 
         // Verify file exists
         let paths = NTMSPaths(workFolderRoot: tempDir)
@@ -279,8 +279,8 @@ final class TaskServiceTests: XCTestCase {
     func testRemoveTaskDeletesFromFileSystem() throws {
         _ = try initializeProject()
 
-        let (ctx, _) = try service.createTask(at: tempDir, title: "Task to Delete", supervisorTask: "Goal")
-        let taskID = ctx.activeTask!.id
+        let (context, _) = try service.createTask(at: tempDir, title: "Task to Delete", supervisorTask: "Goal")
+        let taskID = context.activeTask!.id
 
         let paths = NTMSPaths(workFolderRoot: tempDir)
         let taskJSONPath = paths.taskJSON(taskID: taskID)

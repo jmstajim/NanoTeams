@@ -257,46 +257,33 @@ nonisolated final class BackgroundBashRegistry: @unchecked Sendable {
     static func decodeIncremental(_ data: Data, moreBytesExpected: Bool) -> (text: String, consumed: Int) {
         if data.isEmpty { return ("", 0) }
         if let whole = String(data: data, encoding: .utf8) { return (whole, data.count) }
-
-        if moreBytesExpected {
-            // Walk back over at most the 3 continuation bytes a 4-byte sequence can trail,
-            // to the byte that starts the final sequence. If that sequence is short of the
-            // length its lead byte declares, it is a straddle, not corruption.
-            let bytes = [UInt8](data)
-            let scanFloor = max(0, bytes.count - 4)
-            var i = bytes.count - 1
-            while i >= scanFloor {
-                let b = bytes[i]
-                let isContinuation = b & 0b1100_0000 == 0b1000_0000
-                if !isContinuation {
-                    let declared: Int
-                    if b & 0b1000_0000 == 0 { declared = 1 }
-                    else if b & 0b1110_0000 == 0b1100_0000 { declared = 2 }
-                    else if b & 0b1111_0000 == 0b1110_0000 { declared = 3 }
-                    else if b & 0b1111_1000 == 0b1111_0000 { declared = 4 }
-                    else { declared = 0 }  // 0xF8… is never a legal lead byte
-                    let present = bytes.count - i
-                    if declared > present {
-                        // The head is decoded LOSSILY, not strictly. Gating the straddle on
-                        // the head decoding cleanly meant one invalid byte ANYWHERE earlier
-                        // in the same read window sent control to the whole-chunk consume
-                        // below — destroying a character that was legitimately split at the
-                        // boundary and whose second half was already on its way. The
-                        // invalid byte is already doomed to render as U+FFFD either way;
-                        // the split character need not be. Measured: with the strict gate,
-                        // `[0xFF] + "Привет".utf8.prefix(11)` loses `т` outright.
-                        //
-                        // `i == 0` (the whole chunk is one partial character) yields
-                        // ("", 0): nothing consumed, so the next read retries from here.
-                        return (String(decoding: data.prefix(i), as: UTF8.self), i)
-                    }
-                    break
-                }
-                i -= 1
-            }
+        if moreBytesExpected, let straddleIndex = trailingUTF8StraddleIndex(in: data) {
+            return (String(decoding: data.prefix(straddleIndex), as: UTF8.self), straddleIndex)
         }
-
         return (String(decoding: data, as: UTF8.self), data.count)
+    }
+
+    private static func trailingUTF8StraddleIndex(in data: Data) -> Int? {
+        let bytes = [UInt8](data)
+        let scanFloor = max(0, bytes.count - 4)
+        var index = bytes.count - 1
+        while index >= scanFloor {
+            let byte = bytes[index]
+            if byte & 0b1100_0000 != 0b1000_0000 {
+                let declared = utf8DeclaredLength(lead: byte)
+                return declared > bytes.count - index ? index : nil
+            }
+            index -= 1
+        }
+        return nil
+    }
+
+    private static func utf8DeclaredLength(lead byte: UInt8) -> Int {
+        if byte & 0b1000_0000 == 0 { return 1 }
+        if byte & 0b1110_0000 == 0b1100_0000 { return 2 }
+        if byte & 0b1111_0000 == 0b1110_0000 { return 3 }
+        if byte & 0b1111_1000 == 0b1111_0000 { return 4 }
+        return 0
     }
 
     // MARK: - Read

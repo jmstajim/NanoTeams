@@ -140,4 +140,31 @@ final class JSONLFileLogTests: XCTestCase {
         XCTAssertEqual(JSONLFileLog.decodeLines(Rec.self, from: url, decoder: decoder),
                        [Rec(v: "only")])
     }
+
+    func testWriter_appendsWithDefaultJSONLEncoderAndDirectoryAttributes() throws {
+        struct TimedRec: Codable, Equatable { var createdAt: Date; var v: String }
+        let nestedDir = dir.appendingPathComponent("writer-dir", isDirectory: true)
+        let url = nestedDir.appendingPathComponent("events.jsonl")
+        let writer = JSONLFileLog.Writer(
+            url: url,
+            directoryAttributes: [.posixPermissions: 0o700])
+        XCTAssertEqual(writer.url, url)
+
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000.125)
+        writer.append(TimedRec(createdAt: stamp, v: "first"))
+        writer.append(TimedRec(createdAt: stamp.addingTimeInterval(1), v: "second"))
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: nestedDir.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        let lines = try String(contentsOf: url, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].contains("T"), "default JSONL encoder should emit ISO 8601 dates")
+        XCTAssertEqual(
+            JSONLFileLog.decodeLines(
+                TimedRec.self, from: url, decoder: JSONCoderFactory.makeDateDecoder()),
+            [TimedRec(createdAt: stamp, v: "first"),
+             TimedRec(createdAt: stamp.addingTimeInterval(1), v: "second")])
+    }
 }

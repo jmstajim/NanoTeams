@@ -81,18 +81,18 @@ final class LLMRequestTimeoutTests: XCTestCase {
     // MARK: - LLMConfig direct init
 
     func testLLMConfig_defaultInit_usesDefaultConstant() {
-        let cfg = LLMConfig()
-        XCTAssertEqual(cfg.requestTimeoutSeconds, LLMConstants.defaultLLMRequestTimeoutSeconds)
+        let config = LLMConfig()
+        XCTAssertEqual(config.requestTimeoutSeconds, LLMConstants.defaultLLMRequestTimeoutSeconds)
     }
 
     func testLLMConfig_explicitZero_preservesZero() {
-        let cfg = LLMConfig(requestTimeoutSeconds: 0)
-        XCTAssertEqual(cfg.requestTimeoutSeconds, 0)
+        let config = LLMConfig(requestTimeoutSeconds: 0)
+        XCTAssertEqual(config.requestTimeoutSeconds, 0)
     }
 
     func testLLMConfig_explicitValue_preservesValue() {
-        let cfg = LLMConfig(requestTimeoutSeconds: 900)
-        XCTAssertEqual(cfg.requestTimeoutSeconds, 900)
+        let config = LLMConfig(requestTimeoutSeconds: 900)
+        XCTAssertEqual(config.requestTimeoutSeconds, 900)
     }
 }
 

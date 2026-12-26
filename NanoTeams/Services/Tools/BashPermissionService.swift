@@ -16,108 +16,47 @@ nonisolated enum BashPermissionService {
     // MARK: - Public API
 
     static func evaluate(command: String, policy: BashPolicy) -> BashPermissionDecision {
-        // Mode Off disables the tool entirely.
         if policy.mode == .off {
-            // Model-read (rides `makeErrorEnvelope` into the tool result), so it names the
-            // policy, not the Settings pane the model cannot open. "disabled" stays in the
-            // first sentence — `ComputerUseGateResolutionTests` pins that word.
             return .deny(reason: "The bash tool is disabled by policy (execution mode: Off). No command can run in this step.")
         }
-
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .deny(reason: "Empty command — nothing to run.")
         }
-
-        // `segments` is the redirect-aware split the ALLOW tier covers; deny and ask match
-        // against `ruleSegs`, which adds the legacy every-`&` split (see `splitSegments`).
         let segments = splitSegments(trimmed)
-        let programs = segments.map { leadingProgram(of: $0) }.filter { !$0.isEmpty }
         let ruleSegs = ruleSegments(trimmed, segments: segments)
+        if let earlyDecision = evaluateModeAndRuleOverrides(trimmed: trimmed, ruleSegs: ruleSegs, policy: policy) {
+            return earlyDecision
+        }
+        let uncoveredSegments = segments.filter {
+            !segmentIsCovered($0, command: trimmed, allowRules: policy.allowRules)
+        }
+        if uncoveredSegments.isEmpty { return .allow }
+        let programs = segments.map { leadingProgram(of: $0) }.filter { !$0.isEmpty }
+        return .ask(reason: reviewReason(
+            command: trimmed, uncoveredSegments: uncoveredSegments, programs: programs))
+    }
 
-        // 1. Deny rules win over everything — and they see THROUGH a command wrapper.
-        //
-        //    Rules match against the leading program of each segment, so before
-        //    `denySegments` a user's `rm` deny rule did not match `command rm -rf x`
-        //    (leading program `command`) and a `rm *` glob missed it too, being
-        //    `^`-anchored. That half of the wrapper defect is mode-INDEPENDENT: it
-        //    reaches `.manual`, the fresh-install default, where the read-only bypass
-        //    below is never even consulted. Removing the wrappers from
-        //    `readOnlyPrograms` fixes the auto-allow half and leaves this one standing
-        //    (CLAUDE.md #52 — the unguarded branch was the common path).
-        //
-        //    Deliberately deny-ONLY. Feeding the widened segments to the ask and allow
-        //    tiers too would make `allow: ["rm"]` start vouching for `sudo rm` — a
-        //    permissiveness regression wearing a fix's clothes.
-        let denySegs = denySegments(ruleSegs)
-        if let rule = firstMatch(rules: policy.denyRules, command: trimmed, segments: denySegs) {
+    private static func evaluateModeAndRuleOverrides(
+        trimmed: String, ruleSegs: [String], policy: BashPolicy
+    ) -> BashPermissionDecision? {
+        if let rule = firstMatch(rules: policy.denyRules, command: trimmed, segments: denySegments(ruleSegs)) {
             return .deny(reason: "Blocked by deny rule “\(rule)”.")
         }
-
-        // 1b. Manual (always confirm): every non-denied command requires fresh human
-        //     approval. The read-only bypass, allow rules, and prior "always"
-        //     approvals are all intentionally skipped — the user opted into
-        //     confirming each command, so only the deny rules above act silently.
         if policy.mode == .manual {
-            // Reason strings are MODEL-read, not human-read: the approval card carries no
-            // reason, and the only consumer is `gateBashCalls`' no-human arm, which
-            // interpolates this into "This command needs human approval (<reason>), but no
-            // human is available to review it." Written in the second person it produced
-            // "…needs YOUR approval…, but no human is available" — a sentence that
-            // contradicts itself for its one reader. Third person, always.
             return .ask(reason: "Manual mode — every command is reviewed individually.")
         }
-
-        // 1c. Auto mode with LLM judge disabled — every command that survives the
-        //     deny rules runs without review: ask rules, allow rules, and the
-        //     read-only bypass are all moot (everything not denied is allowed).
-        //     Scoped to `.auto`: Manual/Semi-automatic still route "ask" outcomes to
-        //     the human, and mode Off (top of the function) still disables the tool
-        //     entirely. Independent of `policy.sandboxEnabled` and `policy.sandboxPermissions`.
         if policy.mode == .auto, !policy.judgeEnabled {
             return .allow
         }
-
-        // 2. Ask rules force review even if an allow rule or the read-only bypass
-        //    would otherwise pass it.
-        let askMatched = firstMatch(rules: policy.askRules, command: trimmed, segments: ruleSegs) != nil
-        if askMatched {
+        if firstMatch(rules: policy.askRules, command: trimmed, segments: ruleSegs) != nil {
             return .ask(reason: "Matched an ask rule — requires review.")
         }
-
-        // 3. The verbatim line. An "always" approval persists the command exactly as the
-        //    card showed it, and the person approved THAT line — so a rule equal to the
-        //    whole command (through `decisionKey`: trim + case + inner whitespace) allows
-        //    it even when no segment is covered on its own (`cd app && npm test`). Exact,
-        //    never a prefix: an appended `&& rm -rf ~` changes the key. Any rule shape —
-        //    `make;make` has neither a space nor a `*` and is still a verbatim line.
         let commandKey = decisionKey(for: trimmed)
         if policy.allowRules.contains(where: { decisionKey(for: $0) == commandKey && !commandKey.isEmpty }) {
             return .allow
         }
-
-        // 4. Every segment covered. Allow and read-only are judged PER SEGMENT and the
-        //    line runs unattended only when each one is covered (F6 L3, 2026-11-11): an
-        //    allow rule speaks for the segment it matches, never for its neighbours. Until
-        //    then one matching segment allowed the whole line, and a glob matched against
-        //    the whole line covered everything after its prefix — live, `touch probe/*`
-        //    ran `touch probe/a; touch smuggled.txt` with no human.
-        let uncoveredSegments = segments.filter {
-            !segmentIsCovered($0, command: trimmed, allowRules: policy.allowRules)
-        }
-        if uncoveredSegments.isEmpty {
-            return .allow
-        }
-
-        // 5. Default: an uncovered segment → review (judge in Auto, human in Manual).
-        //    Surface the specific blocker (in-place writer, shell construct, gated program
-        //    arguments, or uncovered program names) so the approval card and no-human
-        //    denial envelope explain why the command did not auto-allow (R1.8.1).
-        return .ask(reason: reviewReason(
-            command: trimmed,
-            uncoveredSegments: uncoveredSegments,
-            programs: programs
-        ))
+        return nil
     }
 
     private static func reviewReason(
@@ -319,7 +258,7 @@ nonisolated enum BashPermissionService {
     /// (`""` / `''`) so `uniq "" out.txt` is counted as 2 positional arguments, tracks shell
     /// expansion metacharacters, and returns `nil` (fails closed) on unclosed quotes or
     /// trailing escapes.
-    private static func tokenizeStrict(_ s: String) -> [StrictToken]? {
+    private struct StrictTokenizerState {
         var tokens: [StrictToken] = []
         var current = ""
         var hasToken = false
@@ -332,122 +271,148 @@ nonisolated enum BashPermissionService {
         var ansiCQuote = false
         var escaped = false
 
-        func flush() {
-            if hasToken {
-                tokens.append(StrictToken(
-                    value: current,
-                    isBare: isBare,
-                    hasDollarExpansion: hasDollar,
-                    hasExpansionMeta: hasMeta,
-                    hasUnquotedLessThan: hasUnquotedLT,
-                    startsWithExpansionMeta: startsWithMeta))
-                current = ""
-                hasToken = false
-                isBare = true
-                hasDollar = false
-                hasMeta = false
-                hasUnquotedLT = false
-                startsWithMeta = false
-            }
+        mutating func flush() {
+            guard hasToken else { return }
+            tokens.append(StrictToken(
+                value: current,
+                isBare: isBare,
+                hasDollarExpansion: hasDollar,
+                hasExpansionMeta: hasMeta,
+                hasUnquotedLessThan: hasUnquotedLT,
+                startsWithExpansionMeta: startsWithMeta))
+            current = ""
+            hasToken = false
+            isBare = true
+            hasDollar = false
+            hasMeta = false
+            hasUnquotedLT = false
+            startsWithMeta = false
         }
 
-        let chars = Array(s)
-        var i = 0
-        while i < chars.count {
-            let ch = chars[i]
-            if ansiCQuote {
-                if escaped {
-                    current.append(ch)
-                    escaped = false
-                } else if ch == "\\" {
-                    escaped = true
-                } else if ch == "'" {
-                    ansiCQuote = false
-                } else {
-                    current.append(ch)
-                }
-                i += 1
-                continue
-            }
+        mutating func consumeAnsiC(_ ch: Character) {
             if escaped {
                 current.append(ch)
                 escaped = false
-                i += 1
-                continue
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "'" {
+                ansiCQuote = false
+            } else {
+                current.append(ch)
             }
-            if let q = quote {
-                if q == "\"", ch == "\\" {
-                    guard i + 1 < chars.count else { return nil }
-                    current.append(chars[i + 1])
-                    i += 2
-                    continue
-                }
-                if ch == q {
-                    quote = nil
-                } else {
-                    if q == "\"", ch == "$" {
-                        hasDollar = true
-                        hasMeta = true
-                    }
-                    current.append(ch)
-                }
-                i += 1
-                continue
+        }
+
+        mutating func consumeQuoted(
+            _ quoteChar: Character, chars: [Character], index: inout Int
+        ) -> Bool {
+            let ch = chars[index]
+            if quoteChar == "\"", ch == "\\" {
+                guard index + 1 < chars.count else { return false }
+                current.append(chars[index + 1])
+                index += 2
+                return true
             }
+            if ch == quoteChar {
+                quote = nil
+            } else {
+                if quoteChar == "\"", ch == "$" {
+                    hasDollar = true
+                    hasMeta = true
+                }
+                current.append(ch)
+            }
+            index += 1
+            return true
+        }
+
+        mutating func consumeUnquoted(chars: [Character], index: inout Int) {
+            let ch = chars[index]
             if ch == " " || ch == "\t" {
                 flush()
-                i += 1
-                continue
+                index += 1
+                return
             }
             if ch == "\\" {
-                hasToken = true
-                isBare = false
+                markNonBare()
                 escaped = true
-                i += 1
-                continue
+                index += 1
+                return
             }
-            if ch == "$", i + 1 < chars.count, chars[i + 1] == "'" {
-                hasToken = true
-                isBare = false
+            if ch == "$", index + 1 < chars.count, chars[index + 1] == "'" {
+                markNonBare()
                 ansiCQuote = true
-                i += 2
-                continue
+                index += 2
+                return
             }
             if ch == "'" || ch == "\"" {
-                hasToken = true
-                isBare = false
+                markNonBare()
                 quote = ch
-                i += 1
-                continue
+                index += 1
+                return
             }
-            if !hasToken, ch == "*" || ch == "?" || ch == "[" || ch == "{" || ch == "$" {
-                startsWithMeta = true
-            }
+            recordUnquotedCharacter(ch)
+            index += 1
+        }
+
+        private mutating func markNonBare() {
+            hasToken = true
+            isBare = false
+        }
+
+        private mutating func recordUnquotedCharacter(_ ch: Character) {
+            if !hasToken, Self.isMetaPrefix(ch) { startsWithMeta = true }
             if ch == "$" {
                 hasDollar = true
                 hasMeta = true
-            } else if ch == "*" || ch == "?" || ch == "[" || ch == "{" || ch == "~" {
+            } else if Self.isExpansionMeta(ch) {
                 hasMeta = true
             } else if ch == "<" {
                 hasUnquotedLT = true
             }
             hasToken = true
             current.append(ch)
-            i += 1
         }
-        if quote != nil || ansiCQuote || escaped { return nil }
-        flush()
-        return tokens
+
+        private static func isMetaPrefix(_ ch: Character) -> Bool {
+            ch == "*" || ch == "?" || ch == "[" || ch == "{" || ch == "$"
+        }
+
+        private static func isExpansionMeta(_ ch: Character) -> Bool {
+            ch == "*" || ch == "?" || ch == "[" || ch == "{" || ch == "~"
+        }
+    }
+
+    private static func tokenizeStrict(_ text: String) -> [StrictToken]? {
+        var state = StrictTokenizerState()
+        let chars = Array(text)
+        var index = 0
+        while index < chars.count {
+            if state.ansiCQuote {
+                state.consumeAnsiC(chars[index])
+                index += 1
+            } else if state.escaped {
+                state.current.append(chars[index])
+                state.escaped = false
+                index += 1
+            } else if let quoteChar = state.quote {
+                guard state.consumeQuoted(quoteChar, chars: chars, index: &index) else { return nil }
+            } else {
+                state.consumeUnquoted(chars: chars, index: &index)
+            }
+        }
+        guard state.quote == nil, !state.ansiCQuote, !state.escaped else { return nil }
+        state.flush()
+        return state.tokens
     }
 
     private static func inputRedirectOperatorEnd(_ token: String) -> String.Index? {
-        var idx = token.startIndex
-        while idx < token.endIndex, token[idx].isASCII, token[idx].isNumber {
-            idx = token.index(after: idx)
+        var index = token.startIndex
+        while index < token.endIndex, token[index].isASCII, token[index].isNumber {
+            index = token.index(after: index)
         }
-        let rest = token[idx...]
+        let rest = token[index...]
         for op in ["<<<", "<<", "<&", "<"] where rest.hasPrefix(op) {
-            return token.index(idx, offsetBy: op.count)
+            return token.index(index, offsetBy: op.count)
         }
         return nil
     }
@@ -455,135 +420,169 @@ nonisolated enum BashPermissionService {
     /// Extracts argv tokens AFTER the program word for a gated segment. Fails closed (`nil`) on
     /// unclosed quotes, leading env assignments, unsupported redirects (`<<`, `<<<`, `<&`), or
     /// any unquoted `<` when `allowInputRedirects` is false.
+    private static func skipInputRedirect(
+        in tokens: [StrictToken], index: inout Int, allowInputRedirects: Bool
+    ) -> Bool {
+        let token = tokens[index]
+        guard allowInputRedirects, token.isBare, let operatorEnd = inputRedirectOperatorEnd(token.value) else {
+            return false
+        }
+        let op = token.value[..<operatorEnd]
+        guard !op.hasSuffix("<<"), !op.hasSuffix("<&") else { return false }
+        index += 1
+        if operatorEnd == token.value.endIndex {
+            guard index < tokens.count else { return false }
+            index += 1
+        }
+        return true
+    }
+
     private static func extractGatedArguments(
         from segment: String, allowInputRedirects: Bool
     ) -> [StrictToken]? {
         guard let rawTokens = tokenizeStrict(segment), !rawTokens.isEmpty else { return nil }
-        var index = 0
-        // Skip leading input redirects if permitted; reject any leading assignment.
-        while index < rawTokens.count {
-            let tok = rawTokens[index]
-            if tok.isBare, isAssignment(tok.value) { return nil }
-            if tok.hasUnquotedLessThan {
-                guard allowInputRedirects, tok.isBare, let opEnd = inputRedirectOperatorEnd(tok.value) else {
-                    return nil
-                }
-                let op = tok.value[..<opEnd]
-                // Disallow heredocs (`<<`, `<<<`) and fd-dups (`<&`).
-                guard !op.hasSuffix("<<"), !op.hasSuffix("<&") else { return nil }
-                index += 1
-                if opEnd == tok.value.endIndex {
-                    guard index < rawTokens.count else { return nil }
-                    index += 1
-                }
-                continue
-            }
-            break
+        guard let programIndex = findProgramTokenIndex(
+            in: rawTokens, allowInputRedirects: allowInputRedirects
+        ) else {
+            return nil
         }
-        guard index < rawTokens.count else { return nil }
-        // Advance past the program token itself.
-        index += 1
-
         var args: [StrictToken] = []
+        var index = programIndex + 1
         while index < rawTokens.count {
-            let tok = rawTokens[index]
-            if tok.hasUnquotedLessThan {
-                guard allowInputRedirects, tok.isBare, let opEnd = inputRedirectOperatorEnd(tok.value) else {
+            let token = rawTokens[index]
+            if token.hasUnquotedLessThan {
+                guard skipInputRedirect(in: rawTokens, index: &index, allowInputRedirects: allowInputRedirects) else {
                     return nil
-                }
-                let op = tok.value[..<opEnd]
-                guard !op.hasSuffix("<<"), !op.hasSuffix("<&") else { return nil }
-                index += 1
-                if opEnd == tok.value.endIndex {
-                    guard index < rawTokens.count else { return nil }
-                    index += 1
                 }
                 continue
             }
-            args.append(tok)
+            args.append(token)
             index += 1
         }
         return args
     }
 
-    /// Fail-closed read-only gate for `sort`: every flag must sit on the explicit pure-read
-    /// allowlist (`-o`, `--output`, `-T`, `--temporary-directory`, `--compress-program`,
-    /// `--files0-from`, and unknown flags fail closed to `.ask`).
+    private static func findProgramTokenIndex(
+        in rawTokens: [StrictToken], allowInputRedirects: Bool
+    ) -> Int? {
+        var index = 0
+        while index < rawTokens.count {
+            let token = rawTokens[index]
+            if token.isBare, isAssignment(token.value) { return nil }
+            if token.hasUnquotedLessThan {
+                guard skipInputRedirect(in: rawTokens, index: &index, allowInputRedirects: allowInputRedirects) else {
+                    return nil
+                }
+                continue
+            }
+            return index
+        }
+        return nil
+    }
+
+    private static func validateSortLongFlag(
+        _ arg: String, args: [StrictToken], index: inout Int
+    ) -> Bool {
+        if let equalsIndex = arg.firstIndex(of: "=") {
+            let name = String(arg[..<equalsIndex])
+            let payload = String(arg[arg.index(after: equalsIndex)...])
+            if name == "--check" { return BashConstants.sortReadOnlyCheckPayloads.contains(payload) }
+            return BashConstants.sortReadOnlyLongOperandFlags.contains(name) && !payload.isEmpty
+        }
+        if BashConstants.sortReadOnlyLongNoArgFlags.contains(arg) { return true }
+        guard BashConstants.sortReadOnlyLongOperandFlags.contains(arg), index + 1 < args.count else {
+            return false
+        }
+        let operand = args[index + 1]
+        guard isValidSortOperand(flag: arg, operand: operand) else { return false }
+        index += 1
+        return true
+    }
+
+    private static func isValidSortOperand(flag: String, operand: StrictToken) -> Bool {
+        guard !operand.hasDollarExpansion, !operand.value.isEmpty else { return false }
+        if flag == "--key" || flag == "k", operand.value.hasPrefix("-") { return false }
+        if flag == "--field-separator" || flag == "t", operand.value.hasPrefix("-"), operand.value != "-" {
+            return false
+        }
+        return true
+    }
+
     static func isReadOnlySortSegment(_ segment: String) -> Bool {
         guard let args = extractGatedArguments(from: segment, allowInputRedirects: true) else {
             return false
         }
-        var i = 0
+        var index = 0
         var optionsEnded = false
-        while i < args.count {
-            let tok = args[i]
-            if tok.hasDollarExpansion { return false }
-            if optionsEnded {
-                i += 1
-                continue
-            }
-            let arg = tok.value
-            if arg == "--" {
+        while index < args.count {
+            let token = args[index]
+            if token.hasDollarExpansion { return false }
+            if !optionsEnded, token.value == "--" {
                 optionsEnded = true
-                i += 1
+            } else if !optionsEnded, token.value.hasPrefix("-"), token.value != "-" {
+                guard validateSortFlagToken(token.value, args: args, index: &index) else { return false }
+            }
+            index += 1
+        }
+        return true
+    }
+
+    private static func validateSortFlagToken(
+        _ arg: String, args: [StrictToken], index: inout Int
+    ) -> Bool {
+        if arg.hasPrefix("--") {
+            return validateSortLongFlag(arg, args: args, index: &index)
+        }
+        return validateShortFlagCluster(
+            arg,
+            noArgFlags: BashConstants.sortReadOnlyShortNoArgFlags,
+            operandFlags: BashConstants.sortReadOnlyShortOperandFlags,
+            args: args,
+            index: &index,
+            validateSeparateOperand: { flag, value in
+                isValidSortOperand(
+                    flag: String(flag),
+                    operand: StrictToken(
+                        value: value, isBare: true, hasDollarExpansion: false,
+                        hasExpansionMeta: false, hasUnquotedLessThan: false, startsWithExpansionMeta: false))
+            }
+        )
+    }
+
+    /// Validates a clustered short-flag token (e.g. `-nr` or `-k2`). Returns `true` when valid
+    /// and advances `index` by 1 if a separate operand token was consumed.
+    private static func validateShortFlagCluster(
+        _ arg: String,
+        noArgFlags: Set<Character>,
+        operandFlags: Set<Character>,
+        args: [StrictToken],
+        index: inout Int,
+        validateSeparateOperand: (Character, String) -> Bool,
+        validateInlineOperand: (Substring) -> Bool = { _ in true }
+    ) -> Bool {
+        var cursor = arg.index(after: arg.startIndex)
+        while cursor < arg.endIndex {
+            let ch = arg[cursor]
+            if noArgFlags.contains(ch) {
+                cursor = arg.index(after: cursor)
                 continue
             }
-            if !arg.hasPrefix("-") || arg == "-" {
-                i += 1
-                continue
-            }
-            if arg.hasPrefix("--") {
-                if let eq = arg.firstIndex(of: "=") {
-                    let name = String(arg[..<eq])
-                    let payload = String(arg[arg.index(after: eq)...])
-                    if name == "--check" {
-                        guard BashConstants.sortReadOnlyCheckPayloads.contains(payload) else { return false }
-                    } else if BashConstants.sortReadOnlyLongOperandFlags.contains(name) {
-                        guard !payload.isEmpty else { return false }
-                    } else {
-                        return false
-                    }
-                    i += 1
-                } else if BashConstants.sortReadOnlyLongNoArgFlags.contains(arg) {
-                    i += 1
-                } else if BashConstants.sortReadOnlyLongOperandFlags.contains(arg) {
-                    guard i + 1 < args.count else { return false }
-                    let operand = args[i + 1]
-                    guard !operand.hasDollarExpansion, !operand.value.isEmpty else { return false }
-                    if arg == "--key", operand.value.hasPrefix("-") { return false }
-                    if arg == "--field-separator", operand.value.hasPrefix("-"), operand.value != "-" {
-                        return false
-                    }
-                    i += 2
+            if operandFlags.contains(ch) {
+                let rest = arg[arg.index(after: cursor)...]
+                if rest.isEmpty {
+                    guard index + 1 < args.count else { return false }
+                    let operand = args[index + 1]
+                    guard !operand.hasDollarExpansion,
+                          !operand.value.isEmpty,
+                          validateSeparateOperand(ch, operand.value)
+                    else { return false }
+                    index += 1
                 } else {
-                    return false
+                    guard validateInlineOperand(rest) else { return false }
                 }
-            } else {
-                var idx = arg.index(after: arg.startIndex)
-                while idx < arg.endIndex {
-                    let ch = arg[idx]
-                    if BashConstants.sortReadOnlyShortNoArgFlags.contains(ch) {
-                        idx = arg.index(after: idx)
-                        continue
-                    }
-                    if BashConstants.sortReadOnlyShortOperandFlags.contains(ch) {
-                        let rest = arg[arg.index(after: idx)...]
-                        if rest.isEmpty {
-                            guard i + 1 < args.count else { return false }
-                            let operand = args[i + 1]
-                            guard !operand.hasDollarExpansion, !operand.value.isEmpty else { return false }
-                            if ch == "k", operand.value.hasPrefix("-") { return false }
-                            if ch == "t", operand.value.hasPrefix("-"), operand.value != "-" {
-                                return false
-                            }
-                            i += 1
-                        }
-                        break
-                    }
-                    return false
-                }
-                i += 1
+                return true
             }
+            return false
         }
         return true
     }
@@ -591,89 +590,65 @@ nonisolated enum BashPermissionService {
     /// Fail-closed read-only gate for `uniq`: every flag must sit on the pure-read allowlist
     /// AND at most 1 positional argument may be passed (`uniq in.txt out.txt` overwrites
     /// `out.txt` with zero flags and zero `>`).
+    private static func isASCIIDigits(_ text: some StringProtocol) -> Bool {
+        !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func validateUniqLongFlag(
+        _ arg: String, args: [StrictToken], index: inout Int
+    ) -> Bool {
+        if let equalsIndex = arg.firstIndex(of: "=") {
+            let name = String(arg[..<equalsIndex])
+            let payload = arg[arg.index(after: equalsIndex)...]
+            return BashConstants.uniqReadOnlyLongOperandFlags.contains(name) && isASCIIDigits(payload)
+        }
+        if BashConstants.uniqReadOnlyLongNoArgFlags.contains(arg) { return true }
+        guard BashConstants.uniqReadOnlyLongOperandFlags.contains(arg), index + 1 < args.count else {
+            return false
+        }
+        let operand = args[index + 1]
+        guard !operand.hasDollarExpansion, isASCIIDigits(operand.value) else { return false }
+        index += 1
+        return true
+    }
+
+    private static func validateUniqFlagToken(
+        _ arg: String, args: [StrictToken], index: inout Int
+    ) -> Bool {
+        if arg.hasPrefix("--") {
+            return validateUniqLongFlag(arg, args: args, index: &index)
+        }
+        return validateShortFlagCluster(
+            arg,
+            noArgFlags: BashConstants.uniqReadOnlyShortNoArgFlags,
+            operandFlags: BashConstants.uniqReadOnlyShortOperandFlags,
+            args: args,
+            index: &index,
+            validateSeparateOperand: { _, value in isASCIIDigits(value) },
+            validateInlineOperand: { rest in isASCIIDigits(rest) }
+        )
+    }
+
     static func isReadOnlyUniqSegment(_ segment: String) -> Bool {
         guard let args = extractGatedArguments(from: segment, allowInputRedirects: true) else {
             return false
         }
-        var i = 0
+        var index = 0
         var optionsEnded = false
         var positionalCount = 0
-
-        func consumePositional(_ tok: StrictToken) -> Bool {
-            // An unquoted glob/brace/variable expansion could expand to >= 2 positional args.
-            guard !tok.hasExpansionMeta else { return false }
-            positionalCount += 1
-            return positionalCount <= 1
-        }
-
-        while i < args.count {
-            let tok = args[i]
-            if tok.hasDollarExpansion { return false }
-            if optionsEnded {
-                guard consumePositional(tok) else { return false }
-                i += 1
-                continue
-            }
-            let arg = tok.value
-            if arg == "--" {
+        while index < args.count {
+            let token = args[index]
+            if token.hasDollarExpansion { return false }
+            if !optionsEnded, token.value == "--" {
                 optionsEnded = true
-                i += 1
-                continue
-            }
-            if !arg.hasPrefix("-") || arg == "-" {
-                guard consumePositional(tok) else { return false }
-                i += 1
-                continue
-            }
-            if arg.hasPrefix("--") {
-                if let eq = arg.firstIndex(of: "=") {
-                    let name = String(arg[..<eq])
-                    let payload = String(arg[arg.index(after: eq)...])
-                    guard BashConstants.uniqReadOnlyLongOperandFlags.contains(name),
-                          !payload.isEmpty,
-                          payload.allSatisfy({ $0.isASCII && $0.isNumber })
-                    else { return false }
-                    i += 1
-                } else if BashConstants.uniqReadOnlyLongNoArgFlags.contains(arg) {
-                    i += 1
-                } else if BashConstants.uniqReadOnlyLongOperandFlags.contains(arg) {
-                    guard i + 1 < args.count else { return false }
-                    let operand = args[i + 1]
-                    guard !operand.hasDollarExpansion,
-                          !operand.value.isEmpty,
-                          operand.value.allSatisfy({ $0.isASCII && $0.isNumber })
-                    else { return false }
-                    i += 2
-                } else {
-                    return false
-                }
+            } else if !optionsEnded, token.value.hasPrefix("-"), token.value != "-" {
+                guard validateUniqFlagToken(token.value, args: args, index: &index) else { return false }
             } else {
-                var idx = arg.index(after: arg.startIndex)
-                while idx < arg.endIndex {
-                    let ch = arg[idx]
-                    if BashConstants.uniqReadOnlyShortNoArgFlags.contains(ch) {
-                        idx = arg.index(after: idx)
-                        continue
-                    }
-                    if BashConstants.uniqReadOnlyShortOperandFlags.contains(ch) {
-                        let rest = arg[arg.index(after: idx)...]
-                        if rest.isEmpty {
-                            guard i + 1 < args.count else { return false }
-                            let operand = args[i + 1]
-                            guard !operand.hasDollarExpansion,
-                                  !operand.value.isEmpty,
-                                  operand.value.allSatisfy({ $0.isASCII && $0.isNumber })
-                            else { return false }
-                            i += 1
-                        } else {
-                            guard rest.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
-                        }
-                        break
-                    }
-                    return false
-                }
-                i += 1
+                guard !token.hasExpansionMeta else { return false }
+                positionalCount += 1
+                guard positionalCount <= 1 else { return false }
             }
+            index += 1
         }
         return positionalCount <= 1
     }
@@ -687,19 +662,18 @@ nonisolated enum BashPermissionService {
               !args.isEmpty,
               !args[0].hasDollarExpansion
         else { return false }
-
         if args.count == 1, args[0].value == "--version" || args[0].value == "-v" {
             return true
         }
         guard args.count >= 2, args[0].value == "--check" || args[0].value == "-c" else {
             return false
         }
-        for tok in args.dropFirst() {
-            if tok.hasDollarExpansion || tok.value.isEmpty || tok.value.hasPrefix("-") || tok.startsWithExpansionMeta {
-                return false
-            }
-        }
-        return true
+        return args.dropFirst().allSatisfy(isSafeNodeCheckOperand)
+    }
+
+    private static func isSafeNodeCheckOperand(_ token: StrictToken) -> Bool {
+        !token.hasDollarExpansion && !token.value.isEmpty
+            && !token.value.hasPrefix("-") && !token.startsWithExpansionMeta
     }
 
     /// Fail-closed read-only gate for `python3` / `python`: allows ONLY `--version` / `-V`

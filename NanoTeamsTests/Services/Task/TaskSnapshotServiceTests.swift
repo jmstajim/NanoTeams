@@ -325,24 +325,24 @@ final class TaskSnapshotServiceTests: XCTestCase {
         try await service.takeSnapshot(workFolder: tempDir, taskID: 200, round: 1, phase: .review)
 
         // Diff
-        let res = try await service.diffChanges(
+        let result = try await service.diffChanges(
             workFolder: tempDir, folderID: "f", taskID: 200, round: 1, page: 1, pageSize: 50, filePath: nil
         )
 
         // Check: only user_code.swift appears!
-        XCTAssertEqual(res.files.count, 1)
-        XCTAssertEqual(res.files.first?.path, "user_code.swift")
-        XCTAssertFalse(res.diff.contains(".nanoteams"))
-        XCTAssertFalse(res.diff.contains("sqlite"))
-        XCTAssertFalse(res.diff.contains("daemon.log"))
-        XCTAssertFalse(res.diff.contains("phase"))
+        XCTAssertEqual(result.files.count, 1)
+        XCTAssertEqual(result.files.first?.path, "user_code.swift")
+        XCTAssertFalse(result.diff.contains(".nanoteams"))
+        XCTAssertFalse(result.diff.contains("sqlite"))
+        XCTAssertFalse(result.diff.contains("daemon.log"))
+        XCTAssertFalse(result.diff.contains("phase"))
 
         // Try explicitly requesting an internal file
-        let internalReq = try await service.diffChanges(
+        let internalRequest = try await service.diffChanges(
             workFolder: tempDir, folderID: "f", taskID: 200, round: 1, page: 1, pageSize: 10, filePath: ".nanoteams/state.json"
         )
-        XCTAssertEqual(internalReq.files.count, 0)
-        XCTAssertEqual(internalReq.diff, "")
+        XCTAssertEqual(internalRequest.files.count, 0)
+        XCTAssertEqual(internalRequest.diff, "")
     }
 
     /// The removal deletes the task's refs AND prunes what only they held (N10: the test asserted
@@ -486,8 +486,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 workFolder: tempDir, folderID: "f", taskID: 10, round: 1, page: 0, pageSize: 5, filePath: nil
             )
             XCTFail("Expected error for page < 1")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
         }
 
         // Invalid pageSize
@@ -496,8 +496,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 workFolder: tempDir, folderID: "f", taskID: 10, round: 1, page: 1, pageSize: 0, filePath: nil
             )
             XCTFail("Expected error for pageSize < 1")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
         }
 
         // Invalid file_path (traversal / absolute)
@@ -507,8 +507,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
                     workFolder: tempDir, folderID: "f", taskID: 10, round: 1, page: 1, pageSize: 5, filePath: badPath
                 )
                 XCTFail("Expected error for bad filePath: \(badPath)")
-            } catch let err as ExternalAutovisorError {
-                XCTAssertEqual(err.code, .invalidArgs)
+            } catch let error as ExternalAutovisorError {
+                XCTAssertEqual(error.code, .invalidArgs)
             }
         }
 
@@ -518,8 +518,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 workFolder: tempDir, folderID: "f", taskID: 10, round: 99, page: 1, pageSize: 5, filePath: nil
             )
             XCTFail("Expected error for nonexistent round")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
         }
 
         // Round nil: resolves latest round (round 1)
@@ -543,9 +543,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
 
     func testSnapshotExclusions_deepInternalPathsAndSubpathExclusions() async throws {
         // Normal subpath user file
-        let srcDir = tempDir.appendingPathComponent("src/components", isDirectory: true)
-        try fileManager.createDirectory(at: srcDir, withIntermediateDirectories: true)
-        let appFile = srcDir.appendingPathComponent("App.swift")
+        let sourceDir = tempDir.appendingPathComponent("src/components", isDirectory: true)
+        try fileManager.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        let appFile = sourceDir.appendingPathComponent("App.swift")
         try "struct App {}".write(to: appFile, atomically: true, encoding: .utf8)
 
         // Multiple deeply nested .nanoteams files
@@ -654,10 +654,10 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("diffChanges on missing repo must throw SNAPSHOTS_UNAVAILABLE")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .snapshotsUnavailable, "Error code must be SNAPSHOTS_UNAVAILABLE")
-            XCTAssertEqual(err.details?["reason"], "none_taken")
-            XCTAssertEqual(err.next?.suggested_cmd, "task_log")
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .snapshotsUnavailable, "Error code must be SNAPSHOTS_UNAVAILABLE")
+            XCTAssertEqual(error.details?["reason"], "none_taken")
+            XCTAssertEqual(error.next?.suggested_cmd, "task_log")
         }
         XCTAssertFalse(fileManager.fileExists(atPath: snapshotsGit.path), "diffChanges must not create snapshots.git")
     }
@@ -747,8 +747,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
         do {
             try await homeService.takeSnapshot(workFolder: sshDir, taskID: 99, round: 1, phase: .start)
             XCTFail("takeSnapshot on protectedWorkFolder must throw permissionDenied")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .permissionDenied)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .permissionDenied)
         }
 
         // 2. Snapshotting the home directory must exclude hidden relative credentials
@@ -1024,16 +1024,16 @@ final class TaskSnapshotServiceTests: XCTestCase {
         let mainRepo = tempDir.appendingPathComponent("main_repo", isDirectory: true)
         try fileManager.createDirectory(at: mainRepo, withIntermediateDirectories: true)
 
-        let initRes = try ProcessRunner.runGit(["init"], in: mainRepo)
-        XCTAssertTrue(initRes.success)
+        let initResult = try ProcessRunner.runGit(["init"], in: mainRepo)
+        XCTAssertTrue(initResult.success)
         _ = try ProcessRunner.runGit(["config", "user.name", "TestUser"], in: mainRepo)
         _ = try ProcessRunner.runGit(["config", "user.email", "test@example.com"], in: mainRepo)
 
         let initialFile = mainRepo.appendingPathComponent("initial.txt")
         try "initial content".write(to: initialFile, atomically: true, encoding: .utf8)
         _ = try ProcessRunner.runGit(["add", "initial.txt"], in: mainRepo)
-        let commitRes = try ProcessRunner.runGit(["commit", "-m", "init"], in: mainRepo)
-        XCTAssertTrue(commitRes.success)
+        let commitResult = try ProcessRunner.runGit(["commit", "-m", "init"], in: mainRepo)
+        XCTAssertTrue(commitResult.success)
 
         // Write exclusion patterns into mainRepo's .git/info/exclude
         let infoDir = mainRepo.appendingPathComponent(".git/info", isDirectory: true)
@@ -1043,8 +1043,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
 
         // Create a git worktree
         let worktreeFolder = tempDir.appendingPathComponent("wt_folder", isDirectory: true)
-        let wtRes = try ProcessRunner.runGit(["worktree", "add", worktreeFolder.path], in: mainRepo)
-        XCTAssertTrue(wtRes.success, "git worktree add must succeed")
+        let wtResult = try ProcessRunner.runGit(["worktree", "add", worktreeFolder.path], in: mainRepo)
+        XCTAssertTrue(wtResult.success, "git worktree add must succeed")
 
         // Verify .git in worktree is a file, not a directory
         var isDir: ObjCBool = false
@@ -1616,9 +1616,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected snapshotsUnavailable")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .snapshotsUnavailable)
-            XCTAssertEqual(err.details?["reason"] as? String, "none_taken")
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .snapshotsUnavailable)
+            XCTAssertEqual(error.details?["reason"] as? String, "none_taken")
         }
     }
 
@@ -1640,15 +1640,15 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected permissionDenied on protected root")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .permissionDenied)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .permissionDenied)
         }
 
         do {
             _ = try await snapshotService.ensureRepositoryInitialized(in: protectedDir)
             XCTFail("Expected permissionDenied on protected root")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .permissionDenied)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .permissionDenied)
         }
     }
 
@@ -1708,8 +1708,8 @@ final class TaskSnapshotServiceTests: XCTestCase {
         do {
             try await snapshotService.takeSnapshot(workFolder: folder, taskID: 101, runID: 1, round: 1, phase: .start)
             XCTFail("Expected write-tree to fail on read-only objects")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .commandFailed)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .commandFailed)
         }
     }
 
@@ -1732,9 +1732,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected invalidArgs for page 0")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
-            XCTAssertTrue(err.message.contains("page must be positive integer"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
+            XCTAssertTrue(error.message.contains("page must be positive integer"))
         }
 
         // pageSize < 1
@@ -1750,9 +1750,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected invalidArgs for pageSize 0")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
-            XCTAssertTrue(err.message.contains("page_size must be positive integer"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
+            XCTAssertTrue(error.message.contains("page_size must be positive integer"))
         }
     }
 
@@ -1864,9 +1864,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected invalidArgs for non-existent round")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
-            XCTAssertTrue(err.message.contains("Round 99 does not exist for task 501"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
+            XCTAssertTrue(error.message.contains("Round 99 does not exist for task 501"))
         }
     }
 
@@ -1889,9 +1889,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                     filePath: badPath
                 )
                 XCTFail("Expected invalidArgs for invalid file_path \(badPath)")
-            } catch let err as ExternalAutovisorError {
-                XCTAssertEqual(err.code, .invalidArgs)
-                XCTAssertTrue(err.message.contains("Invalid file_path"))
+            } catch let error as ExternalAutovisorError {
+                XCTAssertEqual(error.code, .invalidArgs)
+                XCTAssertTrue(error.message.contains("Invalid file_path"))
             }
         }
     }
@@ -1914,10 +1914,10 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected snapshotsUnavailable for task with no snapshots taken")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .snapshotsUnavailable)
-            XCTAssertEqual(err.details?["reason"], "none_taken")
-            XCTAssertEqual(err.next?.suggested_cmd, ExternalAutovisorToolNames.taskLog)
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .snapshotsUnavailable)
+            XCTAssertEqual(error.details?["reason"], "none_taken")
+            XCTAssertEqual(error.next?.suggested_cmd, ExternalAutovisorToolNames.taskLog)
         }
     }
 
@@ -2031,9 +2031,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
         do {
             try await snapshotService.takeSnapshot(workFolder: folder, taskID: 1, runID: 1, round: 1, phase: .start)
             XCTFail("Expected init failure")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .commandFailed)
-            XCTAssertTrue(err.message.contains("Failed to initialize snapshots repository"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .commandFailed)
+            XCTAssertTrue(error.message.contains("Failed to initialize snapshots repository"))
         }
     }
 
@@ -2071,9 +2071,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected invalidArgs")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
-            XCTAssertTrue(err.message.contains("page must be positive integer"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
+            XCTAssertTrue(error.message.contains("page must be positive integer"))
         }
     }
 
@@ -2092,9 +2092,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected invalidArgs")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .invalidArgs)
-            XCTAssertTrue(err.message.contains("page_size must be positive integer"))
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .invalidArgs)
+            XCTAssertTrue(error.message.contains("page_size must be positive integer"))
         }
     }
 
@@ -2158,9 +2158,9 @@ final class TaskSnapshotServiceTests: XCTestCase {
                 filePath: nil
             )
             XCTFail("Expected snapshotsUnavailable")
-        } catch let err as ExternalAutovisorError {
-            XCTAssertEqual(err.code, .snapshotsUnavailable)
-            XCTAssertEqual(err.details?["reason"], "none_taken")
+        } catch let error as ExternalAutovisorError {
+            XCTAssertEqual(error.code, .snapshotsUnavailable)
+            XCTAssertEqual(error.details?["reason"], "none_taken")
         }
     }
 

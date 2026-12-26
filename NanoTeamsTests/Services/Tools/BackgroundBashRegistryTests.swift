@@ -544,6 +544,12 @@ final class BackgroundBashRegistryTests: XCTestCase {
                        "the incremental reads must concatenate to exactly what was written")
     }
 
+    func testDecodeIncremental_allContinuationBytes_returnsFullConsumedCount() {
+        let orphanContinuations = Data([0x80, 0x80, 0x80, 0x80])
+        let decoded = BackgroundBashRegistry.decodeIncremental(orphanContinuations, moreBytesExpected: true)
+        XCTAssertEqual(decoded.consumed, 4)
+    }
+
     /// Bounded poll for an eventual condition. Fails loudly rather than hanging, so a broken
     /// wiring shows up as a named assertion instead of a timeout.
     private func waitUntil(

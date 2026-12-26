@@ -28,9 +28,9 @@ struct TerminalToggleStyle: ToggleStyle {
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 configuration.label
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
                 switchVisual(isOn: configuration.isOn)
             }
             .opacity(isEnabled ? 1 : 0.5)
@@ -96,7 +96,7 @@ struct TerminalChipToggleStyle: ToggleStyle {
                 .tracking(Typography.labelTracking)
                 .lineLimit(1)
                 .foregroundStyle(foreground)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
                 .frame(minWidth: 28)
                 // The whole chip at its ideal size — its fill and border included, which a
@@ -261,16 +261,15 @@ struct TerminalButtonStyle: ButtonStyle {
             isHovered: Bool
         ) -> BackgroundRole {
             guard isEnabled else {
-                switch variant {
-                case .primary: return .accentTint
-                case .secondary, .ghost, .danger: return .clear
-                }
+                return variant == .primary ? .accentTint : .clear
             }
+            if variant == .primary { return .accent }
+            guard isHovered else { return .clear }
             switch variant {
             case .primary: return .accent
-            case .secondary: return isHovered ? .surfaceHover : .clear
-            case .ghost: return isHovered ? .accentTint : .clear
-            case .danger: return isHovered ? .errorTint : .clear
+            case .secondary: return .surfaceHover
+            case .ghost: return .accentTint
+            case .danger: return .errorTint
             }
         }
 
@@ -313,42 +312,44 @@ struct TerminalButtonStyle: ButtonStyle {
         /// composer-header row, so it drops in without moving the row it joins.
         case compact
 
-        var labelFont: Font {
+        private struct Metrics {
+            let labelFont: Font
+            let bracketFont: Font
+            let horizontalPadding: CGFloat
+            let verticalPadding: CGFloat
+            let minHeight: CGFloat
+        }
+
+        private var metrics: Metrics {
             switch self {
-            case .regular: return Typography.subheadline.weight(.semibold)
-            case .compact: return Typography.captionSemibold
+            case .regular:
+                Metrics(
+                    labelFont: Typography.subheadline.weight(.semibold),
+                    bracketFont: Typography.subheadline.weight(.regular),
+                    horizontalPadding: Spacing.medium,
+                    verticalPadding: Spacing.xs + 1,
+                    minHeight: Spacing.large + Spacing.small
+                )
+            case .compact:
+                Metrics(
+                    labelFont: Typography.captionSemibold,
+                    bracketFont: Typography.caption,
+                    horizontalPadding: Spacing.small,
+                    verticalPadding: Spacing.xxs,
+                    minHeight: Spacing.large
+                )
             }
         }
+
+        var labelFont: Font { metrics.labelFont }
 
         /// Same size as the label at `regular` weight — the brackets are chrome, and a
         /// bracket heavier than its label reads as a box rather than a cell.
-        var bracketFont: Font {
-            switch self {
-            case .regular: return Typography.subheadline.weight(.regular)
-            case .compact: return Typography.caption
-            }
-        }
+        var bracketFont: Font { metrics.bracketFont }
 
-        var horizontalPadding: CGFloat {
-            switch self {
-            case .regular: return Spacing.m
-            case .compact: return Spacing.s
-            }
-        }
-
-        var verticalPadding: CGFloat {
-            switch self {
-            case .regular: return Spacing.xs + 1
-            case .compact: return Spacing.xxs
-            }
-        }
-
-        var minHeight: CGFloat {
-            switch self {
-            case .regular: return Spacing.l + Spacing.s
-            case .compact: return Spacing.l
-            }
-        }
+        var horizontalPadding: CGFloat { metrics.horizontalPadding }
+        var verticalPadding: CGFloat { metrics.verticalPadding }
+        var minHeight: CGFloat { metrics.minHeight }
     }
 
     var variant: Variant = .secondary
@@ -459,11 +460,13 @@ struct TerminalStepperButtons: View {
     var body: some View {
         VStack(spacing: 0) {
             glyphButton("+", enabled: isEnabled && value < range.upperBound) {
-                value = min(range.upperBound, value + step); onChange?()
+                value = min(range.upperBound, value + step)
+                onChange?()
             }
             Rectangle().fill(Colors.borderSubtle.opacity(0.55)).frame(height: Spacing.hairline)
             glyphButton("−", enabled: isEnabled && value > range.lowerBound) {
-                value = max(range.lowerBound, value - step); onChange?()
+                value = max(range.lowerBound, value - step)
+                onChange?()
             }
         }
         .frame(width: 22)
@@ -578,10 +581,10 @@ struct TerminalSlider: View {
         }
     }
 
-    private func fractionFor(_ v: Double) -> CGFloat {
+    private func fractionFor(_ candidateValue: Double) -> CGFloat {
         let span = range.upperBound - range.lowerBound
         guard span > 0 else { return 0 }
-        return CGFloat((min(max(v, range.lowerBound), range.upperBound) - range.lowerBound) / span)
+        return CGFloat((min(max(candidateValue, range.lowerBound), range.upperBound) - range.lowerBound) / span)
     }
 
     private func valueFor(fraction f: CGFloat) -> Double {
@@ -647,9 +650,9 @@ struct TerminalPicker<Value: Hashable>: View {
                     .font(Typography.termXs.weight(.semibold))
                     .foregroundStyle(isEnabled ? Colors.accent : Colors.textTertiary)
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs + 1)
-            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: Spacing.l + Spacing.s, alignment: .leading)
+            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: Spacing.large + Spacing.small, alignment: .leading)
             .background(
                 isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle,
                 in: RoundedRectangle.squircle(CornerRadius.small)
@@ -687,7 +690,7 @@ struct TerminalSegmentedPicker<Value: Hashable>: View {
     @State private var hoveredValue: Value? = nil
 
     private var horizontalSegmentPadding: CGFloat {
-        fillsWidth && options.count >= 4 ? Spacing.xsPlus : Spacing.s
+        fillsWidth && options.count >= 4 ? Spacing.xsPlus : Spacing.small
     }
 
     var body: some View {
@@ -711,9 +714,7 @@ struct TerminalSegmentedPicker<Value: Hashable>: View {
                         .frame(maxWidth: fillsWidth ? .infinity : nil)
                         .fixedSize(horizontal: !fillsWidth, vertical: false)
                         .background(
-                            isSelected
-                                ? Colors.accentTint
-                                : (isSegmentHovered ? Colors.surfaceHover : Color.clear),
+                            segmentBackground(isSelected: isSelected, isSegmentHovered: isSegmentHovered),
                             ignoresSafeAreaEdges: []
                         )
                         .overlay(alignment: .bottom) {
@@ -727,9 +728,11 @@ struct TerminalSegmentedPicker<Value: Hashable>: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
-                    hoveredValue = hovering
-                        ? option.value
-                        : (hoveredValue == option.value ? nil : hoveredValue)
+                    if hovering {
+                        hoveredValue = option.value
+                    } else if hoveredValue == option.value {
+                        hoveredValue = nil
+                    }
                 }
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
@@ -743,6 +746,12 @@ struct TerminalSegmentedPicker<Value: Hashable>: View {
             Rectangle()
                 .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
         )
+    }
+
+    private func segmentBackground(isSelected: Bool, isSegmentHovered: Bool) -> Color {
+        if isSelected { return Colors.accentTint }
+        if isSegmentHovered { return Colors.surfaceHover }
+        return Color.clear
     }
 }
 
@@ -787,9 +796,9 @@ struct TerminalDatePicker: View {
             .datePickerStyle(.field)
             .font(Typography.termSm)
             .foregroundStyle(isEnabled ? Colors.textPrimary : Colors.textSecondary)
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
-            .frame(minHeight: Spacing.l + Spacing.s)
+            .frame(minHeight: Spacing.large + Spacing.small)
             .background(
                 isEnabled ? Colors.surfaceElevated : Colors.surfaceElevatedSubtle,
                 in: RoundedRectangle.squircle(CornerRadius.small)
@@ -815,9 +824,9 @@ struct TerminalDatePicker: View {
     @Previewable @State var teamName = "Engineering"
     @Previewable @State var when = Date.now
 
-    VStack(alignment: .leading, spacing: Spacing.l) {
+    VStack(alignment: .leading, spacing: Spacing.large) {
         TerminalPane(title: "Input") {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 Toggle(isOn: $enterSendsMessage) {
                     Text("Enter sends message").font(Typography.termBase)
                 }
@@ -838,7 +847,7 @@ struct TerminalDatePicker: View {
         }
 
         TerminalPane(title: "Stepper") {
-            HStack(spacing: Spacing.m) {
+            HStack(spacing: Spacing.medium) {
                 Text("Max iterations").font(Typography.termBase)
                 Spacer()
                 Text("\(iterations)")
@@ -850,7 +859,7 @@ struct TerminalDatePicker: View {
         }
 
         TerminalPane(title: "Slider") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack {
                     Text("Temperature").font(Typography.termBase)
                     Spacer()
@@ -864,7 +873,7 @@ struct TerminalDatePicker: View {
         }
 
         TerminalPane(title: "Date / Time") {
-            HStack(spacing: Spacing.m) {
+            HStack(spacing: Spacing.medium) {
                 Text("Fire at").font(Typography.termBase)
                 Spacer()
                 TerminalDatePicker(selection: $when, components: [.date, .hourAndMinute])
@@ -881,9 +890,9 @@ struct TerminalDatePicker: View {
 // periphery:ignore - used in #Preview macros below
 private struct TerminalButtonGalleryPreview: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.large) {
             TerminalPane(title: "Top Bar Baseline") {
-                HStack(alignment: .center, spacing: Spacing.s) {
+                HStack(alignment: .center, spacing: Spacing.small) {
                     StatusGlyph(glyph: "●", color: Colors.success, font: Typography.termSm)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Implement borderless brackets")
@@ -910,14 +919,14 @@ private struct TerminalButtonGalleryPreview: View {
             }
 
             TerminalPane(title: "Regular — Enabled & Disabled") {
-                VStack(alignment: .leading, spacing: Spacing.s) {
-                    HStack(spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    HStack(spacing: Spacing.small) {
                         Button("Allow") {}.buttonStyle(.terminalPrimary)
                         Button("pause") {}.buttonStyle(.terminalSecondary)
                         Button("Edit") {}.buttonStyle(.terminalGhost)
                         Button("Deny") {}.buttonStyle(.terminalDanger)
                     }
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         Button("Allow") {}.buttonStyle(.terminalPrimary).disabled(true)
                         Button("pause") {}.buttonStyle(.terminalSecondary).disabled(true)
                         Button("Edit") {}.buttonStyle(.terminalGhost).disabled(true)
@@ -927,14 +936,14 @@ private struct TerminalButtonGalleryPreview: View {
             }
 
             TerminalPane(title: "Compact — Enabled & Disabled") {
-                VStack(alignment: .leading, spacing: Spacing.s) {
-                    HStack(spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    HStack(spacing: Spacing.small) {
                         Button("Allow") {}.buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact))
                         Button("pause") {}.buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
                         Button("Ask as form") {}.buttonStyle(.terminalGhostCompact)
                         Button("Deny") {}.buttonStyle(TerminalButtonStyle(variant: .danger, size: .compact))
                     }
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         Button("Allow") {}.buttonStyle(TerminalButtonStyle(variant: .primary, size: .compact)).disabled(true)
                         Button("pause") {}.buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact)).disabled(true)
                         Button("Ask as form") {}.buttonStyle(.terminalGhostCompact).disabled(true)
@@ -949,12 +958,12 @@ private struct TerminalButtonGalleryPreview: View {
                     Button("Deny") {}.buttonStyle(.terminalDanger)
                     Button("Always allow") {}.buttonStyle(.terminalSecondary)
                 }
-                .padding(Spacing.s)
+                .padding(Spacing.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Colors.surfaceCard, in: RoundedRectangle.squircle(CornerRadius.small))
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.large)
         .frame(width: 580)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

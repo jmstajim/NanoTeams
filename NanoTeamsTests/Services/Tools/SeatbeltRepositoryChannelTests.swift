@@ -53,9 +53,9 @@ final class SeatbeltRepositoryChannelTests: XCTestCase {
     }
 
     private func gitInit() throws {
-        let res = try ProcessRunner.run(
+        let result = try ProcessRunner.run(
             executable: "/usr/bin/git", arguments: ["init", "-q", work.path], currentDirectory: root)
-        XCTAssertEqual(res.exitCode, 0, res.stderr)
+        XCTAssertEqual(result.exitCode, 0, result.stderr)
     }
 
     private func exists(_ relative: String) -> Bool {

@@ -1867,7 +1867,7 @@ final class TeamActivityComposerRoutingTests: XCTestCase {
         XCTAssertNil(C.clearedComposerState().selectedRecipient)
     }
 
-    // MARK: - BashApprovalCardList.sortedRequests (held-command cards)
+    // MARK: - ApprovalCardSupport.sortedRequests (held-command cards)
 
     private func bashRequest(taskID: Int, stepID: String, command: String, at: Date) -> BashApprovalRequest {
         BashApprovalRequest(
@@ -1886,10 +1886,10 @@ final class TeamActivityComposerRoutingTests: XCTestCase {
         ]
         // Only task 1's requests, oldest-first — NOT the globally-oldest task-2 entry.
         XCTAssertEqual(
-            BashApprovalCardList.sortedRequests(for: 1, from: all).map(\.command),
+            ApprovalCardSupport.sortedRequests(for: 1, from: all).map(\.command),
             ["earlier", "later"])
         XCTAssertEqual(
-            BashApprovalCardList.sortedRequests(for: 2, from: all).map(\.command),
+            ApprovalCardSupport.sortedRequests(for: 2, from: all).map(\.command),
             ["other"])
     }
 
@@ -1898,7 +1898,7 @@ final class TeamActivityComposerRoutingTests: XCTestCase {
             TaskStepKey(taskID: 1, stepID: "a"):
                 bashRequest(taskID: 1, stepID: "a", command: "ls", at: Date(timeIntervalSince1970: 1)),
         ]
-        XCTAssertTrue(BashApprovalCardList.sortedRequests(for: 99, from: all).isEmpty)
-        XCTAssertTrue(BashApprovalCardList.sortedRequests(for: 1, from: [:]).isEmpty)
+        XCTAssertTrue(ApprovalCardSupport.sortedRequests(for: 99, from: all).isEmpty)
+        XCTAssertTrue(ApprovalCardSupport.sortedRequests(for: 1, from: [TaskStepKey: BashApprovalRequest]()).isEmpty)
     }
 }

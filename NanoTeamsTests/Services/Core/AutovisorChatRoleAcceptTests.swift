@@ -13,9 +13,9 @@ final class AutovisorChatRoleAcceptTests: NTMSOrchestratorTestBase, @unchecked S
 
     private func pinManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
-        return mgrID
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
+        return managerID
     }
 
     private func advisory(_ id: String) -> TeamRoleDefinition {
@@ -177,10 +177,10 @@ final class AutovisorChatRoleAcceptTests: NTMSOrchestratorTestBase, @unchecked S
     }
 
     func testManageRoleAccept_chatModeManagerOwnTask_refusedBySelfGuard() async {
-        let mgrID = await pinManager()
-        let r = await sut.performAutovisorAction(.manageRole(taskID: mgrID, roleID: "any", verb: .accept))
+        let managerID = await pinManager()
+        let r = await sut.performAutovisorAction(.manageRole(taskID: managerID, roleID: "any", verb: .accept))
         XCTAssertFalse(r.ok, "the self-guard must refuse acting on the manager's own task")
-        XCTAssertTrue(r.message.contains("#\(mgrID)"))
+        XCTAssertTrue(r.message.contains("#\(managerID)"))
     }
 
     /// A FAILED chat advisory role must NOT be force-finished to .done and auto-closed as

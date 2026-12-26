@@ -29,9 +29,9 @@ nonisolated enum AppVersion {
         return compare(stored, current) < 0
     }
 
-    static func compare(_ a: String, _ b: String) -> Int {
-        let lhs = numericComponents(of: a)
-        let rhs = numericComponents(of: b)
+    static func compare(_ first: String, _ second: String) -> Int {
+        let lhs = numericComponents(of: first)
+        let rhs = numericComponents(of: second)
         let count = max(lhs.count, rhs.count)
         for i in 0..<count {
             let l = i < lhs.count ? lhs[i] : 0

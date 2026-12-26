@@ -267,13 +267,13 @@ nonisolated enum MCPWire {
     /// One page of `tools/list`, or of a `server/discover` that inlined its tools.
     static func toolsPage(from result: JSONValue) -> (tools: [JSONValue], nextCursor: String?) {
         let page = listPage(from: result, key: "tools")
-        return (page.items, page.nextCursor)
+        return (tools: page.items, nextCursor: page.nextCursor)
     }
 
     /// One page of `resources/list`.
     static func resourcesPage(from result: JSONValue) -> (resources: [JSONValue], nextCursor: String?) {
         let page = listPage(from: result, key: "resources")
-        return (page.items, page.nextCursor)
+        return (resources: page.items, nextCursor: page.nextCursor)
     }
 
     /// One page of `resources/templates/list`.
@@ -281,13 +281,13 @@ nonisolated enum MCPWire {
         from result: JSONValue
     ) -> (resourceTemplates: [JSONValue], nextCursor: String?) {
         let page = listPage(from: result, key: "resourceTemplates")
-        return (page.items, page.nextCursor)
+        return (resourceTemplates: page.items, nextCursor: page.nextCursor)
     }
 
     /// One page of `prompts/list`.
     static func promptsPage(from result: JSONValue) -> (prompts: [JSONValue], nextCursor: String?) {
         let page = listPage(from: result, key: "prompts")
-        return (page.items, page.nextCursor)
+        return (prompts: page.items, nextCursor: page.nextCursor)
     }
 
     /// A `tools/call` reply. `isError` defaults to false, and a non-boolean value is read as
@@ -320,9 +320,9 @@ nonisolated enum MCPWire {
         let description = (rawDescription?.isEmpty == false) ? rawDescription : nil
         let rawMessages = object["messages"]?.arrayValue ?? []
         let messages: [MCPPromptGetResult.Message] = rawMessages.compactMap { entry in
-            guard let msgObj = entry.objectValue else { return nil }
-            let role = msgObj["role"]?.stringValue.map(MCPTextSanitizer.singleLine) ?? "user"
-            let text = renderPromptContent(msgObj["content"])
+            guard let messageObject = entry.objectValue else { return nil }
+            let role = messageObject["role"]?.stringValue.map(MCPTextSanitizer.singleLine) ?? "user"
+            let text = renderPromptContent(messageObject["content"])
             guard !text.isEmpty else { return nil }
             return MCPPromptGetResult.Message(role: role.isEmpty ? "user" : role, text: text)
         }
@@ -330,16 +330,16 @@ nonisolated enum MCPWire {
     }
 
     private static func renderPromptContent(_ content: JSONValue?) -> String {
-        guard let obj = content?.objectValue else { return "" }
-        if obj["type"]?.stringValue == "resource", let res = obj["resource"]?.objectValue {
-            let uri = res["uri"]?.stringValue.map(MCPTextSanitizer.singleLine) ?? ""
-            if let text = res["text"]?.stringValue {
+        guard let object = content?.objectValue else { return "" }
+        if object["type"]?.stringValue == "resource", let resource = object["resource"]?.objectValue {
+            let uri = resource["uri"]?.stringValue.map(MCPTextSanitizer.singleLine) ?? ""
+            if let text = resource["text"]?.stringValue {
                 let cleaned = MCPTextSanitizer.sanitizeData(text)
                 return uri.isEmpty ? cleaned : "[\(uri)]\n\(cleaned)"
             }
             return uri
         }
-        return obj["text"]?.stringValue.map(MCPTextSanitizer.sanitizeData) ?? ""
+        return object["text"]?.stringValue.map(MCPTextSanitizer.sanitizeData) ?? ""
     }
 
     static func toolsCallParams(name: String, arguments: JSONValue) -> JSONValue {

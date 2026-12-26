@@ -107,8 +107,8 @@ extension TaskSnapshotService {
         }
         fullArgs.append(contentsOf: Self.hardeningFlags(excludesFile: excludesFile))
 
-        if isDiff, let diffIdx = remainingArgs.firstIndex(of: "diff") {
-            remainingArgs.insert(contentsOf: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"], at: diffIdx + 1)
+        if isDiff, let diffIndex = remainingArgs.firstIndex(of: "diff") {
+            remainingArgs.insert(contentsOf: ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"], at: diffIndex + 1)
         }
         fullArgs.append(contentsOf: remainingArgs)
 
@@ -186,12 +186,12 @@ extension TaskSnapshotService {
             personHome.appendingPathComponent(".config/git/config"),
         ]
         for config in configs where fileManager.fileExists(atPath: config.path) {
-            guard let res = try? await runSnapshotGit(
+            guard let result = try? await runSnapshotGit(
                       ["config", "--file", config.path, "--includes", "--get", "core.excludesfile"],
                       in: URL(fileURLWithPath: "/", isDirectory: true), gitDir: nil, excludesFile: nil),
-                res.exitCode == 0
+                result.exitCode == 0
             else { continue }
-            let value = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { continue }
             if value == "~" { return personHome.path }
             if value.hasPrefix("~/") {

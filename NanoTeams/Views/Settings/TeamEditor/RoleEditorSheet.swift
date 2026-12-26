@@ -182,7 +182,7 @@ struct RoleEditorSheet: View {
             if let saveError {
                 EditorSheetSaveErrorBanner(message: saveError)
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.top, Spacing.s)
+                    .padding(.top, Spacing.small)
             }
 
             // Section tabs
@@ -191,7 +191,7 @@ struct RoleEditorSheet: View {
                 options: availableSections.map { (value: $0, label: $0.label) }
             )
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.small)
 
             // Section content
             sectionContent
@@ -209,7 +209,7 @@ struct RoleEditorSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             MonoLabel(text: mode.isCreate ? "New Role" : "Edit Role", rule: true)
 
             Spacer()
@@ -222,22 +222,15 @@ struct RoleEditorSheet: View {
                     .foregroundStyle(Colors.textSecondary)
             }
 
-            Button("Cancel") {
-                requestClose()
-            }
-            .keyboardShortcut(.cancelAction)
-            .buttonStyle(.terminalSecondary)
-            .disabled(isSaving)
-
-            Button("Save") {
-                Task { await save() }
-            }
-            .keyboardShortcut(.defaultAction)
-            .buttonStyle(.terminalPrimary)
-            .disabled(!isValid || isSaving)
+            EditorSheetSaveControls(
+                isSaving: isSaving,
+                isValid: isValid,
+                onCancel: requestClose,
+                onSave: { Task { await save() } }
+            )
         }
         .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.vertical, Spacing.medium)
     }
 
     // MARK: - Section Content

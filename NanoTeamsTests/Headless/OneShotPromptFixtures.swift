@@ -398,21 +398,21 @@ nonisolated enum OneShotPromptFixtures {
     /// unambiguous enough that `visionExpectedTerms` is a fair bar.
     static func visionImagePNG() throws -> Data {
         let size = 96
-        guard let ctx = CGContext(
+        guard let context = CGContext(
             data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw FixtureError("CGContext") }
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-        ctx.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
-        ctx.fillEllipse(in: CGRect(x: 16, y: 16, width: 64, height: 64))
-        guard let image = ctx.makeImage() else { throw FixtureError("makeImage") }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+        context.fillEllipse(in: CGRect(x: 16, y: 16, width: 64, height: 64))
+        guard let image = context.makeImage() else { throw FixtureError("makeImage") }
         let out = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)
         else { throw FixtureError("CGImageDestination") }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { throw FixtureError("finalize") }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw FixtureError("finalize") }
         return out as Data
     }
 

@@ -379,8 +379,8 @@ final class AutovisorHandlersTests: XCTestCase {
         let schema = CreateManagedTaskTool.buildSchema(allTeams: [probeTeam()], policy: AutovisorTeamPolicy(allowGeneration: true))
         XCTAssertTrue(schema.description.contains("`\(DelegationConstants.generatedTeamSentinel)`"),
                       "the catalog must carry the `generated` bullet when allowed")
-        let teamIDDesc = schema.parameters.properties?["team_id"]?.description ?? ""
-        XCTAssertTrue(teamIDDesc.contains("generated"),
+        let teamIDDescription = schema.parameters.properties?["team_id"]?.description ?? ""
+        XCTAssertTrue(teamIDDescription.contains("generated"),
                       "the team_id param description must mention \"generated\" when allowed")
     }
 
@@ -390,8 +390,8 @@ final class AutovisorHandlersTests: XCTestCase {
                        "the catalog must NOT mention generation when disallowed")
         XCTAssertTrue(schema.description.contains("catalog-probe"),
                       "an existing team must still be listed when generation is off")
-        let teamIDDesc = schema.parameters.properties?["team_id"]?.description ?? ""
-        XCTAssertFalse(teamIDDesc.contains("generated"),
+        let teamIDDescription = schema.parameters.properties?["team_id"]?.description ?? ""
+        XCTAssertFalse(teamIDDescription.contains("generated"),
                        "the team_id param description must not mention \"generated\" when disallowed")
     }
 

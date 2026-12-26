@@ -135,52 +135,15 @@ nonisolated enum BenchmarkResidencyPreparer {
         prefetchedServedModel: ServedModelReading? = nil
     ) async -> Report {
         var report = Report()
-
-        if target.provider.modelChosenByServer {
-            let config = LLMConfig(
-                provider: target.provider, baseURLString: target.baseURLString,
-                modelName: target.modelName)
-            let reading: ServedModelReading
-            if let prefetchedServedModel {
-                reading = prefetchedServedModel
-            } else {
-                reading = await client.servedModel(config: config)
-            }
-            if let refusal = reading.refusal(for: config) {
-                report.targetRefusal = refusal
-                return report
-            }
-            // Even when the listing could not be read (`.unknown`), a blank target must never
-            // reach `SplashClient.prepareServer`, which auto-resolves blank names to whatever the
-            // server serves — that would record a benchmark run under `modelName == ""`.
-            if target.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                report.targetRefusal = .notServed(ModelNotServed(
-                    provider: target.provider, baseURLString: target.baseURLString,
-                    requested: target.modelName, served: nil))
-                return report
-            }
+        if let refusal = await checkServerChosenTarget(
+            target: target, client: client, prefetchedServedModel: prefetchedServedModel
+        ) {
+            report.targetRefusal = refusal
+            return report
         }
+        report.otherServers = await clearOtherServers(
+            otherServers, excluding: target.server.baseURLString.normalizedBaseURL, client: client)
 
-        var visited: Set<String> = [target.server.baseURLString.normalizedBaseURL]
-        for server in otherServers {
-            let address = server.baseURLString.normalizedBaseURL
-            // A blank address is not a server; asking about it would throw `invalidBaseURL` and
-            // record "not verified" about a machine the caller never named.
-            guard !address.isEmpty, visited.insert(address).inserted else { continue }
-            report.otherServers.append(await clear(server, client: client))
-        }
-
-        // Two things had to be said out loud for this to be an answer rather than a formality,
-        // and their absence was one defect wearing two hats.
-        //
-        // `provider`: without it the router had nothing to dispatch on and sent every listing to
-        // the LM Studio client, which asks an Ollama server for `/api/v0/models`.
-        //
-        // `.listed` vs `.unsupported`: Ollama answers that path `404 page not found`, and the LM
-        // Studio client's 404 branch — written for an older LM Studio that lacks the route —
-        // returned an empty list. `couldInspect` went true and the run stamped "already alone"
-        // onto a machine nobody had asked. This is the ONE caller for which the two are different
-        // facts, which is why it is the one that switches instead of taking `.adoptable`.
         let resident: [LoadedModelInstance]
         switch try? await client.listLoadedInstances(
             provider: target.provider, baseURLString: target.baseURLString) {
@@ -189,15 +152,6 @@ nonisolated enum BenchmarkResidencyPreparer {
         }
         report.couldInspect = true
 
-        // A server that chooses its own model (Splash) holds exactly ONE, under its own name,
-        // while the slot may name it by an alias. "Every model except the target" there is the
-        // target itself, and its one eviction releases the weights about to be measured. So
-        // nothing is evicted from it — and the target is resident only if the slot's name
-        // RESOLVES to that model (its name or an alias). A stale name — the routine state after
-        // the person restarts the server with another model — was rejected above when the server
-        // said what it serves; one that reaches here did so because that reading failed, and it
-        // is not resident either: the run must not record that the slot's model was resident
-        // under the other model's instance (until 2026-11-30 it did).
         if target.provider.modelChosenByServer {
             let served = resident.first { $0.answers(to: target.modelName) }
             report.targetWasResident = served != nil
@@ -206,6 +160,57 @@ nonisolated enum BenchmarkResidencyPreparer {
         }
 
         let wanted = target.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        await unloadCompetingModels(from: resident, keeping: wanted, target: target, client: client, report: &report)
+        report.targetWasResident = resident.contains { $0.modelName == wanted }
+        report.targetInstanceID = resident.first { $0.modelName == wanted }?.instanceID
+        await loadTargetIfNeeded(wanted: wanted, target: target, client: client, report: &report)
+        return report
+    }
+
+    private static func checkServerChosenTarget(
+        target: BenchmarkTarget,
+        client: any LLMClient,
+        prefetchedServedModel: ServedModelReading?
+    ) async -> ServedModelRefusal? {
+        guard target.provider.modelChosenByServer else { return nil }
+        let config = LLMConfig(
+            provider: target.provider, baseURLString: target.baseURLString,
+            modelName: target.modelName)
+        let reading: ServedModelReading
+        if let prefetchedServedModel {
+            reading = prefetchedServedModel
+        } else {
+            reading = await client.servedModel(config: config)
+        }
+        if let refusal = reading.refusal(for: config) { return refusal }
+        guard target.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return .notServed(ModelNotServed(
+            provider: target.provider, baseURLString: target.baseURLString,
+            requested: target.modelName, served: nil))
+    }
+
+    private static func clearOtherServers(
+        _ otherServers: [BenchmarkServer],
+        excluding targetAddress: String,
+        client: any LLMClient
+    ) async -> [OtherServerReport] {
+        var reports: [OtherServerReport] = []
+        var visited: Set<String> = [targetAddress]
+        for server in otherServers {
+            let address = server.baseURLString.normalizedBaseURL
+            guard !address.isEmpty, visited.insert(address).inserted else { continue }
+            reports.append(await clear(server, client: client))
+        }
+        return reports
+    }
+
+    private static func unloadCompetingModels(
+        from resident: [LoadedModelInstance],
+        keeping wanted: String,
+        target: BenchmarkTarget,
+        client: any LLMClient,
+        report: inout Report
+    ) async {
         for instance in resident where instance.modelName != wanted {
             do {
                 try await client.unloadModel(
@@ -217,23 +222,23 @@ nonisolated enum BenchmarkResidencyPreparer {
                     + error.localizedDescription
             }
         }
+    }
 
-        report.targetWasResident = resident.contains { $0.modelName == wanted }
-        report.targetInstanceID = resident.first { $0.modelName == wanted }?.instanceID
-
-        // Only where the app is allowed to load: on Ollama the model loads on first use, and
-        // `LLMProvider.managesModelResidency` is the app-wide statement of who owns that.
-        if !report.targetWasResident, target.provider.managesModelResidency {
-            do {
-                report.targetInstanceID = try await client.loadModel(
-                    provider: target.provider,
-                    modelName: wanted, baseURLString: target.baseURLString)
-                report.didLoadTarget = true
-            } catch {
-                report.failure = "could not load \(wanted): " + error.localizedDescription
-            }
+    private static func loadTargetIfNeeded(
+        wanted: String,
+        target: BenchmarkTarget,
+        client: any LLMClient,
+        report: inout Report
+    ) async {
+        guard !report.targetWasResident, target.provider.managesModelResidency else { return }
+        do {
+            report.targetInstanceID = try await client.loadModel(
+                provider: target.provider,
+                modelName: wanted, baseURLString: target.baseURLString)
+            report.didLoadTarget = true
+        } catch {
+            report.failure = "could not load \(wanted): " + error.localizedDescription
         }
-        return report
     }
 
     /// Empties one server that holds no target.

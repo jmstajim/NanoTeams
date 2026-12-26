@@ -76,9 +76,9 @@ final class ScreenCaptureServiceGeometryTests: XCTestCase {
                       appName: "Open and Save Panel Service (Safari)", width: 500, height: 500),
             candidate(bundleID: "com.apple.Safari", appName: "Safari", width: 1440, height: 900),
         ]
-        let idx = ScreenCaptureService.bestWindowIndex(
+        let index = ScreenCaptureService.bestWindowIndex(
             candidates, specLower: "safari", windowTitle: nil, ownBundleID: "com.nanoteams")
-        XCTAssertEqual(idx, 1, "exact 'Safari' match must win over the helper's substring match")
+        XCTAssertEqual(index, 1, "exact 'Safari' match must win over the helper's substring match")
     }
 
     func testBestWindow_exactBeatsHelperEvenWhenHelperIsLarger() {

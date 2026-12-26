@@ -559,9 +559,9 @@ final class ToolsEnvelopeTests: XCTestCase {
         XCTAssertTrue(genArgs.contains("a/b/c.swift"), genArgs)
         XCTAssertFalse(genArgs.contains(#"\/"#), genArgs)
 
-        let genErr = TeamGenerationEnvelopes.makeErrorEnvelope(message: "Bad path a/b.swift")
-        XCTAssertTrue(genErr.contains("a/b.swift"), genErr)
-        XCTAssertFalse(genErr.contains(#"\/"#), genErr)
+        let genError = TeamGenerationEnvelopes.makeErrorEnvelope(message: "Bad path a/b.swift")
+        XCTAssertTrue(genError.contains("a/b.swift"), genError)
+        XCTAssertFalse(genError.contains(#"\/"#), genError)
 
         let formatted = ToolCallDataUtils.formatJSON(#"{"path":"a/b.js"}"#)
         XCTAssertTrue(formatted.contains("a/b.js"), formatted)
@@ -818,5 +818,27 @@ final class ToolsEnvelopeTests: XCTestCase {
         let args: [String: Any] = ["__raw_input__": "{\"question\":\"Hello world\",\"extra\":123}"]
         let value = try requiredString(args, "question")
         XCTAssertEqual(value, "Hello world")
+    }
+
+    func testMakeExecutorHandlerErrorResult_emitsExpectedDiscriminatorAndToolField() {
+        let unauthorized = makeExecutorHandlerErrorResult(
+            .toolNotAuthorized, toolName: "create_artifact", args: ["name": "a/b"], message: "No deliverables"
+        )
+        XCTAssertTrue(unauthorized.isError)
+        XCTAssertEqual(unauthorized.toolName, "create_artifact")
+        let unauthorizedJSON = JSONUtilities.parseJSONDictionary(unauthorized.outputJSON)
+        XCTAssertEqual(unauthorizedJSON?["error"] as? String, "tool_not_authorized")
+        XCTAssertEqual(unauthorizedJSON?["tool"] as? String, "create_artifact")
+        XCTAssertEqual(unauthorizedJSON?["message"] as? String, "No deliverables")
+        XCTAssertFalse(unauthorized.argumentsJSON.contains(#"\/"#))
+
+        let planRequired = makeExecutorHandlerErrorResult(
+            .planRequired, toolName: "bash", args: [:], message: "Record plan first"
+        )
+        XCTAssertTrue(planRequired.isError)
+        let planJSON = JSONUtilities.parseJSONDictionary(planRequired.outputJSON)
+        XCTAssertEqual(planJSON?["error"] as? String, "plan_required")
+        XCTAssertEqual(planJSON?["tool"] as? String, "bash")
+        XCTAssertEqual(planJSON?["message"] as? String, "Record plan first")
     }
 }

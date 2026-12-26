@@ -239,12 +239,12 @@ final class SkillsPickerLogicTests: XCTestCase {
                 ]),
             ],
             slug: slug)
-        let promptDesc = try XCTUnwrap(outcome.prompts.first)
+        let promptDescription = try XCTUnwrap(outcome.prompts.first)
         let entry = MCPPromptsSnapshot.Entry(
             serverID: serverID,
             slug: slug,
             serverDisplayName: "Folio Desktop",
-            descriptor: promptDesc)
+            descriptor: promptDescription)
         let item = SkillsPickerLogic.mcpPromptItem(from: entry)
 
         XCTAssertEqual(item.name, "folio:code_review")
@@ -271,7 +271,7 @@ final class SkillsPickerLogicTests: XCTestCase {
             clientVersion: "1.0")
         _ = try await client.connect(cachedEra: nil)
         let registry = MCPClientRegistry()
-        registry.publish(client, approvedHashes: [promptDesc.pinKey: promptDesc.pinHash], era: .modern, for: serverID)
+        registry.publish(client, approvedHashes: [promptDescription.pinKey: promptDescription.pinHash], era: .modern, for: serverID)
 
         var clips: [String] = []
         try await SkillsPickerLogic.stageMCPPrompt(item, into: &clips, registry: registry)

@@ -21,6 +21,23 @@ nonisolated extension ToolCallParsingStrategy {
     }
 }
 
+nonisolated fileprivate func scanMarkedToolCalls(
+    in text: String,
+    marker: String,
+    handle: (Substring, String.Index, inout [StepToolCall]) -> String.Index?
+) -> [StepToolCall] {
+    guard let firstMarkerRange = text.range(of: marker) else { return [] }
+    let tail = text[firstMarkerRange.lowerBound...]
+    var cursor = tail.startIndex
+    var results: [StepToolCall] = []
+    while let markerRange = tail.range(of: marker, range: cursor..<tail.endIndex) {
+        let index = ToolCallParsingHelpers.skipWhitespace(in: tail, from: markerRange.upperBound)
+        guard let nextCursor = handle(tail, index, &results) else { break }
+        cursor = nextCursor
+    }
+    return results
+}
+
 // MARK: - Call Marker Strategy
 
 /// Parses `<|call|>` format: `<|call|>{JSON}<|end|>` or `<|call|>tool_name {JSON}<|end|>`
@@ -29,113 +46,68 @@ nonisolated struct CallMarkerStrategy: ToolCallParsingStrategy {
     static let endMarker = "<|end|>"
 
     func parse(from text: String, knownNames: Set<String>) -> [StepToolCall] {
-        guard let firstMarkerRange = text.range(of: Self.callMarker) else { return [] }
-
-        let tail = text[firstMarkerRange.lowerBound...]
-        var cursor = tail.startIndex
-        var results: [StepToolCall] = []
-
-        while let markerRange = tail.range(of: Self.callMarker, range: cursor..<tail.endIndex) {
-            var idx = markerRange.upperBound
-            idx = ToolCallParsingHelpers.skipWhitespace(in: tail, from: idx)
-
-            if idx >= tail.endIndex { break }
-
-            if tail[idx] == "{" {
-                // `extractCallObject`, not the bare walker: it adds the premature-closer
-                // repair, which the walker cannot perform because it returns at the first
-                // depth-0 close — several members too soon when the model closed early.
-                if let (jsonText, endIdx, skippedEmptyObjects) = ToolCallParsingHelpers.extractCallObject(
-                    in: tail, from: idx, endMarker: Self.endMarker)
-                {
-                    if var call = ToolCallParsingHelpers.parseToolCallFromJSON(jsonText, knownNames: knownNames) {
-                        // The empty objects the walker skipped are a repair the model must hear
-                        // about once (REC.5) — merged with whatever the parse itself repaired.
-                        call.argumentRepairNote = ToolCallParsingHelpers.mergedRepairNote(
-                            [call.argumentRepairNote,
-                             ToolCallParsingHelpers.leadingEmptyObjectsNote(count: skippedEmptyObjects)]
-                                .compactMap { $0 })
-                        results.append(call)
-                        cursor = ToolCallParsingHelpers.advanceCursor(
-                            in: tail, from: endIdx, endMarker: Self.endMarker)
-                        continue
-                    }
-                    // The walked span didn't parse. When the block is `<|end|>`-delimited,
-                    // fall THROUGH to the raw-body fallback below instead of dropping the
-                    // call: a "successful" walk over unrepaired bytes can be poisoned by the
-                    // very defect the repair chain exists to fix. Live case (CubeCraft
-                    // task 8 run 0, qwen3.8:27b-mlx): a missing key-opening quote
-                    // (`,path":`) inverted string parity, `old_text`'s value read as
-                    // structure, its `]` anchored the mid-string EOF salvage, and the span
-                    // came back truncated MID-VALUE — unrepairable, while the RAW body was
-                    // fully recoverable (repair the quote, re-walk, pad the one missing
-                    // brace). Without `<|end|>` the raw body is unbounded — keep the old
-                    // advance-and-drop.
-                    guard tail.range(of: Self.endMarker, range: idx..<tail.endIndex) != nil
-                    else {
-                        cursor = ToolCallParsingHelpers.advanceCursor(
-                            in: tail, from: endIdx, endMarker: Self.endMarker)
-                        continue
-                    }
-                }
-
-                // Raw-body fallback — reached when the walker couldn't balance the span at
-                // all, OR when its span failed to parse (see above). The repairs in
-                // `parseToolCallFromJSON` cover defects the walker cannot (a missing key
-                // OPENING quote — `,path":` instead of `,"path":` — flips string parity so
-                // closing braces can be swallowed as string content), and
-                // `parseAfterRepairAndRewalk` covers the composition the plain raw-body
-                // parse cannot: repairs are regex-only with no brace padding, so a body
-                // that ALSO dropped its trailing closer needs the repaired bytes re-walked
-                // for the walker's EOF salvage to pad them. Well-formed (incl. multi-call)
-                // envelopes never reach either arm.
-                //
-                // A `,"` junk tail no longer arrives here — the walker's mid-string EOF
-                // salvage handles that shape — but an anchor marched past `<|end|>` by quote-
-                // parity inversion still does, and this fallback is what recovers the LATER
-                // envelope in that case. Note the raw body keeps everything before `<|end|>`,
-                // so it cannot repair a trailing `,"` on its own: every re-escape split leaves
-                // the stray comma-quote in place.
-                if let (rawBody, afterMarker) = ToolCallParsingHelpers.endMarkerBoundedBody(
-                    in: tail, from: idx, endMarker: Self.endMarker)
-                {
-                    if let call = ToolCallParsingHelpers.parseToolCallFromJSON(rawBody, knownNames: knownNames)
-                        ?? ToolCallParsingHelpers.parseAfterRepairAndRewalk(rawBody, knownNames: knownNames)
-                    {
-                        results.append(call)
-                    }
-                    cursor = afterMarker
-                    continue
-                }
+        scanMarkedToolCalls(in: text, marker: Self.callMarker) { tail, index, results in
+            if index >= tail.endIndex { return nil }
+            if tail[index] == "{" {
+                let (call, nextCursor) = parseBraceCall(in: tail, from: index, knownNames: knownNames)
+                if let call { results.append(call) }
+                if let nextCursor { return nextCursor }
             }
-
-            if let (name, nameEnd) = ToolCallParsingHelpers.extractIdentifier(in: tail, from: idx),
-               !ChannelMarkerStrategy.reservedChannelNames.contains(name.lowercased()) {
-                let argsIdx = ToolCallParsingHelpers.skipWhitespace(in: tail, from: nameEnd)
-                if argsIdx < tail.endIndex, tail[argsIdx] == "{" {
-                    if let (jsonText, endIdx) = ToolCallParsingHelpers.extractJSONBracedValue(
-                        in: tail, from: argsIdx)
-                    {
-                        let args = ToolCallParsingHelpers.normalizeArgumentsJSONString(
-                            JSONUtilities.sanitizeJSONControlCharacters(jsonText))
-                        results.append(
-                            StepToolCall(providerID: nil, name: name, argumentsJSON: args))
-                        cursor = ToolCallParsingHelpers.advanceCursor(
-                            in: tail, from: endIdx, endMarker: Self.endMarker)
-                        continue
-                    }
-                }
+            if let (call, nextCursor) = parseNamedCall(in: tail, from: index) {
+                results.append(call)
+                return nextCursor
             }
-
-            // This `<|call|>` couldn't be extracted (reserved channel name,
-            // malformed JSON, missing identifier). Advance past it so subsequent
-            // legitimate `<|call|>TOOL{...}<|end|>` blocks in the same message
-            // can still be parsed instead of dropping the rest.
-            cursor = ToolCallParsingHelpers.advanceCursor(
-                in: tail, from: idx, endMarker: Self.endMarker)
+            return ToolCallParsingHelpers.advanceCursor(
+                in: tail, from: index, endMarker: Self.endMarker)
         }
+    }
 
-        return results
+    private func parseBraceCall(
+        in tail: Substring, from index: String.Index, knownNames: Set<String>
+    ) -> (call: StepToolCall?, nextCursor: String.Index?) {
+        if let (jsonText, endIndex, skippedEmptyObjects) = ToolCallParsingHelpers.extractCallObject(
+            in: tail, from: index, endMarker: Self.endMarker)
+        {
+            if var call = ToolCallParsingHelpers.parseToolCallFromJSON(jsonText, knownNames: knownNames) {
+                call.argumentRepairNote = ToolCallParsingHelpers.mergedRepairNote(
+                    [call.argumentRepairNote,
+                     ToolCallParsingHelpers.leadingEmptyObjectsNote(count: skippedEmptyObjects)]
+                        .compactMap { $0 })
+                return (call, ToolCallParsingHelpers.advanceCursor(
+                    in: tail, from: endIndex, endMarker: Self.endMarker))
+            }
+            guard tail.range(of: Self.endMarker, range: index..<tail.endIndex) != nil else {
+                return (nil, ToolCallParsingHelpers.advanceCursor(
+                    in: tail, from: endIndex, endMarker: Self.endMarker))
+            }
+        }
+        guard let (rawBody, afterMarker) = ToolCallParsingHelpers.endMarkerBoundedBody(
+            in: tail, from: index, endMarker: Self.endMarker) else {
+            return (nil, nil)
+        }
+        let call = ToolCallParsingHelpers.parseToolCallFromJSON(rawBody, knownNames: knownNames)
+            ?? ToolCallParsingHelpers.parseAfterRepairAndRewalk(rawBody, knownNames: knownNames)
+        return (call, afterMarker)
+    }
+
+    private func parseNamedCall(
+        in tail: Substring, from index: String.Index
+    ) -> (call: StepToolCall, nextCursor: String.Index)? {
+        guard let (name, nameEnd) = ToolCallParsingHelpers.extractIdentifier(in: tail, from: index),
+              !ChannelMarkerStrategy.reservedChannelNames.contains(name.lowercased()) else {
+            return nil
+        }
+        let argsIndex = ToolCallParsingHelpers.skipWhitespace(in: tail, from: nameEnd)
+        guard argsIndex < tail.endIndex, tail[argsIndex] == "{",
+              let (jsonText, endIndex) = ToolCallParsingHelpers.extractJSONBracedValue(
+                  in: tail, from: argsIndex) else {
+            return nil
+        }
+        let args = ToolCallParsingHelpers.normalizeArgumentsJSONString(
+            JSONUtilities.sanitizeJSONControlCharacters(jsonText))
+        let call = StepToolCall(providerID: nil, name: name, argumentsJSON: args)
+        return (call, ToolCallParsingHelpers.advanceCursor(
+            in: tail, from: endIndex, endMarker: Self.endMarker))
     }
 }
 
@@ -177,85 +149,67 @@ nonisolated struct StartMarkerStrategy: ToolCallParsingStrategy {
     }
 
     func parse(from text: String, knownNames: Set<String>) -> [StepToolCall] {
-        guard let firstMarkerRange = text.range(of: Self.startMarker) else { return [] }
-
-        let tail = text[firstMarkerRange.lowerBound...]
-        var cursor = tail.startIndex
-        var results: [StepToolCall] = []
-
         // Forward progress is guaranteed by the `range(of: startMarker)` lookup
         // returning strictly later occurrences, NOT by `advanceCursor` moving
-        // the cursor (which can no-op when `<|end|>` is absent). Do not change
-        // to a `while cursor < tail.endIndex` loop without also adding a
-        // defensive `cursor = markerRange.upperBound` bump when `advanceCursor`
-        // doesn't make progress.
-        while let markerRange = tail.range(of: Self.startMarker, range: cursor..<tail.endIndex) {
-            var idx = markerRange.upperBound
-            idx = ToolCallParsingHelpers.skipWhitespace(in: tail, from: idx)
-
+        // the cursor (which can no-op when `<|end|>` is absent).
+        scanMarkedToolCalls(in: text, marker: Self.startMarker) { tail, index, results in
             // Path 1: <|start|>functions.NAME<|message|>{JSON}
             let prefix = "functions."
-            if tail[idx...].hasPrefix(prefix) {
-                let afterPrefix = tail.index(idx, offsetBy: prefix.count)
+            if tail[index...].hasPrefix(prefix) {
+                let afterPrefix = tail.index(index, offsetBy: prefix.count)
                 if let next = parseFunctionsEnvelope(in: tail, from: afterPrefix) {
                     results.append(next.call)
-                    cursor = next.nextCursor
-                    continue
+                    return next.nextCursor
                 }
-                cursor = ToolCallParsingHelpers.advanceCursor(
+                return ToolCallParsingHelpers.advanceCursor(
                     in: tail, from: afterPrefix, endMarker: Self.endMarker)
-                continue
             }
 
             // Path 2a: role markers (user/assistant/system/developer/tool) — skip.
             // Path 2b: channel-style envelope (commentary/final/...) — delegate
             // to ChannelEnvelopeParser, bounded by the next <|start|> marker.
-            if Self.remainderBeginsWithRoleMarker(tail[idx...]) {
-                cursor = ToolCallParsingHelpers.advanceCursor(
-                    in: tail, from: idx, endMarker: Self.endMarker)
-                continue
+            if Self.remainderBeginsWithRoleMarker(tail[index...]) {
+                return ToolCallParsingHelpers.advanceCursor(
+                    in: tail, from: index, endMarker: Self.endMarker)
             }
 
             let blockEnd =
-                tail.range(of: Self.startMarker, range: idx..<tail.endIndex)?.lowerBound
+                tail.range(of: Self.startMarker, range: index..<tail.endIndex)?.lowerBound
                     ?? tail.endIndex
             if let envelope = ChannelEnvelopeParser.parseEnvelope(
-                in: tail, cursorAfterOpening: idx, blockEnd: blockEnd)
+                in: tail, cursorAfterOpening: index, blockEnd: blockEnd)
             {
                 results.append(envelope.call)
-                cursor = envelope.nextStart
-                continue
+                return envelope.nextStart
             }
 
-            cursor = ToolCallParsingHelpers.advanceCursor(
-                in: tail, from: idx, endMarker: Self.endMarker)
+            return ToolCallParsingHelpers.advanceCursor(
+                in: tail, from: index, endMarker: Self.endMarker)
         }
-
-        return results
     }
 
     /// Parses the post-`functions.` portion of a canonical envelope. Caller
     /// has already advanced past `<|start|>functions.`.
-    private func parseFunctionsEnvelope(in tail: Substring, from idx: String.Index)
+    private func parseFunctionsEnvelope(in tail: Substring, from index: String.Index)
         -> (call: StepToolCall, nextCursor: String.Index)?
     {
-        guard let (name, nameEnd) = ToolCallParsingHelpers.extractIdentifier(in: tail, from: idx),
+        guard let (name, nameEnd) = ToolCallParsingHelpers.extractIdentifier(in: tail, from: index),
               let messageRange = tail.range(of: Self.messageMarker, range: nameEnd..<tail.endIndex)
         else { return nil }
 
-        var argsIdx = messageRange.upperBound
-        argsIdx = ToolCallParsingHelpers.skipWhitespace(in: tail, from: argsIdx)
-        guard argsIdx < tail.endIndex, tail[argsIdx] == "{" else { return nil }
+        var argsIndex = messageRange.upperBound
+        argsIndex = ToolCallParsingHelpers.skipWhitespace(in: tail, from: argsIndex)
+        guard argsIndex < tail.endIndex, tail[argsIndex] == "{" else { return nil }
 
-        guard let (jsonText, endIdx) = ToolCallParsingHelpers.extractJSONBracedValue(
-            in: tail, from: argsIdx)
+        guard let (jsonText, endIndex) = ToolCallParsingHelpers.extractJSONBracedValue(
+            in: tail, from: argsIndex)
         else { return nil }
 
         let args = ToolCallParsingHelpers.normalizeArgumentsJSONString(
             JSONUtilities.sanitizeJSONControlCharacters(jsonText))
         let call = StepToolCall(providerID: nil, name: name, argumentsJSON: args)
         let nextCursor = ToolCallParsingHelpers.advanceCursor(
-            in: tail, from: endIdx, endMarker: Self.endMarker)
+            in: tail, from: endIndex, endMarker: Self.endMarker)
         return (call, nextCursor)
     }
 }
@@ -293,102 +247,81 @@ nonisolated enum ChannelEnvelopeParser {
         let messageRange = text.range(
             of: ChannelMarkerStrategy.messageMarker, range: cursorAfterOpening..<blockEnd)
         let headerEnd = messageRange?.lowerBound ?? blockEnd
+        guard let (resolvedName, nameEnd) = resolveHeaderToolName(
+            in: text, from: cursorAfterOpening, headerEnd: headerEnd) else {
+            return nil
+        }
+        if let messageRange,
+           let parsed = parseMessageBodyCall(
+               in: text, messageRange: messageRange, blockEnd: blockEnd, resolvedName: resolvedName) {
+            return parsed
+        }
+        return parseFallbackBraceCall(
+            in: text, nameEnd: nameEnd, blockEnd: blockEnd, resolvedName: resolvedName)
+    }
 
-        // 1. Resolve the tool name — try `to=NAME` first, then `<|constrain|>NAME`.
-        var toolName: String?
-        var nameEnd: String.Index = cursorAfterOpening
-
+    private static func resolveHeaderToolName(
+        in text: Substring, from cursorAfterOpening: String.Index, headerEnd: String.Index
+    ) -> (name: String, nameEnd: String.Index)? {
         if let toRange = text.range(of: "to=", range: cursorAfterOpening..<headerEnd) {
             let nameSearchStart = ToolCallParsingHelpers.skipWhitespace(
                 in: text, from: toRange.upperBound)
             if let (name, end) = ToolCallParsingHelpers.extractIdentifierOrQuoted(
-                in: text, from: nameSearchStart)
-            {
-                toolName = name
-                nameEnd = end
+                in: text, from: nameSearchStart) {
+                return (name, end)
             }
         }
-
-        if toolName == nil,
-           let constrainRange = text.range(
-               of: ChannelMarkerStrategy.constrainMarker, range: cursorAfterOpening..<headerEnd)
-        {
-            let afterConstrain = constrainRange.upperBound
-            if let (candidate, end) = ToolCallParsingHelpers.extractIdentifier(
-                in: text, from: afterConstrain)
-            {
-                let lowered = candidate.lowercased()
-                if !ChannelMarkerStrategy.isConstrainFormatKeyword(lowered),
-                   !ToolCallParsingHelpers.reservedChannelNames.contains(lowered)
-                {
-                    toolName = candidate
-                    nameEnd = end
-                }
-            }
+        guard let constrainRange = text.range(
+            of: ChannelMarkerStrategy.constrainMarker, range: cursorAfterOpening..<headerEnd),
+              let (candidate, end) = ToolCallParsingHelpers.extractIdentifier(
+                  in: text, from: constrainRange.upperBound) else {
+            return nil
         }
-
-        guard let resolvedName = toolName else { return nil }
-
-        // 2. Strategy 1: standard `<|message|>{JSON}` framing.
-        if let messageRange {
-            var jsonStart = messageRange.upperBound
-            jsonStart = ToolCallParsingHelpers.skipWhitespace(in: text, from: jsonStart)
-            if jsonStart < text.endIndex, text[jsonStart] == "{",
-               let (jsonText, endIdx) = ToolCallParsingHelpers.extractJSONBracedValue(
-                   in: text, from: jsonStart)
-            {
-                let (dispatchName, dispatchArgs) = ChannelMarkerStrategy.resolveDispatch(
-                    channelName: resolvedName, innerJSON: jsonText)
-                let call = StepToolCall(
-                    providerID: nil, name: dispatchName, argumentsJSON: dispatchArgs)
-                return (call, endIdx)
-            }
-
-            // 2b. Zero-argument envelope: `… to=NAME <|message|>` with nothing after it.
-            //     The name resolved; only the body is absent. Emitting `{}` instead of nil
-            //     is what lets a genuinely argument-less tool fire, and what lets a
-            //     hallucinated name reach `executeToolCalls` and come back
-            //     `tool_not_authorized` + "do not retry 'X'" — a far more useful answer than
-            //     the "missing closing brace" retry this used to produce for an envelope
-            //     that had no brace to miss.
-            //
-            //     `resolvedName` is used DIRECTLY, bypassing `resolveDispatch`: with no body
-            //     there is no inner envelope whose `name` could out-rank the recipient.
-            //
-            //     The reserved-word guard is applied HERE because the `to=` path never
-            //     applied it (only the `<|constrain|>` path does). That hole stayed masked
-            //     while a JSON body was mandatory; the moment a bodyless envelope can mint a
-            //     call, `… to=commentary<|message|>` would produce a tool named `commentary`.
-            //     Widening the guard to the whole `to=` path is a separate behavioural
-            //     change with its own test surface — deliberately not done here.
-            //
-            //     `nextStart` is `blockEnd`, which is where the caller's loop would resume
-            //     anyway; both callers key their next search off it, so progress is
-            //     guaranteed and two bodyless envelopes in a row both resolve.
-            if text[messageRange.upperBound..<blockEnd].allSatisfy(\.isWhitespace),
-               !ToolCallParsingHelpers.reservedChannelNames.contains(resolvedName.lowercased())
-            {
-                let call = StepToolCall(
-                    providerID: nil, name: resolvedName, argumentsJSON: "{}")
-                return (call, blockEnd)
-            }
+        let lowered = candidate.lowercased()
+        guard !ChannelMarkerStrategy.isConstrainFormatKeyword(lowered),
+              !ToolCallParsingHelpers.reservedChannelNames.contains(lowered) else {
+            return nil
         }
+        return (candidate, end)
+    }
 
-        // 3. Strategy 2: plain `{` fallback — first `{` after the name, bounded by blockEnd.
-        let fallbackSearchStart = ToolCallParsingHelpers.skipWhitespace(
-            in: text[nameEnd..<blockEnd], from: nameEnd)
-        if let firstBrace = text[fallbackSearchStart..<blockEnd].firstIndex(of: "{"),
-           let (jsonText, endIdx) = ToolCallParsingHelpers.extractJSONBracedValue(
-               in: text, from: firstBrace)
-        {
+    private static func parseMessageBodyCall(
+        in text: Substring,
+        messageRange: Range<String.Index>,
+        blockEnd: String.Index,
+        resolvedName: String
+    ) -> (call: StepToolCall, nextStart: String.Index)? {
+        let jsonStart = ToolCallParsingHelpers.skipWhitespace(in: text, from: messageRange.upperBound)
+        if jsonStart < text.endIndex, text[jsonStart] == "{",
+           let (jsonText, endIndex) = ToolCallParsingHelpers.extractJSONBracedValue(
+               in: text, from: jsonStart) {
             let (dispatchName, dispatchArgs) = ChannelMarkerStrategy.resolveDispatch(
                 channelName: resolvedName, innerJSON: jsonText)
-            let call = StepToolCall(
-                providerID: nil, name: dispatchName, argumentsJSON: dispatchArgs)
-            return (call, endIdx)
+            return (StepToolCall(providerID: nil, name: dispatchName, argumentsJSON: dispatchArgs), endIndex)
         }
-
+        if text[messageRange.upperBound..<blockEnd].allSatisfy(\.isWhitespace),
+           !ToolCallParsingHelpers.reservedChannelNames.contains(resolvedName.lowercased()) {
+            return (StepToolCall(providerID: nil, name: resolvedName, argumentsJSON: "{}"), blockEnd)
+        }
         return nil
+    }
+
+    private static func parseFallbackBraceCall(
+        in text: Substring,
+        nameEnd: String.Index,
+        blockEnd: String.Index,
+        resolvedName: String
+    ) -> (call: StepToolCall, nextStart: String.Index)? {
+        let fallbackSearchStart = ToolCallParsingHelpers.skipWhitespace(
+            in: text[nameEnd..<blockEnd], from: nameEnd)
+        guard let firstBrace = text[fallbackSearchStart..<blockEnd].firstIndex(of: "{"),
+              let (jsonText, endIndex) = ToolCallParsingHelpers.extractJSONBracedValue(
+                  in: text, from: firstBrace) else {
+            return nil
+        }
+        let (dispatchName, dispatchArgs) = ChannelMarkerStrategy.resolveDispatch(
+            channelName: resolvedName, innerJSON: jsonText)
+        return (StepToolCall(providerID: nil, name: dispatchName, argumentsJSON: dispatchArgs), endIndex)
     }
 }
 

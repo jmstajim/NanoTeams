@@ -45,328 +45,337 @@ extension NTMSOrchestrator {
         as actor: AutovisorActor,
         within lifecycle: WorkFolderLifecycle
     ) async -> AutovisorActionResult {
+        if let refusal = await validateAutovisorActionTarget(action, as: actor, within: lifecycle) {
+            return refusal
+        }
+        switch action {
+        case .createManagedTask(let title, let brief, let teamID):
+            return await applyCreateManagedTask(title: title, brief: brief, teamID: teamID, as: actor, within: lifecycle)
+        case .controlTask(let taskID, let verb):
+            return await applyControlTask(taskID: taskID, verb: verb, by: actor, within: lifecycle)
+        case .manageRole(let taskID, let roleID, let verb):
+            return await applyManageRole(taskID: taskID, roleID: roleID, verb: verb, by: actor, within: lifecycle)
+        case .answerTaskQuestion(let taskID, let answer, let roleID):
+            return await applyAnswerTaskQuestion(taskID: taskID, answer: answer, roleID: roleID, as: actor, within: lifecycle)
+        case .messageTask(let taskID, let text, let roleID):
+            return await applyMessageTask(taskID: taskID, text: text, roleID: roleID, as: actor, within: lifecycle)
+        case .scheduleTask(let taskID, let intervalMinutes):
+            return await applyScheduleTask(taskID: taskID, intervalMinutes: intervalMinutes, within: lifecycle)
+        case .setWorkFolderContext(let content, let expectedRevision):
+            return await applySetWorkFolderContext(content: content, expectedRevision: expectedRevision, within: lifecycle)
+        }
+    }
+
+    private func validateAutovisorActionTarget(
+        _ action: AutovisorAction,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult? {
         guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-        // Dormancy: while an external agent drives the folder, the built-in manager acts on
-        // nothing. Asked before the self-guard and before the target's load, so a refused action
-        // reads nothing from disk — the load can persist a recovered status and raise a banner —
-        // and the manager hears one refusal whatever it aimed at, its own task included.
         if case .builtInManager = actor,
            snapshot?.workFolder.settings.autovisorDriver == .externalAgent {
             return .failure(.drivenByExternalAgent)
         }
-        // Self-guard: the manager must never act on its own task (would deadlock /
-        // self-destruct). Folder-level actions (createManagedTask, setWorkFolderContext)
-        // have no target and pass through. A task-targeted action against a task that
-        // doesn't exist fails loudly here instead of silently no-op'ing downstream.
-        if let target = action.targetTaskID {
-            if target == autovisorTaskID {
-                return .failure(.ownTask(taskID: target))
-            }
-            await ensureTaskLoaded(target)
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            guard let targetTask = loadedTask(target) else {
-                return .failure(.taskNotFound(taskID: target))
-            }
-            // Ownership: an external agent acts on the top-level tasks it created and on no other
-            // task (A3). Its tool seam refuses a foreign task first (`loadAndVerifyOwnedTask`, which
-            // also gates its reads); this is the same rule where every external write lands, so no
-            // caller reaches a person's task, another agent's or the built-in Autovisor's by
-            // skipping that seam. The one write about no task — the Work Folder Context, since
-            // 2026-11-13 — is gated by the person's switch at its own seam
-            // (`handleExternalSetWorkFolderContext`).
-            if case .externalAgent(let identity, _) = actor {
-                guard targetTask.parentTaskID == nil,
-                      case .externalAgent(let owner) = targetTask.origin, owner.id == identity.id
-                else {
-                    return .failure(Self.foreignTaskRefusalMessage(taskID: target))
-                }
+        guard let target = action.targetTaskID else { return nil }
+        if target == autovisorTaskID { return .failure(.ownTask(taskID: target)) }
+        await ensureTaskLoaded(target)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        guard let targetTask = loadedTask(target) else { return .failure(.taskNotFound(taskID: target)) }
+        if case .externalAgent(let identity, _) = actor {
+            guard targetTask.parentTaskID == nil,
+                  case .externalAgent(let owner) = targetTask.origin, owner.id == identity.id else {
+                return .failure(Self.foreignTaskRefusalMessage(taskID: target))
             }
         }
+        return nil
+    }
 
-        switch action {
-        case .createManagedTask(let title, let brief, let teamID):
-            // User-tunable caps (Settings → Autovisor → Limits); fall back to the
-            // constant defaults when no snapshot is loaded.
-            let tuning = snapshot?.workFolder.settings.autovisorTuning ?? .default
-            let runningManagedCount = runningTopLevelTaskCount(for: actor)
-            let openExternalCount: Int = switch actor {
-            case .builtInManager:
-                0
-            case .externalAgent(let identity, _):
-                openExternalTaskCount(for: identity.id)
-            }
-            let reservation: AutovisorCreationLedger.Reservation
-            switch autovisorCreationLedger.tryReserveSlot(
-                for: actor,
-                tuning: tuning,
-                runningCount: runningManagedCount,
-                openExternalCount: openExternalCount
-            ) {
-            case .success(let reserved):
-                reservation = reserved
-            case .failure(let rejection):
-                switch rejection {
-                case .tooManyRunning(let count, _):
-                    return .failure(.tooManyRunning(count: count))
-                case .reviewCreationLimitReached(let limit),
-                     .tooManyOpenTasks(_, let limit),
-                     .windowCreationLimitReached(let limit, _):
-                    return .failure(.creationLimitReached(limit: limit))
-                }
-            }
-            var slotCommitted = false
-            defer {
-                if !slotCommitted {
-                    autovisorCreationLedger.rollback(reservation)
-                }
-            }
-            // Resolve the team BEFORE creating anything: a provided-but-unresolvable
-            // team_id must fail loudly, not silently fall back to the active team.
-            let allTeams = snapshot?.workFolder.teams ?? []
-            let activeTeam = snapshot?.workFolder.activeTeam
-            let teamPolicy = snapshot.map { AutovisorTeamPolicy(settings: $0.workFolder.settings) }
-                ?? .unrestricted
-            let resolution = teamPolicy.classify(
-                teamID: teamID, allTeams: allTeams, activeTeam: activeTeam)
-            // Same predicate the omit branch of `classify` uses — computing viability with a
-            // different question here would let the remedy contradict the refusal.
-            let omitPathIsViable = activeTeam.map {
-                !$0.isChatMode && !$0.isHiddenFromPickers && !teamPolicy.blocks(id: $0.id)
-            } ?? false
-            let surface: AutovisorSurface = switch actor {
-            case .builtInManager: .inApp
-            case .externalAgent: .externalMCP
-            }
-            if let message = teamPolicy.failureMessage(
-                for: resolution, allTeams: allTeams, omitPathIsViable: omitPathIsViable, surface: surface) {
-                return .failure(message)
-            }
-            let resolvedTeamID: NTMSID?
-            switch resolution {
-            case .generated:
-                resolvedTeamID = await ensureGeneratedTeamID()
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            case .team(let id):
-                resolvedTeamID = id
-            default:
-                // `.useActiveTeam` — every other case produced a message above and returned.
-                resolvedTeamID = nil
-            }
-            // Asked of the creation's own scope, NOT of the `lastErrorMessage` slot — see
-            // `reportingError` below for the full argument. Reading the slot directly
-            // attributed an UNRELATED banner to this creation: `createTask`'s
-            // no-work-folder exit returns nil WITHOUT setting anything, so whatever an
-            // earlier failure had left in the slot was reported as the reason creation
-            // failed. The mirror case is just as wrong — a banner consumed by a render
-            // during the `await` reads back nil and buries a real, specific error under
-            // the generic string. Only an error surfaced BY this call may be reported.
-            let (creation, creationError) = await surfacingError {
-                await createTask(
-                    title: title,
-                    supervisorTask: brief,
-                    preferredTeamID: resolvedTeamID,
-                    makeActive: false,
-                    origin: actor.taskOrigin,
-                    within: lifecycle
-                )
-            }
-            let id: Int
-            switch creation {
-            case .created(let created):
-                id = created
-            case .folderChanged:
-                // The manager's answer, and only its: the person did not ask for this task, so
-                // no banner in the session the next folder opens.
-                return .failure(DeferredCallReplies.folderChanged)
-            case .notCreated:
-                return .failure(creationError ?? AutovisorReply.creationFailed.text)
-            }
-            slotCommitted = true
-            commitCreation(reservation)
-            // Pre-mark the new task as seen so the manager's OWN creation can't trip the
-            // `onTaskCreated` self-wake before the next event-wake overwrites the seen-set.
-            autovisorSeenTaskIDs.insert(id)
-            await ensureTaskLoaded(id)
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            let startError = await surfacingError { await startRun(taskID: id) }.error
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+    private enum AutovisorStepOutcome<Value> {
+        case ready(Value)
+        case reply(AutovisorActionResult)
+    }
 
-            // "and started" is now verified. The verdict stays `.success` either way, and that
-            // is a deliberate two-facts-one-slot call (CLAUDE.md #95): the task genuinely EXISTS
-            // and occupies the manager's one-task-in-flight budget, so reporting `.failure`
-            // would invite it to create a duplicate — and `.failure` carries no `createdTaskID`,
-            // so the id would be lost too. What changes is that the message stops asserting the
-            // second fact when it did not happen.
-            let started = (loadedTask(id)?.runs.isEmpty == false) || isGeneratingTeam(taskID: id)
-            guard started else {
-                return .success(
-                    .createdNotStarted(taskID: id, title: title, reason: startError),
-                    createdTaskID: id)
-            }
-            return .success(.createdAndStarted(taskID: id, title: title), createdTaskID: id)
-
-        case .controlTask(let taskID, let verb):
-            return await applyControlTask(taskID: taskID, verb: verb, by: actor, within: lifecycle)
-
-        case .manageRole(let taskID, let roleID, let verb):
-            return await applyManageRole(taskID: taskID, roleID: roleID, verb: verb, by: actor, within: lifecycle)
-
-        case .answerTaskQuestion(let taskID, let answer, let roleID):
-            let waitingSteps = loadedTask(taskID)?.answerableSupervisorSteps ?? []
-            let targetStep: StepExecution
-            if let roleID, !roleID.isEmpty {
-                guard let matched = waitingSteps.first(where: { $0.effectiveRoleID == roleID }) else {
-                    return .failure(.roleNotWaiting(
-                        taskID: taskID,
-                        roleID: roleID,
-                        waitingRoleIDs: waitingSteps.map(\.effectiveRoleID)))
-                }
-                targetStep = matched
-            } else {
-                guard let first = waitingSteps.first else {
-                    // An external agent has a second answerer it cannot see: the person. Nothing
-                    // in the feed retracts a `question` they answered in the app, so the bare
-                    // refusal reads to the agent as a stale id rather than as "someone got here
-                    // first" — see `notWaitingForInputExternal`.
-                    if case .externalAgent = actor {
-                        return .failure(.notWaitingForInputExternal(taskID: taskID))
-                    }
-                    return .failure(.notWaitingForInput(taskID: taskID))
-                }
-                targetStep = first
-            }
-            let stepID = targetStep.id
-            // On failure, `answerSupervisorQuestion` already set a specific
-            // `lastErrorMessage` (race / attachment-finalize) — surface it to the
-            // manager rather than a generic string so it learns WHY delivery failed.
-            // Asked of the answer's own scope, NOT of a snapshot of the `lastErrorMessage`
-            // slot, for the reason `reportingError` below documents: that snapshot fails
-            // in BOTH directions and each failure silently discards the very detail this
-            // arm exists to deliver. A REPEATED identical failure — the manager retrying
-            // the same dead question, the commonest case here — never differs from the
-            // snapshot, and a banner consumed by a render across the `await` reads back
-            // nil. Both degrade to the generic string.
-            // `.automated` — the Autovisor (an LLM) is the one answering.
-            // Read before the answer lands, as `answerSupervisorQuestion` reads it.
-            let pausedInTheApp = isPausedInTheApp(taskID: taskID)
-            let (ok, answerError) = await surfacingError {
-                await answerSupervisorQuestion(
-                    stepID: stepID, taskID: taskID, answer: answer, origin: .automated, author: actor.agentLabel,
-                    by: actor.controlActor)
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            if ok {
-                return .success(pausedInTheApp ? .answeredWhilePausedInTheApp(taskID: taskID) : .answered(taskID: taskID))
-            }
-            let detail = answerError
-                ?? AutovisorReply.answerNotDelivered(taskID: taskID).text
-            return .failure(detail)
-
-        case .messageTask(let taskID, let text, let roleID):
-            let messageAuthor = actor.agentLabel
-            guard let formState = messageQueue.activeFormState,
-                  let message = QuickCaptureFormState.QueuedChatMessage(
-                      text: text, attachments: [], clippedTexts: [], targetRoleID: roleID,
-                      // The Autovisor (an LLM) authored this — if the backstop
-                      // delivers it as a question ANSWER, the feed must show the
-                      // "Auto-answered" badge, not the human checkmark.
-                      isFromAutomatedSupervisor: true,
-                      authorLabel: messageAuthor,
-                      actor: actor.controlActor
-                  ) else {
-                return .failure(.messageNotQueued(taskID: taskID))
-            }
-            guard let task = loadedTask(taskID) else { return .failure(.taskNotFound(taskID: taskID)) }
-            let derivedStatus = task.derivedStatusFromActiveRun()
-            if task.closedAt != nil
-                || derivedStatus == .needsSupervisorAcceptance
-                || (!task.isChatMode && (derivedStatus == .done || taskEngineStates[taskID] == .done))
-            {
-                return .failure(.messageDiscardedTaskFinished(taskID: taskID))
-            }
-            if let roleID,
-               notifyDelegationInterrupt(parentTaskID: taskID, parentRoleID: roleID, text: message.text)
-            {
-                return .success(.messageQueued(taskID: taskID))
-            }
-            // A Pause pressed in the app stands: the message waits in the queue — or lands in a
-            // parked question's step — and nothing resumes the task (`isPausedInTheApp`).
-            let pausedInTheApp = isPausedInTheApp(taskID: taskID)
-            formState.appendQueuedMessage(message, for: taskID)
-            if SupervisorMessageQueueService.hasDeliverableWaitingStep(
-                taskID: taskID,
-                store: self,
-                queue: formState.queuedMessages(for: taskID)
-            ) {
-                await messageQueue.flushQueuedChatMessage(
-                    taskID: taskID,
-                    within: lifecycle,
-                    formState: formState
-                )
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-                return .success(pausedInTheApp
-                    ? .messageQueuedWhilePausedInTheApp(taskID: taskID) : .messageQueued(taskID: taskID))
-            }
-            if pausedInTheApp {
-                return .success(.messageQueuedWhilePausedInTheApp(taskID: taskID))
-            }
-            let currentEngineState = taskEngineStates[taskID]
-            if currentEngineState == .running
-                || currentEngineState == .needsAcceptance
-                || currentEngineState == .needsSupervisorInput
-            {
-                return .success(.messageQueued(taskID: taskID))
-            }
-            if task.runs.isEmpty || (task.isChatMode && currentEngineState == .done) {
-                await startRun(taskID: taskID)
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-                return .success(.messageQueued(taskID: taskID))
-            } else {
-                await resumeRun(taskID: taskID, by: actor.controlActor)
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-                return .success(.messageQueuedAndResumed(taskID: taskID))
-            }
-
-        case .scheduleTask(let taskID, let intervalMinutes):
-            // Verified against the DURABLE signal rather than reported from the request:
-            // `setTaskRecurrence` is `Void` with silent guards, so "will now run every N min"
-            // was a restatement of what the manager asked for, not of what landed. A recurrence
-            // the manager believes exists and that never fires is invisible until someone
-            // notices the task never ran.
-            if intervalMinutes <= 0 {
-                await setTaskRecurrence(taskID: taskID, recurrence: nil)
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-                guard loadedTask(taskID)?.recurrence == nil else {
-                    return .failure(.scheduleNotCleared(taskID: taskID))
-                }
-                return .success(.scheduleCleared(taskID: taskID))
-            }
-            let seconds = TimeInterval(intervalMinutes * 60)
-            let recurrence = TaskRecurrence(rule: .interval(seconds: seconds), isEnabled: true)
-            await setTaskRecurrence(taskID: taskID, recurrence: recurrence)
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            guard case .interval(let persisted)? = loadedTask(taskID)?.recurrence?.rule else {
-                return .failure(.scheduleNotStored(taskID: taskID))
-            }
-            return .success(.scheduled(taskID: taskID, minutes: Int(persisted / 60)))
-
-        case .setWorkFolderContext(let content, let expectedRevision):
-            return await reportingError(within: lifecycle, {
-                await self.updateWorkFolderContext(content, expectedRevision: expectedRevision)
-            }, reply: { write in
-                switch write {
-                case .written:
-                    .success(.workFolderContextUpdated)
-                case .changedSinceRead:
-                    .failure(.workFolderContextChangedSinceRead)
-                case .noFolder:
-                    .failure(DeferredCallReplies.folderChanged)
-                case .failed(let reason):
-                    // Surfaced through `lastErrorMessage` as well, so the error scope answers first.
-                    .failure(reason)
-                }
-            })
+    private func applyCreateManagedTask(
+        title: String,
+        brief: String,
+        teamID: String?,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        let reservation: AutovisorCreationLedger.Reservation
+        switch reserveAutovisorCreationSlot(for: actor) {
+        case .reply(let errorResult): return errorResult
+        case .ready(let reserved): reservation = reserved
         }
+        var slotCommitted = false
+        defer { if !slotCommitted { autovisorCreationLedger.rollback(reservation) } }
+        let resolvedTeamID: NTMSID?
+        switch await resolveActionTeamSelection(teamID: teamID, as: actor, within: lifecycle) {
+        case .reply(let errorResult): return errorResult
+        case .ready(let selectedID): resolvedTeamID = selectedID
+        }
+        let (creation, creationError) = await surfacingError {
+            await createTask(
+                title: title, supervisorTask: brief, preferredTeamID: resolvedTeamID,
+                makeActive: false, origin: actor.taskOrigin, within: lifecycle
+            )
+        }
+        let createdID: Int
+        switch creation {
+        case .created(let identifier): createdID = identifier
+        case .folderChanged: return .failure(DeferredCallReplies.folderChanged)
+        case .notCreated: return .failure(creationError ?? AutovisorReply.creationFailed.text)
+        }
+        slotCommitted = true
+        commitCreation(reservation)
+        autovisorSeenTaskIDs.insert(createdID)
+        return await startCreatedAutovisorTask(taskID: createdID, title: title, within: lifecycle)
+    }
+
+    private func reserveAutovisorCreationSlot(
+        for actor: AutovisorActor
+    ) -> AutovisorStepOutcome<AutovisorCreationLedger.Reservation> {
+        let tuning = snapshot?.workFolder.settings.autovisorTuning ?? .default
+        let openExternalCount: Int = switch actor {
+        case .builtInManager: 0
+        case .externalAgent(let identity, _): openExternalTaskCount(for: identity.id)
+        }
+        switch autovisorCreationLedger.tryReserveSlot(
+            for: actor, tuning: tuning, runningCount: runningTopLevelTaskCount(for: actor),
+            openExternalCount: openExternalCount
+        ) {
+        case .success(let reserved): return .ready(reserved)
+        case .failure(let rejection):
+            switch rejection {
+            case .tooManyRunning(let count, _):
+                return .reply(.failure(.tooManyRunning(count: count)))
+            case .reviewCreationLimitReached(let limit),
+                 .tooManyOpenTasks(_, let limit),
+                 .windowCreationLimitReached(let limit, _):
+                return .reply(.failure(.creationLimitReached(limit: limit)))
+            }
+        }
+    }
+
+    private func resolveActionTeamSelection(
+        teamID: String?,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorStepOutcome<NTMSID?> {
+        let allTeams = snapshot?.workFolder.teams ?? []
+        let activeTeam = snapshot?.workFolder.activeTeam
+        let teamPolicy = snapshot.map { AutovisorTeamPolicy(settings: $0.workFolder.settings) } ?? .unrestricted
+        let resolution = teamPolicy.classify(teamID: teamID, allTeams: allTeams, activeTeam: activeTeam)
+        if let message = teamPolicy.failureMessage(
+            for: resolution,
+            allTeams: allTeams,
+            omitPathIsViable: Self.isOmitTeamPathViable(activeTeam: activeTeam, teamPolicy: teamPolicy),
+            surface: Self.autovisorSurface(for: actor)
+        ) {
+            return .reply(.failure(message))
+        }
+        switch resolution {
+        case .generated:
+            let generatedID = await ensureGeneratedTeamID()
+            guard isCurrentFolderLifecycle(lifecycle) else {
+                return .reply(.failure(DeferredCallReplies.folderChanged))
+            }
+            return .ready(generatedID)
+        case .team(let id):
+            return .ready(id)
+        default:
+            return .ready(nil)
+        }
+    }
+
+    nonisolated static func isOmitTeamPathViable(
+        activeTeam: Team?,
+        teamPolicy: AutovisorTeamPolicy
+    ) -> Bool {
+        guard let activeTeam else { return false }
+        return !activeTeam.isChatMode && !activeTeam.isHiddenFromPickers && !teamPolicy.blocks(id: activeTeam.id)
+    }
+
+    private nonisolated static func autovisorSurface(for actor: AutovisorActor) -> AutovisorSurface {
+        switch actor {
+        case .builtInManager: .inApp
+        case .externalAgent: .externalMCP
+        }
+    }
+
+    private func startCreatedAutovisorTask(
+        taskID: Int,
+        title: String,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        await ensureTaskLoaded(taskID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        let startError = await surfacingError { await startRun(taskID: taskID) }.error
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        let started = (loadedTask(taskID)?.runs.isEmpty == false) || isGeneratingTeam(taskID: taskID)
+        guard started else {
+            return .success(.createdNotStarted(taskID: taskID, title: title, reason: startError), createdTaskID: taskID)
+        }
+        return .success(.createdAndStarted(taskID: taskID, title: title), createdTaskID: taskID)
+    }
+
+    private func applyAnswerTaskQuestion(
+        taskID: Int,
+        answer: String,
+        roleID: String?,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        let waitingSteps = loadedTask(taskID)?.answerableSupervisorSteps ?? []
+        let targetStep: StepExecution
+        switch resolveWaitingStep(waitingSteps, taskID: taskID, roleID: roleID, as: actor) {
+        case .reply(let errorResult): return errorResult
+        case .ready(let matched): targetStep = matched
+        }
+        let pausedInTheApp = isPausedInTheApp(taskID: taskID)
+        let (answered, answerError) = await surfacingError {
+            await answerSupervisorQuestion(
+                stepID: targetStep.id, taskID: taskID, answer: answer, origin: .automated,
+                author: actor.agentLabel, by: actor.controlActor
+            )
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        if answered {
+            return .success(pausedInTheApp ? .answeredWhilePausedInTheApp(taskID: taskID) : .answered(taskID: taskID))
+        }
+        return .failure(answerError ?? AutovisorReply.answerNotDelivered(taskID: taskID).text)
+    }
+
+    private func resolveWaitingStep(
+        _ waitingSteps: [StepExecution],
+        taskID: Int,
+        roleID: String?,
+        as actor: AutovisorActor
+    ) -> AutovisorStepOutcome<StepExecution> {
+        if let roleID, !roleID.isEmpty {
+            guard let matched = waitingSteps.first(where: { $0.effectiveRoleID == roleID }) else {
+                return .reply(.failure(.roleNotWaiting(
+                    taskID: taskID, roleID: roleID, waitingRoleIDs: waitingSteps.map(\.effectiveRoleID)
+                )))
+            }
+            return .ready(matched)
+        }
+        guard let first = waitingSteps.first else {
+            if case .externalAgent = actor { return .reply(.failure(.notWaitingForInputExternal(taskID: taskID))) }
+            return .reply(.failure(.notWaitingForInput(taskID: taskID)))
+        }
+        return .ready(first)
+    }
+
+    private func applyMessageTask(
+        taskID: Int,
+        text: String,
+        roleID: String?,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        guard let formState = messageQueue.activeFormState,
+              let message = QuickCaptureFormState.QueuedChatMessage(
+                  text: text, attachments: [], clippedTexts: [], targetRoleID: roleID,
+                  isFromAutomatedSupervisor: true, authorLabel: actor.agentLabel, actor: actor.controlActor
+              ) else {
+            return .failure(.messageNotQueued(taskID: taskID))
+        }
+        guard let task = loadedTask(taskID) else { return .failure(.taskNotFound(taskID: taskID)) }
+        if isTaskFinishedForMessaging(task, taskID: taskID) {
+            return .failure(.messageDiscardedTaskFinished(taskID: taskID))
+        }
+        if let roleID, notifyDelegationInterrupt(parentTaskID: taskID, parentRoleID: roleID, text: message.text) {
+            return .success(.messageQueued(taskID: taskID))
+        }
+        return await enqueueAndDeliverAutovisorMessage(
+            message, task: task, taskID: taskID, formState: formState, as: actor, within: lifecycle
+        )
+    }
+
+    private func isTaskFinishedForMessaging(_ task: NTMSTask, taskID: Int) -> Bool {
+        let derivedStatus = task.derivedStatusFromActiveRun()
+        return task.closedAt != nil
+            || derivedStatus == .needsSupervisorAcceptance
+            || (!task.isChatMode && (derivedStatus == .done || taskEngineStates[taskID] == .done))
+    }
+
+    private func enqueueAndDeliverAutovisorMessage(
+        _ message: QuickCaptureFormState.QueuedChatMessage,
+        task: NTMSTask,
+        taskID: Int,
+        formState: QuickCaptureFormState,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        let pausedInTheApp = isPausedInTheApp(taskID: taskID)
+        formState.appendQueuedMessage(message, for: taskID)
+        if SupervisorMessageQueueService.hasDeliverableWaitingStep(
+            taskID: taskID, store: self, queue: formState.queuedMessages(for: taskID)
+        ) {
+            await messageQueue.flushQueuedChatMessage(taskID: taskID, within: lifecycle, formState: formState)
+            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+            return .success(pausedInTheApp ? .messageQueuedWhilePausedInTheApp(taskID: taskID) : .messageQueued(taskID: taskID))
+        }
+        if pausedInTheApp { return .success(.messageQueuedWhilePausedInTheApp(taskID: taskID)) }
+        return await wakeOrQueueAutovisorMessage(task: task, taskID: taskID, as: actor, within: lifecycle)
+    }
+
+    private func wakeOrQueueAutovisorMessage(
+        task: NTMSTask,
+        taskID: Int,
+        as actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        let currentEngineState = taskEngineStates[taskID]
+        if currentEngineState == .running || currentEngineState == .needsAcceptance || currentEngineState == .needsSupervisorInput {
+            return .success(.messageQueued(taskID: taskID))
+        }
+        if task.runs.isEmpty || (task.isChatMode && currentEngineState == .done) {
+            await startRun(taskID: taskID)
+            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+            return .success(.messageQueued(taskID: taskID))
+        }
+        await resumeRun(taskID: taskID, by: actor.controlActor)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        return .success(.messageQueuedAndResumed(taskID: taskID))
+    }
+
+    private func applyScheduleTask(
+        taskID: Int,
+        intervalMinutes: Int,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        if intervalMinutes <= 0 {
+            await setTaskRecurrence(taskID: taskID, recurrence: nil)
+            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+            guard loadedTask(taskID)?.recurrence == nil else { return .failure(.scheduleNotCleared(taskID: taskID)) }
+            return .success(.scheduleCleared(taskID: taskID))
+        }
+        let recurrence = TaskRecurrence(rule: .interval(seconds: TimeInterval(intervalMinutes * 60)), isEnabled: true)
+        await setTaskRecurrence(taskID: taskID, recurrence: recurrence)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        guard case .interval(let persisted)? = loadedTask(taskID)?.recurrence?.rule else {
+            return .failure(.scheduleNotStored(taskID: taskID))
+        }
+        return .success(.scheduled(taskID: taskID, minutes: Int(persisted / 60)))
+    }
+
+    private func applySetWorkFolderContext(
+        content: String,
+        expectedRevision: String?,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        await reportingError(within: lifecycle, {
+            await self.updateWorkFolderContext(content, expectedRevision: expectedRevision)
+        }, reply: { write in
+            switch write {
+            case .written: .success(.workFolderContextUpdated)
+            case .changedSinceRead: .failure(.workFolderContextChangedSinceRead)
+            case .noFolder: .failure(DeferredCallReplies.folderChanged)
+            case .failed(let reason): .failure(reason)
+            }
+        })
     }
 
     /// Write-through of the manager's standing memory (from `update_scratchpad`).
@@ -422,104 +431,16 @@ extension NTMSOrchestrator {
     private func applyControlTask(
         taskID: Int, verb: ControlVerb, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
     ) async -> AutovisorActionResult {
-        // The person's Pause is theirs to lift. Resume lifts it, and so does start: a new run
-        // leaves the paused one behind. Asked before anything else reads or writes, so a refused
-        // verb changes nothing (D-M18, 2026-11-12).
-        switch verb {
-        case .start, .resume:
-            if isPausedInTheApp(taskID: taskID) {
-                return .failure(.pausedByThePerson(taskID: taskID))
-            }
-        case .pause, .stop, .close, .delete, .rename, .setTimeout:
-            break
+        if verbIsBlockedByPersonPause(verb), isPausedInTheApp(taskID: taskID) {
+            return .failure(.pausedByThePerson(taskID: taskID))
+        }
+        if let lifecycleResult = await applyControlLifecycleVerb(
+            taskID: taskID, verb: verb, by: actor, within: lifecycle
+        ) {
+            return lifecycleResult
         }
         switch verb {
-        case .start:
-            // `startRun` silently returns when the engine is already active /
-            // generating, so report that as a failure instead of a false success.
-            if managerTaskEngineActive(taskID) || isGeneratingTeam(taskID: taskID) {
-                return .failure(.alreadyRunning(taskID: taskID))
-            }
-            let runsBefore = loadedTask(taskID)?.runs.count ?? 0
-            let startError = await surfacingError { await startRun(taskID: taskID) }.error
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            let started = (loadedTask(taskID)?.runs.count ?? 0) > runsBefore
-                || managerTaskEngineActive(taskID) || isGeneratingTeam(taskID: taskID)
-            return started ? .success(.started(taskID: taskID))
-                : .failure(startError ?? AutovisorReply.couldNotStart(taskID: taskID).text)
-        case .pause:
-            if loadedTask(taskID)?.closedAt == nil,
-               loadedTask(taskID)?.derivedStatusFromActiveRun() == .paused,
-               taskEngines[taskID] == nil,
-               !isGeneratingTeam(taskID: taskID),
-               !interruptsAResume(taskID: taskID) {
-                return .failure(.couldNotPause(
-                    taskID: taskID,
-                    reason: AutovisorReply.PauseFailureReason.alreadyPaused.rawValue))
-            }
-            let (paused, pauseError) = await surfacingError {
-                await pauseRun(taskID: taskID, by: actor.controlActor)
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            if let pauseError { return .failure(pauseError) }
-            guard paused else {
-                return .failure(.couldNotPause(
-                    taskID: taskID,
-                    reason: pauseFailureReason(taskID: taskID).rawValue))
-            }
-            return .success(.paused(taskID: taskID))
-        case .resume:
-            // A task still waiting on team generation resumes BY REGENERATING (see
-            // `resumeRun`). Route it to the reporting wrapper rather than through
-            // `reportingError`: that wrapper reports `ok:true` whenever no *error*
-            // surfaces, and both of the retry path's silent exits set `lastInfoMessage`.
-            // It also checks the precondition BEFORE the cleanup deletes the `create_team`
-            // record — the same reason `manage_role restart` on a generation step is
-            // routed here instead of running as a role verb.
-            if needsTeamGeneration(taskID: taskID) {
-                let result = await retryTeamGenerationReportingResult(taskID: taskID)
-                guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-                return result
-            }
-            // `resumeRun` has two SILENT exits that set no error, so `reportingError` — which
-            // reports ok whenever no error surfaces — called them success. Pre-checked here
-            // rather than by restructuring `resumeRun`, which is what `reportingError`'s own
-            // doc comment prescribes for exactly this shape.
-            //
-            // Placed AFTER the generation branch above: a task waiting on team generation has a
-            // placeholder run and legitimately belongs to that branch, so checking "has a run"
-            // first would refuse it as "no run yet" and make Retry unreachable for the manager.
-            guard loadedTask(taskID)?.closedAt == nil else {
-                return .failure(.closedNotResumable(taskID: taskID))
-            }
-            guard loadedTask(taskID)?.runs.last != nil else {
-                return .failure(.noRunToResume(taskID: taskID))
-            }
-            return await reportingError(.resumed(taskID: taskID), within: lifecycle) {
-                await self.resumeRun(taskID: taskID, by: actor.controlActor)
-            }
-        case .stop:
-            stopEngineForTask(taskID)
-            return .success(.stopped(taskID: taskID))
-        case .close:
-            guard loadedTask(taskID)?.closedAt == nil else {
-                return .failure(.alreadyClosed(taskID: taskID))
-            }
-            // Recursive stop FIRST so in-flight delegation children aren't orphaned
-            // (dive-deeper finding 12b — closeTask's own stopEngine is non-recursive).
-            stopEngineForTask(taskID, captureSnapshot: false)
-            // `closeTask` has a SILENT `false` (its `loadedTask == nil` bail), so the
-            // slot routinely holds a foreign message at this point — reading it directly
-            // reported an unrelated failure as the reason the close failed, and the
-            // manager acts on that diagnosis.
-            let (ok, closeError) = await surfacingError { await closeTask(taskID: taskID, by: actor.controlActor) }
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            return ok ? .success(.closed(taskID: taskID))
-                : .failure(closeError ?? AutovisorReply.closeFailed(taskID: taskID).text)
         case .delete:
-            // The removal asks the pass's lifecycle after its flush, and says so; the reply then
-            // asks it once more (`reportingError`), so a removal the next open overtook is
-            // answered as a folder change, never as a delete that happened.
             return await reportingError(.deleted(taskID: taskID), within: lifecycle) {
                 await self.removeTask(taskID, within: lifecycle, by: actor.controlActor)
             }
@@ -529,7 +450,91 @@ extension NTMSOrchestrator {
             }
         case .setTimeout(let seconds):
             return await applySetTimeout(taskID: taskID, seconds: seconds, within: lifecycle)
+        default:
+            return .failure(.couldNotStart(taskID: taskID))
         }
+    }
+
+    private func applyControlLifecycleVerb(
+        taskID: Int, verb: ControlVerb, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult? {
+        switch verb {
+        case .start: return await applyControlStart(taskID: taskID, within: lifecycle)
+        case .pause: return await applyControlPause(taskID: taskID, by: actor, within: lifecycle)
+        case .resume: return await applyControlResume(taskID: taskID, by: actor, within: lifecycle)
+        case .stop:
+            stopEngineForTask(taskID)
+            return .success(.stopped(taskID: taskID))
+        case .close: return await applyControlClose(taskID: taskID, by: actor, within: lifecycle)
+        default: return nil
+        }
+    }
+
+    nonisolated private func verbIsBlockedByPersonPause(_ verb: ControlVerb) -> Bool {
+        switch verb {
+        case .start, .resume: true
+        case .pause, .stop, .close, .delete, .rename, .setTimeout: false
+        }
+    }
+
+    private func applyControlStart(taskID: Int, within lifecycle: WorkFolderLifecycle) async -> AutovisorActionResult {
+        if managerTaskEngineActive(taskID) || isGeneratingTeam(taskID: taskID) {
+            return .failure(.alreadyRunning(taskID: taskID))
+        }
+        let runsBefore = loadedTask(taskID)?.runs.count ?? 0
+        let startError = await surfacingError { await startRun(taskID: taskID) }.error
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        let started = (loadedTask(taskID)?.runs.count ?? 0) > runsBefore
+            || managerTaskEngineActive(taskID) || isGeneratingTeam(taskID: taskID)
+        return started ? .success(.started(taskID: taskID))
+            : .failure(startError ?? AutovisorReply.couldNotStart(taskID: taskID).text)
+    }
+
+    private func applyControlPause(
+        taskID: Int, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        if loadedTask(taskID)?.closedAt == nil,
+           loadedTask(taskID)?.derivedStatusFromActiveRun() == .paused,
+           taskEngines[taskID] == nil,
+           !isGeneratingTeam(taskID: taskID),
+           !interruptsAResume(taskID: taskID) {
+            return .failure(.couldNotPause(
+                taskID: taskID, reason: AutovisorReply.PauseFailureReason.alreadyPaused.rawValue
+            ))
+        }
+        let (paused, pauseError) = await surfacingError { await pauseRun(taskID: taskID, by: actor.controlActor) }
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        if let pauseError { return .failure(pauseError) }
+        guard paused else {
+            return .failure(.couldNotPause(taskID: taskID, reason: pauseFailureReason(taskID: taskID).rawValue))
+        }
+        return .success(.paused(taskID: taskID))
+    }
+
+    private func applyControlResume(
+        taskID: Int, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        if needsTeamGeneration(taskID: taskID) {
+            let result = await retryTeamGenerationReportingResult(taskID: taskID)
+            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+            return result
+        }
+        guard loadedTask(taskID)?.closedAt == nil else { return .failure(.closedNotResumable(taskID: taskID)) }
+        guard loadedTask(taskID)?.runs.last != nil else { return .failure(.noRunToResume(taskID: taskID)) }
+        return await reportingError(.resumed(taskID: taskID), within: lifecycle) {
+            await self.resumeRun(taskID: taskID, by: actor.controlActor)
+        }
+    }
+
+    private func applyControlClose(
+        taskID: Int, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        guard loadedTask(taskID)?.closedAt == nil else { return .failure(.alreadyClosed(taskID: taskID)) }
+        stopEngineForTask(taskID, captureSnapshot: false)
+        let (closed, closeError) = await surfacingError { await closeTask(taskID: taskID, by: actor.controlActor) }
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        return closed ? .success(.closed(taskID: taskID))
+            : .failure(closeError ?? AutovisorReply.closeFailed(taskID: taskID).text)
     }
 
     /// Single shared `set_timeout` guard and post-write telemetry builder for both built-in and
@@ -583,8 +588,8 @@ extension NTMSOrchestrator {
         task: NTMSTask?,
         now: Date
     ) -> (timeout: AutovisorTimeoutInfo, warnings: [String]) {
-        let val = seconds.map { Int($0) } ?? 0
-        var deadlineStr: String?
+        let value = seconds.map { Int($0) } ?? 0
+        var deadlineString: String?
         var remainingSec: Int?
         var warnings: [String] = []
 
@@ -597,7 +602,7 @@ extension NTMSOrchestrator {
         if let seconds, seconds > 0, let task, let run = task.runs.last, task.closedAt == nil {
             let deadline = run.createdAt.addingTimeInterval(seconds)
             if runIsStillGoing(task.derivedStatusFromActiveRun()) {
-                deadlineStr = ISO8601DateFormatter().string(from: deadline)
+                deadlineString = ISO8601DateFormatter().string(from: deadline)
                 remainingSec = max(0, Int(ceil(deadline.timeIntervalSince(now))))
             } else if deadline <= now {
                 warnings.append(ExternalAutovisorOperations.continuationPausesAtOnceWarning)
@@ -605,8 +610,8 @@ extension NTMSOrchestrator {
         }
         return (
             AutovisorTimeoutInfo(
-                value: val,
-                deadline_at: deadlineStr,
+                value: value,
+                deadline_at: deadlineString,
                 remaining: remainingSec
             ),
             warnings
@@ -619,82 +624,19 @@ extension NTMSOrchestrator {
     private func applyManageRole(
         taskID: Int, roleID: String, verb: RoleVerb, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
     ) async -> AutovisorActionResult {
-        // Every role verb needs a real role in the task's latest run. A hallucinated
-        // role_id would otherwise set a status for a nonexistent role (a §7 no-op)
-        // and report success. `accept`'s own Bool already covers this AND rejects a role
-        // that isn't `.needsAcceptance` (via `acceptRole`'s status guard), but validating
-        // existence up front gives a clearer message for all verbs.
         guard resolveManagedRoleStep(taskID: taskID, roleID: roleID) != nil else {
             return .failure(.noSuchRole(taskID: taskID, roleID: roleID))
         }
-        // `resolveManagedRoleStep` checks that a STEP exists, not that it belongs to the
-        // team's roster — and `runTeamGeneration` injects a synthetic
-        // `team_generation_<UUID>` step that belongs to no roster and that the engine
-        // cannot execute at all. Letting a role verb through on it is not a no-op, it is
-        // destructive: `restartRole` → `StepExecution.reset()` erased the create_team
-        // error envelope (the only record of WHY generation failed) and then woke an
-        // engine that has no way to re-run generation, leaving the task `running` forever
-        // with zero activity. Observed 2026-08-07; under the manager's own
-        // "ONE TASK IN FLIGHT" rule that deadlocks every milestone behind it.
-        //
-        // `restart` is routed to the operation the manager actually wanted;
-        // `retryTeamGeneration` already owns this prefix as a namespace and clears the
-        // stale step itself, so it recovers even from the wedged state.
         if roleID.hasPrefix(StepExecution.teamGenerationIDPrefix) {
-            guard case .restart = verb else {
-                return .failure(.generationIsNotARole(roleID: roleID, verb: verb.autovisorVerbName))
-            }
-            let result = await retryTeamGenerationReportingResult(taskID: taskID)
-            guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
-            return result
+            return await applyManageGenerationRole(taskID: taskID, roleID: roleID, verb: verb, within: lifecycle)
         }
-        // Read before the verb: a decision on a task the person paused waits for their Resume
-        // (`decisionWaitsForThePersonsResume`), and the reply says so. `correct` resumes by
-        // itself, so it is refused there instead.
         let waitsForThePersonsResume = decisionWaitsForThePersonsResume(taskID: taskID, by: actor)
         func held(_ result: AutovisorActionResult) -> AutovisorActionResult {
             heldByThePersonsPause(result, taskID: taskID, if: waitsForThePersonsResume)
         }
         switch verb {
         case .restart(let comment):
-            // `restartRole` → `StepExecution.reset` destroys the conversation, tool
-            // calls and artifacts of this role AND every transitive downstream one.
-            // On a PAUSED task that is almost never what the manager meant: pause is
-            // the state with no `stuck` verdict and an `elapsed_seconds` that counts
-            // app downtime, so a wedged-looking task is usually just an app that was
-            // closed mid-run — and `resume` replays the very transcript restart would
-            // erase. Reject and name the alternatives rather than warn-and-do: the
-            // manager cannot undo the wipe, so a warning is a receipt, not honesty.
-            // Deliberate discard stays available via `control_task stop` first, which
-            // drops the engine state and lifts this guard.
-            //
-            // The `.paused` precondition is deliberate and stays: restart IS the remedy
-            // for a stuck RUNNING role, and it must still proceed after `control_task
-            // stop` (both pinned by `AutovisorOrchestratorTests`). Widening this to every
-            // state was considered after the 2026-08-07 wedge — a step that failed before
-            // any engine existed has no engine state, so the guard could not see it — and
-            // rejected: that case is the SYNTHETIC generation step, which is now refused
-            // by roster-shape at the top of this method and never reaches here.
-            if taskEngineStates[taskID] == .paused,
-               let step = resolveManagedRoleStep(taskID: taskID, roleID: roleID),
-               step.hasCommittedWork {
-                return .failure(.restartWouldDiscard(taskID: taskID, roleID: roleID, toolCalls: step.toolCalls.count))
-            }
-            // A role blocked on `delegate_to_team` looks exactly like a stalled one — it emits
-            // nothing for as long as the child task runs, and `AutovisorStuckEvaluator` returns
-            // `.notStuck` for it on purpose, which removes the one verdict that would explain the
-            // silence. `restartRole` cascades to downstream ROLES, never to child TASKS, so the
-            // child would keep burning the local model with no parent left to take its result.
-            // The evaluator's comment has named that harm since delegation shipped; this is the
-            // guard that makes it true rather than advisory.
-            if let step = resolveManagedRoleStep(taskID: taskID, roleID: roleID),
-               let childTaskID = step.activeDelegationChildID {
-                return .failure(.restartWouldOrphanChild(
-                    taskID: taskID, roleID: roleID, childTaskID: childTaskID))
-            }
-            return held(await reportingError(.restarted(taskID: taskID, roleID: roleID), within: lifecycle) {
-                await self.restartRole(taskID: taskID, roleID: roleID, comment: comment, by: actor)
-            })
+            return held(await applyRestartRoleVerb(taskID: taskID, roleID: roleID, comment: comment, by: actor, within: lifecycle))
         case .accept:
             return held(await applyAcceptRole(taskID: taskID, roleID: roleID, by: actor, within: lifecycle))
         case .requestChanges(let comment):
@@ -702,36 +644,56 @@ extension NTMSOrchestrator {
                 await self.requestRevision(taskID: taskID, roleID: roleID, comment: comment, by: actor)
             })
         case .correct(let comment):
-            // `correct` resumes the run it steers — and the person's Pause is theirs to lift
-            // (D-M18, 2026-11-12). The decisions above land and wait instead (`held`).
-            if isPausedInTheApp(taskID: taskID) {
-                return .failure(.pausedByThePerson(taskID: taskID))
-            }
-            // `correctRole` hard-requires the task to be paused; pre-check so the
-            // manager gets an actionable message instead of a false success.
-            guard taskEngineStates[taskID] == .paused else {
-                return .failure(.correctNeedsPause(taskID: taskID))
-            }
-            return await reportingError(.corrected(taskID: taskID, roleID: roleID), within: lifecycle) {
-                await self.correctRole(taskID: taskID, roleID: roleID, comment: comment, by: actor)
-            }
+            return await applyCorrectRoleVerb(taskID: taskID, roleID: roleID, comment: comment, by: actor, within: lifecycle)
         case .finishAdvisory:
-            // Already-closed short-circuit — `finishRoleAndMaybeClose` can call `closeTask`,
-            // so without this a finish_advisory on a closed task would re-stamp `closedAt`
-            // and report a fresh "closed" success (mirrors `applyAcceptRole`'s guard, which
-            // protects the `.finishChatRole` route into the same method).
-            guard loadedTask(taskID)?.closedAt == nil else {
-                return .failure(.alreadyClosed(taskID: taskID))
-            }
-            // Producing roles own artifact deliverables; force-finishing one strands the
-            // pipeline (the engine then deadlocks with a misattributed "check Team Editor"
-            // error). Reject at this seam — the manager's finish_advisory is the only
-            // untrusted caller of the finish path (the UI wrapper is view-gated).
-            if resolvedTeam(for: loadedTask(taskID)).completionType(forRoleID: roleID) == .producing {
-                return .failure(.finishAdvisoryOnProducingRole(taskID: taskID, roleID: roleID))
-            }
-            return held(await finishRoleAndMaybeClose(taskID: taskID, roleID: roleID, by: actor, within: lifecycle))
+            return held(await applyFinishAdvisoryVerb(taskID: taskID, roleID: roleID, by: actor, within: lifecycle))
         }
+    }
+
+    private func applyManageGenerationRole(
+        taskID: Int, roleID: String, verb: RoleVerb, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        guard case .restart = verb else {
+            return .failure(.generationIsNotARole(roleID: roleID, verb: verb.autovisorVerbName))
+        }
+        let result = await retryTeamGenerationReportingResult(taskID: taskID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .failure(DeferredCallReplies.folderChanged) }
+        return result
+    }
+
+    private func applyRestartRoleVerb(
+        taskID: Int, roleID: String, comment: String?, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        let step = resolveManagedRoleStep(taskID: taskID, roleID: roleID)
+        if taskEngineStates[taskID] == .paused, let step, step.hasCommittedWork {
+            return .failure(.restartWouldDiscard(taskID: taskID, roleID: roleID, toolCalls: step.toolCalls.count))
+        }
+        if let childTaskID = step?.activeDelegationChildID {
+            return .failure(.restartWouldOrphanChild(taskID: taskID, roleID: roleID, childTaskID: childTaskID))
+        }
+        return await reportingError(.restarted(taskID: taskID, roleID: roleID), within: lifecycle) {
+            await self.restartRole(taskID: taskID, roleID: roleID, comment: comment, by: actor)
+        }
+    }
+
+    private func applyCorrectRoleVerb(
+        taskID: Int, roleID: String, comment: String, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        if isPausedInTheApp(taskID: taskID) { return .failure(.pausedByThePerson(taskID: taskID)) }
+        guard taskEngineStates[taskID] == .paused else { return .failure(.correctNeedsPause(taskID: taskID)) }
+        return await reportingError(.corrected(taskID: taskID, roleID: roleID), within: lifecycle) {
+            await self.correctRole(taskID: taskID, roleID: roleID, comment: comment, by: actor)
+        }
+    }
+
+    private func applyFinishAdvisoryVerb(
+        taskID: Int, roleID: String, by actor: AutovisorActor, within lifecycle: WorkFolderLifecycle
+    ) async -> AutovisorActionResult {
+        guard loadedTask(taskID)?.closedAt == nil else { return .failure(.alreadyClosed(taskID: taskID)) }
+        if resolvedTeam(for: loadedTask(taskID)).completionType(forRoleID: roleID) == .producing {
+            return .failure(.finishAdvisoryOnProducingRole(taskID: taskID, roleID: roleID))
+        }
+        return await finishRoleAndMaybeClose(taskID: taskID, roleID: roleID, by: actor, within: lifecycle)
     }
 
     /// `result` of a role decision that landed in a task the person paused in the app: recorded,

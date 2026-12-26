@@ -313,13 +313,13 @@ final class StepMessagingServiceTests: XCTestCase {
         XCTAssertFalse(step.needsSupervisorInput)
         XCTAssertEqual(step.status, .pending)
         XCTAssertEqual(step.llmConversation.count, 1)
-        let msg = step.llmConversation[0]
-        XCTAssertEqual(msg.sourceRole, .supervisor)
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
-        XCTAssertEqual(msg.content, MessageSourceContext.supervisorMessagePrefix + "что у меня дальше?")
-        XCTAssertEqual(msg.displayContent, "что у меня дальше?")
-        XCTAssertEqual(msg.isFromAutomatedSupervisor, false)
-        XCTAssertNil(msg.sourceContextDisplayLabel)
+        let message = step.llmConversation[0]
+        XCTAssertEqual(message.sourceRole, .supervisor)
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
+        XCTAssertEqual(message.content, MessageSourceContext.supervisorMessagePrefix + "что у меня дальше?")
+        XCTAssertEqual(message.displayContent, "что у меня дальше?")
+        XCTAssertEqual(message.isFromAutomatedSupervisor, false)
+        XCTAssertNil(message.sourceContextDisplayLabel)
     }
 
     func testAnswerSupervisorQuestion_idleParkWithTextAndAttachments_embedsAttachmentSection() {
@@ -331,9 +331,9 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
-        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: message.displayContent)
         XCTAssertEqual(parsed.text, "check this")
         XCTAssertEqual(parsed.paths, paths)
     }
@@ -347,10 +347,10 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
-        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: message.displayContent)
         XCTAssertNil(parsed.text)
         XCTAssertEqual(parsed.paths, paths)
     }
@@ -367,11 +367,11 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
-        XCTAssertEqual(msg.authorLabel, "Claude Code")
-        XCTAssertEqual(msg.isFromAutomatedSupervisor, true)
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "Claude Code")
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
+        XCTAssertEqual(message.authorLabel, "Claude Code")
+        XCTAssertEqual(message.isFromAutomatedSupervisor, true)
+        XCTAssertEqual(message.sourceContextDisplayLabel, "Claude Code")
     }
 
     func testAnswerSupervisorQuestion_idleParkCorrectRoleFeedback_recordsSupervisorFeedbackWithoutDoublePrefix() {
@@ -386,12 +386,12 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorFeedback)
-        XCTAssertEqual(msg.sourceContext?.carriesUnsolicitedInformation, false)
-        XCTAssertEqual(msg.sourceContext?.mayEmbedAttachmentMarkers, false)
-        XCTAssertEqual(msg.content, MessageSourceContext.supervisorFeedbackPrefix + quoted)
-        XCTAssertEqual(msg.displayContent, quoted)
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorFeedback)
+        XCTAssertEqual(message.sourceContext?.carriesUnsolicitedInformation, false)
+        XCTAssertEqual(message.sourceContext?.mayEmbedAttachmentMarkers, false)
+        XCTAssertEqual(message.content, MessageSourceContext.supervisorFeedbackPrefix + quoted)
+        XCTAssertEqual(message.displayContent, quoted)
     }
 
     func testAnswerSupervisorQuestion_idleParkFeedbackWithAttachments_stripsFeedbackMarkerAndKeepsPaths() {
@@ -407,9 +407,9 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
-        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
+        let parsed = ActivityFeedBuilder.stripAttachedFiles(from: message.displayContent)
         XCTAssertEqual(parsed.text, "see file",
                        "wire feedback marker must not leak into display text when routed as .supervisorMessage")
         XCTAssertEqual(parsed.paths, paths)
@@ -431,13 +431,13 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage,
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorMessage,
                        "ordinary chat message must not be re-tagged .supervisorFeedback by prefix sniffing")
-        XCTAssertEqual(msg.sourceContext?.carriesUnsolicitedInformation, true)
+        XCTAssertEqual(message.sourceContext?.carriesUnsolicitedInformation, true)
         let inputs = ActivityFeedBuilder.bubbleDisplayInputs(
-            raw: msg.displayContent,
-            isSupervisorMessage: msg.sourceContext?.mayEmbedAttachmentMarkers == true
+            raw: message.displayContent,
+            isSupervisorMessage: message.sourceContext?.mayEmbedAttachmentMarkers == true
         )
         XCTAssertEqual(inputs.text, MessageSourceContext.supervisorFeedbackPrefix + "check this snippet")
         XCTAssertEqual(inputs.clippedTexts, ["let x = 1"])
@@ -477,14 +477,14 @@ final class StepMessagingServiceTests: XCTestCase {
         ))
 
         let step = task.runs[0].steps[0]
-        let msg = try XCTUnwrap(step.llmConversation.first)
-        XCTAssertEqual(msg.sourceContext, .supervisorMessage)
+        let message = try XCTUnwrap(step.llmConversation.first)
+        XCTAssertEqual(message.sourceContext, .supervisorMessage)
 
         let snapshot = TeamActivityFeedView.StreamingSnapshot(
             isStreaming: false, content: nil, thinking: nil, processingStatus: nil,
             hasStreamActivity: false, isStreamingToolCall: false, isCompacting: false
         )
-        let resolved = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snapshot)
+        let resolved = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snapshot)
         XCTAssertEqual(resolved.contentForBubble, "Review these")
         XCTAssertEqual(resolved.attachmentPaths, finalPaths)
         XCTAssertEqual(resolved.clippedTexts, ["clipped fragment"])
@@ -582,8 +582,8 @@ final class StepMessagingServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(applied)
-        let msg = task.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(msg.sourceContext, .supervisorAnswer)
+        let message = task.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(message.sourceContext, .supervisorAnswer)
         XCTAssertNil(task.runs[0].steps[0].activeSupervisorQuestionID)
     }
 
@@ -625,8 +625,8 @@ final class StepMessagingServiceTests: XCTestCase {
         StepMessagingService.answerSupervisorQuestion(
             stepID: dirID, answer: "Re-ask as form.", origin: .questionnaireRequest, in: &directiveTask
         )
-        let directiveMsg = directiveTask.runs[0].steps[0].llmConversation[0]
-        XCTAssertEqual(directiveMsg.sourceContext, .questionnaireRequest)
-        XCTAssertNil(directiveMsg.sourceRole)
+        let directiveMessage = directiveTask.runs[0].steps[0].llmConversation[0]
+        XCTAssertEqual(directiveMessage.sourceContext, .questionnaireRequest)
+        XCTAssertNil(directiveMessage.sourceRole)
     }
 }

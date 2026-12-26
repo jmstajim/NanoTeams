@@ -1221,4 +1221,34 @@ final class AOrchQueuedMessageBackstopTests: XCTestCase, @unchecked Sendable {
             "a discarded queue must be reported, not dropped silently; got: "
                 + "\(sut.lastInfoMessage ?? "nil")")
     }
+
+    func testSwitchTeam_whileAwaitingAcceptance_pausesRunBeforeSwitching() async throws {
+        await sut.openWorkFolder(tempDir)
+        let teams = try XCTUnwrap(sut.snapshot?.workFolder.teams.filter { !$0.isHiddenFromPickers })
+        guard teams.count >= 2 else { return }
+        let createdID = await sut.createTask(
+            title: "Switchable", supervisorTask: "brief", preferredTeamID: teams[0].id, makeActive: true)
+        let taskID = try XCTUnwrap(createdID)
+        await sut.mutateTask(taskID: taskID) { task in
+            task.runs = [Run(
+                id: 0,
+                steps: [StepExecution(id: "swe", role: .softwareEngineer, title: "SWE", status: .running)],
+                roleStatuses: ["swe": .working]
+            )]
+        }
+        sut.engineState[taskID] = .needsAcceptance
+
+        await sut.switchTeam(to: teams[1].id)
+
+        XCTAssertEqual(sut.snapshot?.workFolder.activeTeamID, teams[1].id)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runs.last?.teamID, teams[1].id)
+        XCTAssertEqual(sut.loadedTask(taskID)?.runs.last?.pauseCause, .requested)
+    }
+
+    func testSetAgentInstructionInjected_missingPath_dropsOverrideAndSetsInfo() async throws {
+        await sut.openWorkFolder(tempDir)
+        await sut.setAgentInstructionInjected(relativePath: "missing/AGENTS.md", injected: true)
+        XCTAssertTrue(sut.snapshot?.workFolder.settings.agentInstructionInjectedPaths.isEmpty == true)
+        XCTAssertTrue(sut.lastInfoMessage?.contains("missing/AGENTS.md") == true)
+    }
 }

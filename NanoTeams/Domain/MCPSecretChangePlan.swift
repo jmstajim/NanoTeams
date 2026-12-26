@@ -68,50 +68,81 @@ nonisolated struct MCPSecretChangePlan: Equatable, Sendable {
     static func make(
         stored: MCPServerConfig?, saved: MCPServerConfig, edit: MCPServerSecretEdit, held: [String] = []
     ) -> MCPSecretChangePlan {
-        let http = saved.transport.http
         let rows = Dictionary(edit.headers.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let isRepoint = Self.isRepoint(stored: stored, saved: saved)
+        var steps = repointSteps(stored: stored, saved: saved, held: held, isRepoint: isRepoint)
+        steps += bearerSteps(stored: stored, saved: saved, bearer: edit.bearer, isRepoint: isRepoint)
+        steps += headerSteps(stored: stored, saved: saved, rows: rows, isRepoint: isRepoint)
+        steps += staleSecretSteps(stored: stored, saved: saved, isRepoint: isRepoint)
+        return MCPSecretChangePlan(steps: steps, isRepoint: isRepoint)
+    }
+
+    private static func repointSteps(
+        stored: MCPServerConfig?, saved: MCPServerConfig, held: [String], isRepoint: Bool
+    ) -> [Step] {
+        guard isRepoint, let stored else { return [] }
+        let purged = Set(held).union(stored.allSecretKeys).union(saved.allSecretKeys)
+        return purged.sorted().map { Step.delete(key: $0) }
+    }
+
+    private static func bearerSteps(
+        stored: MCPServerConfig?, saved: MCPServerConfig, bearer: String, isRepoint: Bool
+    ) -> [Step] {
+        guard saved.transport.http.authorization == .staticBearer else { return [] }
+        if !bearer.isEmpty {
+            return [.write(key: saved.bearerSecretKey, value: bearer)]
+        }
+        if !isRepoint, let stored, stored.transport.http.authorization != .staticBearer {
+            return [.delete(key: saved.bearerSecretKey)]
+        }
+        return []
+    }
+
+    private static func headerSteps(
+        stored: MCPServerConfig?,
+        saved: MCPServerConfig,
+        rows: [String: MCPServerSecretEdit.Header],
+        isRepoint: Bool
+    ) -> [Step] {
         let storedHeaders = Set(stored?.transport.http.secretHeaderNames ?? [])
         var steps: [Step] = []
-
-        if isRepoint, let stored {
-            let purged = Set(held).union(stored.allSecretKeys).union(saved.allSecretKeys)
-            steps += purged.sorted().map { Step.delete(key: $0) }
-        }
-
-        if http.authorization == .staticBearer {
-            if !edit.bearer.isEmpty {
-                steps.append(.write(key: saved.bearerSecretKey, value: edit.bearer))
-            } else if !isRepoint, let stored, stored.transport.http.authorization != .staticBearer {
-                steps.append(.delete(key: saved.bearerSecretKey))
+        for name in saved.transport.http.secretHeaderNames {
+            if let step = headerStep(
+                name: name, stored: stored, saved: saved,
+                row: rows[name], storedHeaders: storedHeaders, isRepoint: isRepoint)
+            {
+                steps.append(step)
             }
         }
+        return steps
+    }
 
-        for name in http.secretHeaderNames {
-            let key = saved.secretKey(forHeader: name)
-            let row = rows[name]
-            if let row, !row.value.isEmpty {
-                steps.append(.write(key: key, value: row.value))
-                continue
-            }
-            guard !isRepoint, let stored else { continue }
-            // No row at all is a save with no editor behind it: the header is kept as it is.
-            let original: String? = row.map(\.originalName) ?? name
-            if let original, storedHeaders.contains(original) {
-                if original != name {
-                    steps.append(.move(from: stored.secretKey(forHeader: original), to: key))
-                }
-            } else {
-                steps.append(.delete(key: key))
-            }
+    private static func headerStep(
+        name: String,
+        stored: MCPServerConfig?,
+        saved: MCPServerConfig,
+        row: MCPServerSecretEdit.Header?,
+        storedHeaders: Set<String>,
+        isRepoint: Bool
+    ) -> Step? {
+        let key = saved.secretKey(forHeader: name)
+        if let row, !row.value.isEmpty {
+            return .write(key: key, value: row.value)
         }
+        guard !isRepoint, let stored else { return nil }
+        // No row at all is a save with no editor behind it: the header is kept as it is.
+        let original: String? = row.map(\.originalName) ?? name
+        guard let original, storedHeaders.contains(original) else {
+            return .delete(key: key)
+        }
+        return original != name ? .move(from: stored.secretKey(forHeader: original), to: key) : nil
+    }
 
-        if !isRepoint, let stored {
-            let read = Set(saved.allSecretKeys)
-            for key in stored.allSecretKeys where !read.contains(key) {
-                steps.append(.delete(key: key))
-            }
-        }
-        return MCPSecretChangePlan(steps: steps, isRepoint: isRepoint)
+    private static func staleSecretSteps(
+        stored: MCPServerConfig?, saved: MCPServerConfig, isRepoint: Bool
+    ) -> [Step] {
+        guard !isRepoint, let stored else { return [] }
+        let read = Set(saved.allSecretKeys)
+        return stored.allSecretKeys.filter { !read.contains($0) }.map { Step.delete(key: $0) }
     }
 }

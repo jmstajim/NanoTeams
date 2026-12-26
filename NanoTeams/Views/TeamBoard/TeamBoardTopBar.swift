@@ -36,7 +36,7 @@ struct TeamBoardTopBar<Actions: View>: View {
     var body: some View {
         let display = TeamEngineState.display(for: engineState, isChatMode: isChatMode)
         let compact = Self.isCompact(forWidth: barWidth)
-        HStack(alignment: .center, spacing: compact ? Spacing.xs : Spacing.s) {
+        HStack(alignment: .center, spacing: compact ? Spacing.xs : Spacing.small) {
             StatusGlyph(
                 glyph: display.glyph,
                 color: display.color,
@@ -53,7 +53,7 @@ struct TeamBoardTopBar<Actions: View>: View {
             NavbarActionsCluster { actions }
                 .layoutPriority(1)
         }
-        .padding(.horizontal, compact ? Spacing.s : Spacing.m)
+        .padding(.horizontal, compact ? Spacing.small : Spacing.medium)
         .frame(height: 38)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()

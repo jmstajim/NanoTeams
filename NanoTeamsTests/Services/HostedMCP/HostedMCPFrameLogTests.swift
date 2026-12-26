@@ -106,4 +106,18 @@ final class HostedMCPFrameLogTests: XCTestCase {
         XCTAssertEqual(log.entries().count, 5)
         XCTAssertEqual(log._testTrackedRefusalKeyCount, 0)
     }
+
+    func testRecordWithDirectoryURL_createsDirectoryWith0700AndPersistsLine() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HostedMCPFrameLogTests-\(UUID().uuidString)", isDirectory: true)
+        let logDir = parent.appendingPathComponent("frames", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+
+        let log = HostedMCPFrameLog(directoryURL: logDir)
+        refuse(log, at: 0, status: 401, reason: "invalid_token")
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: logDir.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual(log.entries().count, 1)
+    }
 }

@@ -36,7 +36,7 @@ struct WorkFolderSettingsView: View {
 
     private var workFolderContent: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 folderHeaderCard
                 bundledUpdateBlockedCard
                 descriptionCard
@@ -45,7 +45,7 @@ struct WorkFolderSettingsView: View {
                 }
                 dangerCard
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -105,11 +105,11 @@ struct WorkFolderSettingsView: View {
             // The page's own save echoing back, or another writer — Generate, the Autovisor, an
             // external agent. The editor tells them apart and keeps unsaved edits from being
             // replaced under the caret.
-            guard let val = newValue else { return }
-            contextEditor.show(folderID: store.workFolder?.id, stored: val)
+            guard let value = newValue else { return }
+            contextEditor.show(folderID: store.workFolder?.id, stored: value)
         }
         .onChange(of: store.workFolder?.settings.contextPrompt) { _, newValue in
-            if let val = newValue { promptDraft = val }
+            if let value = newValue { promptDraft = value }
         }
     }
 
@@ -124,7 +124,7 @@ struct WorkFolderSettingsView: View {
                     subtitle: folder.path
                 )
 
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     SettingsPillButton(title: "Reveal in Finder", icon: "arrow.up.right") {
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
                     }
@@ -159,7 +159,7 @@ struct WorkFolderSettingsView: View {
                                     store.lastErrorMessage = "Folder not found: \(url.lastPathComponent)"
                                 }
                             } label: {
-                                HStack(spacing: Spacing.s) {
+                                HStack(spacing: Spacing.small) {
                                     Image(systemName: "folder")
                                         .font(Typography.caption)
                                         .foregroundStyle(Colors.textSecondary)
@@ -200,7 +200,7 @@ struct WorkFolderSettingsView: View {
                     .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, Spacing.xxs)
 
-                HStack(alignment: .top, spacing: Spacing.s) {
+                HStack(alignment: .top, spacing: Spacing.small) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Colors.error)
                         .accessibilityHidden(true)
@@ -212,7 +212,7 @@ struct WorkFolderSettingsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Spacing.standard)
-                .padding(.vertical, Spacing.s)
+                .padding(.vertical, Spacing.small)
                 .background(Colors.errorTint)
                 .overlay(
                     Rectangle()
@@ -252,7 +252,7 @@ struct WorkFolderSettingsView: View {
             }
             .font(Typography.termBase)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.surfaceElevatedSubtle)
 
             HStack {
@@ -317,7 +317,7 @@ struct WorkFolderSettingsView: View {
     private var agentInstructionsSection: some View {
         if let root = store.workFolderURL {
             let snap = store.agentInstructions ?? .empty
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 MonoLabel(text: "Agent Instructions", rule: true)
 
                 AgentInstructionsGrid(
@@ -386,10 +386,10 @@ struct WorkFolderSettingsView: View {
     static let resetConfirmationMessage = resetConsequences + " This action cannot be undone."
 
     private var dangerCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             MonoLabel(text: "Danger Zone", rule: true)
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 Button("Reset Work Folder") {
                     isShowingResetConfirmation = true
                 }
@@ -399,7 +399,7 @@ struct WorkFolderSettingsView: View {
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Colors.errorTint)
         }
@@ -408,7 +408,7 @@ struct WorkFolderSettingsView: View {
     // MARK: - Helpers
 
     private var promptPopoverContent: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: "Generation Prompt")
                 InfoTip(
@@ -445,7 +445,7 @@ struct WorkFolderSettingsView: View {
                 if store.workFolder?.settings.contextPrompt != promptDraft { SavingIndicator() }
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 380)
         .background(Colors.surfaceElevated)
         .fontDesign(.monospaced)
@@ -473,7 +473,7 @@ struct SchemeSection: View {
 
     var body: some View {
         if availableSchemes.isEmpty {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
                 Text("No Xcode schemes found")
                     .font(Typography.subheadline)
@@ -513,9 +513,9 @@ private struct AgentInstructionsGrid: View {
 
     var body: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 64, maximum: 72), spacing: Spacing.s, alignment: .top)],
+            columns: [GridItem(.adaptive(minimum: 64, maximum: 72), spacing: Spacing.small, alignment: .top)],
             alignment: .leading,
-            spacing: Spacing.s
+            spacing: Spacing.small
         ) {
             ForEach(items) { item in
                 AgentInstructionCell(
@@ -626,7 +626,7 @@ private struct AgentInstructionsListCell: View {
                     row(item)
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(width: 320, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height

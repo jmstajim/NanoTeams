@@ -58,13 +58,13 @@ extension NTMSOrchestrator {
         guard loadedTask(taskID) != nil else { return }
         let now = MonotonicClock.shared.now()
         await mutateTask(taskID: taskID) { task in
-            if let lastIdx = task.runs.indices.last {
-                let run = task.runs[lastIdx]
+            if let lastIndex = task.runs.indices.last {
+                let run = task.runs[lastIndex]
                 if let timedOutAt = run.timedOutAt, run.timedOutAtLimit == nil {
-                    task.runs[lastIdx].timedOutAtLimit = task.runTimeoutSeconds
+                    task.runs[lastIndex].timedOutAtLimit = task.runTimeoutSeconds
                         ?? timedOutAt.timeIntervalSince(run.createdAt).rounded(.down)
                 }
-                task.runs[lastIdx].updatedAt = now
+                task.runs[lastIndex].updatedAt = now
             }
             task.runTimeoutSeconds = seconds
         }
@@ -199,19 +199,8 @@ extension NTMSOrchestrator {
         guard workFolderURL != nil else { return }
         await ensureTaskLoaded(taskID)
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // Zombie guard: the manager's recurrence must never fire while the feature
-        // is off. Normally `setAutovisorEnabled(false)` disables the recurrence
-        // alongside the flag, but those are TWO writes (settings.json, then the
-        // manager's task.json) — a failed second write leaves "recurrence enabled +
-        // feature off" on disk, and after a relaunch nothing else reconciles it
-        // (`ensureAutovisorTask` early-returns when disabled). Without this gate
-        // an OFF Autovisor would keep running scheduled review passes forever.
-        // Self-heal durably instead of firing.
-        if taskID == autovisorTaskID,
-           (snapshot?.workFolder.settings.autovisorEnabled != true
-               || snapshot?.workFolder.settings.autovisorDriver == .externalAgent) {
-            await mutateTask(taskID: taskID) { $0.recurrence?.isEnabled = false }
-            evictIfReclaimable(taskID, within: lifecycle)
+        // Zombie guard: self-heal disabled Autovisor recurrence instead of firing.
+        if await disableZombieAutovisorRecurrenceIfNeeded(taskID: taskID, within: lifecycle) {
             return
         }
         // Re-read + re-check against the loaded task: the recurrence may have
@@ -220,67 +209,65 @@ extension NTMSOrchestrator {
             evictIfReclaimable(taskID, within: lifecycle)
             return
         }
-
-        let state = taskEngineStates[taskID]
-        // The ONLY thing that blocks the next occurrence is the previous one still
-        // ACTIVELY executing (`.running`, or a team still being generated).
-        // Everything else — parked awaiting acceptance / a supervisor answer,
-        // paused, done, failed — is superseded by the schedule: restart a fresh
-        // run. (Per product decision: "restart on the timer without restrictions,
-        // unless it's still running.")
-        //
-        // EXCEPTION for the Autovisor: defer (don't supersede) when its parked step
-        // has a pending HUMAN continuation — superseding would `createNewRun` and
-        // orphan the human's answer on the old run (data loss). The resume the human
-        // path triggers continues the SAME conversation; this slot just waits one
-        // interval. Defense-in-depth alongside the event-wake guard (this race window
-        // is sub-second on a minute boundary). The queue itself already survives a
-        // supersede (preserved below + drained on the fresh run), so this is purely to
-        // protect an already-written answer and to keep session continuity.
-        if state == .running || isGeneratingTeam(taskID: taskID)
-            || (taskID == autovisorTaskID && state == .needsSupervisorInput
-                && (autovisorHasPendingHumanContinuation(taskID) || taskHasPendingHumanInquiry(taskID))) {
+        if isRecurrenceBlocked(taskID: taskID) {
             await mutateTask(taskID: taskID) { $0.recurrence?.reschedule(after: now) }
             evictIfReclaimable(taskID, within: lifecycle)
             return
         }
-
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-
-        // Tear down the previous occurrence so the fresh run starts clean and
-        // `startRun`'s own re-entry guard (which bails on .needsAcceptance /
-        // .needsSupervisorInput) doesn't skip. The prior run stays in history.
-        //
-        // Use the RECURSIVE `stopEngineForTask` (stops descendants first, then
-        // `stopEngine` + `cancelExecutions` per node) so an in-flight delegation's
-        // child engines aren't orphaned. Also drop the prior occurrence's queued
-        // Supervisor messages — otherwise they re-inject into the new run as
-        // phantom answers (matches `removeTask`'s cleanup).
-        if state != nil {
-            // Dive-deeper finding A: do NOT clear the Autovisor's queue on a
-            // recurrence fire — its queued messages are legitimate standing human
-            // steering (sent from the manager chat), not stale supervisor answers.
-            // A fresh run drains them on iteration 1 (session == nil), so they never
-            // accumulate. Clearing here would silently drop the human's message if a
-            // minute-boundary tick beat its delivery.
-            if taskID != autovisorTaskID {
-                messageQueue.discardQueuedChatMessage(taskID: taskID)
-            }
-            stopEngineForTask(taskID)
-        }
-
+        prepareRecurrenceRerun(taskID: taskID)
         // Fire: re-run the SAME task. `startRun` appends a fresh Run (clearing
         // closedAt) and starts the engine in the background.
         let runsBefore = loadedTask(taskID)?.runs.count ?? 0
         await startRun(taskID: taskID)
         guard isCurrentFolderLifecycle(lifecycle) else { return }
+        await recordRecurrenceAttempt(
+            taskID: taskID, now: now, runsBefore: runsBefore, within: lifecycle
+        )
+    }
 
-        // Stamp `lastFiredAt` ONLY if a run actually started. `startRun` is
-        // fire-and-forget with several silent early-returns (no work folder,
-        // generation reserve failed, a residual engine guard); recording a fire
-        // that produced no run would advance the schedule AND surface "last run:
-        // now" while nothing happened — the classic "looks healthy, did nothing"
-        // trap. The slot is rescheduled either way so we don't re-fire next tick.
+    private func disableZombieAutovisorRecurrenceIfNeeded(
+        taskID: Int,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        guard taskID == autovisorTaskID else { return false }
+        let settings = snapshot?.workFolder.settings
+        guard settings?.autovisorEnabled != true || settings?.autovisorDriver == .externalAgent else {
+            return false
+        }
+        await mutateTask(taskID: taskID) { $0.recurrence?.isEnabled = false }
+        evictIfReclaimable(taskID, within: lifecycle)
+        return true
+    }
+
+    private func isRecurrenceBlocked(taskID: Int) -> Bool {
+        let state = taskEngineStates[taskID]
+        if state == .running || isGeneratingTeam(taskID: taskID) { return true }
+        return autovisorDefersRecurrence(taskID: taskID, state: state)
+    }
+
+    private func autovisorDefersRecurrence(taskID: Int, state: TeamEngineState?) -> Bool {
+        guard taskID == autovisorTaskID, state == .needsSupervisorInput else { return false }
+        return autovisorHasPendingHumanContinuation(taskID) || taskHasPendingHumanInquiry(taskID)
+    }
+
+    private func prepareRecurrenceRerun(taskID: Int) {
+        guard taskEngineStates[taskID] != nil else { return }
+        // Do NOT clear the Autovisor's queue on a recurrence fire — its queued
+        // messages are legitimate standing human steering.
+        if taskID != autovisorTaskID {
+            messageQueue.discardQueuedChatMessage(taskID: taskID)
+        }
+        stopEngineForTask(taskID)
+    }
+
+    private func recordRecurrenceAttempt(
+        taskID: Int,
+        now: Date,
+        runsBefore: Int,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        // Stamp `lastFiredAt` ONLY if a run actually started.
         let didStart = (loadedTask(taskID)?.runs.count ?? 0) > runsBefore
             || taskEngineStates[taskID] == .running
             || isGeneratingTeam(taskID: taskID)
@@ -294,7 +281,6 @@ extension NTMSOrchestrator {
             evictIfReclaimable(taskID, within: lifecycle)
             return
         }
-        // Now running — keep it loaded (no evict).
     }
 
     // MARK: - Run timeout watchdog
@@ -315,64 +301,67 @@ extension NTMSOrchestrator {
     /// pinned by `RunTimeoutClockCoverageTests`.
     func evaluateRunTimeouts(now: Date = MonotonicClock.shared.now(), within lifecycle: WorkFolderLifecycle) async {
         // The pass's lifecycle — the poll loop's — asked before every id and after every
-        // suspension, for the same reason `fireRecurrence` and `reconcileMissedRecurrences` ask
-        // theirs: a pass suspended in `mutateTask` / `pauseRun` resumes after a folder transition
-        // began. `activeIDs` is sampled from THIS folder's engine mirror and task ids are
-        // per-folder sequential ints, so once the next open has committed, `loadedTask(taskID)`
-        // resolves against the next folder — and any task there with a timeout configured and a
-        // run older than it (an ordinary steady state for anything finished yesterday) would be
-        // stamped `timedOutAt` and paused. That mark is durable: it shows as "(timed out)" in the
-        // run-history picker forever and is reported to the Autovisor as fact. While the next
-        // folder is still read, the ids resolve against the folder being left, which nothing may
-        // stamp or pause any longer. The lifecycle rather than the folder's URL: the next open
-        // ends it at its first line and moves the URL only at its commit.
+        // suspension, so a resumed pass never stamps or pauses a task in a newer folder.
         guard workFolderURL != nil else { return }
-        let activeIDs = taskEngineStates
-            .filter { $0.value == .running || $0.value == .needsSupervisorInput }
-            .map(\.key)
         var timedOutTitles: [String] = []
-        for taskID in activeIDs {
+        for taskID in activeTimeoutCandidateIDs() {
             guard isCurrentFolderLifecycle(lifecycle) else { return }
             guard let task = loadedTask(taskID),
-                  let timeout = task.runTimeoutSeconds,
-                  let run = task.runs.last
+                  let timeout = timedOutRunLimit(for: task, now: now)
             else { continue }
-
-            let isArmed = run.timedOutAt == nil || (run.timedOutAtLimit.map { timeout > $0 } ?? false)
-            let elapsed = now.timeIntervalSince(run.createdAt)
-            guard isArmed && elapsed > timeout else { continue }
-
-            await mutateTask(taskID: taskID) { task in
-                guard let i = task.runs.indices.last else { return }
-                task.runs[i].timedOutAt = now
-                task.runs[i].timedOutAtLimit = timeout
-                task.runs[i].updatedAt = MonotonicClock.shared.now()
-            }
+            await pauseTimedOutTask(taskID: taskID, timeout: timeout, now: now, within: lifecycle)
             guard isCurrentFolderLifecycle(lifecycle) else { return }
-            let didPause = await pauseRun(taskID: taskID, cause: .runTimedOut)
-            if didPause {
-                completionAwaiter.deliver(
-                    taskID: taskID,
-                    outcome: .paused(.runTimedOut(seconds: Int(timeout)))
-                )
-            }
             timedOutTitles.append(task.title)
         }
         // The banner is this folder's, and the last pause suspended.
         guard isCurrentFolderLifecycle(lifecycle) else { return }
+        announceTimedOutTasks(timedOutTitles)
+    }
+
+    private func activeTimeoutCandidateIDs() -> [Int] {
+        taskEngineStates
+            .filter { $0.value == .running || $0.value == .needsSupervisorInput }
+            .map(\.key)
+    }
+
+    private func timedOutRunLimit(for task: NTMSTask, now: Date) -> TimeInterval? {
+        guard let timeout = task.runTimeoutSeconds, let run = task.runs.last else { return nil }
+        let isArmed = run.timedOutAt == nil || (run.timedOutAtLimit.map { timeout > $0 } ?? false)
+        let elapsed = now.timeIntervalSince(run.createdAt)
+        return (isArmed && elapsed > timeout) ? timeout : nil
+    }
+
+    private func pauseTimedOutTask(
+        taskID: Int,
+        timeout: TimeInterval,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        await mutateTask(taskID: taskID) { task in
+            guard let index = task.runs.indices.last else { return }
+            task.runs[index].timedOutAt = now
+            task.runs[index].timedOutAtLimit = timeout
+            task.runs[index].updatedAt = MonotonicClock.shared.now()
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        let didPause = await pauseRun(taskID: taskID, cause: .runTimedOut)
+        if didPause {
+            completionAwaiter.deliver(
+                taskID: taskID,
+                outcome: .paused(.runTimedOut(seconds: Int(timeout)))
+            )
+        }
+    }
+
+    private func announceTimedOutTasks(_ titles: [String]) {
         // One combined banner. Multiple parallel runs can exceed budget in the
-        // same tick (CLAUDE.md #45) and `lastInfoMessage` is a single slot — a
-        // per-task assignment would clobber all but the last, so only one timeout
-        // would be announced. The durable per-run Watchtower `.timedOut`
-        // notification still surfaces each one individually.
-        switch timedOutTitles.count {
-        case 0: break
-        case 1: lastInfoMessage = "Task '\(timedOutTitles[0])' paused — it exceeded its run timeout."
-        default: lastInfoMessage = "\(timedOutTitles.count) tasks paused — they exceeded their run timeouts."
+        // same tick (CLAUDE.md #45) and `lastInfoMessage` is a single slot.
+        switch titles.count {
+        case 0: return
+        case 1: lastInfoMessage = "Task '\(titles[0])' paused — it exceeded its run timeout."
+        default: lastInfoMessage = "\(titles.count) tasks paused — they exceeded their run timeouts."
         }
-        if !timedOutTitles.isEmpty {
-            scheduleAutovisorWake()
-        }
+        scheduleAutovisorWake()
     }
 
     // MARK: - Helpers

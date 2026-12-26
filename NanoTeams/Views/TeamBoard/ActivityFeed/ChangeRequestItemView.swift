@@ -57,7 +57,7 @@ struct ChangeRequestItemView: View {
             }
         }
         .padding(.vertical, Spacing.xs)
-        .padding(.leading, Spacing.s)
+        .padding(.leading, Spacing.small)
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(Colors.warning)

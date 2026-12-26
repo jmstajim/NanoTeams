@@ -287,18 +287,27 @@ nonisolated final class URLSessionHostedMCPStdioHTTPClient: HostedMCPStdioHTTPCl
             }
             try Task.checkCancellation()
         } catch {
-            if error is CancellationError || Task.isCancelled {
-                throw error
-            }
-            for message in reader.finish() {
-                await onSSEFrame(message)
-            }
-            guard reader.deliveredReply else { throw error }
+            try await finishEventStreamAfterError(error, reader: &reader, onSSEFrame: onSSEFrame)
             return
         }
-        for message in reader.finish() {
-            await onSSEFrame(message)
-        }
+        try await flushEventStream(reader: &reader, onSSEFrame: onSSEFrame)
+    }
+
+    private static func finishEventStreamAfterError(
+        _ error: Error,
+        reader: inout HostedMCPStdioSSEReader,
+        onSSEFrame: @escaping @Sendable (Data) async -> Void
+    ) async throws {
+        if error is CancellationError || Task.isCancelled { throw error }
+        for message in reader.finish() { await onSSEFrame(message) }
+        guard reader.deliveredReply else { throw error }
+    }
+
+    private static func flushEventStream(
+        reader: inout HostedMCPStdioSSEReader,
+        onSSEFrame: @escaping @Sendable (Data) async -> Void
+    ) async throws {
+        for message in reader.finish() { await onSSEFrame(message) }
         guard reader.deliveredReply else {
             throw HostedMCPStdioHTTPError.transportFailure("stream_ended_without_reply")
         }
@@ -322,27 +331,25 @@ nonisolated final class URLSessionHostedMCPStdioHTTPClient: HostedMCPStdioHTTPCl
     }
 
     static func mapError(_ error: Error) -> HostedMCPStdioHTTPError {
-        if error is CancellationError || Task.isCancelled {
-            return .cancelled
-        }
-        if let stdioError = error as? HostedMCPStdioHTTPError {
-            return stdioError
-        }
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .cancelled:
-                return .cancelled
-            case .cannotConnectToHost:
-                return .connectionRefused
-            case .networkConnectionLost:
-                return .transportFailure("connection_lost")
-            case .timedOut:
-                return .transportFailure("timed_out")
-            default:
-                return .transportFailure("url_error_\(urlError.errorCode)")
-            }
-        }
+        if error is CancellationError || Task.isCancelled { return .cancelled }
+        if let stdioError = error as? HostedMCPStdioHTTPError { return stdioError }
+        if let urlError = error as? URLError { return mapURLError(urlError) }
         return .transportFailure("io_error")
+    }
+
+    private static func mapURLError(_ urlError: URLError) -> HostedMCPStdioHTTPError {
+        switch urlError.code {
+        case .cancelled:
+            return .cancelled
+        case .cannotConnectToHost:
+            return .connectionRefused
+        case .networkConnectionLost:
+            return .transportFailure("connection_lost")
+        case .timedOut:
+            return .transportFailure("timed_out")
+        default:
+            return .transportFailure("url_error_\(urlError.errorCode)")
+        }
     }
 }
 
@@ -479,9 +486,7 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
         }
 
         var isCancelledByClient: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return cancelledByClient
+            lock.withLock { cancelledByClient }
         }
 
         func setTask(_ task: Task<Void, Never>) {
@@ -601,10 +606,14 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     }
 
     /// Parses a raw `ntm_<shortID>_<secret>` bearer token into its short ID and secret components.
-    static func parseBearerToken(_ rawToken: String) -> (shortID: String, secret: String)? {
-        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(HostedMCPConstants.tokenPrefix) else { return nil }
-        let remainder = trimmed.dropFirst(HostedMCPConstants.tokenPrefix.count)
+    static func parseBearerToken(
+        _ rawToken: String, trimWhitespace: Bool = true
+    ) -> (shortID: String, secret: String)? {
+        let candidate = trimWhitespace
+            ? rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            : rawToken
+        guard candidate.hasPrefix(HostedMCPConstants.tokenPrefix) else { return nil }
+        let remainder = candidate.dropFirst(HostedMCPConstants.tokenPrefix.count)
         guard let underscoreIndex = remainder.firstIndex(of: "_") else { return nil }
         let shortID = String(remainder[..<underscoreIndex])
         let secret = String(remainder[remainder.index(after: underscoreIndex)...])
@@ -619,6 +628,11 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     }
 
     static let tokenFileFlag = "--token-file"
+
+    /// `NANOTEAMS_TOKEN` was in the environment this process started with — set for the person's
+    /// whole session, most likely, by an instruction this app gave until 2026-11-08. Scrubbed
+    /// at launch; Settings → External Agents reads it without reaching up into `App/`.
+    nonisolated(unsafe) static var inheritedTokenAtLaunch = false
 
     /// The path after `--token-file` (or in `--token-file=<path>`), if the arguments name one.
     static func tokenFilePath(in arguments: [String]) -> String? {
@@ -653,14 +667,25 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     static func readTokenFile(atPath path: String) -> (value: String?, problem: String?) {
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW)
         guard descriptor >= 0 else {
-            if errno == ENOENT {
-                // Revoking an agent removes its file: the commonest way here, and then there is
-                // nothing to reissue (review 2026-11-08).
-                return (nil, "The token file \(path) does not exist: its agent was revoked in NanoTeams, or its token was never written there. Add the agent again in NanoTeams, or reissue its token.")
-            }
-            return (nil, "The token file \(path) cannot be opened.")
+            return (nil, tokenOpenProblem(path: path, errorCode: errno))
         }
         defer { close(descriptor) }
+        let validated = validateTokenFileStat(descriptor: descriptor, path: path)
+        guard let fileSize = validated.size else {
+            return (nil, validated.problem)
+        }
+        let bytes = readFileBytes(descriptor: descriptor, count: fileSize)
+        return validateTokenContents(bytes, path: path)
+    }
+
+    private static func tokenOpenProblem(path: String, errorCode: Int32) -> String {
+        if errorCode == ENOENT {
+            return "The token file \(path) does not exist: its agent was revoked in NanoTeams, or its token was never written there. Add the agent again in NanoTeams, or reissue its token."
+        }
+        return "The token file \(path) cannot be opened."
+    }
+
+    private static func validateTokenFileStat(descriptor: Int32, path: String) -> (size: Int?, problem: String?) {
         var info = stat()
         guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
             return (nil, "The token file \(path) is not a regular file.")
@@ -674,23 +699,29 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
         guard info.st_size <= maxTokenFileBytes else {
             return (nil, "The token file \(path) is too large to hold a token.")
         }
-        var bytes = [UInt8](repeating: 0, count: Int(info.st_size))
+        return (Int(info.st_size), nil)
+    }
+
+    private static func readFileBytes(descriptor: Int32, count: Int) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: count)
         var offset = 0
         while offset < bytes.count {
-            let count = bytes.withUnsafeMutableBytes { buffer in
+            let readCount = bytes.withUnsafeMutableBytes { buffer in
                 Darwin.read(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
             }
-            if count < 0, errno == EINTR { continue }
-            guard count > 0 else { break }
-            offset += count
+            if readCount < 0, errno == EINTR { continue }
+            guard readCount > 0 else { break }
+            offset += readCount
         }
-        let token = String(decoding: bytes[..<offset], as: UTF8.self)
+        return Array(bytes[..<offset])
+    }
+
+    private static func validateTokenContents(_ bytes: [UInt8], path: String) -> (value: String?, problem: String?) {
+        let token = String(decoding: bytes, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else {
             return (nil, "The token file \(path) is empty. Reissue the agent's token in NanoTeams.")
         }
-        // A file that holds something else — Claude Code's headers file, an edited one — gets
-        // its own answer, not "give the bridge --token-file" when it was given one.
         guard parseBearerToken(token) != nil else {
             return (nil, "The token file \(path) does not hold an agent token. Point --token-file at the file NanoTeams wrote for this agent, or reissue its token.")
         }
@@ -812,10 +843,10 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     }
 
     private func registerInFlightRequest(for parsed: InspectedFrame) -> InFlightRequest? {
-        guard let reqID = parsed.id else { return nil }
-        let entry = InFlightRequest(requestID: reqID, isModern: parsed.isModern)
+        guard let requestID = parsed.id else { return nil }
+        let entry = InFlightRequest(requestID: requestID, isModern: parsed.isModern)
         stateLock.withLock {
-            inFlightByRequestID[reqID] = entry
+            inFlightByRequestID[requestID] = entry
         }
         return entry
     }
@@ -907,77 +938,98 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
         parsed: InspectedFrame,
         inFlight: InFlightRequest?
     ) async {
-        guard let rawToken = configuration.rawToken,
-              let parsedToken = Self.parseBearerToken(rawToken)
-        else {
-            inFlight?.markStarted()
-            let message = configuration.tokenProblem ?? Self.missingTokenMessage
-            logStderr(message)
-            if parsed.expectsResponse {
-                emitSynthesizedError(id: parsed.id, code: -32000, message: message)
-            }
+        guard let credentials = await prepareServerDispatch(parsed: parsed, inFlight: inFlight) else {
             return
         }
-
-        switch await ensureServerIdentified(parsedToken: parsedToken) {
-        case .identified:
-            break
-        case .failed(let reason):
-            inFlight?.markStarted()
-            logStderr(reason)
-            if parsed.expectsResponse {
-                emitSynthesizedError(id: parsed.id, code: -32000, message: reason)
-            }
-            return
-        }
-
-        let headers = buildOutboundHeaders(for: parsed, bearerToken: rawToken)
+        let headers = buildOutboundHeaders(for: parsed, bearerToken: credentials.rawToken)
         inFlight?.markStarted()
 
         do {
             let response = try await performPostWithAutoOpenRetry(
                 headers: headers,
                 body: lineData,
-                parsedToken: parsedToken
+                parsedToken: credentials.parsedToken
             ) { [weak self] ssePayload in
                 self?.emitRawJSONRPCLine(ssePayload)
             }
-
-            if parsed.method == MCPWire.initializeMethod {
-                captureLegacySessionFromInitialize(response: response)
-            }
-
-            guard !response.wasStreamedSSE else { return }
-            if !response.body.isEmpty, Self.isJSONRPCEnvelope(response.body) {
-                emitRawJSONRPCLine(response.body)
-            } else if response.statusCode != 202,
-                      response.statusCode >= 400 || !response.body.isEmpty,
-                      parsed.expectsResponse
-            {
-                emitSynthesizedError(
-                    id: parsed.id,
-                    code: -32000,
-                    message: "NanoTeams Hosted MCP server returned HTTP \(response.statusCode)."
-                )
-            }
+            handlePostResponse(response, parsed: parsed)
         } catch {
-            switch URLSessionHostedMCPStdioHTTPClient.mapError(error) {
-            case .cancelled:
-                // Stream closed intentionally for modern cancellation — emit nothing.
-                return
-            case .connectionRefused:
-                let msg = "NanoTeams Hosted MCP server on 127.0.0.1:\(configuration.port) is unreachable."
-                logStderr(msg)
-                if parsed.expectsResponse, inFlight?.isCancelledByClient != true {
-                    emitSynthesizedError(id: parsed.id, code: -32000, message: msg)
-                }
-            case .transportFailure(let code):
-                let msg = "Hosted MCP transport failure (\(code))."
-                logStderr(msg)
-                if parsed.expectsResponse, inFlight?.isCancelledByClient != true {
-                    emitSynthesizedError(id: parsed.id, code: -32000, message: msg)
-                }
-            }
+            handlePostError(error, parsed: parsed, inFlight: inFlight)
+        }
+    }
+
+    private func prepareServerDispatch(
+        parsed: InspectedFrame,
+        inFlight: InFlightRequest?
+    ) async -> (rawToken: String, parsedToken: (shortID: String, secret: String))? {
+        guard let rawToken = configuration.rawToken,
+              let parsedToken = Self.parseBearerToken(rawToken)
+        else {
+            failBeforeDispatch(
+                message: configuration.tokenProblem ?? Self.missingTokenMessage,
+                parsed: parsed,
+                inFlight: inFlight
+            )
+            return nil
+        }
+        if case .failed(let reason) = await ensureServerIdentified(parsedToken: parsedToken) {
+            failBeforeDispatch(message: reason, parsed: parsed, inFlight: inFlight)
+            return nil
+        }
+        return (rawToken, parsedToken)
+    }
+
+    private func failBeforeDispatch(
+        message: String,
+        parsed: InspectedFrame,
+        inFlight: InFlightRequest?
+    ) {
+        inFlight?.markStarted()
+        logStderr(message)
+        if parsed.expectsResponse {
+            emitSynthesizedError(id: parsed.id, code: -32000, message: message)
+        }
+    }
+
+    private func handlePostResponse(
+        _ response: HostedMCPStdioHTTPResponse,
+        parsed: InspectedFrame
+    ) {
+        if parsed.method == MCPWire.initializeMethod {
+            captureLegacySessionFromInitialize(response: response)
+        }
+        guard !response.wasStreamedSSE else { return }
+        if !response.body.isEmpty, Self.isJSONRPCEnvelope(response.body) {
+            emitRawJSONRPCLine(response.body)
+        } else if response.statusCode != 202,
+                  response.statusCode >= 400 || !response.body.isEmpty,
+                  parsed.expectsResponse
+        {
+            emitSynthesizedError(
+                id: parsed.id,
+                code: -32000,
+                message: "NanoTeams Hosted MCP server returned HTTP \(response.statusCode)."
+            )
+        }
+    }
+
+    private func handlePostError(
+        _ error: Error,
+        parsed: InspectedFrame,
+        inFlight: InFlightRequest?
+    ) {
+        let message: String
+        switch URLSessionHostedMCPStdioHTTPClient.mapError(error) {
+        case .cancelled:
+            return
+        case .connectionRefused:
+            message = "NanoTeams Hosted MCP server on 127.0.0.1:\(configuration.port) is unreachable."
+        case .transportFailure(let code):
+            message = "Hosted MCP transport failure (\(code))."
+        }
+        logStderr(message)
+        if parsed.expectsResponse, inFlight?.isCancelledByClient != true {
+            emitSynthesizedError(id: parsed.id, code: -32000, message: message)
         }
     }
 
@@ -1106,66 +1158,71 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     private func openAppAndPollIdentify(
         parsedToken: (shortID: String, secret: String)
     ) async -> IdentifyOutcome {
-        var window = configuration.launchTimeout
-        var timeoutMessage =
-            "NanoTeams Hosted MCP server on 127.0.0.1:\(configuration.port) did not become reachable within timeout."
-        do {
-            try await appOpener.openApplication(activates: false)
-        } catch HostedMCPAppOpenerError.alreadyRunning(let running) {
-            // Nothing is launched. LaunchServices lists an app from the moment it launches, before
-            // its server listens — a login-item launch, another relay's a moment ago — so the
-            // relay waits out what is left of that app's launch window. Until 2026-11-12 it
-            // failed at once, and an agent starting beside another always did (D-M18 R5).
-            window = Self.remainingStartupWindow(of: running, launchTimeout: configuration.launchTimeout)
-            timeoutMessage = Self.serverNotAnsweringMessage(port: configuration.port)
-            guard window > .zero else { return .failed(timeoutMessage) }
-        } catch {
-            return .failed("NanoTeams is not running and could not be launched automatically.")
+        let launch: (window: Duration, timeoutMessage: String)
+        switch await openAppForStartupWindow() {
+        case .ready(let window, let message):
+            launch = (window, message)
+        case .failed(let message):
+            return .failed(message)
         }
-
         let clock = ContinuousClock()
-        let deadline = clock.now + window
-
+        let deadline = clock.now + launch.window
         while clock.now < deadline {
             if Task.isCancelled {
                 return .failed("Cancelled while waiting for NanoTeams to start.")
             }
-            let nonce = Self.generateNonceHex()
-            do {
-                let (status, body) = try await httpClient.getIdentify(
-                    port: configuration.port,
-                    shortID: parsedToken.shortID,
-                    nonceHex: nonce
-                )
-                let outcome = evaluateIdentifyResult(
-                    statusCode: status,
-                    body: body,
-                    parsedToken: parsedToken,
-                    nonceHex: nonce
-                )
-                switch outcome {
-                case .identified:
-                    return .identified
-                case .failed(let reason):
-                    // Immediate abort on proof mismatch / unknown agent — never send Bearer token!
-                    if status != 503 {
-                        return .failed(reason)
-                    }
-                }
-            } catch HostedMCPStdioHTTPError.cancelled {
-                return .failed("Cancelled while waiting for NanoTeams to start.")
-            } catch {
-                // Server not listening yet or transient startup error; continue polling until deadline.
+            if let terminal = await pollIdentifyOnce(parsedToken: parsedToken) {
+                return terminal
             }
-
             do {
                 try await sleep(configuration.pollInterval)
             } catch {
                 return .failed("Cancelled while waiting for NanoTeams to start.")
             }
         }
+        return .failed(launch.timeoutMessage)
+    }
 
-        return .failed(timeoutMessage)
+    private enum LaunchWindowOutcome {
+        case ready(window: Duration, timeoutMessage: String)
+        case failed(String)
+    }
+
+    private func openAppForStartupWindow() async -> LaunchWindowOutcome {
+        let defaultMessage =
+            "NanoTeams Hosted MCP server on 127.0.0.1:\(configuration.port) did not become reachable within timeout."
+        do {
+            try await appOpener.openApplication(activates: false)
+            return .ready(window: configuration.launchTimeout, timeoutMessage: defaultMessage)
+        } catch HostedMCPAppOpenerError.alreadyRunning(let running) {
+            let window = Self.remainingStartupWindow(of: running, launchTimeout: configuration.launchTimeout)
+            let message = Self.serverNotAnsweringMessage(port: configuration.port)
+            return window > .zero ? .ready(window: window, timeoutMessage: message) : .failed(message)
+        } catch {
+            return .failed("NanoTeams is not running and could not be launched automatically.")
+        }
+    }
+
+    private func pollIdentifyOnce(
+        parsedToken: (shortID: String, secret: String)
+    ) async -> IdentifyOutcome? {
+        let nonce = Self.generateNonceHex()
+        do {
+            let (status, body) = try await httpClient.getIdentify(
+                port: configuration.port, shortID: parsedToken.shortID, nonceHex: nonce)
+            switch evaluateIdentifyResult(
+                statusCode: status, body: body, parsedToken: parsedToken, nonceHex: nonce
+            ) {
+            case .identified:
+                return .identified
+            case .failed(let reason):
+                return status != 503 ? .failed(reason) : nil
+            }
+        } catch HostedMCPStdioHTTPError.cancelled {
+            return .failed("Cancelled while waiting for NanoTeams to start.")
+        } catch {
+            return nil
+        }
     }
 
     private func evaluateIdentifyResult(
@@ -1244,8 +1301,8 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
         var bodyVersion: String?
         if let json = try? JSONDecoder().decode(JSONValue.self, from: response.body),
            case .object(let root) = json,
-           case .object(let resultObj) = root["result"],
-           case .string(let ver) = resultObj["protocolVersion"]
+           case .object(let resultObject) = root["result"],
+           case .string(let ver) = resultObject["protocolVersion"]
         {
             bodyVersion = ver.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1305,20 +1362,20 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
 
     private static func inspectFrame(_ data: Data) -> InspectedFrame {
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = value
+              case .object(let object) = value
         else {
             return InspectedFrame(isMalformedOrInvalid: true)
         }
 
-        let id = parseJSONRPCID(obj["id"])
-        let method = obj["method"]?.stringValue
-        let paramsObj = obj["params"]?.objectValue
-        let metaObj = paramsObj?["_meta"]?.objectValue
-        let modernVersion = metaObj?[MCPWire.protocolVersionMetaKey]?.stringValue
-        let toolName = paramsObj?["name"]?.stringValue
-        let cancelledID = method == MCPWire.cancelledNotification ? parseJSONRPCID(paramsObj?["requestId"]) : nil
+        let id = parseJSONRPCID(object["id"])
+        let method = object["method"]?.stringValue
+        let paramsObject = object["params"]?.objectValue
+        let metaObject = paramsObject?["_meta"]?.objectValue
+        let modernVersion = metaObject?[MCPWire.protocolVersionMetaKey]?.stringValue
+        let toolName = paramsObject?["name"]?.stringValue
+        let cancelledID = method == MCPWire.cancelledNotification ? parseJSONRPCID(paramsObject?["requestId"]) : nil
 
-        let hasValidVersion = obj["jsonrpc"]?.stringValue == "2.0"
+        let hasValidVersion = object["jsonrpc"]?.stringValue == "2.0"
         return InspectedFrame(
             id: id,
             method: method,
@@ -1333,11 +1390,11 @@ nonisolated final class HostedMCPStdioRelay: @unchecked Sendable {
     /// plain JSON reply and for every SSE event (`HostedMCPStdioSSEReader`).
     fileprivate static func isJSONRPCEnvelope(_ data: Data) -> Bool {
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: data),
-              case .object(let obj) = value
+              case .object(let object) = value
         else {
             return false
         }
-        return obj["jsonrpc"]?.stringValue == "2.0"
+        return object["jsonrpc"]?.stringValue == "2.0"
     }
 
     private static func generateNonceHex() -> String {

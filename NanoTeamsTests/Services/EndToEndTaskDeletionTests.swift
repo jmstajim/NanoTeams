@@ -130,13 +130,13 @@ final class EndToEndTaskDeletionTests: NTMSOrchestratorTestBase, @unchecked Send
         _ = await sut.createTask(title: "B", supervisorTask: "Do B")!
 
         let paths = NTMSPaths(workFolderRoot: tempDir)
-        let taskJSONA = paths.taskJSON(taskID: idA)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: taskJSONA.path),
+        let firstTaskJSON = paths.taskJSON(taskID: idA)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstTaskJSON.path),
                       "Precondition: task.json exists before deletion")
 
         await sut.removeTask(idA)
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: taskJSONA.path),
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstTaskJSON.path),
                        "task.json must be removed from disk")
     }
 

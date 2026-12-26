@@ -38,7 +38,7 @@ struct SupervisorInquiryCard: View {
     /// while the rhythm BETWEEN questions inside the card is 12 on both. The composer's 4
     /// therefore bound the headline tighter to the first question than that question was bound
     /// to the second, which reads as the headline belonging to question one.
-    static let headlineGap: CGFloat = Spacing.m
+    static let headlineGap: CGFloat = Spacing.medium
 
     /// How tall a free-text answer grows before it scrolls. Four lines is the `1...4` the field
     /// carried as a `lineLimit` before it became a real bounded editor.
@@ -56,7 +56,7 @@ struct SupervisorInquiryCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach(Array(inquiry.questions.enumerated()), id: \.element.id) { index, question in
                 questionSection(number: index + 1, question: question)
             }
@@ -141,7 +141,7 @@ struct SupervisorInquiryCard: View {
                         .foregroundStyle(Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .padding(.leading, Spacing.m)
+                        .padding(.leading, Spacing.medium)
                 }
             }
             .contentShape(Rectangle())
@@ -374,7 +374,7 @@ private enum InquiryCardPreview {
 
     return ScrollView {
         SupervisorInquiryCard(inquiry: InquiryCardPreview.inquiry, draft: $draft)
-            .padding(Spacing.l)
+            .padding(Spacing.large)
     }
     .frame(width: 460, height: 520)
     .background(Colors.surfaceElevated)
@@ -386,7 +386,7 @@ private enum InquiryCardPreview {
 
     return ScrollView {
         SupervisorInquiryCard(inquiry: InquiryCardPreview.inquiry, draft: $draft)
-            .padding(Spacing.l)
+            .padding(Spacing.large)
     }
     .frame(width: 460, height: 520)
     .background(Colors.surfaceElevated)

@@ -107,67 +107,10 @@ nonisolated struct Run: Codable, Identifiable, Hashable {
         consultationChats: [String: RoleConsultationChat] = [:],
         roleStatuses: [String: RoleExecutionStatus] = [:],
         teamID: NTMSID? = nil,
-        timedOutAt: Date? = nil
-    ) {
-        self.init(
-            id: id,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            steps: steps,
-            meetings: meetings,
-            changeRequests: changeRequests,
-            consultationChats: consultationChats,
-            roleStatuses: roleStatuses,
-            teamID: teamID,
-            timedOutAt: timedOutAt,
-            supervisorEvents: []
-        )
-    }
-
-    init(
-        id: Int,
-        createdAt: Date = MonotonicClock.shared.now(),
-        updatedAt: Date = MonotonicClock.shared.now(),
-        steps: [StepExecution] = [],
-        meetings: [TeamMeeting] = [],
-        changeRequests: [ChangeRequest] = [],
-        consultationChats: [String: RoleConsultationChat] = [:],
-        roleStatuses: [String: RoleExecutionStatus] = [:],
-        teamID: NTMSID? = nil,
-        timedOutAt: Date? = nil,
-        supervisorEvents: [SupervisorTimelineEvent]
-    ) {
-        self.init(
-            id: id,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            steps: steps,
-            meetings: meetings,
-            changeRequests: changeRequests,
-            consultationChats: consultationChats,
-            roleStatuses: roleStatuses,
-            teamID: teamID,
-            timedOutAt: timedOutAt,
-            supervisorEvents: supervisorEvents,
-            round: 1,
-            roundStartedAt: createdAt
-        )
-    }
-
-    init(
-        id: Int,
-        createdAt: Date = MonotonicClock.shared.now(),
-        updatedAt: Date = MonotonicClock.shared.now(),
-        steps: [StepExecution] = [],
-        meetings: [TeamMeeting] = [],
-        changeRequests: [ChangeRequest] = [],
-        consultationChats: [String: RoleConsultationChat] = [:],
-        roleStatuses: [String: RoleExecutionStatus] = [:],
-        teamID: NTMSID? = nil,
         timedOutAt: Date? = nil,
         timedOutAtLimit: TimeInterval? = nil,
         supervisorEvents: [SupervisorTimelineEvent] = [],
-        round: Int,
+        round: Int = 1,
         roundStartedAt: Date? = nil,
         snapshotFailures: [RunSnapshotFailure] = []
     ) {
@@ -478,6 +421,13 @@ nonisolated extension Run {
     /// (F6 C14), and an edit to one would have split the task's status from its event.
     var everyRoleIsCompleteOrAwaitingAcceptance: Bool {
         !roleStatuses.isEmpty && roleStatuses.values.allSatisfy { $0.isComplete || $0 == .needsAcceptance }
+    }
+
+    /// True when some role is parked at `.needsAcceptance` with at least one matching step.
+    var hasAcceptanceGate: Bool {
+        roleStatuses.contains { roleID, status in
+            status == .needsAcceptance && steps.contains { $0.effectiveRoleID == roleID }
+        }
     }
 
     /// Role IDs of non-supervisor, non-observer roles that have NOT reached a terminal

@@ -47,8 +47,8 @@ nonisolated enum AccessibilityWalkPolicy {
     static func capEmission(_ elements: [AXElementInfo], limit: Int) -> (kept: [AXElementInfo], dropped: Int) {
         guard limit > 0 else { return ([], elements.count) }
         guard elements.count > limit else { return (elements, 0) }
-        func tier(_ e: AXElementInfo) -> Int {
-            switch (e.label.isEmpty, e.web) {
+        func tier(_ element: AXElementInfo) -> Int {
+            switch (element.label.isEmpty, element.web) {
             case (false, true): return 0
             case (false, false): return 1
             case (true, true): return 2

@@ -49,18 +49,18 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     @discardableResult
     private func runningManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
         }
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(id: "r", role: .softwareEngineer, title: "Mgr", status: .running)
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .working])]
         }
-        sut.engineState[mgrID] = .running
-        return mgrID
+        sut.engineState[managerID] = .running
+        return managerID
     }
 
     private func runCount(_ taskID: Int) -> Int { sut.loadedTask(taskID)?.runs.count ?? -1 }
@@ -77,17 +77,17 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// The old run's step ending `.paused` is what proves the DRAIN ran
     /// (`pauseRun`), not a bare `stopEngineForTask`.
     func testForce_runningManager_tearsDownEngineAndAppendsFreshRun() async {
-        let mgrID = await runningManager()
-        let before = runCount(mgrID)
+        let managerID = await runningManager()
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
-        XCTAssertEqual(runCount(mgrID), before + 1,
+        XCTAssertEqual(runCount(managerID), before + 1,
                        "force must append a fresh run even while the manager is mid-pass")
-        XCTAssertEqual(firstRunStepStatus(mgrID), .paused,
+        XCTAssertEqual(firstRunStepStatus(managerID), .paused,
                        "the superseded run's step must be drained to .paused — a bare "
                            + "stopEngineForTask would leave a forever-.running lie")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// THE regression guard. `wakeAutovisorForEvents` calls the same method with the
@@ -96,14 +96,14 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// parameter ever leaks force into that path, a pass would be discarded mid-flight
     /// while it is handling the very condition that woke it.
     func testNonForce_runningManager_isNoOp() async {
-        let mgrID = await runningManager()
-        let before = runCount(mgrID)
+        let managerID = await runningManager()
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID)
+        await sut.startAutovisorPass(taskID: managerID)
 
-        XCTAssertEqual(runCount(mgrID), before, "non-force must not supersede a live pass")
-        XCTAssertEqual(firstRunStepStatus(mgrID), .running, "and must not drain its step")
-        XCTAssertEqual(sut.taskEngineStates[mgrID], .running, "and must not tear the engine down")
+        XCTAssertEqual(runCount(managerID), before, "non-force must not supersede a live pass")
+        XCTAssertEqual(firstRunStepStatus(managerID), .running, "and must not drain its step")
+        XCTAssertEqual(sut.taskEngineStates[managerID], .running, "and must not tear the engine down")
     }
 
     /// THE hazard pin — why the force path uses `pauseRun` and not just
@@ -123,26 +123,26 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// under `LLMConstants.cancelHandlerTimeoutSeconds`. This test fails (probe sees
     /// 2, or nil) if that await is dropped.
     func testForce_liveStepExecution_isDrainedBeforeTheNewRunIsCreated() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         // Stands in for a live LLM call. `try?` swallows the CancellationError the
         // same way the real `catch is CancellationError` arm does, then records what
         // `runs.last` was at the moment the handler ran.
         sut.llmExecutionService._testInjectRunningTask(
-            stepID: "r", taskID: mgrID,
+            stepID: "r", taskID: managerID,
             runningTask: Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(30))
-                self?.runCountAtCancel = self?.sut?.loadedTask(mgrID)?.runs.count
+                self?.runCountAtCancel = self?.sut?.loadedTask(managerID)?.runs.count
             }
         )
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
         XCTAssertEqual(runCountAtCancel, 1,
                        "the cancelled step's persist arm must run while the OLD run is still "
                            + "runs.last — otherwise its wireTranscript clobbers the fresh run "
                            + "(same TaskStepKey, single-role manager team)")
-        XCTAssertEqual(runCount(mgrID), 2, "and the fresh run must still land")
-        sut.stopEngineForTask(mgrID)
+        XCTAssertEqual(runCount(managerID), 2, "and the fresh run must still land")
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - Force across every engine state
@@ -151,21 +151,21 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// worked but are pinned so a future guard added to `startRun` can't quietly
     /// re-introduce a dead state for Run-now.
     func testForce_everyEngineState_appendsFreshRun() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         let states: [TeamEngineState?] = [
             nil, .pending, .paused, .done, .failed,
             .needsAcceptance, .needsSupervisorInput, .running,
         ]
 
         for state in states {
-            sut.engineState[mgrID] = state
-            let before = runCount(mgrID)
+            sut.engineState[managerID] = state
+            let before = runCount(managerID)
 
-            await sut.startAutovisorPass(taskID: mgrID, force: true)
+            await sut.startAutovisorPass(taskID: managerID, force: true)
 
-            XCTAssertEqual(runCount(mgrID), before + 1,
+            XCTAssertEqual(runCount(managerID), before + 1,
                            "force must append a run from \(String(describing: state))")
-            sut.stopEngineForTask(mgrID)
+            sut.stopEngineForTask(managerID)
         }
     }
 
@@ -175,18 +175,18 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// the fresh run — the same contract `fireRecurrence` maintains by deliberately
     /// NOT clearing the manager's queue.
     func testForce_preservesQueuedHumanMessages() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         XCTAssertTrue(sut.sendMessageToAutovisor("standing guidance", attachments: []),
                       "precondition: the message must queue")
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "precondition")
-        let before = runCount(mgrID)
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "precondition")
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
-        XCTAssertEqual(runCount(mgrID), before + 1, "the force must still produce a fresh run")
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1,
+        XCTAssertEqual(runCount(managerID), before + 1, "the force must still produce a fresh run")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1,
                        "queued human messages survive the supersede (drained on iteration 1)")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// The in-flight bail must come BEFORE any teardown. A `startRun` already
@@ -194,17 +194,17 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// click asked for; killing its engine on its behalf risks leaving the manager
     /// dead if that start then hits one of `startRun`'s silent early-returns.
     func testForce_startAlreadyInFlight_doesNotTearDownOrDoubleCreate() async {
-        let mgrID = await runningManager()
-        _ = sut.engineState.beginRunStart(mgrID)
-        defer { sut.engineState.endRunStart(mgrID) }
-        let before = runCount(mgrID)
+        let managerID = await runningManager()
+        _ = sut.engineState.beginRunStart(managerID)
+        defer { sut.engineState.endRunStart(managerID) }
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
-        XCTAssertEqual(runCount(mgrID), before, "the in-flight start owns the new run")
-        XCTAssertEqual(sut.taskEngineStates[mgrID], .running,
+        XCTAssertEqual(runCount(managerID), before, "the in-flight start owns the new run")
+        XCTAssertEqual(sut.taskEngineStates[managerID], .running,
                        "and the engine must NOT be torn down on its behalf")
-        XCTAssertEqual(firstRunStepStatus(mgrID), .running, "nor its step drained")
+        XCTAssertEqual(firstRunStepStatus(managerID), .running, "nor its step drained")
     }
 
     // MARK: - Bookkeeping + feedback
@@ -214,29 +214,29 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// free. A force path that bypassed `startRun` would silently leave the aborted
     /// pass's per-review creation budget and attention baselines in place.
     func testForce_runsTheManagerPassHook() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         sut.autovisorCreationsThisReview = 3
         sut.autovisorLastWakeAt = nil
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
         XCTAssertEqual(sut.autovisorCreationsThisReview, 0,
                        "the fresh pass gets a full create_managed_task budget")
         XCTAssertNotNil(sut.autovisorLastWakeAt, "the 'last reviewed' diagnostic is restamped")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// The `.running` supersede has no other visible signal — the board reads
     /// "running" before AND after — so it gets a banner.
     func testForce_supersededLivePass_postsInfoBanner() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         sut.lastInfoMessage = nil
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
         XCTAssertTrue(sut.lastInfoMessage?.contains("restarted") == true,
                       "a superseded live pass must say so; got \(sut.lastInfoMessage ?? "nil")")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - Concurrency
@@ -254,26 +254,26 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// winner had just started — the double-`createNewRun` the ordering exists to
     /// prevent.
     func testForce_twoConcurrentClicks_produceExactlyOneRun() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         // Holds click #1 inside `pauseRun` long enough for click #2 to enter, by
         // yielding a few times as it unwinds from cancellation.
         sut.llmExecutionService._testInjectRunningTask(
-            stepID: "r", taskID: mgrID,
+            stepID: "r", taskID: managerID,
             runningTask: Task { @MainActor in
                 try? await Task.sleep(for: .seconds(30))
                 for _ in 0..<5 { await Task.yield() }
             }
         )
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
-        async let first: Void = sut.startAutovisorPass(taskID: mgrID, force: true)
-        async let second: Void = sut.startAutovisorPass(taskID: mgrID, force: true)
+        async let first: Void = sut.startAutovisorPass(taskID: managerID, force: true)
+        async let second: Void = sut.startAutovisorPass(taskID: managerID, force: true)
         _ = await (first, second)
 
-        XCTAssertEqual(runCount(mgrID), before + 1,
+        XCTAssertEqual(runCount(managerID), before + 1,
                        "two concurrent force clicks must append exactly ONE run — a read-only "
                            + "guard lets both through, and the loser then kills the winner's engine")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - Feature off
@@ -286,14 +286,14 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
     /// `TeamBoardView` with no Autovisor gate, and `setAutovisorEnabled(false)` keeps
     /// `autovisorTaskID`).
     func testForce_autovisorDisabled_doesNotStartAPass() async {
-        let mgrID = await runningManager()
+        let managerID = await runningManager()
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = false }
         sut.lastInfoMessage = nil
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "a disabled Autovisor must not run a zombie review pass")
         XCTAssertNotNil(sut.lastInfoMessage,
                         "and the refusal must say why — a silent no-op is the very defect "
@@ -302,28 +302,28 @@ final class AutovisorRunNowForceTests: NTMSOrchestratorTestBase, @unchecked Send
 
     /// The same gate on the default path, so no caller can start a zombie pass.
     func testNonForce_autovisorDisabled_doesNotStartAPass() async {
-        let mgrID = await runningManager()
-        sut.engineState[mgrID] = .needsSupervisorInput
+        let managerID = await runningManager()
+        sut.engineState[managerID] = .needsSupervisorInput
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = false }
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
-        await sut.startAutovisorPass(taskID: mgrID)
+        await sut.startAutovisorPass(taskID: managerID)
 
-        XCTAssertEqual(runCount(mgrID), before, "disabled means disabled on every path")
+        XCTAssertEqual(runCount(managerID), before, "disabled means disabled on every path")
     }
 
     /// The negative: nothing was superseded, so nothing is announced. Guards against
     /// a banner on every idle Run-now click (a single coalescing slot — it would
     /// clobber messages the user needs to see).
     func testForce_idleManager_postsNoBanner() async {
-        let mgrID = await runningManager()
-        sut.engineState[mgrID] = nil
+        let managerID = await runningManager()
+        sut.engineState[managerID] = nil
         sut.lastInfoMessage = nil
 
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
+        await sut.startAutovisorPass(taskID: managerID, force: true)
 
-        XCTAssertEqual(runCount(mgrID), 2, "precondition: the run still landed")
+        XCTAssertEqual(runCount(managerID), 2, "precondition: the run still landed")
         XCTAssertNil(sut.lastInfoMessage, "no live pass was superseded, so no banner")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 }

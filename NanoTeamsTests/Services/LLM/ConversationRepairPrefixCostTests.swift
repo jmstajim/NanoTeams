@@ -150,7 +150,7 @@ final class ConversationRepairPrefixCostTests: XCTestCase {
     /// behavioural seam that reaches it without a server. The pin holds the two halves together:
     /// the repair must be called for its RESULT, and the flag must be armed in the same breath.
     func testTheRetrySiteArmsThePrefixResetFlagFromTheRepairsResult() throws {
-        let repairNeedle = "repairConversation" + "IfNeeded(&conversation)"
+        let repairNeedle = "repairConversation" + "IfNeeded(&context.conversation)"
         let flagNeedle = "expectedPrefixReset" + "Pending = true"
 
         let path = URL(fileURLWithPath: #filePath)

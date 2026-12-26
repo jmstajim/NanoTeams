@@ -25,26 +25,26 @@ final class LLMAuthErrorClassifierTests: XCTestCase {
     }
 
     func testMessage_401_mentionsTokenAndSettings() {
-        let msg = LLMAuthErrorClassifier.message(forStatus: 401, body: nil)
-        XCTAssertTrue(msg.contains("Authentication required"))
-        XCTAssertTrue(msg.contains("Settings"))
-        XCTAssertTrue(msg.contains("401"))
+        let message = LLMAuthErrorClassifier.message(forStatus: 401, body: nil)
+        XCTAssertTrue(message.contains("Authentication required"))
+        XCTAssertTrue(message.contains("Settings"))
+        XCTAssertTrue(message.contains("401"))
     }
 
     func testMessage_500_omitsAuthGuidance() {
-        let msg = LLMAuthErrorClassifier.message(forStatus: 500, body: nil)
-        XCTAssertFalse(msg.contains("Authentication required"))
-        XCTAssertTrue(msg.contains("500"))
+        let message = LLMAuthErrorClassifier.message(forStatus: 500, body: nil)
+        XCTAssertFalse(message.contains("Authentication required"))
+        XCTAssertTrue(message.contains("500"))
     }
 
     func testMessage_500_withBody_includesBody() {
-        let msg = LLMAuthErrorClassifier.message(forStatus: 500, body: "Model crashed")
-        XCTAssertTrue(msg.contains("Model crashed"))
+        let message = LLMAuthErrorClassifier.message(forStatus: 500, body: "Model crashed")
+        XCTAssertTrue(message.contains("Model crashed"))
     }
 
     func testMessage_500_withWhitespaceBody_omitsBody() {
-        let msg = LLMAuthErrorClassifier.message(forStatus: 500, body: "   \n\t  ")
-        XCTAssertFalse(msg.contains("\n"), "Whitespace-only body should not bleed into the message")
+        let message = LLMAuthErrorClassifier.message(forStatus: 500, body: "   \n\t  ")
+        XCTAssertFalse(message.contains("\n"), "Whitespace-only body should not bleed into the message")
     }
 
     // MARK: - The model-facing renderer
@@ -54,12 +54,12 @@ final class LLMAuthErrorClassifierTests: XCTestCase {
     /// appended to the step conversation as a `.system` turn, where a pane the model cannot
     /// open is pure noise. Keeping them on one type is what stops them drifting.
     func testModelFacingMessage_401_namesTheBlockerAndWhoCanFixItNotThePane() {
-        let msg = LLMAuthErrorClassifier.modelFacingMessage(forStatus: 401)
-        XCTAssertTrue(msg.contains("401"))
-        XCTAssertTrue(msg.contains("credentials"))
-        XCTAssertTrue(msg.contains("supervisor"), "must name a recourse the model can act on")
-        XCTAssertTrue(msg.contains("retry"), "must say retrying won't help")
-        XCTAssertFalse(msg.contains("Settings"), "the model cannot open a Settings pane")
+        let message = LLMAuthErrorClassifier.modelFacingMessage(forStatus: 401)
+        XCTAssertTrue(message.contains("401"))
+        XCTAssertTrue(message.contains("credentials"))
+        XCTAssertTrue(message.contains("supervisor"), "must name a recourse the model can act on")
+        XCTAssertTrue(message.contains("retry"), "must say retrying won't help")
+        XCTAssertFalse(message.contains("Settings"), "the model cannot open a Settings pane")
     }
 
     func testModelFacingMessage_403_isAlsoTreatedAsAnAuthFailure() {
@@ -69,10 +69,10 @@ final class LLMAuthErrorClassifierTests: XCTestCase {
     /// The non-auth arm: a 500 is not a credentials problem, so it must NOT claim to be one —
     /// otherwise the model would stop retrying a transient server fault.
     func testModelFacingMessage_500_doesNotClaimAnAuthFailure() {
-        let msg = LLMAuthErrorClassifier.modelFacingMessage(forStatus: 500)
-        XCTAssertTrue(msg.contains("500"))
-        XCTAssertFalse(msg.contains("credentials"))
-        XCTAssertFalse(msg.contains("Settings"))
+        let message = LLMAuthErrorClassifier.modelFacingMessage(forStatus: 500)
+        XCTAssertTrue(message.contains("500"))
+        XCTAssertFalse(message.contains("credentials"))
+        XCTAssertFalse(message.contains("Settings"))
     }
 
     /// The human renderer is a contract surface for the settings cards — it must keep naming

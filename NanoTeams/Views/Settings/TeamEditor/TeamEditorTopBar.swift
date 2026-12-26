@@ -21,15 +21,15 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        HStack(alignment: .center, spacing: Spacing.m) {
+        HStack(alignment: .center, spacing: Spacing.medium) {
             picker
-            Spacer(minLength: Spacing.m)
+            Spacer(minLength: Spacing.medium)
             if showsValidation {
                 validationStatus
             }
             NavbarActionsCluster { actions }
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .frame(height: 38)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)
@@ -78,7 +78,7 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
             Text("FAANG Team ⌄")
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.textPrimary)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xxs)
                 .background(Colors.surfaceElevated)
                 .overlay(
@@ -103,7 +103,7 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
             Text("Engineering Team ⌄")
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.textPrimary)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xxs)
                 .background(Colors.surfaceElevated)
                 .overlay(
@@ -128,7 +128,7 @@ struct TeamEditorTopBar<Picker: View, Actions: View>: View {
             Text("Custom Team ⌄")
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.textPrimary)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xxs)
                 .background(Colors.surfaceElevated)
                 .overlay(

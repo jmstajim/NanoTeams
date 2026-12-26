@@ -48,7 +48,7 @@ struct TerminalStatusBar: View {
 
     private var statusRow: some View {
         let compact = Self.isCompact(forWidth: barWidth)
-        return HStack(spacing: compact ? Spacing.xs : Spacing.s) {
+        return HStack(spacing: compact ? Spacing.xs : Spacing.small) {
             HStack(spacing: Spacing.xxs) {
                 sidebarToggleButton
                 settingsButton
@@ -66,14 +66,14 @@ struct TerminalStatusBar: View {
             ModelQuickPicker()
                 .layoutPriority(0.5)
 
-            Spacer(minLength: compact ? Spacing.xs : Spacing.s)
+            Spacer(minLength: compact ? Spacing.xs : Spacing.small)
 
             PrefixCacheStatusIndicator(compact: compact)
             ExploratorySearchStatusIndicator(compact: compact)
             paletteHintButton
                 .fixedSize()
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: Spacing.statusBarHeight + Spacing.xxs)
         .clipped()
@@ -108,39 +108,49 @@ struct TerminalStatusBar: View {
         .accessibilityLabel("Command Palette")
     }
 
-    private var sidebarToggleButton: some View {
-        Button {
-            NotificationCenter.default.post(name: .toggleSidebar, object: nil)
-        } label: {
-            Image(systemName: "sidebar.leading")
+    private func statusBarIconButton(
+        systemImage: String,
+        isHovered: Bool,
+        onHoverChange: @escaping (Bool) -> Void,
+        help: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
                 .font(Typography.termSm)
-                .foregroundStyle(isSidebarHovered ? Colors.textPrimary : Colors.textSecondary)
+                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
                 .frame(width: 24, height: 22)
-                .background(isSidebarHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
+                .background(isHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isSidebarHovered = $0 }
-        .help("Toggle sidebar (⌃⌘S)")
-        .accessibilityLabel("Toggle sidebar")
+        .onHover(perform: onHoverChange)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var sidebarToggleButton: some View {
+        statusBarIconButton(
+            systemImage: "sidebar.leading",
+            isHovered: isSidebarHovered,
+            onHoverChange: { isSidebarHovered = $0 },
+            help: "Toggle sidebar (⌃⌘S)",
+            accessibilityLabel: "Toggle sidebar",
+            action: { NotificationCenter.default.post(name: .toggleSidebar, object: nil) }
+        )
     }
 
     private var settingsButton: some View {
-        Button {
-            SettingsNavigation.open(using: openWindow)
-        } label: {
-            Image(systemName: "gearshape")
-                .font(Typography.termSm)
-                .foregroundStyle(isSettingsHovered ? Colors.textPrimary : Colors.textSecondary)
-                .frame(width: 24, height: 22)
-                .background(isSettingsHovered ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isSettingsHovered = $0 }
+        statusBarIconButton(
+            systemImage: "gearshape",
+            isHovered: isSettingsHovered,
+            onHoverChange: { isSettingsHovered = $0 },
+            help: "Settings (⌘,)",
+            accessibilityLabel: "Settings",
+            action: { SettingsNavigation.open(using: openWindow) }
+        )
         .keyboardShortcut(",", modifiers: .command)
-        .help("Settings (⌘,)")
-        .accessibilityLabel("Settings")
     }
 
     private func statusLabel(_ text: String) -> some View {
@@ -152,12 +162,7 @@ struct TerminalStatusBar: View {
     }
 
     private var separator: some View {
-        Text("│")
-            .font(Typography.term2xs)
-            .lineLimit(1)
-            .fixedSize()
-            .foregroundStyle(Colors.borderSubtle)
-            .accessibilityHidden(true)
+        TerminalGlyphSeparator(glyph: "│", font: Typography.term2xs, color: Colors.borderSubtle)
     }
 }
 

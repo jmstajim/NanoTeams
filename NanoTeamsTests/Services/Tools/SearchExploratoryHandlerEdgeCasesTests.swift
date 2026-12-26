@@ -41,7 +41,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
         )
     }
 
-    private func ctx() -> ToolExecutionContext {
+    private func context() -> ToolExecutionContext {
         ToolExecutionContext(workFolderRoot: tempDir, taskID: 1, runID: 1, roleID: "tester")
     }
 
@@ -57,7 +57,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
             atomically: true, encoding: .utf8
         )
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "file_glob": "*.swift"]
         )
         XCTAssertFalse(result.isError)
@@ -69,7 +69,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
 
     func testMissingQuery_returnsInvalidArgsError() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["exploratory": true]
         )
         XCTAssertTrue(result.isError)
@@ -87,7 +87,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
             atomically: true, encoding: .utf8
         )
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "exploratory": "true"]
         )
         XCTAssertNotNil(result.signal,
@@ -100,7 +100,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
             atomically: true, encoding: .utf8
         )
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "exploratory": 1]
         )
         XCTAssertNotNil(result.signal)
@@ -114,7 +114,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
             atomically: true, encoding: .utf8
         )
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "exploratory": "sometimes"]
         )
         XCTAssertNil(result.signal)
@@ -124,7 +124,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
 
     func testSignal_noOptionalArgs_allDefaults() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "scroll", "exploratory": true]
         )
         guard case .exploratorySearch(let payload) = result.signal else {
@@ -144,7 +144,7 @@ final class SearchExploratoryHandlerEdgeCasesTests: XCTestCase {
 
     func testSignal_envelopeIsValidJSON_andMentionsExploring() async throws {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "scroll", "exploratory": true]
         )
         let data = result.outputJSON.data(using: .utf8) ?? Data()

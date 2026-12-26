@@ -10,52 +10,31 @@ import SwiftUI
 struct DictationSettingsView: View {
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Spacing.s) {
-                if #available(macOS 26, iOS 26, visionOS 26, *) {
-                    modernContent
-                } else {
-                    unsupportedCard
+        SettingsPageScrollContainer {
+            if #available(macOS 26, iOS 26, visionOS 26, *) {
+                SettingsCard(
+                    header: "Privacy",
+                    info: "All dictation runs entirely on your Mac using Apple's on-device speech recognition. No audio or transcripts leave your device."
+                ) {
+                    SettingsItemHeader(
+                        icon: "checkmark.shield",
+                        title: "On-device only",
+                        subtitle: "No Speech Recognition permission dialog and no network access."
+                    )
+                }
+                DictationLanguagesCard()
+            } else {
+                SettingsCard(
+                    header: "Not available",
+                    footer: "Dictation uses Apple's SpeechAnalyzer framework, which ships on macOS 26 and later."
+                ) {
+                    SettingsItemHeader(
+                        icon: "mic.slash",
+                        title: "Requires macOS 26 or later",
+                        subtitle: "Update your operating system to enable dictation."
+                    )
                 }
             }
-            .padding(Spacing.m)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
-    }
-
-    // MARK: - Content
-
-    @available(macOS 26, iOS 26, visionOS 26, *)
-    @ViewBuilder
-    private var modernContent: some View {
-        privacyCard
-        DictationLanguagesCard()
-    }
-
-    private var privacyCard: some View {
-        SettingsCard(
-            header: "Privacy",
-            info: "All dictation runs entirely on your Mac using Apple's on-device speech recognition. No audio or transcripts leave your device."
-        ) {
-            SettingsItemHeader(
-                icon: "checkmark.shield",
-                title: "On-device only",
-                subtitle: "No Speech Recognition permission dialog and no network access."
-            )
-        }
-    }
-
-    private var unsupportedCard: some View {
-        SettingsCard(
-            header: "Not available",
-            footer: "Dictation uses Apple's SpeechAnalyzer framework, which ships on macOS 26 and later."
-        ) {
-            SettingsItemHeader(
-                icon: "mic.slash",
-                title: "Requires macOS 26 or later",
-                subtitle: "Update your operating system to enable dictation."
-            )
         }
     }
 }
@@ -79,7 +58,7 @@ private struct DictationLanguagesCard: View {
             header: "Languages",
             info: "Pick which on-device models load when dictation starts. Apple's recognizer is multilingual — selecting a language biases recognition toward it but doesn't hard-filter other languages out of the audio. Uninstalled models must be downloaded once before they can be used. The active session runs at most 3 models in parallel."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 if let message = lastErrorMessage {
                     Text(message)
                         .font(Typography.caption)
@@ -94,7 +73,7 @@ private struct DictationLanguagesCard: View {
                             .foregroundStyle(Colors.textSecondary)
                         Spacer()
                     }
-                    .padding(.vertical, Spacing.s)
+                    .padding(.vertical, Spacing.small)
                 } else if models.isEmpty {
                     Text("No languages are supported on this device.")
                         .font(Typography.caption)
@@ -125,26 +104,13 @@ private struct DictationLanguagesCard: View {
         .task {
             await refresh()
         }
-        .confirmationDialog(
-            "Remove dictation model?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { model in
-            Button("Remove \(model.displayName)", role: .destructive) {
-                let captured = model
-                pendingRemoval = nil
-                Task { await remove(model: captured) }
-            }
-            Button("Cancel", role: .cancel) {
-                pendingRemoval = nil
-            }
-        } message: { model in
-            Text("This frees up disk space. You can download \(model.displayName) again anytime.")
-        }
+        .removalConfirmationDialog(
+            title: "Remove dictation model?",
+            item: $pendingRemoval,
+            actionTitle: { "Remove \($0.displayName)" },
+            message: { "This frees up disk space. You can download \($0.displayName) again anytime." },
+            onConfirm: { model in Task { await remove(model: model) } }
+        )
     }
 
     private func toggle(model: DictationModelCatalog.ModelInfo) {
@@ -287,7 +253,7 @@ private struct LanguageRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             checkbox
 
             VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -303,7 +269,7 @@ private struct LanguageRow: View {
 
             trailingAction
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .frame(minHeight: Spacing.barHeight)
         .background(isHovered ? Colors.surfaceHover : Color.clear)
@@ -324,7 +290,7 @@ private struct LanguageRow: View {
     private var trailingAction: some View {
         switch model.status {
         case .installed:
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.done, color: Colors.success)
                 SettingsPillButton(
                     title: isRemoving ? "Removing…" : "Remove",

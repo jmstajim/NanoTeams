@@ -32,16 +32,16 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         let cal = MacOSCalendarTool(adapter: FakeCalendarAdapter())
         let rem = MacOSRemindersTool(adapter: FakeRemindersAdapter())
         let con = MacOSContactsTool(adapter: FakeContactsAdapter())
-        let workerCtx = makeContext(isAutovisor: false)
+        let workerContext = makeContext(isAutovisor: false)
 
         for (tool, args) in [
             (cal as any ToolHandler, ["action": "list_calendars"]),
             (rem as any ToolHandler, ["action": "list_lists"]),
             (con as any ToolHandler, ["action": "list_groups"]),
         ] {
-            let res = await tool.handle(context: workerCtx, args: args)
-            XCTAssertTrue(res.isError, "\(type(of: tool).name) must reject non-Autovisor callers")
-            let json = try parseOutput(res)
+            let result = await tool.handle(context: workerContext, args: args)
+            XCTAssertTrue(result.isError, "\(type(of: tool).name) must reject non-Autovisor callers")
+            let json = try parseOutput(result)
             let error = try XCTUnwrap(json["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? String, ToolErrorCode.permissionDenied.rawValue)
         }
@@ -203,9 +203,9 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         policy.calendar.delete = .ask
         let calDel = try XCTUnwrap(MacOSCalendarTool.buildSchema(policy: policy, humanPresent: true))
         XCTAssertEqual(calDel.description, "Manage macOS Calendar events.")
-        let idDesc = try XCTUnwrap(calDel.parameters.properties?["id"]?.description)
-        XCTAssertTrue(idDesc.contains("delete_event"), idDesc)
-        XCTAssertFalse(idDesc.contains("update_event"), idDesc)
+        let idDescription = try XCTUnwrap(calDel.parameters.properties?["id"]?.description)
+        XCTAssertTrue(idDescription.contains("delete_event"), idDescription)
+        XCTAssertFalse(idDescription.contains("update_event"), idDescription)
         XCTAssertNil(calDel.parameters.properties?["title"])
         XCTAssertNil(calDel.parameters.properties?["location"])
 
@@ -240,13 +240,13 @@ final class MacOSIntegrationToolsTests: XCTestCase {
 
         // Fallback unknown-action errors list only allowed actions for the live policy.
         policy.calendar.delete = .off
-        let roCtx = makeContext(policy: policy)
-        let calBad = await MacOSCalendarTool(adapter: FakeCalendarAdapter()).handle(context: roCtx, args: ["action": "bogus"])
+        let roContext = makeContext(policy: policy)
+        let calBad = await MacOSCalendarTool(adapter: FakeCalendarAdapter()).handle(context: roContext, args: ["action": "bogus"])
         XCTAssertTrue(calBad.isError)
         XCTAssertTrue(calBad.outputJSON.contains("list_calendars, list_events, search_events"), calBad.outputJSON)
         XCTAssertFalse(calBad.outputJSON.contains("delete_event"), calBad.outputJSON)
 
-        let remBad = await MacOSRemindersTool(adapter: FakeRemindersAdapter()).handle(context: roCtx, args: ["action": "bogus"])
+        let remBad = await MacOSRemindersTool(adapter: FakeRemindersAdapter()).handle(context: roContext, args: ["action": "bogus"])
         XCTAssertTrue(remBad.isError)
         XCTAssertTrue(remBad.outputJSON.contains("list_lists, list_reminders, search_reminders"), remBad.outputJSON)
         XCTAssertFalse(remBad.outputJSON.contains("create_reminder"), remBad.outputJSON)
@@ -263,17 +263,17 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         policy.calendar.allowlistScope = .selectedOnly
         policy.calendarNames = ["Work"]
         let tool = MacOSCalendarTool(adapter: fake, nowProvider: { Self.fixedNow }, timeZone: Self.utc)
-        let ctx = makeContext(policy: policy)
+        let context = makeContext(policy: policy)
 
         // list_calendars filters by allowlist
-        let listed = await tool.handle(context: ctx, args: ["action": "list_calendars"])
+        let listed = await tool.handle(context: context, args: ["action": "list_calendars"])
         XCTAssertFalse(listed.isError)
         let calData = try XCTUnwrap((try parseOutput(listed))["data"] as? [String: Any])
         let calendars = try XCTUnwrap(calData["calendars"] as? [[String: Any]])
         XCTAssertEqual(calendars.map { $0["title"] as? String }, ["Work"])
 
         // create_event in allowed calendar succeeds
-        let created = await tool.handle(context: ctx, args: [
+        let created = await tool.handle(context: context, args: [
             "action": "create_event",
             "title": "Standup",
             "calendar_name": "Work",
@@ -285,7 +285,7 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         let eventID = try XCTUnwrap(createdEvent["id"] as? String)
 
         // create_event in disallowed calendar fails
-        let deniedCreate = await tool.handle(context: ctx, args: [
+        let deniedCreate = await tool.handle(context: context, args: [
             "action": "create_event",
             "title": "Private",
             "calendar_name": "Personal",
@@ -295,22 +295,22 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         XCTAssertTrue(deniedCreate.isError)
 
         // list_events with window: today & clamped limit 999
-        let eventsRes = await tool.handle(context: ctx, args: [
+        let eventsResult = await tool.handle(context: context, args: [
             "action": "list_events",
             "window": "today",
             "limit": 999,
         ])
-        XCTAssertFalse(eventsRes.isError)
-        let meta = try XCTUnwrap((try parseOutput(eventsRes))["meta"] as? [String: Any])
+        XCTAssertFalse(eventsResult.isError)
+        let meta = try XCTUnwrap((try parseOutput(eventsResult))["meta"] as? [String: Any])
         let warnings = meta["warnings"] as? [String] ?? []
         XCTAssertTrue(warnings.contains { $0.contains("200") })
 
         // invalid limit <= 0 returns error
-        let badLimit = await tool.handle(context: ctx, args: ["action": "list_events", "limit": 0])
+        let badLimit = await tool.handle(context: context, args: ["action": "list_events", "limit": 0])
         XCTAssertTrue(badLimit.isError)
 
         // invalid date range returns error
-        let badRange = await tool.handle(context: ctx, args: [
+        let badRange = await tool.handle(context: context, args: [
             "action": "list_events",
             "start": "2026-05-10T22:00:00Z",
             "end": "2026-05-01T22:00:00Z",
@@ -318,27 +318,27 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         XCTAssertTrue(badRange.isError)
 
         // search_events
-        let searchRes = await tool.handle(context: ctx, args: [
+        let searchResult = await tool.handle(context: context, args: [
             "action": "search_events",
             "query": "standup",
             "window": "next_7_days",
         ])
-        XCTAssertFalse(searchRes.isError)
+        XCTAssertFalse(searchResult.isError)
 
         // update_event
-        let updRes = await tool.handle(context: ctx, args: [
+        let updResult = await tool.handle(context: context, args: [
             "action": "update_event",
             "id": eventID,
             "title": "Standup v2",
         ])
-        XCTAssertFalse(updRes.isError, updRes.outputJSON)
+        XCTAssertFalse(updResult.isError, updResult.outputJSON)
 
         // delete_event
-        let delRes = await tool.handle(context: ctx, args: [
+        let delResult = await tool.handle(context: context, args: [
             "action": "delete_event",
             "id": eventID,
         ])
-        XCTAssertFalse(delRes.isError, delRes.outputJSON)
+        XCTAssertFalse(delResult.isError, delResult.outputJSON)
     }
 
     // MARK: - Reminders CRUD
@@ -350,19 +350,19 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         policy.reminders.enabled = true
         policy.reminders.delete = .ask
         let tool = MacOSRemindersTool(adapter: fake, nowProvider: { Self.fixedNow }, timeZone: Self.utc)
-        let ctx = makeContext(policy: policy)
+        let context = makeContext(policy: policy)
 
-        let lists = await tool.handle(context: ctx, args: ["action": "list_lists"])
+        let lists = await tool.handle(context: context, args: ["action": "list_lists"])
         XCTAssertFalse(lists.isError)
 
-        let badPriority = await tool.handle(context: ctx, args: [
+        let badPriority = await tool.handle(context: context, args: [
             "action": "create_reminder",
             "title": "Bad",
             "priority": 42,
         ])
         XCTAssertTrue(badPriority.isError)
 
-        let created = await tool.handle(context: ctx, args: [
+        let created = await tool.handle(context: context, args: [
             "action": "create_reminder",
             "title": "Buy coffee",
             "list_name": "Inbox",
@@ -371,19 +371,19 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         XCTAssertFalse(created.isError, created.outputJSON)
         let remID = try XCTUnwrap((((try parseOutput(created))["data"] as? [String: Any])?["reminder"] as? [String: Any])?["id"] as? String)
 
-        let listed = await tool.handle(context: ctx, args: ["action": "list_reminders"])
+        let listed = await tool.handle(context: context, args: ["action": "list_reminders"])
         XCTAssertFalse(listed.isError)
 
-        let searched = await tool.handle(context: ctx, args: ["action": "search_reminders", "query": "coffee"])
+        let searched = await tool.handle(context: context, args: ["action": "search_reminders", "query": "coffee"])
         XCTAssertFalse(searched.isError)
 
-        let completed = await tool.handle(context: ctx, args: ["action": "complete_reminder", "id": remID])
+        let completed = await tool.handle(context: context, args: ["action": "complete_reminder", "id": remID])
         XCTAssertFalse(completed.isError)
 
-        let updated = await tool.handle(context: ctx, args: ["action": "update_reminder", "id": remID, "title": "Buy espresso"])
+        let updated = await tool.handle(context: context, args: ["action": "update_reminder", "id": remID, "title": "Buy espresso"])
         XCTAssertFalse(updated.isError)
 
-        let deleted = await tool.handle(context: ctx, args: ["action": "delete_reminder", "id": remID])
+        let deleted = await tool.handle(context: context, args: ["action": "delete_reminder", "id": remID])
         XCTAssertFalse(deleted.isError)
     }
 
@@ -395,21 +395,21 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         var policy = MacOSIntegrationPolicy.default
         policy.masterEnabled = true
         policy.contacts.enabled = true
-        let ctx = makeContext(policy: policy)
+        let context = makeContext(policy: policy)
 
-        let search = await tool.handle(context: ctx, args: ["action": "search_contacts", "query": "Ada"])
+        let search = await tool.handle(context: context, args: ["action": "search_contacts", "query": "Ada"])
         XCTAssertFalse(search.isError)
 
-        let detail = await tool.handle(context: ctx, args: ["action": "get_contact", "id": "c-1"])
+        let detail = await tool.handle(context: context, args: ["action": "get_contact", "id": "c-1"])
         XCTAssertFalse(detail.isError)
 
-        let missing = await tool.handle(context: ctx, args: ["action": "get_contact", "id": "nope"])
+        let missing = await tool.handle(context: context, args: ["action": "get_contact", "id": "nope"])
         XCTAssertTrue(missing.isError)
 
-        let groups = await tool.handle(context: ctx, args: ["action": "list_groups"])
+        let groups = await tool.handle(context: context, args: ["action": "list_groups"])
         XCTAssertFalse(groups.isError)
 
-        let invalid = await tool.handle(context: ctx, args: ["action": "delete_contact", "id": "c-1"])
+        let invalid = await tool.handle(context: context, args: ["action": "delete_contact", "id": "c-1"])
         XCTAssertTrue(invalid.isError)
     }
 
@@ -421,8 +421,8 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         XCTAssertEqual(inert.reminders.authorizationStatus(), .unavailable)
         XCTAssertEqual(inert.contacts.authorizationStatus(), .unavailable)
 
-        let reqCal = await inert.calendar.requestAccess()
-        XCTAssertEqual(reqCal, .unavailable)
+        let requestCal = await inert.calendar.requestAccess()
+        XCTAssertEqual(requestCal, .unavailable)
 
         do {
             _ = try await inert.calendar.listCalendars()
@@ -478,9 +478,9 @@ final class MacOSIntegrationToolsTests: XCTestCase {
             (.invalidDateRange, .invalidArgs),
             (.operationFailed(operation: "save"), .commandFailed),
         ]
-        for (err, code) in errors {
-            XCTAssertEqual(err.errorCode, code)
-            XCTAssertFalse(err.message.isEmpty)
+        for (error, code) in errors {
+            XCTAssertEqual(error.errorCode, code)
+            XCTAssertFalse(error.message.isEmpty)
         }
     }
 
@@ -531,20 +531,20 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         // DST spring-forward day in America/New_York (2026-03-08 is 23 hours long):
         // all-day event without explicit `end` must end at 23:59:59 local time, not 00:59:59 next day!
         let ny = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
-        let dstCalFake = FakeCalendarAdapter()
-        let dstTool = MacOSCalendarTool(adapter: dstCalFake, timeZone: ny)
-        var dstPolicy = MacOSIntegrationPolicy.default
-        dstPolicy.masterEnabled = true
-        dstPolicy.calendar.enabled = true
-        let dstCreate = await dstTool.handle(context: makeContext(policy: dstPolicy), args: [
+        let daylightSavingCalendarFake = FakeCalendarAdapter()
+        let daylightSavingTool = MacOSCalendarTool(adapter: daylightSavingCalendarFake, timeZone: ny)
+        var daylightSavingPolicy = MacOSIntegrationPolicy.default
+        daylightSavingPolicy.masterEnabled = true
+        daylightSavingPolicy.calendar.enabled = true
+        let daylightSavingCreate = await daylightSavingTool.handle(context: makeContext(policy: daylightSavingPolicy), args: [
             "action": "create_event",
             "title": "Spring Forward Day",
             "start": "2026-03-08",
             "all_day": true,
         ])
-        XCTAssertFalse(dstCreate.isError, dstCreate.outputJSON)
-        let createdDst = try XCTUnwrap(dstCalFake.events.last)
-        XCTAssertEqual(createdDst.endDate.timeIntervalSince(createdDst.startDate), 23 * 3600 - 1, accuracy: 0.1)
+        XCTAssertFalse(daylightSavingCreate.isError, daylightSavingCreate.outputJSON)
+        let createdDaylightSavingEvent = try XCTUnwrap(daylightSavingCalendarFake.events.last)
+        XCTAssertEqual(createdDaylightSavingEvent.endDate.timeIntervalSince(createdDaylightSavingEvent.startDate), 23 * 3600 - 1, accuracy: 0.1)
 
         // Truncation warning in slice.
         let sliced = MacOSIntegrationArgumentParser.slice([1, 2, 3], limit: 2, wasClamped: false)
@@ -561,34 +561,34 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         policy.calendar.allowlistScope = .selectedOnly
         policy.calendarNames = []
         let calTool = MacOSCalendarTool(adapter: calFake, nowProvider: { Self.fixedNow }, timeZone: Self.utc)
-        let emptyCtx = makeContext(policy: policy)
-        func assertErr(_ tool: any ToolHandler, _ ctx: ToolExecutionContext, _ args: [String: Any], expected: Bool, line: UInt = #line) async {
-            let res = await tool.handle(context: ctx, args: args)
-            XCTAssertEqual(res.isError, expected, res.outputJSON, line: line)
+        let emptyContext = makeContext(policy: policy)
+        func assertError(_ tool: any ToolHandler, _ context: ToolExecutionContext, _ args: [String: Any], expected: Bool, line: UInt = #line) async {
+            let result = await tool.handle(context: context, args: args)
+            XCTAssertEqual(result.isError, expected, result.outputJSON, line: line)
         }
-        await assertErr(calTool, emptyCtx, ["action": "list_events"], expected: false)
-        await assertErr(calTool, emptyCtx, ["action": "search_events", "query": "x"], expected: false)
-        await assertErr(calTool, emptyCtx, ["action": "list_events", "calendar_name": "Work"], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "create_event", "title": "   ", "start": "2026-05-01"], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "create_event", "title": "Ok", "start": "2026-05-01", "url": "not a url"], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "bad_action"], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "update_event", "id": "   "], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "update_event", "id": "missing"], expected: true)
-        await assertErr(calTool, emptyCtx, ["action": "delete_event", "id": "missing"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "list_events"], expected: false)
+        await assertError(calTool, emptyContext, ["action": "search_events", "query": "x"], expected: false)
+        await assertError(calTool, emptyContext, ["action": "list_events", "calendar_name": "Work"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "create_event", "title": "   ", "start": "2026-05-01"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "create_event", "title": "Ok", "start": "2026-05-01", "url": "not a url"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "bad_action"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "update_event", "id": "   "], expected: true)
+        await assertError(calTool, emptyContext, ["action": "update_event", "id": "missing"], expected: true)
+        await assertError(calTool, emptyContext, ["action": "delete_event", "id": "missing"], expected: true)
 
         policy.calendarNames = ["Work"]
-        let workCtx = makeContext(policy: policy)
+        let workContext = makeContext(policy: policy)
         calFake.defaultName = nil
-        await assertErr(calTool, workCtx, ["action": "create_event", "title": "No default", "start": "2026-05-01T22:00:00Z"], expected: true)
+        await assertError(calTool, workContext, ["action": "create_event", "title": "No default", "start": "2026-05-01T22:00:00Z"], expected: true)
         calFake.defaultName = "Work"
-        await assertErr(calTool, workCtx, ["action": "create_event", "title": "Default cal", "start": "2026-05-01T22:00:00Z", "url": "https://example.com"], expected: false)
+        await assertError(calTool, workContext, ["action": "create_event", "title": "Default cal", "start": "2026-05-01T22:00:00Z", "url": "https://example.com"], expected: false)
         let evID = try XCTUnwrap(calFake.events.last?.id)
-        await assertErr(calTool, workCtx, ["action": "update_event", "id": evID, "calendar_name": "Personal"], expected: true)
-        await assertErr(calTool, workCtx, ["action": "update_event", "id": evID, "title": "   "], expected: true)
-        await assertErr(calTool, workCtx, ["action": "update_event", "id": evID, "start": "2026-05-05T22:00:00Z", "end": "2026-05-04T22:00:00Z"], expected: true)
-        await assertErr(calTool, workCtx, ["action": "update_event", "id": evID, "all_day": true, "end": "2026-05-02", "url": ""], expected: false)
-        await assertErr(calTool, workCtx, ["action": "create_event", "title": "Bad", "start": "2026-05-02T22:00:00Z", "end": "2026-05-01T22:00:00Z"], expected: true)
-        await assertErr(calTool, workCtx, ["action": "create_event", "title": "AllDay", "start": "2026-05-01", "end": "2026-05-02", "all_day": true, "url": "   "], expected: false)
+        await assertError(calTool, workContext, ["action": "update_event", "id": evID, "calendar_name": "Personal"], expected: true)
+        await assertError(calTool, workContext, ["action": "update_event", "id": evID, "title": "   "], expected: true)
+        await assertError(calTool, workContext, ["action": "update_event", "id": evID, "start": "2026-05-05T22:00:00Z", "end": "2026-05-04T22:00:00Z"], expected: true)
+        await assertError(calTool, workContext, ["action": "update_event", "id": evID, "all_day": true, "end": "2026-05-02", "url": ""], expected: false)
+        await assertError(calTool, workContext, ["action": "create_event", "title": "Bad", "start": "2026-05-02T22:00:00Z", "end": "2026-05-01T22:00:00Z"], expected: true)
+        await assertError(calTool, workContext, ["action": "create_event", "title": "AllDay", "start": "2026-05-01", "end": "2026-05-02", "all_day": true, "url": "   "], expected: false)
 
         // Reminders handler: non-int priority rejected, empty allowlist reads, window, due_date clearing,
         // move across allowlist, missing item, unknown action, missing default list.
@@ -598,31 +598,31 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         policy.reminders.allowlistScope = .selectedOnly
         policy.reminderListNames = []
         let remTool = MacOSRemindersTool(adapter: remFake, nowProvider: { Self.fixedNow }, timeZone: Self.utc)
-        let remEmptyCtx = makeContext(policy: policy)
-        await assertErr(remTool, remEmptyCtx, ["action": "list_lists"], expected: false)
-        await assertErr(remTool, remEmptyCtx, ["action": "list_reminders"], expected: false)
-        await assertErr(remTool, remEmptyCtx, ["action": "search_reminders", "query": "x"], expected: false)
-        await assertErr(remTool, remEmptyCtx, ["action": "bad_action"], expected: true)
-        await assertErr(remTool, remEmptyCtx, ["action": "complete_reminder", "id": "missing"], expected: true)
-        await assertErr(remTool, remEmptyCtx, ["action": "update_reminder", "id": "missing"], expected: true)
-        await assertErr(remTool, remEmptyCtx, ["action": "delete_reminder", "id": "missing"], expected: true)
+        let remEmptyContext = makeContext(policy: policy)
+        await assertError(remTool, remEmptyContext, ["action": "list_lists"], expected: false)
+        await assertError(remTool, remEmptyContext, ["action": "list_reminders"], expected: false)
+        await assertError(remTool, remEmptyContext, ["action": "search_reminders", "query": "x"], expected: false)
+        await assertError(remTool, remEmptyContext, ["action": "bad_action"], expected: true)
+        await assertError(remTool, remEmptyContext, ["action": "complete_reminder", "id": "missing"], expected: true)
+        await assertError(remTool, remEmptyContext, ["action": "update_reminder", "id": "missing"], expected: true)
+        await assertError(remTool, remEmptyContext, ["action": "delete_reminder", "id": "missing"], expected: true)
 
         policy.reminderListNames = ["Inbox"]
-        let remInboxCtx = makeContext(policy: policy)
+        let remInboxContext = makeContext(policy: policy)
         remFake.defaultName = nil
-        await assertErr(remTool, remInboxCtx, ["action": "create_reminder", "title": "No def"], expected: true)
+        await assertError(remTool, remInboxContext, ["action": "create_reminder", "title": "No def"], expected: true)
         remFake.defaultName = "Inbox"
-        await assertErr(remTool, remInboxCtx, ["action": "create_reminder", "title": "Bad prio", "priority": "high"], expected: true)
-        await assertErr(remTool, remInboxCtx, ["action": "create_reminder", "title": "Pay bill", "due_date": "2026-05-01T22:00:00Z", "priority": NSNull()], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "create_reminder", "title": "Bad prio", "priority": "high"], expected: true)
+        await assertError(remTool, remInboxContext, ["action": "create_reminder", "title": "Pay bill", "due_date": "2026-05-01T22:00:00Z", "priority": NSNull()], expected: false)
         let remID = try XCTUnwrap(remFake.reminders.last?.id)
-        await assertErr(remTool, remInboxCtx, ["action": "list_reminders", "window": "today"], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "list_reminders", "list_name": "Inbox"], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "create_reminder", "title": "Explicit list", "list_name": "Inbox"], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "complete_reminder", "id": remID, "completed": true], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "update_reminder", "id": remID, "due_date": ""], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "update_reminder", "id": remID, "due_date": "2026-05-02T22:00:00Z", "priority": 5], expected: false)
-        await assertErr(remTool, remInboxCtx, ["action": "update_reminder", "id": remID, "list_name": "Secret"], expected: true)
-        await assertErr(remTool, remInboxCtx, ["action": "delete_reminder", "id": remID], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "list_reminders", "window": "today"], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "list_reminders", "list_name": "Inbox"], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "create_reminder", "title": "Explicit list", "list_name": "Inbox"], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "complete_reminder", "id": remID, "completed": true], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "update_reminder", "id": remID, "due_date": ""], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "update_reminder", "id": remID, "due_date": "2026-05-02T22:00:00Z", "priority": 5], expected: false)
+        await assertError(remTool, remInboxContext, ["action": "update_reminder", "id": remID, "list_name": "Secret"], expected: true)
+        await assertError(remTool, remInboxContext, ["action": "delete_reminder", "id": remID], expected: false)
 
         // Default init nowProvider exercises default closure too.
         _ = MacOSCalendarTool().nowProvider()
@@ -667,23 +667,23 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         allEnabledPolicy.calendar.enabled = true
         allEnabledPolicy.reminders.enabled = true
         allEnabledPolicy.contacts.enabled = true
-        let ctx = makeContext(policy: allEnabledPolicy)
+        let context = makeContext(policy: allEnabledPolicy)
 
-        let calRes = await cal.handle(context: ctx, args: ["action": " LIST_CALENDARS "])
-        XCTAssertFalse(calRes.isError, calRes.outputJSON)
-        let remRes = await rem.handle(context: ctx, args: ["action": " LIST_LISTS "])
-        XCTAssertFalse(remRes.isError, remRes.outputJSON)
-        let conRes = await con.handle(context: ctx, args: ["action": " LIST_GROUPS "])
-        XCTAssertFalse(conRes.isError, conRes.outputJSON)
+        let calResult = await cal.handle(context: context, args: ["action": " LIST_CALENDARS "])
+        XCTAssertFalse(calResult.isError, calResult.outputJSON)
+        let remResult = await rem.handle(context: context, args: ["action": " LIST_LISTS "])
+        XCTAssertFalse(remResult.isError, remResult.outputJSON)
+        let conResult = await con.handle(context: context, args: ["action": " LIST_GROUPS "])
+        XCTAssertFalse(conResult.isError, conResult.outputJSON)
 
         // Calendar list_events refuses window + start together.
-        let conflictRes = await cal.handle(context: ctx, args: [
+        let conflictResult = await cal.handle(context: context, args: [
             "action": "list_events",
             "window": "today",
             "start": "2026-05-01",
         ])
-        XCTAssertTrue(conflictRes.isError, conflictRes.outputJSON)
-        XCTAssertTrue(conflictRes.outputJSON.contains("Send either window or start/end, not both."), conflictRes.outputJSON)
+        XCTAssertTrue(conflictResult.isError, conflictResult.outputJSON)
+        XCTAssertTrue(conflictResult.outputJSON.contains("Send either window or start/end, not both."), conflictResult.outputJSON)
 
         // Schema integer bounds (T17c).
         for schema in [MacOSCalendarTool.schema, MacOSRemindersTool.schema, MacOSContactsTool.schema] {
@@ -709,7 +709,7 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         enabledPolicy.calendar.enabled = true
         enabledPolicy.reminders.enabled = true
         enabledPolicy.contacts.enabled = true
-        let enabledCtx = makeContext(policy: enabledPolicy)
+        let enabledContext = makeContext(policy: enabledPolicy)
 
         // 1. Bare prose (`__raw_input__`) and non-string action must NEVER execute any action.
         for (tool, rawAction) in [
@@ -717,46 +717,46 @@ final class MacOSIntegrationToolsTests: XCTestCase {
             (rem as any ToolHandler, "list_lists"),
             (con as any ToolHandler, "list_groups"),
         ] {
-            let bareRes = await tool.handle(context: enabledCtx, args: [ToolRuntime.rawInputKey: rawAction])
-            XCTAssertTrue(bareRes.isError, "\(type(of: tool).name) must refuse __raw_input__")
-            XCTAssertTrue(bareRes.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), bareRes.outputJSON)
+            let bareResult = await tool.handle(context: enabledContext, args: [ToolRuntime.rawInputKey: rawAction])
+            XCTAssertTrue(bareResult.isError, "\(type(of: tool).name) must refuse __raw_input__")
+            XCTAssertTrue(bareResult.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), bareResult.outputJSON)
 
-            let nestedJSONRes = await tool.handle(
-                context: enabledCtx,
+            let nestedJSONResult = await tool.handle(
+                context: enabledContext,
                 args: [ToolRuntime.rawInputKey: #"{"action":"\#(rawAction)"}"#]
             )
-            XCTAssertTrue(nestedJSONRes.isError, "\(type(of: tool).name) must refuse JSON in __raw_input__")
-            XCTAssertTrue(nestedJSONRes.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), nestedJSONRes.outputJSON)
+            XCTAssertTrue(nestedJSONResult.isError, "\(type(of: tool).name) must refuse JSON in __raw_input__")
+            XCTAssertTrue(nestedJSONResult.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), nestedJSONResult.outputJSON)
 
-            let nonStringRes = await tool.handle(context: enabledCtx, args: ["action": 42])
-            XCTAssertTrue(nonStringRes.isError)
-            XCTAssertTrue(nonStringRes.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), nonStringRes.outputJSON)
+            let nonStringResult = await tool.handle(context: enabledContext, args: ["action": 42])
+            XCTAssertTrue(nonStringResult.isError)
+            XCTAssertTrue(nonStringResult.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), nonStringResult.outputJSON)
         }
 
         // 2. Defense-in-depth: masterEnabled == false refuses all three handlers with MACOS_DENIED.
-        let masterOffCtx = makeContext(policy: .default)
+        let masterOffContext = makeContext(policy: .default)
         for (tool, args) in [
             (cal as any ToolHandler, ["action": "list_calendars"]),
             (rem as any ToolHandler, ["action": "list_lists"]),
             (con as any ToolHandler, ["action": "list_groups"]),
         ] {
-            let res = await tool.handle(context: masterOffCtx, args: args)
-            XCTAssertTrue(res.isError)
-            XCTAssertTrue(res.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), res.outputJSON)
+            let result = await tool.handle(context: masterOffContext, args: args)
+            XCTAssertTrue(result.isError)
+            XCTAssertTrue(result.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), result.outputJSON)
         }
 
         // 3. Defense-in-depth: integration.enabled == false refuses with MACOS_DENIED.
         var intOffPolicy = MacOSIntegrationPolicy.default
         intOffPolicy.masterEnabled = true
-        let intOffCtx = makeContext(policy: intOffPolicy)
+        let intOffContext = makeContext(policy: intOffPolicy)
         for (tool, args) in [
             (cal as any ToolHandler, ["action": "list_calendars"]),
             (rem as any ToolHandler, ["action": "list_lists"]),
             (con as any ToolHandler, ["action": "list_groups"]),
         ] {
-            let res = await tool.handle(context: intOffCtx, args: args)
-            XCTAssertTrue(res.isError)
-            XCTAssertTrue(res.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), res.outputJSON)
+            let result = await tool.handle(context: intOffContext, args: args)
+            XCTAssertTrue(result.isError)
+            XCTAssertTrue(result.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), result.outputJSON)
         }
 
         // 4. Defense-in-depth: `.off` action axis refuses even in Read-Only mode (and Contacts read == .off).
@@ -774,23 +774,23 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         readOnlyPolicy.reminders.delete = .off
         readOnlyPolicy.contacts.enabled = true
         readOnlyPolicy.contacts.read = .off
-        let roCtx = makeContext(policy: readOnlyPolicy)
+        let roContext = makeContext(policy: readOnlyPolicy)
 
         let calCreateOff = await cal.handle(
-            context: roCtx,
+            context: roContext,
             args: ["action": "CREATE_EVENT", "title": "Sneaky", "start": "2026-05-01T22:00:00Z"])
         XCTAssertTrue(calCreateOff.isError)
         XCTAssertTrue(calCreateOff.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), calCreateOff.outputJSON)
         XCTAssertTrue(calFake.events.isEmpty, "adapter must never be called when axis is .off")
 
         let remCreateOff = await rem.handle(
-            context: roCtx,
+            context: roContext,
             args: ["action": "create_reminder", "title": "Sneaky"])
         XCTAssertTrue(remCreateOff.isError)
         XCTAssertTrue(remCreateOff.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), remCreateOff.outputJSON)
         XCTAssertTrue(remFake.reminders.isEmpty, "adapter must never be called when axis is .off")
 
-        let conReadOff = await con.handle(context: roCtx, args: ["action": "list_groups"])
+        let conReadOff = await con.handle(context: roContext, args: ["action": "list_groups"])
         XCTAssertTrue(conReadOff.isError)
         XCTAssertTrue(conReadOff.outputJSON.contains(ToolErrorCode.macOSDenied.rawValue), conReadOff.outputJSON)
     }
@@ -871,10 +871,10 @@ final class MacOSIntegrationToolsTests: XCTestCase {
             isAllDay: false, location: "Deck 4", notes: "Bring tea", url: "   "))
         let fetchedEv = try await adapter.event(id: ev.id)
         XCTAssertEqual(fetchedEv?.title, "Standup")
-        let byLoc = try await adapter.searchEvents(query: "deck", start: t0, end: t1, calendarNames: ["Work"])
+        let byLocation = try await adapter.searchEvents(query: "deck", start: t0, end: t1, calendarNames: ["Work"])
         let byNotes = try await adapter.searchEvents(query: "tea", start: t0, end: t1, calendarNames: nil)
         let byBlank = try await adapter.searchEvents(query: "   ", start: t0, end: t1, calendarNames: nil)
-        XCTAssertEqual(byLoc.count, 1)
+        XCTAssertEqual(byLocation.count, 1)
         XCTAssertEqual(byNotes.count, 1)
         XCTAssertEqual(byBlank.count, 2)
 
@@ -988,8 +988,8 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         _ = EventKitRemindersAdapter(backend: backend).nowProvider()
 
         backend.remStatus = .notDetermined
-        let remReqStatus = await adapter.requestAccess()
-        XCTAssertEqual(remReqStatus, .authorized)
+        let remRequestStatus = await adapter.requestAccess()
+        XCTAssertEqual(remRequestStatus, .authorized)
         backend.remStatus = .denied
         let nilDefRem = await adapter.defaultListName()
         XCTAssertNil(nilDefRem)
@@ -1104,10 +1104,10 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         ada.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMain, value: CNPhoneNumber(stringValue: "+15550100"))]
         ada.birthday = DateComponents(year: 1815, month: 12, day: 10)
         ada.urlAddresses = [CNLabeledValue(label: CNLabelURLAddressHomePage, value: "https://example.com" as NSString)]
-        let addr = CNMutablePostalAddress()
-        addr.street = "10 St James"
-        addr.city = "London"
-        ada.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: addr)]
+        let address = CNMutablePostalAddress()
+        address.street = "10 St James"
+        address.city = "London"
+        ada.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: address)]
 
         let orgOnly = CNMutableContact()
         orgOnly.organizationName = "Acme Corp"
@@ -1122,8 +1122,8 @@ final class MacOSIntegrationToolsTests: XCTestCase {
         let adapter = ContactsStoreAdapter(backend: backend)
 
         backend.status = .notDetermined
-        let conReqStatus = await adapter.requestAccess()
-        XCTAssertEqual(conReqStatus, .authorized)
+        let conRequestStatus = await adapter.requestAccess()
+        XCTAssertEqual(conRequestStatus, .authorized)
         XCTAssertEqual(adapter.authorizationStatus(), .authorized)
         let byEmail = try await adapter.searchContacts(query: "ada@example.com")
         let byPhone = try await adapter.searchContacts(query: "5550100")
@@ -1292,20 +1292,20 @@ private final class FakeCalendarAdapter: MacOSCalendarAdapter, @unchecked Sendab
     }
     func updateEvent(id: String, patch: MacOSEventPatch) async throws -> MacOSEventRecord {
         try lock.withLock {
-            guard let idx = events.firstIndex(where: { $0.id == id }) else {
+            guard let index = events.firstIndex(where: { $0.id == id }) else {
                 throw MacOSAdapterError.notFound(entity: "Event", id: id)
             }
-            if let title = patch.title { events[idx].title = title }
-            if let cal = patch.calendarName { events[idx].calendarName = cal }
-            return events[idx]
+            if let title = patch.title { events[index].title = title }
+            if let cal = patch.calendarName { events[index].calendarName = cal }
+            return events[index]
         }
     }
     func deleteEvent(id: String) async throws {
         try lock.withLock {
-            guard let idx = events.firstIndex(where: { $0.id == id }) else {
+            guard let index = events.firstIndex(where: { $0.id == id }) else {
                 throw MacOSAdapterError.notFound(entity: "Event", id: id)
             }
-            events.remove(at: idx)
+            events.remove(at: index)
         }
     }
 }
@@ -1354,29 +1354,29 @@ private final class FakeRemindersAdapter: MacOSRemindersAdapter, @unchecked Send
     }
     func updateReminder(id: String, patch: MacOSReminderPatch) async throws -> MacOSReminderRecord {
         try lock.withLock {
-            guard let idx = reminders.firstIndex(where: { $0.id == id }) else {
+            guard let index = reminders.firstIndex(where: { $0.id == id }) else {
                 throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
             }
-            if let title = patch.title { reminders[idx].title = title }
-            return reminders[idx]
+            if let title = patch.title { reminders[index].title = title }
+            return reminders[index]
         }
     }
     func completeReminder(id: String, completed: Bool) async throws -> MacOSReminderRecord {
         try lock.withLock {
-            guard let idx = reminders.firstIndex(where: { $0.id == id }) else {
+            guard let index = reminders.firstIndex(where: { $0.id == id }) else {
                 throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
             }
-            reminders[idx].isCompleted = completed
-            reminders[idx].completionDate = completed ? MacOSIntegrationToolsTests.fixedNow : nil
-            return reminders[idx]
+            reminders[index].isCompleted = completed
+            reminders[index].completionDate = completed ? MacOSIntegrationToolsTests.fixedNow : nil
+            return reminders[index]
         }
     }
     func deleteReminder(id: String) async throws {
         try lock.withLock {
-            guard let idx = reminders.firstIndex(where: { $0.id == id }) else {
+            guard let index = reminders.firstIndex(where: { $0.id == id }) else {
                 throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
             }
-            reminders.remove(at: idx)
+            reminders.remove(at: index)
         }
     }
 }

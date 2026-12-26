@@ -26,11 +26,50 @@ fileprivate struct DisplayModePills: View {
 
 fileprivate func prettyPrintJSON(_ source: String) -> String? {
     guard let data = source.data(using: .utf8),
-          let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-          let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+          let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+          let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
           let formatted = String(data: pretty, encoding: .utf8)
     else { return nil }
     return formatted
+}
+
+private struct ActivityDetailPayloadBlock: View {
+    let title: String
+    let text: String
+    let displayMode: DisplayMode
+    let isError: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(Typography.captionSemibold)
+                .foregroundStyle(Colors.textSecondary)
+            Text(rendered)
+                .font(Typography.termBase)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Spacing.small)
+                .background(
+                    Rectangle()
+                        .fill(isError ? Colors.errorTint : Colors.surfaceOverlay)
+                )
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(
+                            isError ? Colors.error.opacity(DynamicTintOpacity.stroke) : Colors.borderSubtle.opacity(0.55),
+                            lineWidth: Spacing.hairline
+                        )
+                )
+        }
+    }
+
+    private var rendered: String {
+        if displayMode == .pretty, let pretty = prettyPrintJSON(text) {
+            return pretty
+        }
+        return text
+    }
 }
 
 /// Standalone window content for "open in new window" Activity Feed details.
@@ -167,7 +206,7 @@ private struct DetailHeader: View {
     let trailing: AnyView?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             if let leadingIcon {
                 Image(systemName: leadingIcon.systemName)
                     .foregroundStyle(leadingIcon.color)
@@ -192,13 +231,13 @@ private struct DetailHeader: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
             if let trailing {
                 trailing
             }
         }
         .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.s)
+        .padding(.vertical, Spacing.small)
     }
 }
 
@@ -248,39 +287,8 @@ struct ToolCallDetailBody: View {
         }
     }
 
-    @ViewBuilder
     private func section(title: String, json: String, isError: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(Typography.captionSemibold)
-                .foregroundStyle(Colors.textSecondary)
-            Text(rendered(json))
-                .font(Typography.termBase)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.s)
-                .background(
-                    Rectangle()
-                        .fill(isError ? Colors.errorTint : Colors.surfaceOverlay)
-                )
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(
-                            isError ? Colors.error.opacity(DynamicTintOpacity.stroke) : Colors.borderSubtle.opacity(0.55),
-                            lineWidth: Spacing.hairline
-                        )
-                )
-        }
-    }
-
-    /// Pretty mode: pretty-print if valid JSON, otherwise fall back to raw.
-    /// Raw mode: always raw (the wire string verbatim).
-    private func rendered(_ json: String) -> String {
-        if displayMode == .pretty, let pretty = prettyPrintJSON(json) {
-            return pretty
-        }
-        return json
+        ActivityDetailPayloadBlock(title: title, text: json, displayMode: displayMode, isError: isError)
     }
 }
 
@@ -353,7 +361,7 @@ private struct ArtifactDetailBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.vertical, Spacing.m)
+                    .padding(.vertical, Spacing.medium)
             } else if let binaryInfo {
                 binaryAffordance(byteCount: binaryInfo.byteCount, fileURL: binaryInfo.fileURL)
             } else if let loadError {
@@ -362,15 +370,15 @@ private struct ArtifactDetailBody: View {
                     message: loadError,
                     systemImage: "exclamationmark.triangle"
                 )
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             } else {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     NTMSLoader(.small)
                     Text("Loading…")
                         .font(Typography.termBase)
                         .foregroundStyle(Colors.textSecondary)
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             }
         }
         .task(id: relativePath) {
@@ -390,7 +398,7 @@ private struct ArtifactDetailBody: View {
             action: { NSWorkspace.shared.activateFileViewerSelecting([fileURL]) },
             actionLabel: "Reveal in Finder"
         )
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
     }
 
     // MARK: - Content rendering
@@ -576,38 +584,8 @@ private struct MeetingToolDetailBody: View {
         }
     }
 
-    @ViewBuilder
     private func labelledBlock(title: String, text: String, isError: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(Typography.captionSemibold)
-                .foregroundStyle(Colors.textSecondary)
-            Text(rendered(text))
-                .font(Typography.termBase)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.s)
-                .background(
-                    Rectangle()
-                        .fill(isError ? Colors.errorTint : Colors.surfaceOverlay)
-                )
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(
-                            isError ? Colors.error.opacity(DynamicTintOpacity.stroke) : Colors.borderSubtle.opacity(0.55),
-                            lineWidth: Spacing.hairline
-                        )
-                )
-        }
-    }
-
-    /// Pretty mode: pretty-print if valid JSON, otherwise raw. Raw mode: always raw.
-    private func rendered(_ text: String) -> String {
-        if displayMode == .pretty, let pretty = prettyPrintJSON(text) {
-            return pretty
-        }
-        return text
+        ActivityDetailPayloadBlock(title: title, text: text, displayMode: displayMode, isError: isError)
     }
 }
 

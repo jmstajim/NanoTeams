@@ -75,7 +75,7 @@ struct BenchmarkSummaryRows: View {
         label: String, value: String, unit: String, count: Int,
         approximate: Bool, tip: String?
     ) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text(label)
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)

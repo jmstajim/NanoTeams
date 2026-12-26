@@ -266,6 +266,15 @@ final class MCPToolsSnapshotTests: XCTestCase {
         XCTAssertEqual(Set(resolved.shippedByName.keys), resolved.shippedNames)
     }
 
+    func testDuplicateModelFacingNames_keepFirstEntryInByNameIndexes() throws {
+        let first = try Self.makeEntry(slug: "folio", tool: "dup", serverID: Self.folioID)
+        let second = try Self.makeEntry(slug: "folio", tool: "dup", serverID: Self.investID)
+        let snapshot = MCPToolsSnapshot(entries: [first, second])
+        XCTAssertEqual(snapshot.entriesByName[first.modelFacingName]?.serverID, Self.folioID)
+        let resolved = snapshot.resolved(humanPresent: true)
+        XCTAssertEqual(resolved.shippedByName[first.modelFacingName]?.serverID, Self.folioID)
+    }
+
     // MARK: - Call shapes
 
     func testACallResultDefaultsToSuccessWithNoStructuredContent() {

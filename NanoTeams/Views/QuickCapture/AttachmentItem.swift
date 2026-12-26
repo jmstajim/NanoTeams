@@ -35,7 +35,7 @@ struct ClipPopoverContent: View {
         let approxLines = max(1, sample.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { total, line in
             total + max(1, (line.count + 31) / 32)
         })
-        return min(max(CGFloat(approxLines) * 18 + Spacing.m * 2 + 24, 48), Self.maxHeight)
+        return min(max(CGFloat(approxLines) * 18 + Spacing.medium * 2 + 24, 48), Self.maxHeight)
     }
 
     var body: some View {
@@ -87,7 +87,7 @@ struct ClipPopoverContent: View {
                         .textSelection(.enabled)
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(width: 280, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height

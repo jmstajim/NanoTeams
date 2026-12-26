@@ -15,7 +15,7 @@ struct TeamSettingsLimitsSection: View {
                 + "How many roles of a task may run at the same time is not a team limit — it is a "
                 + "property of the server they share, and lives in Settings \u{2192} LLM \u{2192} Parallel Roles."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsDisclosureRow(
                     title: "Consultation & Meetings",
                     icon: "bubble.left.and.bubble.right",
@@ -85,7 +85,7 @@ struct TeamSettingsLimitsSection: View {
         VStack {
             TeamSettingsLimitsSection(limits: $limits)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
     }
     .frame(width: 480)
     .background(Colors.surfacePrimary)

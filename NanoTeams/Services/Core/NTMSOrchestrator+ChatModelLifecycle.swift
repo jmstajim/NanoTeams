@@ -128,81 +128,87 @@ extension NTMSOrchestrator {
         var listings: [String: [LoadedModelInstance]?] = [:]
 
         for instance in await ensurer.ownedModels() {
-            // Busy guard FIRST (before the referenced check): a busy model's
-            // sibling reap must defer too, since the open stream might be
-            // served by either instance. Three ways a model is in use right
-            // now: a stream is open on it, a load for it is still in flight
-            // (not even in the ledger yet), or a live step captured it.
-            let streaming = await ensurer.hasOpenRequest(
-                modelName: instance.modelName, baseURLString: instance.baseURLString)
-            let loading = await ensurer.hasInFlightEnsure(
-                modelName: instance.modelName, baseURLString: instance.baseURLString)
-            let activeKey = ChatModelEnsurer.residencyKey(
-                model: instance.modelName, base: instance.baseURLString)
-            if streaming || loading || activeModelKeys.contains(activeKey) { continue }
-
-            // Duplicate reap — runs even for still-referenced models (the
-            // live-observed pile-up was duplicates of the ACTIVE model) EXCEPT
-            // the embedding model, whose duplicates are its own service's job.
-            let isEmbeddingModel = ChatModelEnsurer.sameModel(
-                instance.modelName, embedConfig.modelName)
-                && instance.baseURLString.normalizedBaseURL
-                == embedConfig.baseURLString.normalizedBaseURL
-            if !isEmbeddingModel {
-                let normalizedBase = instance.baseURLString.normalizedBaseURL
-                let listing: [LoadedModelInstance]?
-                if let cached = listings[normalizedBase] {
-                    listing = cached
-                } else {
-                    listing = try? await resolvedClient.listLoadedInstances(
-                        provider: .lmStudio, baseURLString: instance.baseURLString).adoptable
-                    listings[normalizedBase] = listing
-                }
-                // Reap only when our OWNED instance is itself listed: if it is
-                // gone (server restarted mid-session), an identically-named
-                // resident is the user's fresh hand-load, not a duplicate.
-                if let listing,
-                   listing.contains(where: { $0.instanceID == instance.instanceID }) {
-                    for duplicate in listing
-                        where ChatModelEnsurer.sameModel(duplicate.modelName, instance.modelName)
-                        && duplicate.instanceID != instance.instanceID {
-                        // Atomic, authority-aware, ledger-free reap on the
-                        // ensurer: it re-checks the census and skips any
-                        // instance owned under another key (alias base /
-                        // embedding), so it can neither kill a fresh stream nor
-                        // erase a concurrent adoption's ownership record.
-                        let outcome = await ensurer.reclaimUnownedDuplicate(
-                            instanceID: duplicate.instanceID,
-                            modelName: instance.modelName,
-                            baseURLString: instance.baseURLString,
-                            client: resolvedClient
-                        )
-                        if case .failed(let error) = outcome {
-                            notices.append(
-                                "Couldn't unload duplicate instance '\(duplicate.instanceID)' of "
-                                    + "'\(instance.modelName)': \(error.localizedDescription)")
-                        }
-                    }
-                }
+            if await isOwnedModelInUse(instance, activeModelKeys: activeModelKeys, ensurer: ensurer) {
+                continue
             }
-
+            await reapDuplicatesIfEligible(
+                for: instance, embedConfig: embedConfig, listings: &listings,
+                ensurer: ensurer, client: resolvedClient, notices: &notices
+            )
             if modelIsStillReferenced(instance.modelName, base: instance.baseURLString) {
                 continue
             }
+            await reclaimUnreferencedModel(instance, ensurer: ensurer, client: resolvedClient, notices: &notices)
+        }
+        return notices
+    }
 
-            do {
-                try await ensurer.reclaim(instance, client: resolvedClient)
-            } catch {
-                // A stale instance costs memory, not correctness. `reclaim`
-                // keeps ownership on failure so the next pass retries —
-                // dropping it would orphan the instance with no id to unload
-                // it by.
+    private func isOwnedModelInUse(
+        _ instance: OwnedChatModel,
+        activeModelKeys: Set<String>,
+        ensurer: ChatModelEnsurer
+    ) async -> Bool {
+        let streaming = await ensurer.hasOpenRequest(
+            modelName: instance.modelName, baseURLString: instance.baseURLString)
+        let loading = await ensurer.hasInFlightEnsure(
+            modelName: instance.modelName, baseURLString: instance.baseURLString)
+        let activeKey = ChatModelEnsurer.residencyKey(
+            model: instance.modelName, base: instance.baseURLString)
+        return streaming || loading || activeModelKeys.contains(activeKey)
+    }
+
+    private func reapDuplicatesIfEligible(
+        for instance: OwnedChatModel,
+        embedConfig: EmbeddingConfig,
+        listings: inout [String: [LoadedModelInstance]?],
+        ensurer: ChatModelEnsurer,
+        client resolvedClient: any LLMClient,
+        notices: inout [String]
+    ) async {
+        let isEmbeddingModel = ChatModelEnsurer.sameModel(
+            instance.modelName, embedConfig.modelName)
+            && instance.baseURLString.normalizedBaseURL == embedConfig.baseURLString.normalizedBaseURL
+        guard !isEmbeddingModel else { return }
+        let normalizedBase = instance.baseURLString.normalizedBaseURL
+        let listing: [LoadedModelInstance]?
+        if let cached = listings[normalizedBase] {
+            listing = cached
+        } else {
+            listing = try? await resolvedClient.listLoadedInstances(
+                provider: .lmStudio, baseURLString: instance.baseURLString).adoptable
+            listings[normalizedBase] = listing
+        }
+        guard let listing,
+              listing.contains(where: { $0.instanceID == instance.instanceID }) else { return }
+        for duplicate in listing
+            where ChatModelEnsurer.sameModel(duplicate.modelName, instance.modelName)
+            && duplicate.instanceID != instance.instanceID {
+            let outcome = await ensurer.reclaimUnownedDuplicate(
+                instanceID: duplicate.instanceID,
+                modelName: instance.modelName,
+                baseURLString: instance.baseURLString,
+                client: resolvedClient
+            )
+            if case .failed(let error) = outcome {
                 notices.append(
-                    "Couldn't unload '\(instance.modelName)': \(error.localizedDescription)")
+                    "Couldn't unload duplicate instance '\(duplicate.instanceID)' of "
+                        + "'\(instance.modelName)': \(error.localizedDescription)")
             }
         }
+    }
 
-        return notices
+    private func reclaimUnreferencedModel(
+        _ instance: OwnedChatModel,
+        ensurer: ChatModelEnsurer,
+        client resolvedClient: any LLMClient,
+        notices: inout [String]
+    ) async {
+        do {
+            try await ensurer.reclaim(instance, client: resolvedClient)
+        } catch {
+            notices.append(
+                "Couldn't unload '\(instance.modelName)': \(error.localizedDescription)")
+        }
     }
 
     /// Records ownership of already-resident instances that a settings slot
@@ -546,72 +552,74 @@ extension NTMSOrchestrator {
         var sites: [ModelReferenceResolver.Site] = configuration.referencedModelSlots(mcpJudgeIsActive: mcpJudgeIsActive)
             .filter { $0.normalizedBase == normalizedBase && !$0.modelName.isEmpty }
             .map { .init(modelName: $0.modelName, description: "Your LLM settings currently use this model.") }
-
         let globalModel = configuration.llmModelName
         let globalBase = configuration.llmBaseURLString
-
-        func resolved(_ override: LLMOverride?) -> String? {
-            guard let override, !override.overridesNothing else { return nil }
-            let roleModel = Self.inherited(override.modelName, fallback: globalModel)
-            let roleBase = Self.inherited(override.baseURLString, fallback: globalBase)
-            guard roleBase.normalizedBaseURL == normalizedBase, !roleModel.isEmpty else { return nil }
-            return roleModel
-        }
-
         for team in snapshot?.projection.teams ?? [] {
-            for role in team.roles {
-                if let m = resolved(role.llmOverride) {
-                    sites.append(.init(modelName: m, description: "A team role currently uses this model."))
-                }
-            }
+            appendRoleOverrideSites(
+                from: team.roles, normalizedBase: normalizedBase, globalModel: globalModel,
+                globalBase: globalBase, description: "A team role currently uses this model.", into: &sites
+            )
         }
-        // Generated teams live on the task, not in `teams`. The ACTIVE task is deliberately
-        // absent from `loadedTasks` (`loadedTask()` special-cases it), so it is checked
-        // explicitly — its generated roster deserves the same protection.
-        for roster in [activeTask?.generatedTeam] + (snapshot?.loadedTasks.values.map(\.generatedTeam) ?? []) {
-            for role in roster?.roles ?? [] {
-                if let m = resolved(role.llmOverride) {
-                    sites.append(.init(modelName: m, description: "A generated team role currently uses this model."))
-                }
-            }
+        let generatedTeams = [activeTask?.generatedTeam] + (snapshot?.loadedTasks.values.map(\.generatedTeam) ?? [])
+        for roster in generatedTeams.compactMap({ $0 }) {
+            appendRoleOverrideSites(
+                from: roster.roles, normalizedBase: normalizedBase, globalModel: globalModel,
+                globalBase: globalBase, description: "A generated team role currently uses this model.", into: &sites
+            )
         }
         return sites
     }
 
+    private func appendRoleOverrideSites(
+        from roles: [TeamRoleDefinition],
+        normalizedBase: String,
+        globalModel: String,
+        globalBase: String,
+        description: String,
+        into sites: inout [ModelReferenceResolver.Site]
+    ) {
+        for role in roles {
+            guard let model = Self.resolvedOverrideModel(
+                role.llmOverride, normalizedBase: normalizedBase, globalModel: globalModel, globalBase: globalBase
+            ) else { continue }
+            sites.append(.init(modelName: model, description: description))
+        }
+    }
+
     func modelIsStillReferenced(_ model: String, base: String) -> Bool {
         if configuration.referencesModel(model, base: base, mcpJudgeIsActive: mcpJudgeIsActive) { return true }
-
         let normalizedBase = base.normalizedBaseURL
         let globalModel = configuration.llmModelName
         let globalBase = configuration.llmBaseURLString
+        let matchesOverride: (LLMOverride?) -> Bool = { override in
+            guard let roleModel = Self.resolvedOverrideModel(
+                override, normalizedBase: normalizedBase, globalModel: globalModel, globalBase: globalBase
+            ) else { return false }
+            return ChatModelEnsurer.sameModel(roleModel, model)
+        }
+        if (snapshot?.projection.teams ?? []).contains(where: { $0.roles.contains { matchesOverride($0.llmOverride) } }) {
+            return true
+        }
+        if let activeRoles = activeTask?.generatedTeam?.roles,
+           activeRoles.contains(where: { matchesOverride($0.llmOverride) }) {
+            return true
+        }
+        return (snapshot?.loadedTasks.values ?? [:].values).contains {
+            $0.generatedTeam?.roles.contains { matchesOverride($0.llmOverride) } ?? false
+        }
+    }
 
-        func matches(_ override: LLMOverride?) -> Bool {
-            guard let override, !override.overridesNothing else { return false }
-            let roleModel = Self.inherited(override.modelName, fallback: globalModel)
-            let roleBase = Self.inherited(override.baseURLString, fallback: globalBase)
-            return roleBase.normalizedBaseURL == normalizedBase
-                && ChatModelEnsurer.sameModel(roleModel, model)
-        }
-
-        for team in snapshot?.projection.teams ?? [] {
-            for role in team.roles where matches(role.llmOverride) { return true }
-        }
-        // Generated teams live on the task, not in `teams` — a delegation child
-        // running on a generated roster would otherwise have its model swept
-        // mid-run. The ACTIVE task is deliberately absent from `loadedTasks`
-        // (`loadedTask()` special-cases it), so check it explicitly: its
-        // generated roster deserves the same protection.
-        if let active = activeTask {
-            for role in active.generatedTeam?.roles ?? [] where matches(role.llmOverride) {
-                return true
-            }
-        }
-        for task in snapshot?.loadedTasks.values ?? [:].values {
-            for role in task.generatedTeam?.roles ?? [] where matches(role.llmOverride) {
-                return true
-            }
-        }
-        return false
+    private static func resolvedOverrideModel(
+        _ override: LLMOverride?,
+        normalizedBase: String,
+        globalModel: String,
+        globalBase: String
+    ) -> String? {
+        guard let override, !override.overridesNothing else { return nil }
+        let roleModel = inherited(override.modelName, fallback: globalModel)
+        let roleBase = inherited(override.baseURLString, fallback: globalBase)
+        guard roleBase.normalizedBaseURL == normalizedBase, !roleModel.isEmpty else { return nil }
+        return roleModel
     }
 
     /// An unset (or blank) override field means "inherit the global value" —

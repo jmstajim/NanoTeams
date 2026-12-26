@@ -119,13 +119,13 @@ final class XcodeIssuePathRelativizationTests: XCTestCase {
         let base = fm.temporaryDirectory
             .appendingPathComponent("nt_relpath_\(UUID().uuidString.prefix(8))", isDirectory: true)
         let real = base.appendingPathComponent("real", isDirectory: true)
-        let src = real.appendingPathComponent("Sources", isDirectory: true)
-        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        let source = real.appendingPathComponent("Sources", isDirectory: true)
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: base) }
 
         let link = base.appendingPathComponent("link", isDirectory: true)
         try fm.createSymbolicLink(at: link, withDestinationURL: real)
-        let file = src.appendingPathComponent("A.swift")
+        let file = source.appendingPathComponent("A.swift")
         try "x".write(to: file, atomically: true, encoding: .utf8)
 
         // Root spelled through the symlink, issue path spelled through the real directory.

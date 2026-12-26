@@ -235,8 +235,10 @@ final class ConversationAppendInvariantTests: XCTestCase, @unchecked Sendable {
             offenders.isEmpty,
             "these write through an index instead of appending, which breaks the prompt-prefix "
                 + "cache from that point: \(offenders.joined(separator: ", "))")
-        XCTAssertGreaterThan(
-            appendCount, 20,
+        // Wave 4A consolidated 11 `handleNoToolCalls` appends into `appendRetryNudge`,
+        // leaving 16 direct `conversationMessages.append(` sites across Services/.
+        XCTAssertGreaterThanOrEqual(
+            appendCount, 15,
             "anti-vacuity: the scan must actually be seeing the mutation sites")
     }
 

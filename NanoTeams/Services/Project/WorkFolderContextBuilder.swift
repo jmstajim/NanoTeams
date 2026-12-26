@@ -20,6 +20,27 @@ nonisolated struct WorkFolderContextInput: Hashable {
 }
 
 struct WorkFolderContextBuilder {
+    nonisolated private static let extraIgnoredDirectories: Set<String> = [".nanoteams", ".github", "build"]
+
+    nonisolated private static let textExtensions: Set<String> = [
+        "md", "markdown", "txt",
+        "swift", "m", "mm", "h",
+        "json", "yml", "yaml", "toml", "plist", "xcconfig",
+        "js", "ts", "tsx", "css", "html", "xml",
+        "py", "rb", "java", "kt", "go", "rs", "c", "cpp"
+    ]
+
+    nonisolated private static let priorityNames: [String] = [
+        "README.md",
+        "README.txt",
+        "Package.swift",
+        "NanoTeamsApp.swift",
+        "ContentView.swift",
+        "main.swift",
+        "AppDelegate.swift",
+        "Info.plist"
+    ]
+
     nonisolated static func buildInput(
         workFolderRoot: URL,
         maxExcerpts: Int = 6,
@@ -30,45 +51,8 @@ struct WorkFolderContextBuilder {
         maxBytesPerExcerpt: Int = 65_536,
         fileManager: FileManager = .default
     ) -> WorkFolderContextInput {
-        // Standardize path to resolve symlinks (e.g., /var -> /private/var on macOS)
         let basePath = workFolderRoot.standardizedFileURL.path
         let basePrefix = basePath.hasSuffix("/") ? basePath : (basePath + "/")
-
-        // Only the names `WalkSkipRules.shouldSkip` does NOT already cover, and each is here
-        // for a reason that rule deliberately rejects: `.github` and `build` are excluded from
-        // the shared set on purpose (the first feeds `AgentInstructionsScanner`, the second is
-        // a plausible hand-authored directory at any depth), and `.nanoteams` is our own
-        // storage, which search DOES walk because attachments and artifacts live under it.
-        //
-        // Until 2026-09-11 this was a full private copy of the skip list. It was harmless only
-        // by accident — the enumerator's `.skipsHiddenFiles` hid every dot-directory it forgot
-        // — and it had already drifted: no `.xcresult`, no `.artifacts`, no `vendor`.
-        // `WalkSkipRulesTests.testEveryWalkAsksThePredicate` now fails on any such copy.
-        let extraIgnoredDirectories: Set<String> = [".nanoteams", ".github", "build"]
-
-        let textExtensions: Set<String> = [
-            "md", "markdown", "txt",
-            "swift", "m", "mm", "h",
-            "json", "yml", "yaml", "toml", "plist", "xcconfig",
-            "js", "ts", "tsx", "css", "html", "xml",
-            "py", "rb", "java", "kt", "go", "rs", "c", "cpp"
-        ]
-
-        let priorityNames: [String] = [
-            "README.md",
-            "README.txt",
-            "Package.swift",
-            "NanoTeamsApp.swift",
-            "ContentView.swift",
-            "main.swift",
-            "AppDelegate.swift",
-            "Info.plist"
-        ]
-
-        var fileList: [String] = []
-        var fileTypeCounts: [String: Int] = [:]
-        var filesByName: [String: URL] = [:]
-        var excerptCandidates: [URL] = []
 
         guard let enumerator = fileManager.enumerator(
             at: workFolderRoot,
@@ -83,81 +67,113 @@ struct WorkFolderContextBuilder {
             )
         }
 
+        var scanState = FolderScanState(basePrefix: basePrefix)
         for case let url as URL in enumerator {
-            let rel = url.standardizedFileURL.path.replacingOccurrences(of: basePrefix, with: "")
-            if rel.isEmpty { continue }
-
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            if values?.isDirectory == true {
-                let name = url.lastPathComponent
-                if WalkSkipRules.shouldSkip(name: name) || extraIgnoredDirectories.contains(name) {
-                    enumerator.skipDescendants()
-                    continue
-                }
-                if name.hasSuffix(".xcodeproj") || name.hasSuffix(".xcworkspace") || name.hasSuffix(".xcassets") {
-                    fileList.append(rel)
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-
-            guard values?.isRegularFile == true else { continue }
-
-            let ext = url.pathExtension.lowercased()
-            if !ext.isEmpty {
-                fileTypeCounts[ext, default: 0] += 1
-            }
-
-            fileList.append(rel)
-
-            if filesByName[url.lastPathComponent] == nil {
-                filesByName[url.lastPathComponent] = url
-            }
-
-            if textExtensions.contains(ext) {
-                excerptCandidates.append(url)
-            }
+            scanState.visit(url: url, enumerator: enumerator)
         }
 
-        var excerpts: [WorkFolderContextInput.FileExcerpt] = []
-        var usedPaths: Set<String> = []
-        var usedFilenames: Set<String> = []
-
-        func addExcerpt(from url: URL, isPriority: Bool) {
-            guard excerpts.count < maxExcerpts else { return }
-            let rel = url.standardizedFileURL.path.replacingOccurrences(of: basePrefix, with: "")
-            guard !usedPaths.contains(rel) else { return }
-            // Only one excerpt per unique filename (first found wins)
-            let filename = url.lastPathComponent
-            guard !usedFilenames.contains(filename) else { return }
-            guard let read = readExcerpt(from: url, maxBytes: maxBytesPerExcerpt) else { return }
-            excerpts.append(WorkFolderContextInput.FileExcerpt(
-                path: rel,
-                content: read.content,
-                isPriority: isPriority,
-                wasReadCapped: read.wasReadCapped
-            ))
-            usedPaths.insert(rel)
-            usedFilenames.insert(filename)
-        }
-
+        var collector = ExcerptCollector(
+            basePrefix: basePrefix,
+            maxExcerpts: maxExcerpts,
+            maxBytesPerExcerpt: maxBytesPerExcerpt
+        )
         for name in priorityNames {
-            if let url = filesByName[name] {
-                addExcerpt(from: url, isPriority: true)
+            if let url = scanState.filesByName[name] {
+                collector.add(from: url, isPriority: true)
             }
         }
-
-        for url in excerptCandidates {
-            if excerpts.count >= maxExcerpts { break }
-            addExcerpt(from: url, isPriority: false)
+        for url in scanState.excerptCandidates {
+            if collector.isFull { break }
+            collector.add(from: url, isPriority: false)
         }
 
         return WorkFolderContextInput(
             rootName: workFolderRoot.lastPathComponent,
-            fileList: fileList.sorted(),
-            fileTypeCounts: fileTypeCounts,
-            excerpts: excerpts
+            fileList: scanState.fileList.sorted(),
+            fileTypeCounts: scanState.fileTypeCounts,
+            excerpts: collector.excerpts
         )
+    }
+
+    nonisolated private struct FolderScanState {
+        let basePrefix: String
+        var fileList: [String] = []
+        var fileTypeCounts: [String: Int] = [:]
+        var filesByName: [String: URL] = [:]
+        var excerptCandidates: [URL] = []
+
+        mutating func visit(url: URL, enumerator: FileManager.DirectoryEnumerator) {
+            let relativePath = url.standardizedFileURL.path.replacingOccurrences(of: basePrefix, with: "")
+            guard !relativePath.isEmpty else { return }
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values?.isDirectory == true {
+                visitDirectory(url: url, relativePath: relativePath, enumerator: enumerator)
+                return
+            }
+            guard values?.isRegularFile == true else { return }
+            recordRegularFile(url: url, relativePath: relativePath)
+        }
+
+        private mutating func visitDirectory(
+            url: URL,
+            relativePath: String,
+            enumerator: FileManager.DirectoryEnumerator
+        ) {
+            let name = url.lastPathComponent
+            if WalkSkipRules.shouldSkip(name: name) || extraIgnoredDirectories.contains(name) {
+                enumerator.skipDescendants()
+                return
+            }
+            if isPackageDirectory(name) {
+                fileList.append(relativePath)
+                enumerator.skipDescendants()
+            }
+        }
+
+        private func isPackageDirectory(_ name: String) -> Bool {
+            name.hasSuffix(".xcodeproj") || name.hasSuffix(".xcworkspace") || name.hasSuffix(".xcassets")
+        }
+
+        private mutating func recordRegularFile(url: URL, relativePath: String) {
+            let fileExtension = url.pathExtension.lowercased()
+            if !fileExtension.isEmpty {
+                fileTypeCounts[fileExtension, default: 0] += 1
+            }
+            fileList.append(relativePath)
+            if filesByName[url.lastPathComponent] == nil {
+                filesByName[url.lastPathComponent] = url
+            }
+            if textExtensions.contains(fileExtension) {
+                excerptCandidates.append(url)
+            }
+        }
+    }
+
+    nonisolated private struct ExcerptCollector {
+        let basePrefix: String
+        let maxExcerpts: Int
+        let maxBytesPerExcerpt: Int
+        var excerpts: [WorkFolderContextInput.FileExcerpt] = []
+        var usedPaths: Set<String> = []
+        var usedFilenames: Set<String> = []
+
+        var isFull: Bool { excerpts.count >= maxExcerpts }
+
+        mutating func add(from url: URL, isPriority: Bool) {
+            guard !isFull else { return }
+            let relativePath = url.standardizedFileURL.path.replacingOccurrences(of: basePrefix, with: "")
+            let filename = url.lastPathComponent
+            guard !usedPaths.contains(relativePath), !usedFilenames.contains(filename) else { return }
+            guard let read = WorkFolderContextBuilder.readExcerpt(from: url, maxBytes: maxBytesPerExcerpt) else { return }
+            excerpts.append(WorkFolderContextInput.FileExcerpt(
+                path: relativePath,
+                content: read.content,
+                isPriority: isPriority,
+                wasReadCapped: read.wasReadCapped
+            ))
+            usedPaths.insert(relativePath)
+            usedFilenames.insert(filename)
+        }
     }
 
     /// Reads up to `maxBytes` of `url` as UTF-8 text. `wasReadCapped` is true

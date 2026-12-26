@@ -64,8 +64,8 @@ final class HostedMCPListenerTests: XCTestCase {
         let v4IdentifyURL = try XCTUnwrap(
             URL(string: "http://127.0.0.1:\(port)/identify?agent=\(issued.record.shortID)&nonce=\(nonce)")
         )
-        let (v4Data, v4Resp) = try await URLSession.shared.data(from: v4IdentifyURL)
-        let v4HTTP = try XCTUnwrap(v4Resp as? HTTPURLResponse)
+        let (v4Data, v4Response) = try await URLSession.shared.data(from: v4IdentifyURL)
+        let v4HTTP = try XCTUnwrap(v4Response as? HTTPURLResponse)
         XCTAssertEqual(v4HTTP.statusCode, 200)
         let v4Payload = try JSONDecoder().decode(HostedMCPIdentifyPayload.self, from: v4Data)
         XCTAssertEqual(v4Payload.app, "NanoTeams")
@@ -75,15 +75,15 @@ final class HostedMCPListenerTests: XCTestCase {
 
         // 2. POST /mcp (ping) over IPv6 ([::1])
         let v6MCPURL = try XCTUnwrap(URL(string: "http://[::1]:\(port)/mcp"))
-        var v6Req = URLRequest(url: v6MCPURL)
-        v6Req.httpMethod = "POST"
-        v6Req.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-        v6Req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        v6Req.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
-        v6Req.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+        var v6Request = URLRequest(url: v6MCPURL)
+        v6Request.httpMethod = "POST"
+        v6Request.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+        v6Request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        v6Request.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
+        v6Request.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
 
-        let (v6Data, v6Resp) = try await URLSession.shared.data(for: v6Req)
-        let v6HTTP = try XCTUnwrap(v6Resp as? HTTPURLResponse)
+        let (v6Data, v6Response) = try await URLSession.shared.data(for: v6Request)
+        let v6HTTP = try XCTUnwrap(v6Response as? HTTPURLResponse)
         XCTAssertEqual(v6HTTP.statusCode, 200)
         let v6Text = String(decoding: v6Data, as: UTF8.self)
         XCTAssertTrue(v6Text.contains(#""result":{}"#))
@@ -107,13 +107,13 @@ final class HostedMCPListenerTests: XCTestCase {
         var v6Only: Int32 = 1
         _ = setsockopt(v6Socket, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
 
-        var addr6 = sockaddr_in6()
-        addr6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        addr6.sin6_family = sa_family_t(AF_INET6)
-        addr6.sin6_port = 0
-        addr6.sin6_addr = in6addr_loopback
+        var address6 = sockaddr_in6()
+        address6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address6.sin6_family = sa_family_t(AF_INET6)
+        address6.sin6_port = 0
+        address6.sin6_addr = in6addr_loopback
 
-        let bindResult = withUnsafePointer(to: &addr6) {
+        let bindResult = withUnsafePointer(to: &address6) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(v6Socket, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
             }
@@ -121,15 +121,15 @@ final class HostedMCPListenerTests: XCTestCase {
         XCTAssertEqual(bindResult, 0)
         XCTAssertEqual(Darwin.listen(v6Socket, 4), 0)
 
-        var boundAddr = sockaddr_in6()
-        var addrLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
-        let nameResult = withUnsafeMutablePointer(to: &boundAddr) {
+        var boundAddress = sockaddr_in6()
+        var addressLength = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddress) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(v6Socket, $0, &addrLen)
+                getsockname(v6Socket, $0, &addressLength)
             }
         }
         XCTAssertEqual(nameResult, 0)
-        let occupiedPort = UInt16(bigEndian: boundAddr.sin6_port)
+        let occupiedPort = UInt16(bigEndian: boundAddress.sin6_port)
         XCTAssertGreaterThan(occupiedPort, 0)
 
         let agentStore = HostedMCPAgentStore(
@@ -164,12 +164,12 @@ final class HostedMCPListenerTests: XCTestCase {
         defer {
             if v4Socket >= 0 { close(v4Socket) }
         }
-        var addr4 = sockaddr_in()
-        addr4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr4.sin_family = sa_family_t(AF_INET)
-        addr4.sin_port = occupiedPort.bigEndian
-        addr4.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let v4BindResult = withUnsafePointer(to: &addr4) {
+        var address4 = sockaddr_in()
+        address4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address4.sin_family = sa_family_t(AF_INET)
+        address4.sin_port = occupiedPort.bigEndian
+        address4.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let v4BindResult = withUnsafePointer(to: &address4) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(v4Socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
@@ -362,23 +362,23 @@ final class HostedMCPListenerTests: XCTestCase {
         }
 
         // Verify 401 on wrong token over HTTP
-        var badAuthReq = URLRequest(url: url)
-        badAuthReq.httpMethod = "POST"
-        badAuthReq.setValue("Bearer ntm_\(issued.record.shortID)_" + String(repeating: "Z", count: 43), forHTTPHeaderField: "Authorization")
-        badAuthReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        badAuthReq.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
-        let (_, badAuthResp) = try await URLSession.shared.data(for: badAuthReq)
-        XCTAssertEqual((badAuthResp as? HTTPURLResponse)?.statusCode, 401)
+        var badAuthRequest = URLRequest(url: url)
+        badAuthRequest.httpMethod = "POST"
+        badAuthRequest.setValue("Bearer ntm_\(issued.record.shortID)_" + String(repeating: "Z", count: 43), forHTTPHeaderField: "Authorization")
+        badAuthRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        badAuthRequest.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+        let (_, badAuthResponse) = try await URLSession.shared.data(for: badAuthRequest)
+        XCTAssertEqual((badAuthResponse as? HTTPURLResponse)?.statusCode, 401)
 
         // Verify 503 (never 401) when Keychain read fails over HTTP
         secretStorage.readError = KeychainError.unhandled(-25308)
-        var kcReq = URLRequest(url: url)
-        kcReq.httpMethod = "POST"
-        kcReq.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-        kcReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        kcReq.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
-        let (_, kcResp) = try await URLSession.shared.data(for: kcReq)
-        XCTAssertEqual((kcResp as? HTTPURLResponse)?.statusCode, 503)
+        var kcRequest = URLRequest(url: url)
+        kcRequest.httpMethod = "POST"
+        kcRequest.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+        kcRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        kcRequest.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+        let (_, kcResponse) = try await URLSession.shared.data(for: kcRequest)
+        XCTAssertEqual((kcResponse as? HTTPURLResponse)?.statusCode, 503)
         secretStorage.readError = nil
 
         // Verify neither the frame log file nor the external activity log file contains the token or its secret
@@ -471,17 +471,17 @@ final class HostedMCPListenerTests: XCTestCase {
         let mcpURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp"))
 
         func makeWaitRequest(id: Int) -> URLRequest {
-            var req = URLRequest(url: mcpURL)
-            req.httpMethod = "POST"
-            req.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
-            req.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
-            req.setValue("wait_for_events", forHTTPHeaderField: "Mcp-Name")
-            req.httpBody = Data("""
+            var request = URLRequest(url: mcpURL)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
+            request.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
+            request.setValue("wait_for_events", forHTTPHeaderField: "Mcp-Name")
+            request.httpBody = Data("""
             {"jsonrpc":"2.0","id":\(id),"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":5},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
             """.utf8)
-            return req
+            return request
         }
 
         // Launch 2 concurrent wait_for_events requests (consuming all 4 - 2 = 2 wait slots)
@@ -490,31 +490,31 @@ final class HostedMCPListenerTests: XCTestCase {
         await fulfillment(of: [waitEntered], timeout: 3.0)
 
         // A 3rd wait_for_events request must receive 503 Service Unavailable with Retry-After: 2
-        let (_, wait3Resp) = try await URLSession.shared.data(for: makeWaitRequest(id: 3))
-        let wait3HTTP = try XCTUnwrap(wait3Resp as? HTTPURLResponse)
+        let (_, wait3Response) = try await URLSession.shared.data(for: makeWaitRequest(id: 3))
+        let wait3HTTP = try XCTUnwrap(wait3Response as? HTTPURLResponse)
         XCTAssertEqual(wait3HTTP.statusCode, 503)
         XCTAssertEqual(wait3HTTP.value(forHTTPHeaderField: "Retry-After"), "2")
 
         // Meanwhile, a non-wait request (ping) succeeds using the reserved non-wait slots!
-        var pingReq = URLRequest(url: mcpURL)
-        pingReq.httpMethod = "POST"
-        pingReq.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-        pingReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        pingReq.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
-        pingReq.httpBody = Data(#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#.utf8)
-        let (_, pingResp) = try await URLSession.shared.data(for: pingReq)
-        let pingHTTP = try XCTUnwrap(pingResp as? HTTPURLResponse)
+        var pingRequest = URLRequest(url: mcpURL)
+        pingRequest.httpMethod = "POST"
+        pingRequest.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+        pingRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        pingRequest.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
+        pingRequest.httpBody = Data(#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#.utf8)
+        let (_, pingResponse) = try await URLSession.shared.data(for: pingRequest)
+        let pingHTTP = try XCTUnwrap(pingResponse as? HTTPURLResponse)
         XCTAssertEqual(pingHTTP.statusCode, 200)
 
         // Open 2 slow connections that stay in header-reading phase (filling the remaining 2 of 4 open connections)
         func openSlowHeaderSocket() throws -> Int32 {
             let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = port.bigEndian
-            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-            let rc = withUnsafePointer(to: &addr) {
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let rc = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
@@ -535,8 +535,8 @@ final class HostedMCPListenerTests: XCTestCase {
 
         // Now all 4 connections are open (2 active waits + 2 slow header readers).
         // Sending another ping must evict the oldest header-reading connection (slowFD1) and succeed with 200!
-        let (_, pingAfterEvictResp) = try await URLSession.shared.data(for: pingReq)
-        let pingAfterEvictHTTP = try XCTUnwrap(pingAfterEvictResp as? HTTPURLResponse)
+        let (_, pingAfterEvictResponse) = try await URLSession.shared.data(for: pingRequest)
+        let pingAfterEvictHTTP = try XCTUnwrap(pingAfterEvictResponse as? HTTPURLResponse)
         XCTAssertEqual(pingAfterEvictHTTP.statusCode, 200)
 
         waitGate.release()
@@ -573,15 +573,15 @@ final class HostedMCPListenerTests: XCTestCase {
 
         let port = try await listener.start(port: 0)
         let mcpURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp"))
-        var req = URLRequest(url: mcpURL)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
-        req.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+        var request = URLRequest(url: mcpURL)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
+        request.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
 
-        let (data503, resp503) = try await URLSession.shared.data(for: req)
-        let http503 = try XCTUnwrap(resp503 as? HTTPURLResponse)
+        let (data503, response503) = try await URLSession.shared.data(for: request)
+        let http503 = try XCTUnwrap(response503 as? HTTPURLResponse)
         XCTAssertEqual(http503.statusCode, 503)
         XCTAssertEqual(http503.value(forHTTPHeaderField: "Retry-After"), "1")
         let body503 = String(decoding: data503, as: UTF8.self)
@@ -590,8 +590,8 @@ final class HostedMCPListenerTests: XCTestCase {
 
         // Once folder transition completes, requests succeed again
         gate.setActive(false)
-        let (_, resp200) = try await URLSession.shared.data(for: req)
-        let http200 = try XCTUnwrap(resp200 as? HTTPURLResponse)
+        let (_, response200) = try await URLSession.shared.data(for: request)
+        let http200 = try XCTUnwrap(response200 as? HTTPURLResponse)
         XCTAssertEqual(http200.statusCode, 200)
 
         // Also verify orchestrator.resetWorkFolderSettings() clears hostedMCPTransitionGate and re-activates autovisorEventFeed
@@ -627,19 +627,19 @@ final class HostedMCPListenerTests: XCTestCase {
 
         let initialCursor = try XCTUnwrap(orchestrator.autovisorEventFeed.currentCursor)
         let mcpURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp"))
-        var waitReq = URLRequest(url: mcpURL)
-        waitReq.httpMethod = "POST"
-        waitReq.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
-        waitReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        waitReq.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
-        waitReq.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
-        waitReq.setValue("wait_for_events", forHTTPHeaderField: "Mcp-Name")
-        waitReq.httpBody = Data("""
+        var waitRequest = URLRequest(url: mcpURL)
+        waitRequest.httpMethod = "POST"
+        waitRequest.setValue("Bearer \(issued.token)", forHTTPHeaderField: "Authorization")
+        waitRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        waitRequest.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
+        waitRequest.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
+        waitRequest.setValue("wait_for_events", forHTTPHeaderField: "Mcp-Name")
+        waitRequest.httpBody = Data("""
         {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"after":"\(initialCursor)","timeout_seconds":25},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
         """.utf8)
 
         let waitResponseTask = Task { () -> (Data, URLResponse) in
-            try await URLSession.shared.data(for: waitReq)
+            try await URLSession.shared.data(for: waitRequest)
         }
 
         // Wait until the waiter registers on autovisorEventFeed
@@ -672,8 +672,8 @@ final class HostedMCPListenerTests: XCTestCase {
                       "the row the shutdown itself produced reached the disk before shutdown returned")
 
         let (data, response) = try await waitResponseTask.value
-        let httpResp = try XCTUnwrap(response as? HTTPURLResponse)
-        XCTAssertEqual(httpResp.statusCode, 200)
+        let httpResponse = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(httpResponse.statusCode, 200)
         let text = String(decoding: data, as: UTF8.self)
         XCTAssertTrue(text.contains("shutting_down"), "Expected shutting_down in response: \(text)")
     }
@@ -1386,12 +1386,12 @@ final class HostedMCPListenerTests: XCTestCase {
         guard fd >= 0 else { throw XCTSkip("socket(\(family)) failed: errno \(errno)") }
         var port: UInt16 = 0
         if family == AF_INET {
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = 0
-            addr.sin_addr.s_addr = in_addr_t(0)
-            let bound = withUnsafePointer(to: &addr) {
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = 0
+            address.sin_addr.s_addr = in_addr_t(0)
+            let bound = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
             }
             XCTAssertEqual(bound, 0)
@@ -1404,12 +1404,12 @@ final class HostedMCPListenerTests: XCTestCase {
         } else {
             var v6Only: Int32 = 0
             _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
-            var addr = sockaddr_in6()
-            addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-            addr.sin6_family = sa_family_t(AF_INET6)
-            addr.sin6_port = 0
-            addr.sin6_addr = in6addr_any
-            let bound = withUnsafePointer(to: &addr) {
+            var address = sockaddr_in6()
+            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            address.sin6_family = sa_family_t(AF_INET6)
+            address.sin6_port = 0
+            address.sin6_addr = in6addr_any
+            let bound = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
             }
             XCTAssertEqual(bound, 0)

@@ -43,61 +43,50 @@ extension LLMExecutionService {
         var memoryOutcome: ScratchpadNotePolicy.MemoryOutcome?
         var wireNotes: [String] = []
         if isAutovisor {
-            guard hasContent else {
-                // Blank content never overwrites standing memory — see
-                // `.clearedWithoutPersisting`. Not an error, but not what was asked either.
-                return await emitScratchpadSurfaces(
-                    for: .autovisorMemory(.clearedWithoutPersisting),
-                    stepID: stepID, taskID: taskID)
-            }
-            let persisted = await delegate?.persistAutovisorMemory(content) ?? false
-            memoryOutcome = persisted ? .persisted : .writeFailed
-            if !persisted {
-                // No "report this": the reader is the Autovisor, which holds no `ask_supervisor`
-                // — the human is told through `.runtimeWarning` below, not through the model.
-                let warning = "Memory write to disk failed — it may not survive the next run. Retry update_scratchpad."
-                wireNotes.append(warning)
-                // Persist with the wire role (.user) — a `.system` copy corrupts
-                // stateless rebuilds with a mid-conversation system message.
-                // `.runtimeWarning` because the remedy (a full disk, a permissions problem) is
-                // the HUMAN's, and an unattributed `.user` turn is dropped by the feed's
-                // no-source filter — the manager was told, the Supervisor never was.
-                await appendLLMMessage(stepID: stepID, taskID: taskID, role: .user, content: warning,
-                                       sourceContext: .runtimeWarning)
-            }
+            let outcome = await persistAutovisorScratchpad(
+                content: content, hasContent: hasContent, stepID: stepID, taskID: taskID)
+            if let earlyNote = outcome.earlyNote { return earlyNote }
+            memoryOutcome = outcome.memoryOutcome
+            wireNotes.append(contentsOf: outcome.wireNotes)
         }
-
-        // The manager is classified FIRST: role identity is the stronger fact, and
-        // the planning wording would promise a boundary that structurally cannot
-        // fire for it. (The two are mutually exclusive anyway — `isEligible`
-        // carries `!isAutovisor` — so this only fixes the precedence, it never
-        // discards a real planning wire.)
-        //
-        // The phase half is derived from the WIRE, not from a latch. The old
-        // `planningTransitionDone` flag lived in `StepExecutionState`, which is
-        // rebuilt on every entry — so a step resuming after a Supervisor answer
-        // announced a "transition to your full toolset" that had happened long
-        // ago, and a role with no phase at all announced one that never happened.
-        // `isMidPlanning`, not `wireCarriesBrief`: after `.closeWithoutRebuild` the brief is
-        // still on the wire but no boundary will ever fire, so the planning wording would
-        // promise a fresh conversation that never arrives.
-        //
-        // The value arrives from `applyPlanningPhase`'s once-per-iteration derivation
-        // (`Authorization.wireIsMidPlanning`) — still derived from the wire, not stored across
-        // entries. Rescanning here cost two O(conversation) substring passes per
-        // `update_scratchpad` on a wire with no ceiling.
-        let writer: ScratchpadNotePolicy.Writer
-        if let memoryOutcome {
-            writer = .autovisorMemory(memoryOutcome)
-        } else if wireIsMidPlanning {
-            writer = .planningPhase
-        } else {
-            writer = .ordinaryRole
-        }
+        let writer = Self.scratchpadWriter(
+            memoryOutcome: memoryOutcome, wireIsMidPlanning: wireIsMidPlanning)
         if let surfaceWireNote = await emitScratchpadSurfaces(for: writer, stepID: stepID, taskID: taskID) {
             wireNotes.append(surfaceWireNote)
         }
         return wireNotes.isEmpty ? nil : wireNotes.joined(separator: "\n\n")
+    }
+
+    private struct AutovisorScratchpadOutcome {
+        let earlyNote: String?
+        let memoryOutcome: ScratchpadNotePolicy.MemoryOutcome?
+        let wireNotes: [String]
+    }
+
+    private func persistAutovisorScratchpad(
+        content: String, hasContent: Bool, stepID: String, taskID: Int
+    ) async -> AutovisorScratchpadOutcome {
+        guard hasContent else {
+            let note = await emitScratchpadSurfaces(
+                for: .autovisorMemory(.clearedWithoutPersisting),
+                stepID: stepID, taskID: taskID)
+            return AutovisorScratchpadOutcome(earlyNote: note, memoryOutcome: nil, wireNotes: [])
+        }
+        let persisted = await delegate?.persistAutovisorMemory(content) ?? false
+        if persisted {
+            return AutovisorScratchpadOutcome(earlyNote: nil, memoryOutcome: .persisted, wireNotes: [])
+        }
+        let warning = "Memory write to disk failed — it may not survive the next run. Retry update_scratchpad."
+        await appendLLMMessage(stepID: stepID, taskID: taskID, role: .user, content: warning,
+                               sourceContext: .runtimeWarning)
+        return AutovisorScratchpadOutcome(earlyNote: nil, memoryOutcome: .writeFailed, wireNotes: [warning])
+    }
+
+    private nonisolated static func scratchpadWriter(
+        memoryOutcome: ScratchpadNotePolicy.MemoryOutcome?, wireIsMidPlanning: Bool
+    ) -> ScratchpadNotePolicy.Writer {
+        if let memoryOutcome { return .autovisorMemory(memoryOutcome) }
+        return wireIsMidPlanning ? .planningPhase : .ordinaryRole
     }
 
     /// Legacy compatibility overload for direct unit-test callers that pass a wire array;
@@ -171,8 +160,8 @@ extension LLMExecutionService {
         // Best-effort binary export (PDF/RTF/DOCX) alongside the markdown file.
         // The markdown remains the primary artifact (relativePath points to .md);
         // the binary file is a side-car for user download.
-        if let formatStr = format,
-           let exportFormat = DocumentTextExtractor.ExportFormat(rawValue: formatStr.lowercased()),
+        if let formatString = format,
+           let exportFormat = DocumentTextExtractor.ExportFormat(rawValue: formatString.lowercased()),
            let exportData = DocumentTextExtractor.export(text: content, to: exportFormat) {
             _ = try? repository.persistStepArtifactBinary(
                 at: workFolderRoot,

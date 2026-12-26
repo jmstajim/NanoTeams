@@ -128,8 +128,8 @@ final class ToolCallLoggingCornerTests: XCTestCase {
         let recs = try networkToolCallRecords()
         XCTAssertEqual(recs.count, 1)
         let body = try XCTUnwrap(recs[0].body)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["result"] as? String, "", "nil resultJSON serializes as empty string")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        XCTAssertEqual(object["result"] as? String, "", "nil resultJSON serializes as empty string")
         XCTAssertNil(recs[0].errorMessage)
     }
 
@@ -162,8 +162,8 @@ final class ToolCallLoggingCornerTests: XCTestCase {
         let recs = try networkToolCallRecords()
         XCTAssertEqual(recs.count, 1)
         let body = try XCTUnwrap(recs[0].body)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["arguments"] as? String, nasty)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        XCTAssertEqual(object["arguments"] as? String, nasty)
     }
 
     func testLogNonExecutedCall_multipleCalls_appendInOrder() throws {
@@ -186,9 +186,9 @@ final class ToolCallLoggingCornerTests: XCTestCase {
         let record = NetworkLogger.createToolCallRecord(
             toolName: "", argumentsJSON: "", resultJSON: nil, errorMessage: nil, stepID: nil)
         let body = try XCTUnwrap(record.body)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["event"] as? String, "tool_call")
-        XCTAssertEqual(obj["tool"] as? String, "")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        XCTAssertEqual(object["event"] as? String, "tool_call")
+        XCTAssertEqual(object["tool"] as? String, "")
         XCTAssertNil(record.stepID)
     }
 
@@ -198,15 +198,15 @@ final class ToolCallLoggingCornerTests: XCTestCase {
     /// decoding OR the "first request" selection consumers rely on.
     func testToolCallRecords_interleaved_doNotBreakRequestFiltering() throws {
         let logger = NetworkLogger(logURL: netURL)
-        let req = NetworkLogger.createRequestRecord(
+        let request = NetworkLogger.createRequestRecord(
             url: URL(string: "http://localhost/api/v1/chat")!, method: "POST",
             body: Data("{\"system\":\"x\"}".utf8), stepID: "eng")
-        logger.append(req)
+        logger.append(request)
         logger.append(NetworkLogger.createToolCallRecord(
             toolName: "read_file", argumentsJSON: "{}", resultJSON: #"{"ok":true}"#,
             errorMessage: nil, stepID: "eng"))
         logger.append(NetworkLogger.createResponseRecord(
-            for: req, statusCode: 200, durationMs: 5, body: "done", error: nil))
+            for: request, statusCode: 200, durationMs: 5, body: "done", error: nil))
 
         let all = try networkRecords()
         XCTAssertEqual(all.count, 3, "All three directions decode together")
@@ -258,10 +258,10 @@ final class ToolCallLoggingCornerTests: XCTestCase {
                 outputJSON: "{}", isError: false)
         }
         let rt = makeRuntime(registry: registry, jsonl: true, net: true)
-        let ctx = context()
+        let toolContext = context()
         let calls = (0..<3).map { _ in StepToolCall(name: "cancel_self", argumentsJSON: "{}") }
 
-        let results = await Task.detached { await rt.executeAll(context: ctx, toolCalls: calls) }.value
+        let results = await Task.detached { await rt.executeAll(context: toolContext, toolCalls: calls) }.value
         XCTAssertEqual(results.count, 3, "1 executed + 2 cancellation envelopes")
 
         // Only the executed first call is logged; the 2 cancellation envelopes are not.

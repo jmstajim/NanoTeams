@@ -292,18 +292,18 @@ final class MockLLMExecutionDelegate: LLMExecutionDelegate {
         roleID: String,
         stepID: String
     ) async -> String? {
-        let roleMatchIdx = scriptedQueuedMessages.firstIndex {
+        let roleMatchIndex = scriptedQueuedMessages.firstIndex {
             $0.taskID == taskID && $0.roleID == roleID
         }
-        let untargetedMatchIdx = scriptedQueuedMessages.firstIndex {
+        let untargetedMatchIndex = scriptedQueuedMessages.firstIndex {
             $0.taskID == taskID && $0.roleID == nil
         }
-        let idx: Int
-        if let roleMatchIdx { idx = roleMatchIdx }
-        else if let untargetedMatchIdx { idx = untargetedMatchIdx }
+        let index: Int
+        if let roleMatchIndex { index = roleMatchIndex }
+        else if let untargetedMatchIndex { index = untargetedMatchIndex }
         else { return nil }
 
-        let entry = scriptedQueuedMessages.remove(at: idx)
+        let entry = scriptedQueuedMessages.remove(at: index)
         consumedQueuedMessages.append((taskID, roleID, stepID, entry.content))
         return entry.content
     }

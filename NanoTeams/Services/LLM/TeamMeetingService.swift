@@ -243,26 +243,36 @@ extension TeamMeetingService {
         }
 
         if let lastDecision = meeting.decisions.last {
-            result += "\nDecision: \(lastDecision.summary)\n"
-            if let rationale = lastDecision.rationale {
-                result += "Rationale: \(rationale)\n"
-            }
-            if !lastDecision.nextSteps.isEmpty {
-                result += "Next steps: \(lastDecision.nextSteps.joined(separator: "; "))\n"
-            }
+            result += formattedDecisionSection(lastDecision)
         } else {
-            let keyMessages = meeting.messages.filter {
-                $0.messageType == .proposal || $0.messageType == .agreement || $0.messageType == .conclusion
-            }
-            if !keyMessages.isEmpty {
-                result += "\nKey points discussed:\n"
-                for msg in keyMessages.prefix(3) {
-                    let speaker = MeetingCoordinator.displayName(of: msg.role, context: context)
-                    result += "- [\(speaker)]: \(msg.content.prefix(200))...\n"
-                }
-            }
+            result += formattedKeyMessagesSection(meeting: meeting, context: context)
         }
-
         return result
+    }
+
+    private static func formattedDecisionSection(_ decision: TeamDecision) -> String {
+        var section = "\nDecision: \(decision.summary)\n"
+        if let rationale = decision.rationale {
+            section += "Rationale: \(rationale)\n"
+        }
+        if !decision.nextSteps.isEmpty {
+            section += "Next steps: \(decision.nextSteps.joined(separator: "; "))\n"
+        }
+        return section
+    }
+
+    private static func formattedKeyMessagesSection(
+        meeting: TeamMeeting, context: MeetingContext
+    ) -> String {
+        let keyMessages = meeting.messages.filter {
+            $0.messageType == .proposal || $0.messageType == .agreement || $0.messageType == .conclusion
+        }
+        guard !keyMessages.isEmpty else { return "" }
+        var section = "\nKey points discussed:\n"
+        for message in keyMessages.prefix(3) {
+            let speaker = MeetingCoordinator.displayName(of: message.role, context: context)
+            section += "- [\(speaker)]: \(message.content.prefix(200))...\n"
+        }
+        return section
     }
 }

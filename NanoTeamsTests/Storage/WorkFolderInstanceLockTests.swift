@@ -242,4 +242,35 @@ final class WorkFolderInstanceLockTests: XCTestCase {
                           WorkFolderInstanceLocking.isolatingDefaultStorage().lockFile(NTMSPaths.defaultStorageURL),
                           "each factory call is its own")
     }
+
+    func testAcquireErrorUnavailable_describesReason() {
+        let error = WorkFolderInstanceLock.AcquireError.unavailable("disk full")
+        XCTAssertEqual(
+            error.errorDescription,
+            "Couldn't take this work folder's lock (disk full), so it was not opened.")
+    }
+
+    func testAcquire_whenNanoteamsPathIsAFile_throwsUnavailable() throws {
+        let blocker = folder.appendingPathComponent(".nanoteams")
+        try Data("x".utf8).write(to: blocker)
+        XCTAssertThrowsError(try WorkFolderInstanceLock.acquire(workFolderRoot: folder)) { error in
+            guard case .unavailable = error as? WorkFolderInstanceLock.AcquireError else {
+                return XCTFail("expected .unavailable, got \(error)")
+            }
+        }
+    }
+
+    func testCustomLockingAcquire_whenLockParentIsAFile_throwsUnavailable() throws {
+        let blocker = folder.appendingPathComponent("blocker")
+        try Data("x".utf8).write(to: blocker)
+        let locking = WorkFolderInstanceLocking(
+            lockFile: { _ in blocker.appendingPathComponent("instance.lock") },
+            lockOperation: WorkFolderInstanceLock.systemLockOperation
+        )
+        XCTAssertThrowsError(try locking.acquire(folder)) { error in
+            guard case .unavailable = error as? WorkFolderInstanceLock.AcquireError else {
+                return XCTFail("expected .unavailable, got \(error)")
+            }
+        }
+    }
 }

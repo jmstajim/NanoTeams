@@ -32,6 +32,11 @@ nonisolated enum MCPServerEditError: Error, Equatable, Sendable {
     case serverNotFound
 
     var message: String {
+        if let storageMessage { return storageMessage }
+        return stateMessage
+    }
+
+    private var storageMessage: String? {
         switch self {
         case .keychainUnreadable:
             return "The Keychain could not be read, so nothing was saved. Unlock it and try again."
@@ -42,21 +47,16 @@ nonisolated enum MCPServerEditError: Error, Equatable, Sendable {
             return "The new address could not be saved: the old address's tool approvals could not "
                 + "be cleared. Check that the app can write to its support folder." + Self.undoNote(undone)
         case .catalogueNotSaved(let undone, let approvalsCleared):
-            return "The server list could not be saved. Check that the app can write to its support folder."
-                + Self.undoNote(undone)
-                + (approvalsCleared
-                    ? " The tool approvals given to the old address were already cleared and must be given again."
-                    : "")
+            return Self.catalogueNotSavedMessage(undone: undone, approvalsCleared: approvalsCleared)
         case .removedWithLeftovers(let token, let approvals):
-            switch (token, approvals) {
-            case (true, true):
-                return "The server was removed, but its token and its tool approvals could not be deleted."
-            case (true, false):
-                return "The server was removed, but its token could not be deleted from the Keychain."
-            default:
-                return "The server was removed, but its tool approvals could not be deleted. "
-                    + "Check that the app can write to its support folder."
-            }
+            return Self.removedWithLeftoversMessage(token: token, approvals: approvals)
+        default:
+            return nil
+        }
+    }
+
+    private var stateMessage: String {
+        switch self {
         case .folderRuleNotSaved:
             return "This folder's server settings could not be saved. Check that the app can write to the work folder."
         case .noWorkFolder:
@@ -65,7 +65,28 @@ nonisolated enum MCPServerEditError: Error, Equatable, Sendable {
             return "The server list is not loaded yet. Open a work folder and try again."
         case .serverNotFound:
             return "This server is no longer in the list, so there is nothing to switch."
+        default:
+            return ""
         }
+    }
+
+    private static func catalogueNotSavedMessage(undone: Bool, approvalsCleared: Bool) -> String {
+        let clearedNote = approvalsCleared
+            ? " The tool approvals given to the old address were already cleared and must be given again."
+            : ""
+        return "The server list could not be saved. Check that the app can write to its support folder."
+            + undoNote(undone) + clearedNote
+    }
+
+    private static func removedWithLeftoversMessage(token: Bool, approvals: Bool) -> String {
+        if token && approvals {
+            return "The server was removed, but its token and its tool approvals could not be deleted."
+        }
+        if token {
+            return "The server was removed, but its token could not be deleted from the Keychain."
+        }
+        return "The server was removed, but its tool approvals could not be deleted. "
+            + "Check that the app can write to its support folder."
     }
 
     /// What a save the Keychain could not undo leaves: the token this server is saved with may

@@ -117,12 +117,12 @@ final class NetworkLoggerTests: XCTestCase {
         XCTAssertNil(record.statusCode)
         // Body is itself valid JSON carrying the tool name + result.
         let body = try XCTUnwrap(record.body)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["event"] as? String, "tool_call")
-        XCTAssertEqual(obj["tool"] as? String, "read_file")
-        XCTAssertEqual(obj["arguments"] as? String, #"{"path":"a.swift"}"#)
-        XCTAssertEqual(obj["result"] as? String, #"{"ok":true}"#)
+        XCTAssertEqual(object["event"] as? String, "tool_call")
+        XCTAssertEqual(object["tool"] as? String, "read_file")
+        XCTAssertEqual(object["arguments"] as? String, #"{"path":"a.swift"}"#)
+        XCTAssertEqual(object["result"] as? String, #"{"ok":true}"#)
     }
 
     func testCreateToolCallRecord_carriesRoleName() {

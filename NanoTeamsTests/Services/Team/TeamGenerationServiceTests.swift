@@ -307,7 +307,7 @@ final class TeamGenerationServiceTests: XCTestCase {
         """
         let result = try TeamConfigParser.decodeTeamConfig(from: json)
         XCTAssertEqual(result.team.name, "Команда разработки калькулятора")
-        let supReq = Set(result.team.supervisorRequiredArtifacts)
+        let supRequest = Set(result.team.supervisorRequiredArtifacts)
         // Explicit count assertion: without the merge fix, only orphan-produced
         // artifacts ("Отчет по UI/UX" and "Отчет по тестам", no consumers) reach
         // supervisor_requires via the auto-promote path → count == 2. The third
@@ -315,10 +315,10 @@ final class TeamGenerationServiceTests: XCTestCase {
         // "Код калькулятора.html" by stripFileShapedArtifactNames) — only lands
         // here when the merge fix carries the misplaced supervisor_requires
         // sibling into team_config. count == 3 is the load-bearing regression signal.
-        XCTAssertEqual(supReq.count, 3, "Without the merge fix, only orphan-produced artifacts (count=2) survive auto-promote; the consumed-artifact rewrite needs the fix to carry user intent through.")
-        XCTAssertTrue(supReq.contains("Отчет по UI/UX"))
-        XCTAssertTrue(supReq.contains("Отчет по тестам"))
-        XCTAssertTrue(supReq.contains("Разработчик Frontend Summary"))
+        XCTAssertEqual(supRequest.count, 3, "Without the merge fix, only orphan-produced artifacts (count=2) survive auto-promote; the consumed-artifact rewrite needs the fix to carry user intent through.")
+        XCTAssertTrue(supRequest.contains("Отчет по UI/UX"))
+        XCTAssertTrue(supRequest.contains("Отчет по тестам"))
+        XCTAssertTrue(supRequest.contains("Разработчик Frontend Summary"))
         // Counter signal: the merge actually fired during decode. Together with
         // the count assertion above, this distinguishes "merge fix worked" from
         // "auto-promote alone was enough" — the latter would leave the counter at 0.
@@ -343,9 +343,9 @@ final class TeamGenerationServiceTests: XCTestCase {
         }
         """
         let result = try TeamConfigParser.decodeTeamConfig(from: json)
-        let supReq = Set(result.team.supervisorRequiredArtifacts)
-        XCTAssertEqual(supReq, ["X"], "Inside-team_config supervisor_requires must win over wrapper-level sibling")
-        XCTAssertFalse(supReq.contains("DECOY"))
+        let supRequest = Set(result.team.supervisorRequiredArtifacts)
+        XCTAssertEqual(supRequest, ["X"], "Inside-team_config supervisor_requires must win over wrapper-level sibling")
+        XCTAssertFalse(supRequest.contains("DECOY"))
     }
 
     /// Table-driven: each canonical key from `teamConfigSiblingKeys` must be
@@ -524,7 +524,7 @@ final class TeamGenerationServiceTests: XCTestCase {
     /// top-level keys match the whitelist exactly — every `CodingKey` value
     /// must be a sibling-recoverable key, and nothing else may be.
     func testTeamConfigSiblingKeys_matchesEncodedJSONKeys() throws {
-        let cfg = GeneratedTeamConfig(
+        let config = GeneratedTeamConfig(
             name: "T",
             description: "d",
             supervisorMode: .autonomous,
@@ -540,7 +540,7 @@ final class TeamGenerationServiceTests: XCTestCase {
             )],
             supervisorRequires: ["X"]
         )
-        let data = try JSONCoderFactory.makePersistenceEncoder().encode(cfg)
+        let data = try JSONCoderFactory.makePersistenceEncoder().encode(config)
         let json = try XCTUnwrap(String(data: data, encoding: .utf8))
         let dict = try XCTUnwrap(JSONUtilities.parseJSONDictionary(json),
                                  "Encoded GeneratedTeamConfig must round-trip as a JSON dictionary")
@@ -588,14 +588,14 @@ final class TeamGenerationServiceTests: XCTestCase {
     // MARK: - GenerationError descriptions
 
     func testGenerationError_noResponse_hasUserFacingMessage() {
-        let err = TeamGenerationService.GenerationError.noResponse
-        XCTAssertNotNil(err.errorDescription)
-        XCTAssertFalse(err.errorDescription?.isEmpty ?? true)
+        let error = TeamGenerationService.GenerationError.noResponse
+        XCTAssertNotNil(error.errorDescription)
+        XCTAssertFalse(error.errorDescription?.isEmpty ?? true)
     }
 
     func testGenerationError_invalidResponse_includesUnderlyingMessage() {
-        let err = TeamGenerationService.GenerationError.invalidResponse("my detail")
-        XCTAssertTrue(err.errorDescription?.contains("my detail") ?? false)
+        let error = TeamGenerationService.GenerationError.invalidResponse("my detail")
+        XCTAssertTrue(error.errorDescription?.contains("my detail") ?? false)
     }
 
     // MARK: - decodeTeamConfig

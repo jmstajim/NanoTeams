@@ -476,4 +476,14 @@ final class ZIPReaderTests: XCTestCase {
             XCTAssertEqual(expected, 0xDEADBEEF)
         }
     }
+
+    func testReadEntry_emptyDeflateEntry_returnsEmptyData() throws {
+        let url = tempDir.appendingPathComponent("empty-deflate.zip")
+        try ZIPArchiveWriter.write(to: url, entries: [
+            .init(name: "empty.txt", data: Data(), method: .deflate)
+        ])
+
+        let decoded = try ZIPReader.readEntry(named: "empty.txt", from: url)
+        XCTAssertEqual(decoded, Data())
+    }
 }

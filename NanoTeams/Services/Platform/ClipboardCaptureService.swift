@@ -28,52 +28,6 @@ nonisolated struct ClipboardCaptureResult {
     static let empty = ClipboardCaptureResult(text: nil, fileURLs: [])
 }
 
-// MARK: - Source Context
-
-/// Metadata about the source location of a clipboard capture from a code editor.
-nonisolated struct SourceContext {
-    let filePath: String
-    let lineStart: Int?
-    let lineEnd: Int?
-
-    /// Derived, not stored. It used to be a second stored field set from the same `docURL` the
-    /// path came from — two values that had to agree with nothing making them, and after the
-    /// header switched to `NTMSPaths.relativePathFromProjectRoot` nothing in production read it
-    /// at all. Computing it removes both the dead storage and the possibility of disagreement.
-    ///
-    /// `NSString.lastPathComponent`, deliberately, NOT `URL(fileURLWithPath:).lastPathComponent`:
-    /// the latter resolves an EMPTY path against the process's current directory (measured), so
-    /// an empty `filePath` would report the working directory's name as the file's — a plausible
-    /// name for a file that does not exist. This is pure string manipulation with no filesystem
-    /// semantics, which is all a name needs.
-    var fileName: String { (filePath as NSString).lastPathComponent }
-
-    /// Zero-width space sentinel prevents false positives on user code containing `// Source: `.
-    private static let headerPrefix = "\u{200B}// Source: "
-
-    /// Splits an enriched clip back into its `// Source: path:start-end` label and its body.
-    /// Returns nil if the text doesn't start with the sentinel header, or has no body.
-    ///
-    /// The split point is the first LINE BREAK, not the first `"\n"`. Swift merges CRLF into a
-    /// SINGLE `Character` that is not equal to `"\n"`, so `firstIndex(of: "\n")` finds nothing in
-    /// a CRLF-terminated header and the whole clip parses to `nil` — losing the attribution AND
-    /// the body, i.e. the card renders as one undifferentiated blob. `Character.isNewline`
-    /// matches the cluster (and all seven newline scalars), and `index(after:)` steps past both
-    /// units of it, so the `\r` never leaks into the body.
-    ///
-    /// Not reachable from this file's own writer, which emits a bare LF — but the trap is
-    /// invisible in the source and the next person here will reach for `firstIndex(of:)` too.
-    /// Same class as `lineRange`'s CRLF counting note above.
-    static func parse(_ text: String) -> (source: String, body: String)? {
-        guard text.hasPrefix(headerPrefix) else { return nil }
-        guard let newlineIndex = text.firstIndex(where: \.isNewline) else { return nil }
-        let source = String(text[text.index(text.startIndex, offsetBy: headerPrefix.count)..<newlineIndex])
-        let body = String(text[text.index(after: newlineIndex)...])
-        guard !body.isEmpty else { return nil }
-        return (source: source, body: body)
-    }
-}
-
 // MARK: - Capture environment seams
 
 /// One pasteboard item's data, keyed by type — everything needed to put it back.
@@ -241,8 +195,8 @@ nonisolated enum ClipboardCaptureService {
 
         // Enrich text with source context (path check already done in detectSourceContext)
         if let text = captured?.text, !text.isEmpty,
-           let ctx = sourceContext, let root = workFolderRoot {
-            captured?.text = enrichText(text, with: ctx, relativeTo: root)
+           let context = sourceContext, let root = workFolderRoot {
+            captured?.text = enrichText(text, with: context, relativeTo: root)
         }
         captured?.restoreFailed = !restored
         return captured ?? .empty
@@ -380,19 +334,19 @@ nonisolated enum ClipboardCaptureService {
     /// path preserves the file's provenance and `SandboxPathResolver` accepts it, whereas a
     /// truncated one manufactures a plausible path that never existed.
     nonisolated static func enrichText(
-        _ text: String, with ctx: SourceContext, relativeTo root: URL
+        _ text: String, with context: SourceContext, relativeTo root: URL
     ) -> String {
         // An empty `filePath` is reachable — `URL(string: "file://")` IS a file URL and its `.path`
         // is "" — and `URL(fileURLWithPath: "")` silently resolves to the process's CURRENT
         // DIRECTORY, so it must never reach the relativizer.
-        let relative = ctx.filePath.isEmpty ? "" : NTMSPaths(workFolderRoot: root)
-            .relativePathFromProjectRoot(for: URL(fileURLWithPath: ctx.filePath))
-        let relativePath = relative.isEmpty ? ctx.filePath : relative
+        let relative = context.filePath.isEmpty ? "" : NTMSPaths(workFolderRoot: root)
+            .relativePathFromProjectRoot(for: URL(fileURLWithPath: context.filePath))
+        let relativePath = relative.isEmpty ? context.filePath : relative
 
         let lineInfo: String
-        if let start = ctx.lineStart, let end = ctx.lineEnd, end > start {
+        if let start = context.lineStart, let end = context.lineEnd, end > start {
             lineInfo = ":\(start)-\(end)"
-        } else if let start = ctx.lineStart {
+        } else if let start = context.lineStart {
             lineInfo = ":\(start)"
         } else {
             lineInfo = ""

@@ -884,12 +884,29 @@ final class CExecCollaborationSignalRoutingTests: XCTestCase {
                 + "is measuring the wrong thing. found: \(predicateNames.sorted())")
 
         let dispatchSource = try source(dispatchingPath)
-        // The dispatch switch holds exactly one `default:` — its drift-guard arm — so slicing to
-        // the first occurrence is unambiguous and survives reindentation.
-        let switchBody = try XCTUnwrap(
-            slice(of: dispatchSource, from: "switch result.signal {", to: "default:"),
-            "Could not locate the dispatch switch — its shape changed and this pin is vacuous")
-        let dispatchNames = caseNames(inSwitchBody: switchBody)
+        // Dispatch runs across `dispatchAttributedCollaborationSignal` and
+        // `dispatchEnvelopeCollaborationSignal`; slice each helper's `switch result.signal {`
+        // up to its `default:` drift-guard arm so every deferred signal stays pinned.
+        let attributedSection = try XCTUnwrap(
+            slice(
+                of: dispatchSource,
+                from: "func dispatchAttributedCollaborationSignal(",
+                to: "func dispatchEnvelopeCollaborationSignal("),
+            "Could not locate dispatchAttributedCollaborationSignal — this pin is vacuous")
+        let envelopeSection = try XCTUnwrap(
+            slice(
+                of: dispatchSource,
+                from: "func dispatchEnvelopeCollaborationSignal(",
+                to: "func executeAutovisorSignal("),
+            "Could not locate dispatchEnvelopeCollaborationSignal — this pin is vacuous")
+        let attributedSwitch = try XCTUnwrap(
+            slice(of: attributedSection, from: "switch result.signal {", to: "default:"),
+            "Could not locate the attributed dispatch switch — its shape changed and this pin is vacuous")
+        let envelopeSwitch = try XCTUnwrap(
+            slice(of: envelopeSection, from: "switch result.signal {", to: "default:"),
+            "Could not locate the envelope dispatch switch — its shape changed and this pin is vacuous")
+        let dispatchNames = caseNames(inSwitchBody: attributedSwitch)
+            .union(caseNames(inSwitchBody: envelopeSwitch))
 
         let missing = predicateNames.subtracting(dispatchNames)
         XCTAssertTrue(

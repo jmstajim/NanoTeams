@@ -168,7 +168,8 @@ final class RetryNudgeVisibilityTests: XCTestCase {
     /// glob that stops recursing would otherwise scan nothing and pass. Far below the real
     /// count (~700 files, ~20 `.user` sites) so ordinary growth or pruning never trips it.
     private static let minimumFilesScanned = 200
-    private static let minimumUserRecordSites = 12
+    // Wave 4A consolidated the 11 `handleNoToolCalls` retry nudges into `appendRetryNudge`.
+    private static let minimumUserRecordSites = 11
 
     /// The only way to record an unattributed `.user` turn: say why, at the call site.
     /// Assembled at runtime so this file's own prose cannot satisfy the scan.

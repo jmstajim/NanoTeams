@@ -128,8 +128,8 @@ nonisolated enum ToolCallSummarizer {
                 // `__raw_input__` blob. A model that sent its whole call as one string —
                 // the shape `ToolRuntime` repairs into `__raw_input__` — committed
                 // successfully and left the card blank.
-                let msg = extractString(dict, "message") ?? ""
-                return msg.count > 30 ? String(msg.prefix(30)) + "..." : msg
+                let message = extractString(dict, "message") ?? ""
+                return message.count > 30 ? String(message.prefix(30)) + "..." : message
             },
             // `run_xcodebuild` / `run_xcodetests` deliberately have NO entry. They took one
             // for years and it could never fire: both schemas are `JS.object(properties: [:])`

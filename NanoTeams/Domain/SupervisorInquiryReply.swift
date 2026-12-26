@@ -211,17 +211,30 @@ nonisolated enum SupervisorInquiryReply {
     /// a reply is not a payload the model can be asked to re-send, because the step it
     /// answers has already been unblocked by the time anything reads it.
     private static func questionLine(_ line: String) -> (number: Int, rest: String)? {
+        let scan = stripLeadingBulletAndQuestionPrefix(line)
+        return leadingNumberAndBody(in: scan)
+    }
+
+    private static func stripLeadingBulletAndQuestionPrefix(_ line: String) -> Substring {
         var scan = Substring(line).drop { $0 == " " || $0 == "\t" }
-        while let first = scan.first, first == "-" || first == "*" || first == "•" || first == "#" {
+        while let first = scan.first, isQuestionBullet(first) {
             scan = scan.dropFirst().drop { $0 == " " || $0 == "\t" }
         }
         if scan.first == "Q" || scan.first == "q" { scan = scan.dropFirst() }
-        let digits = scan.prefix { $0.isNumber }
+        return scan
+    }
+
+    private static func isQuestionBullet(_ character: Character) -> Bool {
+        character == "-" || character == "*" || character == "•" || character == "#"
+    }
+
+    private static func leadingNumberAndBody(in source: Substring) -> (number: Int, rest: String)? {
+        let digits = source.prefix { $0.isNumber }
         guard !digits.isEmpty, let number = Int(digits) else { return nil }
         // Sliced past the digits by INDEX. `dropFirst(digits.count)` would walk the digits
         // once to count them and again to drop them — ranked by the complexity axis `a5`,
         // and pointless when the prefix already knows where it ends.
-        scan = scan[digits.endIndex...].drop { $0 == " " || $0 == "*" }
+        let scan = source[digits.endIndex...].drop { $0 == " " || $0 == "*" }
         guard let separator = scan.first, separator == ":" || separator == "." || separator == ")" else {
             return nil
         }

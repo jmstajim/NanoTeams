@@ -238,87 +238,81 @@ extension NTMSOrchestrator {
         // the workaround is actually needed.
         let stateChanged = projection.state != before.state
         let settingsChanged = projection.settings != before.settings
-
-        let teamsChanged: Bool
-        do {
-            let encoder = JSONCoderFactory.makePersistenceEncoder()
-            teamsChanged = try encoder.encode(projection.teams) != encoder.encode(before.teams)
-        } catch {
-            // Encoding errors here (e.g. NaN/Infinity in Double fields) are
-            // recoverable at the repository layer — the narrow writer will
-            // throw with a file-specific error. Fail-safe to "assume changed"
-            // so a transient encode hiccup does not silently drop user intent.
-            print("[NTMSOrchestrator] WARNING: teams diff encoding failed (\(error)); "
-                + "assuming teams changed.")
-            teamsChanged = true
-        }
-
-        // No-op closure — nothing to write. This is the cheap path for
-        // code that computes whether a change is needed inside the closure.
-        if !stateChanged && !settingsChanged && !teamsChanged {
+        let teamsChanged = didTeamsStructurallyChange(before: before.teams, after: projection.teams)
+        guard stateChanged || settingsChanged || teamsChanged else {
             return (.unchanged, nil)
         }
-
-        // `updatedAt` on state is bumped by `repository.updateWorkFolderState`
-        // directly. Settings/teams-only mutations intentionally do NOT touch
-        // state.updatedAt — it tracks when the identity/pointers last changed,
-        // not when any sub-file changed.
-
-        // Sequential writes. `AtomicJSONStore.write` is per-file atomic, but
-        // cross-file atomicity is not provided — if write #2 or #3 throws, the
-        // first write is already on disk. We recover by re-reading the work
-        // folder from disk and applying that to memory, so at least the
-        // in-memory state matches what landed on disk (the user's partial
-        // mutation is visible via lastErrorMessage and the UI reflects reality).
         do {
-            // The in-memory active task, handed to every writer instead of letting each
-            // one re-read and re-hydrate it. None of these three writes can change the
-            // task's CONTENT — they write workfolder.json / settings.json / teams.json —
-            // so re-reading it cost O(entire conversation history) on the MainActor per
-            // call and, worse, could hand `apply(_:)` a disk copy older than this one
-            // (`mutateTask` commits in memory first and detaches the write — invariant
-            // #6). `assembleContext` still re-reads when the id no longer matches, which
-            // is the only case where the caller's copy is not the active task.
-            let cachedActiveTask = activeTask
-            var lastContext: WorkFolderContext?
-            if stateChanged {
-                lastContext = try repository.updateWorkFolderState(
-                    at: url, activeTask: cachedActiveTask) { $0 = projection.state }
-            }
-            if settingsChanged {
-                lastContext = try repository.updateSettings(
-                    at: url, activeTask: cachedActiveTask) { $0 = projection.settings }
-            }
-            if teamsChanged {
-                lastContext = try repository.updateTeams(
-                    at: url, activeTask: cachedActiveTask) { $0 = projection.teams }
-            }
-            // When `settings.json` was among the files written, the context's settings are this
-            // closure's (`updateSettings` wrote them and any writer after it read them back);
-            // otherwise they are a copy of the file and the settings in memory stand.
-            if let ctx = lastContext {
-                apply(ctx, settings: settingsChanged ? .adopt : .keepInMemory)
-            }
-            // `after` is the array the writer was handed — what `apply(ctx)` has just made the
-            // snapshot's teams.
+            try writeChangedWorkFolderFiles(
+                projection, at: url,
+                stateChanged: stateChanged, settingsChanged: settingsChanged, teamsChanged: teamsChanged
+            )
             return (.persisted, teamsChanged ? TeamsWritten(before: before.teams, after: projection.teams) : nil)
         } catch {
-            let fileHint = partialWriteFileHint(
-                stateChanged: stateChanged,
-                settingsChanged: settingsChanged,
-                teamsChanged: teamsChanged
+            let reason = handleWorkFolderWriteFailure(
+                error, at: url,
+                stateChanged: stateChanged, settingsChanged: settingsChanged, teamsChanged: teamsChanged
             )
-            let reason = "Failed to persist work folder changes\(fileHint): "
-                + "\(error.localizedDescription)"
-            self.lastErrorMessage = reason
-            // Re-sync memory with whatever actually landed on disk. If even
-            // this fails, the in-memory snapshot stays as `before` (closure
-            // mutation is discarded) and the user sees the error.
-            if let ctx = try? repository.openOrCreateWorkFolder(at: url) {
-                apply(ctx, settings: .resyncFromDisk)
-            }
             return (.failed(reason: reason), nil)
         }
+    }
+
+    private func didTeamsStructurallyChange(before: [Team], after: [Team]) -> Bool {
+        do {
+            let encoder = JSONCoderFactory.makePersistenceEncoder()
+            return try encoder.encode(after) != encoder.encode(before)
+        } catch {
+            print("[NTMSOrchestrator] WARNING: teams diff encoding failed (\(error)); "
+                + "assuming teams changed.")
+            return true
+        }
+    }
+
+    private func writeChangedWorkFolderFiles(
+        _ projection: WorkFolderProjection,
+        at url: URL,
+        stateChanged: Bool,
+        settingsChanged: Bool,
+        teamsChanged: Bool
+    ) throws {
+        let cachedActiveTask = activeTask
+        var lastContext: WorkFolderContext?
+        if stateChanged {
+            lastContext = try repository.updateWorkFolderState(
+                at: url, activeTask: cachedActiveTask) { $0 = projection.state }
+        }
+        if settingsChanged {
+            lastContext = try repository.updateSettings(
+                at: url, activeTask: cachedActiveTask) { $0 = projection.settings }
+        }
+        if teamsChanged {
+            lastContext = try repository.updateTeams(
+                at: url, activeTask: cachedActiveTask) { $0 = projection.teams }
+        }
+        if let context = lastContext {
+            apply(context, settings: settingsChanged ? .adopt : .keepInMemory)
+        }
+    }
+
+    private func handleWorkFolderWriteFailure(
+        _ error: Error,
+        at url: URL,
+        stateChanged: Bool,
+        settingsChanged: Bool,
+        teamsChanged: Bool
+    ) -> String {
+        let fileHint = partialWriteFileHint(
+            stateChanged: stateChanged,
+            settingsChanged: settingsChanged,
+            teamsChanged: teamsChanged
+        )
+        let reason = "Failed to persist work folder changes\(fileHint): "
+            + "\(error.localizedDescription)"
+        self.lastErrorMessage = reason
+        if let context = try? repository.openOrCreateWorkFolder(at: url) {
+            apply(context, settings: .resyncFromDisk)
+        }
+        return reason
     }
 
     /// Surfaces `reason` and answers with it — every refusal on the work-folder write path, so

@@ -19,9 +19,9 @@ struct MacOSIntegrationsSection: View {
     }
 
     var body: some View {
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             SettingsCard(header: "macOS Integrations") {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     SettingsToggleRow(
                         title: "Enable macOS integrations",
                         icon: "macwindow.badge.plus",
@@ -60,8 +60,8 @@ struct MacOSIntegrationsSection: View {
         let rule = policy.rule(for: kind)
         let status = statuses[kind] ?? currentStatus(for: kind)
 
-        return VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(spacing: Spacing.s) {
+        return VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: kind.displayName,
                     icon: kind.icon,
@@ -94,7 +94,7 @@ struct MacOSIntegrationsSection: View {
             if rule.enabled {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     ForEach(kind.supportedAxes) { axis in
-                        HStack(spacing: Spacing.m) {
+                        HStack(spacing: Spacing.medium) {
                             Text(axis.displayName)
                                 .font(Typography.subheadline)
                                 .foregroundStyle(axis == .delete ? Colors.error : Colors.textPrimary)
@@ -117,7 +117,7 @@ struct MacOSIntegrationsSection: View {
 
                 if kind.supportsAllowlist {
                     allowlistEditor(for: kind, rule: rule, status: status)
-                        .padding(.top, Spacing.s)
+                        .padding(.top, Spacing.small)
                 }
 
                 if !rule.containerGrants.isEmpty {
@@ -160,7 +160,7 @@ struct MacOSIntegrationsSection: View {
         let allCandidates = MacOSIntegrationRule.normalizeNames(discovered + rule.allowedNames)
 
         return VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.m) {
+            HStack(spacing: Spacing.medium) {
                 MonoLabel(text: kind.allowlistLabel)
                 Spacer(minLength: 0)
                 TerminalSegmentedPicker(
@@ -269,7 +269,7 @@ struct MacOSIntegrationsSection: View {
     // MARK: - LLM Judge Block
 
     private var judgeBlock: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             SettingsToggleRow(
                 title: "Enable LLM judge",
                 icon: "checkmark.seal",
@@ -289,7 +289,7 @@ struct MacOSIntegrationsSection: View {
                     .font(Typography.caption)
                     .foregroundStyle(Colors.warning)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 16 + Spacing.s + Spacing.xs)
+                    .padding(.leading, 16 + Spacing.small + Spacing.xs)
             }
 
             if policy.judgeEnabled {

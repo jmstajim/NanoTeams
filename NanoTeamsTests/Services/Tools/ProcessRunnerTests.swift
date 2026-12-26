@@ -377,9 +377,9 @@ final class ProcessRunnerTests: XCTestCase {
         do {
             _ = try await task.value
             XCTFail("Expected cancellation to throw, got normal completion")
-        } catch let err as ProcessRunnerError {
-            guard case .cancelled = err else {
-                XCTFail("Expected ProcessRunnerError.cancelled, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .cancelled = error else {
+                XCTFail("Expected ProcessRunnerError.cancelled, got \(error)")
                 return
             }
         } catch {
@@ -439,9 +439,9 @@ final class ProcessRunnerTests: XCTestCase {
         do {
             _ = try await task.value
             XCTFail("Expected cancellation, got normal completion")
-        } catch let err as ProcessRunnerError {
-            guard case .cancelled = err else {
-                XCTFail("Expected ProcessRunnerError.cancelled, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .cancelled = error else {
+                XCTFail("Expected ProcessRunnerError.cancelled, got \(error)")
                 return
             }
         } catch {
@@ -508,9 +508,9 @@ final class ProcessRunnerTests: XCTestCase {
             }
 
             var finished = 0
-            for try await res in group {
-                XCTAssertTrue(res.success)
-                XCTAssertGreaterThan(res.stdoutData.count, 10_000)
+            for try await result in group {
+                XCTAssertTrue(result.success)
+                XCTAssertGreaterThan(result.stdoutData.count, 10_000)
                 finished += 1
             }
             XCTAssertEqual(finished, count)
@@ -623,9 +623,9 @@ final class ProcessRunnerTests: XCTestCase {
         do {
             _ = try await task.value
             XCTFail("Expected cancellation, got normal completion")
-        } catch let err as ProcessRunnerError {
-            guard case .cancelled = err else {
-                XCTFail("Expected ProcessRunnerError.cancelled, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .cancelled = error else {
+                XCTFail("Expected ProcessRunnerError.cancelled, got \(error)")
                 return
             }
         } catch {
@@ -655,17 +655,17 @@ final class ProcessRunnerTests: XCTestCase {
         sys.stdout.buffer.flush()
         """
 
-        let res = try await ProcessRunner.runAsync(
+        let result = try await ProcessRunner.runAsync(
             executable: pythonPath,
             arguments: ["-c", binaryScript],
             currentDirectory: nil
         )
 
-        XCTAssertTrue(res.success)
-        XCTAssertEqual(res.stdoutData, Data("header".utf8) + Data([0xFF, 0xFE, 0x00]) + Data("trailer\n".utf8))
-        XCTAssertFalse(res.stdout.isEmpty, "RawResult.stdout must not be emptied by invalid UTF-8 bytes")
-        XCTAssertTrue(res.stdout.contains("header"))
-        XCTAssertTrue(res.stdout.contains("trailer"))
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.stdoutData, Data("header".utf8) + Data([0xFF, 0xFE, 0x00]) + Data("trailer\n".utf8))
+        XCTAssertFalse(result.stdout.isEmpty, "RawResult.stdout must not be emptied by invalid UTF-8 bytes")
+        XCTAssertTrue(result.stdout.contains("header"))
+        XCTAssertTrue(result.stdout.contains("trailer"))
     }
 
     /// `inheritsEnvironment: false`: the child sees the given variables and nothing of the
@@ -708,9 +708,9 @@ final class ProcessRunnerTests: XCTestCase {
                 timeout: 0.2
             )
             XCTFail("Expected ProcessRunnerError.timeout")
-        } catch let err as ProcessRunnerError {
-            guard case let .timeout(limit, stdout, _) = err else {
-                XCTFail("Expected ProcessRunnerError.timeout, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case let .timeout(limit, stdout, _) = error else {
+                XCTFail("Expected ProcessRunnerError.timeout, got \(error)")
                 return
             }
             XCTAssertEqual(limit, 0.2)
@@ -741,9 +741,9 @@ final class ProcessRunnerTests: XCTestCase {
                 timeout: 0.3
             )
             XCTFail("Expected timeout")
-        } catch let err as ProcessRunnerError {
-            guard case .timeout = err else {
-                XCTFail("Expected ProcessRunnerError.timeout, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .timeout = error else {
+                XCTFail("Expected ProcessRunnerError.timeout, got \(error)")
                 return
             }
         }
@@ -763,7 +763,7 @@ final class ProcessRunnerTests: XCTestCase {
 
     func testRunAsync_earlyProcessTermination_resumesContinuationsCorrectly() async throws {
         // Child exits while onLaunch sleeps, so isTerminated is true when waitForExit is called
-        let res = try await ProcessRunner.runAsync(
+        let result = try await ProcessRunner.runAsync(
             executable: "/bin/echo",
             arguments: ["done"],
             currentDirectory: tempDir,
@@ -772,8 +772,8 @@ final class ProcessRunnerTests: XCTestCase {
                 usleep(50000)
             }
         )
-        XCTAssertEqual(res.exitCode, 0)
-        XCTAssertTrue(res.stdout.contains("done"))
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertTrue(result.stdout.contains("done"))
     }
 
     func testRunAsync_cancelledPriorToExit_throwsCancelled() async throws {
@@ -808,9 +808,9 @@ final class ProcessRunnerTests: XCTestCase {
                 reapsProcessGroup: true
             )
             XCTFail("Expected ProcessRunnerError.timeout")
-        } catch let err as ProcessRunnerError {
-            guard case .timeout = err else {
-                XCTFail("Expected ProcessRunnerError.timeout, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .timeout = error else {
+                XCTFail("Expected ProcessRunnerError.timeout, got \(error)")
                 return
             }
         }
@@ -840,9 +840,9 @@ final class ProcessRunnerTests: XCTestCase {
                 reapsProcessGroup: true
             )
             XCTFail("Expected timeout")
-        } catch let err as ProcessRunnerError {
-            guard case .timeout = err else {
-                XCTFail("Expected ProcessRunnerError.timeout, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .timeout = error else {
+                XCTFail("Expected ProcessRunnerError.timeout, got \(error)")
                 return
             }
         }
@@ -866,9 +866,9 @@ final class ProcessRunnerTests: XCTestCase {
                 }
             )
             XCTFail("Expected timeout")
-        } catch let err as ProcessRunnerError {
-            guard case .timeout = err else {
-                XCTFail("Expected timeout, got \(err)")
+        } catch let error as ProcessRunnerError {
+            guard case .timeout = error else {
+                XCTFail("Expected timeout, got \(error)")
                 return
             }
         }
@@ -929,7 +929,7 @@ final class ProcessRunnerTests: XCTestCase {
     }
 
     func testRunAsync_timeoutAfterProcessTerminated() async throws {
-        let res = try await ProcessRunner.runAsync(
+        let result = try await ProcessRunner.runAsync(
             executable: "/bin/echo",
             arguments: ["done"],
             currentDirectory: nil,
@@ -938,7 +938,7 @@ final class ProcessRunnerTests: XCTestCase {
                 usleep(70_000)
             }
         )
-        XCTAssertEqual(res.exitCode, 0)
+        XCTAssertEqual(result.exitCode, 0)
     }
 }
 

@@ -87,28 +87,33 @@ nonisolated enum AutovisorTaskTranscript {
 
     private static func appendStep(_ step: StepExecution, to append: Append) {
         let roleID = step.effectiveRoleID
-        // The step's messages are the role's own turns and the notes its completion recorded —
-        // and, under the role `.supervisor`, what the Supervisor side told it for the wire to
-        // relay: revision feedback, an amendment, an upstream notice, the comment left for this
-        // role when the previous one was accepted. Those are not the role's words. Most also get
-        // a display turn of their own (`.supervisorFeedback`, appended when the step re-enters),
-        // which the conversation pass below lists with its author, so each is listed from here
-        // only while it has none.
+        appendStepMessages(step, roleID: roleID, to: append)
+        appendStepToolCalls(step, roleID: roleID, to: append)
+        for message in step.llmConversation {
+            guard let kind = message.sourceContext.flatMap(kind(forSupervisorTurn:)) else { continue }
+            append(message.createdAt, supervisorTurnAuthor(message, in: step), kind, message.displayContent)
+        }
+    }
+
+    private static func appendStepMessages(_ step: StepExecution, roleID: String, to append: Append) {
         let feedbackTurns = Set(step.llmConversation
             .filter { $0.sourceContext == .supervisorFeedback }
             .map { MessageSourceContext.rawFeedback($0.content) })
         let pendingRevision = step.revisionComment.map(MessageSourceContext.rawFeedback)
-        for msg in step.messages {
-            guard msg.role == .supervisor else {
-                append(msg.createdAt, roleID, .message, msg.content)
+        for message in step.messages {
+            guard message.role == .supervisor else {
+                append(message.createdAt, roleID, .message, message.content)
                 continue
             }
-            let said = MessageSourceContext.rawFeedback(msg.content)
+            let said = MessageSourceContext.rawFeedback(message.content)
             guard !feedbackTurns.contains(said) else { continue }
-            append(msg.createdAt,
-                   supervisorStepMessageAuthor(msg, in: step, isPendingRevision: said == pendingRevision),
+            append(message.createdAt,
+                   supervisorStepMessageAuthor(message, in: step, isPendingRevision: said == pendingRevision),
                    .supervisorFeedback, said)
         }
+    }
+
+    private static func appendStepToolCalls(_ step: StepExecution, roleID: String, to append: Append) {
         for call in step.toolCalls {
             if call.isSupervisorAsk && !call.isRefusedAsk {
                 append(call.createdAt, roleID, .question, call.parsedSupervisorQuestion ?? call.argumentsJSON)
@@ -119,14 +124,6 @@ nonisolated enum AutovisorTaskTranscript {
             } else {
                 append(call.createdAt, roleID, .toolCall, toolCallLine(call))
             }
-        }
-        // What the Supervisor said to the role, each at the time it was said. The answer slot
-        // (`step.supervisorAnswer`) holds only the latest answer and the step's `updatedAt` is its
-        // last write, so reading the slot put an answer after the work it had shaped and dropped
-        // every earlier one; the conversation keeps each turn.
-        for msg in step.llmConversation {
-            guard let kind = msg.sourceContext.flatMap(kind(forSupervisorTurn:)) else { continue }
-            append(msg.createdAt, supervisorTurnAuthor(msg, in: step), kind, msg.displayContent)
         }
     }
 
@@ -140,23 +137,23 @@ nonisolated enum AutovisorTaskTranscript {
             }
         }
         for (consultRoleID, chat) in run.consultationChats {
-            for msg in chat.messages where msg.role != .system {
-                append(msg.createdAt, consultRoleID, .consultation, msg.content)
+            for message in chat.messages where message.role != .system {
+                append(message.createdAt, consultRoleID, .consultation, message.content)
             }
         }
-        for changeReq in run.changeRequests {
+        for changeRequest in run.changeRequests {
             // A change request is a VOTE with its own budget, and it can be rejected, escalated or
             // fail outright with no impartial chair. Without the status three identical lines
             // cannot tell a team that is self-correcting from one deadlocked on a vote that never
             // lands — the exact judgement the stuck/failed triage asks the agent to make.
-            if let resolvedAt = changeReq.resolvedAt, resolvedAt > changeReq.createdAt {
-                append(changeReq.createdAt, changeReq.requestingRoleID, .changeRequest,
-                       "\(changeReq.targetRoleID) [\(ChangeRequestStatus.pending.rawValue)]: \(changeReq.changes)")
-                append(resolvedAt, changeReq.requestingRoleID, .changeRequest,
-                       "\(changeReq.targetRoleID) [\(changeReq.status.rawValue)]: \(changeReq.changes)")
+            if let resolvedAt = changeRequest.resolvedAt, resolvedAt > changeRequest.createdAt {
+                append(changeRequest.createdAt, changeRequest.requestingRoleID, .changeRequest,
+                       "\(changeRequest.targetRoleID) [\(ChangeRequestStatus.pending.rawValue)]: \(changeRequest.changes)")
+                append(resolvedAt, changeRequest.requestingRoleID, .changeRequest,
+                       "\(changeRequest.targetRoleID) [\(changeRequest.status.rawValue)]: \(changeRequest.changes)")
             } else {
-                append(changeReq.createdAt, changeReq.requestingRoleID, .changeRequest,
-                       "\(changeReq.targetRoleID) [\(changeReq.status.rawValue)]: \(changeReq.changes)")
+                append(changeRequest.createdAt, changeRequest.requestingRoleID, .changeRequest,
+                       "\(changeRequest.targetRoleID) [\(changeRequest.status.rawValue)]: \(changeRequest.changes)")
             }
         }
     }
@@ -253,9 +250,9 @@ nonisolated enum AutovisorTaskTranscript {
     /// "Auto-answered" badge shares); otherwise "supervisor", the person. Reading the label alone
     /// credited every automated answer to the person; reading the step's flag credited every
     /// answer of the step to whoever answered last (DEBTS D-M15).
-    static func supervisorTurnAuthor(_ msg: LLMMessage, in step: StepExecution) -> String {
-        if let label = msg.authorLabel { return label }
-        return step.supervisorTurnWasAutomated(msg) ? "autovisor" : "supervisor"
+    static func supervisorTurnAuthor(_ message: LLMMessage, in step: StepExecution) -> String {
+        if let label = message.authorLabel { return label }
+        return step.supervisorTurnWasAutomated(message) ? "autovisor" : "supervisor"
     }
 
     /// `from` for a `.supervisor` step message — a restart comment, a revision or correction not
@@ -263,10 +260,10 @@ nonisolated enum AutovisorTaskTranscript {
     /// 2026-11-07 (DEBTS D-M15); one written before then names only the author of the pending
     /// revision it is, if it is one, and is otherwise the person's.
     static func supervisorStepMessageAuthor(
-        _ msg: StepMessage, in step: StepExecution, isPendingRevision: Bool
+        _ message: StepMessage, in step: StepExecution, isPendingRevision: Bool
     ) -> String {
-        if let label = msg.authorLabel { return label }
-        if let automated = msg.isFromAutomatedSupervisor { return automated ? "autovisor" : "supervisor" }
+        if let label = message.authorLabel { return label }
+        if let automated = message.isFromAutomatedSupervisor { return automated ? "autovisor" : "supervisor" }
         guard isPendingRevision else { return "supervisor" }
         if let label = step.revisionCommentAuthor { return label }
         return step.revisionCommentIsFromAutomatedSupervisor == true ? "autovisor" : "supervisor"

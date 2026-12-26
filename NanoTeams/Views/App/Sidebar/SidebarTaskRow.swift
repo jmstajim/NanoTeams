@@ -21,12 +21,6 @@ struct SidebarTaskRow: View {
 
     private var isDone: Bool { task.status == .done }
 
-    private var rowBackground: Color {
-        if isSelected { return Colors.accentTint }
-        if isHovered { return Colors.surfaceHover }
-        return .clear
-    }
-
     private var statusColor: Color {
         if task.hasUnreadInput { return Colors.info }
         return task.status.tintColor(isChatMode: task.isChatMode)
@@ -153,12 +147,7 @@ struct SidebarTaskRow: View {
     }
 
     private var metaDot: some View {
-        Text("·")
-            .font(Typography.termXs)
-            .foregroundStyle(Colors.textSecondary)
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityHidden(true)
+        TerminalGlyphSeparator(glyph: "·", font: Typography.termXs, color: Colors.textSecondary)
     }
 
     var body: some View {
@@ -193,9 +182,12 @@ struct SidebarTaskRow: View {
             }
         }
         .padding(.vertical, Spacing.xsPlus)
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         // Flat DS row — 2pt leading accent bar only on selection; StatusGlyph carries status.
-        .background(rowBackground, ignoresSafeAreaEdges: [])
+        .background(
+            InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered),
+            ignoresSafeAreaEdges: []
+        )
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(isSelected ? Colors.accent : Color.clear)
@@ -275,7 +267,7 @@ private extension Date {
             updatedAt: Date()
         )
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
@@ -304,7 +296,7 @@ private extension Date {
             isSelected: false
         )
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
@@ -331,7 +323,7 @@ private extension Date {
             updatedAt: Date()
         )
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)
@@ -360,7 +352,7 @@ private extension Date {
             updatedAt: Date(timeIntervalSinceNow: -1_209_600)
         )
     }
-    .padding(.horizontal, Spacing.s)
+    .padding(.horizontal, Spacing.small)
     .padding(.vertical, Spacing.xs)
     .frame(width: WindowLayout.sidebarIdealWidth)
     .background(Colors.surfaceBackground)

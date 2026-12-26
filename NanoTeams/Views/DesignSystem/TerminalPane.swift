@@ -20,7 +20,7 @@ struct TilingPaneBar<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text(title.uppercased())
                 .font(Typography.termXs)
                 .fontWeight(.semibold)
@@ -42,7 +42,7 @@ struct TilingPaneBar<Trailing: View>: View {
 
             trailing()
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .frame(height: Spacing.paneHeaderHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceCard)
@@ -70,7 +70,7 @@ struct TerminalPane<Content: View>: View {
     var info: String? = nil
     /// Fill — defaults to the card surface; pass `.clear` for a border-only frame.
     var fill: Color = Colors.surfaceCard
-    var contentPadding: CGFloat = Spacing.m
+    var contentPadding: CGFloat = Spacing.medium
     var horizontalContentPadding: CGFloat? = nil
     @ViewBuilder var content: () -> Content
 
@@ -79,7 +79,7 @@ struct TerminalPane<Content: View>: View {
         titleAccent: Bool = false,
         isFocused: Bool = false,
         fill: Color = Colors.surfaceCard,
-        contentPadding: CGFloat = Spacing.m,
+        contentPadding: CGFloat = Spacing.medium,
         horizontalContentPadding: CGFloat? = nil,
         headerTrailing: AnyView? = nil,
         info: String? = nil,
@@ -104,7 +104,7 @@ struct TerminalPane<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             if let title {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     HStack(spacing: Spacing.xs) {
                         Text(title.uppercased())
                             .font(Typography.termXs)
@@ -185,6 +185,7 @@ struct TerminalDivider: View {
     enum Axis { case horizontal, vertical }
     var axis: Axis = .horizontal
     var strong: Bool = false
+    var verticalPadding: CGFloat = 0
 
     var body: some View {
         Rectangle()
@@ -193,12 +194,13 @@ struct TerminalDivider: View {
                 width: axis == .vertical ? Spacing.hairline : nil,
                 height: axis == .horizontal ? Spacing.hairline : nil
             )
+            .padding(.vertical, verticalPadding)
             .accessibilityHidden(true)
     }
 }
 
 #Preview("TerminalPane") {
-    VStack(spacing: Spacing.l) {
+    VStack(spacing: Spacing.large) {
         TilingPaneBar(title: "Watchtower", subtitle: "2 needs you") {
             Text("23:42")
                 .font(Typography.termXs)
@@ -208,7 +210,7 @@ struct TerminalDivider: View {
         TerminalPane(title: "Activity feed", headerTrailing: AnyView(
             Text("RUN #4").font(Typography.termXs).foregroundStyle(Colors.textSecondary).monospacedDigit()
         )) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 Text("read_file Calculator.swift → ok").font(Typography.termSm)
                 Text("engineer is working…").font(Typography.termSm).foregroundStyle(Colors.accent)
             }

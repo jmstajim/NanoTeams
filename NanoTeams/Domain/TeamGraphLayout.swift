@@ -146,8 +146,8 @@ nonisolated struct TeamGraphLayout: Codable, Hashable {
             return CGPoint(x: 300, y: 100)
         }
         let maxY = nodePositions.map { $0.y }.max() ?? 400
-        let avgX = nodePositions.map { $0.x }.reduce(0, +) / CGFloat(nodePositions.count)
-        return CGPoint(x: avgX, y: maxY + 120)
+        let averageX = nodePositions.map { $0.x }.reduce(0, +) / CGFloat(nodePositions.count)
+        return CGPoint(x: averageX, y: maxY + 120)
     }
 
     /// Compute a graph layout from artifact dependencies using topological depth.

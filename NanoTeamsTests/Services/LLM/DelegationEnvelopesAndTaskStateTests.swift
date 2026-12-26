@@ -1219,4 +1219,76 @@ final class LLMExecutionServiceTaskStateMutationTests: XCTestCase {
         XCTAssertEqual(client.callCount, 0,
                        "The short-circuit must happen before any streaming call is issued")
     }
+
+    /// Attached service with a live work folder: `artifactReader` resolves a prior step's
+    /// artifact payload from disk and passes it in the prompt; with `workFolderURL == nil` it yields nil.
+    func testGenerateAutoSupervisorAnswer_withArtifactAndWorkFolder_readsArtifactContent() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("auto-answer-artifact-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rel = "tasks/3/runs/0/roles/note.md"
+        let fileURL = dir.appendingPathComponent(".nanoteams", isDirectory: true).appendingPathComponent(rel)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "secret-artifact-body".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let artifact = Artifact(name: "Notes", mimeType: "text/markdown", relativePath: rel)
+        let priorStep = StepExecution(
+            id: "prior_step", role: .supervisor, title: "Prior",
+            status: .done, artifacts: [artifact])
+        let liveStep = StepExecution(
+            id: stepID, role: .softwareEngineer, title: "Engineer", status: .running)
+        var task = NTMSTask(id: taskID, title: "T", supervisorTask: "G")
+        task.runs = [Run(id: 0, steps: [priorStep, liveStep])]
+        delegate.taskToMutate = task
+        service._testRegisterStepTask(stepID: stepID, taskID: taskID)
+        delegate.workFolderURL = dir
+        let client = DECapturingLLMClient()
+
+        let answer = try? await service.generateAutoSupervisorAnswer(
+            question: "Summarize the note.",
+            task: task,
+            runIndex: 0,
+            stepIndex: 1,
+            client: client,
+            config: deStubConfig())
+
+        XCTAssertEqual(answer, .answered("ok"))
+        XCTAssertTrue(
+            client.capturedUserPrompt.contains("secret-artifact-body"),
+            "artifactReader must load the artifact payload from workFolderURL; got: \(client.capturedUserPrompt)")
+
+        delegate.workFolderURL = nil
+        let withoutFolder = try? await service.generateAutoSupervisorAnswer(
+            question: "Summarize again.",
+            task: task,
+            runIndex: 0,
+            stepIndex: 1,
+            client: client,
+            config: deStubConfig())
+        XCTAssertEqual(withoutFolder, .answered("ok"))
+        XCTAssertFalse(
+            client.capturedUserPrompt.contains("secret-artifact-body"),
+            "with nil workFolderURL, artifactReader must return nil")
+    }
+}
+
+private final class DECapturingLLMClient: LLMClient, @unchecked Sendable {
+    var capturedUserPrompt = ""
+    func streamChat(
+        config _: LLMConfig,
+        messages: [ChatMessage],
+        tools _: [ToolSchema],
+        logger _: NetworkLogger?,
+        stepID _: String?,
+        roleName _: String?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        capturedUserPrompt = messages.first(where: { $0.role == .user })?.content ?? ""
+        return AsyncThrowingStream { continuation in
+            continuation.yield(StreamEvent(contentDelta: "ok"))
+            continuation.finish()
+        }
+    }
+    func fetchModels(config _: LLMConfig, visionOnly _: Bool) async throws -> [LLMModelInfo] { [] }
 }

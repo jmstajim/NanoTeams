@@ -30,21 +30,21 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     @discardableResult
     private func parkedManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
         }
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "r", role: .softwareEngineer, title: "Mgr",
                 status: .needsSupervisorInput, needsSupervisorInput: true,
                 supervisorQuestion: AutovisorConstants.idleParkQuestion)
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .working])]
         }
-        sut.engineState[mgrID] = .needsSupervisorInput
-        return mgrID
+        sut.engineState[managerID] = .needsSupervisorInput
+        return managerID
     }
 
     private func startupTeamID() -> NTMSID {
@@ -128,16 +128,16 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         // must NOT re-pass the manager every poll tick. (A genuinely fresh stuck condition
         // DOES wake — pinned by `AutovisorOrchestratorTests.testWake_stuckRunningTask_viaPoll_*`.)
         let now = Date()
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let stuckID = await makeStuckStartupTask(now: now)
         sut.autovisorLastPassAttentionKeys = [
             NTMSOrchestrator.AutovisorAttentionKey(taskID: stuckID, trigger: .stuck)
         ]
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents(now: now, includeStuck: true)
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "an already-reviewed stuck condition must not re-pass the manager (deliver-once)")
     }
 
@@ -154,27 +154,27 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     // MARK: - the two reported repros
 
     func testCompletedTask_wakesParkedManager() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         _ = await makeCompletedStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a completed (Review) managed task must wake the parked manager")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testAskSupervisorTask_wakesParkedManager() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         _ = await makeAskingStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a managed task at needsSupervisorInput must wake the parked manager")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - deliver-once (no throttle)
@@ -183,16 +183,16 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         // Deliver-once: a condition present at the manager's last pass start (in the
         // freshness baseline) that it didn't resolve must NOT immediately re-wake it —
         // the periodic recurrence review re-surfaces it instead (no tight re-pass loop).
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let startupID = await makeCompletedStartupTask()
         sut.autovisorLastPassAttentionKeys = [
             NTMSOrchestrator.AutovisorAttentionKey(taskID: startupID, trigger: .completed)
         ]
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "an already-reviewed, unresolved condition is not re-delivered (deliver-once)")
     }
 
@@ -201,7 +201,7 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         // `autovisorLastPassAttentionKeys` SYNCHRONOUSLY (before the await), so a
         // concurrent observer/poll wake for the SAME conditions sees them as not-fresh
         // and is debounced — neither double-starts a pass (`createNewRun`).
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let startupID = await makeCompletedStartupTask()
 
         await sut.wakeAutovisorForEvents()
@@ -210,7 +210,7 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
             sut.autovisorLastPassAttentionKeys.contains(
                 NTMSOrchestrator.AutovisorAttentionKey(taskID: startupID, trigger: .completed)),
             "the fresh-pass wake must record the reviewed condition as the new freshness baseline")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - the reported bug, end to end
@@ -225,21 +225,21 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         // that but the seam: the wake's prune serves `.levelSample` triggers only and cannot
         // touch a `.completed` key at all, so deleting the `noteDerivedStatusTransition` call
         // from `upsertTaskSummary` turns this red with no neighbouring mechanism to hide it.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let x = await makeCompletedStartupTask()
         await registerRoles(["r"], onTeamOf: x)
         let completedKey = NTMSOrchestrator.AutovisorAttentionKey(taskID: x, trigger: .completed)
 
         // 1 — the first Review wakes a pass, which baselines the condition.
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
         await sut.wakeAutovisorForEvents()
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "premise: the first Review must wake the parked manager")
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(completedKey),
                       "premise: that pass recorded the Review as its deliver-once baseline")
-        sut.stopEngineForTask(mgrID)
-        sut.engineState[mgrID] = .needsSupervisorInput   // the pass ends and parks again
-        let afterFirstPass = runCount(mgrID)
+        sut.stopEngineForTask(managerID)
+        sut.engineState[managerID] = .needsSupervisorInput   // the pass ends and parks again
+        let afterFirstPass = runCount(managerID)
 
         // 2 — the manager requests changes. No wake runs between here and step 3, which is
         // what attributes the retirement to the seam rather than to a lucky sample.
@@ -259,10 +259,10 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), afterFirstPass,
+        XCTAssertGreaterThan(runCount(managerID), afterFirstPass,
                              "THE BUG: a task returning to Review with a revised artifact is a "
                                  + "condition the manager has never seen, and must wake it again")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - the wake reaches the manager without a view mounted
@@ -278,19 +278,19 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         // touches an engine — so the engine transition `requestRevision` causes on `driver`
         // is the only thing that can start the manager's pass. RED: delete the
         // `scheduleAutovisorWake()` call from `engineForTask`'s state observer.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         _ = await makeCompletedStartupTask()            // the condition to be noticed
         let driver = await makeCompletedStartupTask()   // the task whose ENGINE will transition
         await registerRoles(["r"], onTeamOf: driver)
         XCTAssertNil(sut.taskEngines[driver],
                      "premise: no engine exists yet, so nothing has transitioned")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.requestRevision(taskID: driver, roleID: "r", comment: "redo it")
 
-        let woke = await waitUntil { self.runCount(mgrID) > before }
+        let woke = await waitUntil { self.runCount(managerID) > before }
         sut.stopEngine(for: driver)
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
         XCTAssertTrue(woke, "an engine transition must reach the Autovisor on its own — the "
             + "manager cannot depend on a window being open to be told anything")
     }
@@ -379,45 +379,45 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     }
 
     func testFailedTask_noEngineEntry_wakesParkedManager() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let failedID = await makeEnginelessFailedTask()
 
         XCTAssertEqual(sut.snapshot?.tasksIndex.tasks.first(where: { $0.id == failedID })?.status,
                        .failed, "an engine-less failed step must derive to .failed in the index")
         XCTAssertNil(sut.taskEngineStates[failedID],
                      "precondition: no engine-state entry (a generation failure creates none)")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a failed task with no engine entry must wake the parked manager — the create_team-failure case")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testFailedTask_autovisorDisabled_noWake() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = false }
         _ = await makeEnginelessFailedTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "with the Autovisor disabled the wake must self-guard to a no-op")
     }
 
     func testFailedTask_alreadyInBaseline_notReWaked() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let failedID = await makeEnginelessFailedTask()
         sut.autovisorLastPassAttentionKeys = [
             NTMSOrchestrator.AutovisorAttentionKey(taskID: failedID, trigger: .failed)
         ]
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "an already-reviewed failed condition is not re-delivered (deliver-once)")
     }
 
@@ -429,7 +429,7 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     /// failure sees it as not-fresh and bails — no second `createNewRun`. Mirrors
     /// `testFreshWake_recordsPassSnapshot_forConcurrentWakeSerialization` for `.failed`.
     func testFailedTask_freshWake_recordsBaselineForSerialization() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let failedID = await makeEnginelessFailedTask()
 
         await sut.wakeAutovisorForEvents()
@@ -438,7 +438,7 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
             sut.autovisorLastPassAttentionKeys.contains(
                 NTMSOrchestrator.AutovisorAttentionKey(taskID: failedID, trigger: .failed)),
             "the fresh-pass wake must record the failed condition as the deliver-once baseline")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// The real `create_team` failure sits on a CHAT-mode placeholder team. The
@@ -446,7 +446,7 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     /// still derives `.failed` and wakes the manager — a chat-mode override must
     /// never swallow a failure.
     func testFailedTask_chatModeTask_derivesFailedAndWakes() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         guard let chatID = sut.snapshot?.workFolder.teams
             .first(where: { $0.isChatMode && !$0.isHiddenFromPickers })?.id else {
             XCTFail("a bundled chat-mode team must exist"); return
@@ -456,29 +456,29 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
         XCTAssertEqual(sut.loadedTask(failedID)?.isChatMode, true, "precondition: chat-mode task")
         XCTAssertEqual(sut.snapshot?.tasksIndex.tasks.first(where: { $0.id == failedID })?.status,
                        .failed, "a chat-mode failure still derives .failed (override is .done-only)")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a chat-mode failed task must still wake the manager")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// The manager may have NO engine entry at all (idle after app restart, or a
     /// pass that fully ended). A fresh `.failed` condition must still wake it — the
     /// `startAutovisorPass` idle path (no parked engine to stop) reaches `startRun`.
     func testFailedTask_idleManagerNoEngineEntry_wakesFreshPass() async {
-        let mgrID = await parkedManager()
-        sut.engineState[mgrID] = nil   // fully idle — not parked, not running
+        let managerID = await parkedManager()
+        sut.engineState[managerID] = nil   // fully idle — not parked, not running
         _ = await makeEnginelessFailedTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "an idle (no-engine-entry) manager must wake on a fresh failure")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// Safety of the broadened trigger: the new `allTaskStatuses` observer fires on
@@ -487,17 +487,17 @@ final class AutovisorCompletionWakeTests: NTMSOrchestratorTestBase, @unchecked S
     /// succeeds or fails) matches no trigger, so it must NOT wake the manager — only
     /// the terminal `.failed` does. Guards against the observer over-waking.
     func testRunningEnginelessTask_doesNotWake() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let runningID = await makeEnginelessTask(status: .running)
         sut.autovisorSeenTaskIDs.insert(runningID)   // defensive: onTaskCreated can't fire
 
         XCTAssertEqual(sut.snapshot?.tasksIndex.tasks.first(where: { $0.id == runningID })?.status,
                        .running, "precondition: a still-generating task derives .running, not .failed")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "a still-generating (.running) task matches no trigger — the status-change observer must not spuriously wake the manager")
     }
 }

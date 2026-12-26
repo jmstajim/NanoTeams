@@ -40,26 +40,56 @@ nonisolated enum ApprovalGatedAvailability: Hashable, Sendable {
         return false
     }
 
-    static func forBash(mode: BashExecutionMode, humanPresent: Bool) -> ApprovalGatedAvailability {
-        switch mode {
-        case .off: return .withheld(.switchedOff)
-        // Step 1b of `BashPermissionService.evaluate` asks ABOVE the read-only bypass: the user
-        // opted into confirming every command, so with no one to confirm, nothing runs.
-        case .manual: return humanPresent ? .available : .withheld(.noApprover)
-        case .semiAutomatic: return humanPresent ? .available : .readOnlyUnattended
-        case .auto: return .available
+    fileprivate enum ModeTier {
+        case off
+        case manual
+        case semiAutomatic
+        case auto
+    }
+
+    private static func resolve(_ tier: ModeTier, humanPresent: Bool) -> ApprovalGatedAvailability {
+        switch tier {
+        case .off: .withheld(.switchedOff)
+        case .manual: humanPresent ? .available : .withheld(.noApprover)
+        case .semiAutomatic: humanPresent ? .available : .readOnlyUnattended
+        case .auto: .available
         }
     }
 
+    /// Availability for `bash`.
+    /// Step 1b of `BashPermissionService.evaluate` asks ABOVE the read-only bypass: the user
+    /// opted into confirming every command, so with no one to confirm, nothing runs.
+    static func forBash(mode: BashExecutionMode, humanPresent: Bool) -> ApprovalGatedAvailability {
+        resolve(mode.approvalTier, humanPresent: humanPresent)
+    }
+
+    /// Availability for computer-use tools.
+    /// Manual confirms the FIRST capture with the human (`ComputerUsePermissionService`
+    /// step 7), and a refused capture never counts as having occurred — so with no human
+    /// there is never a screenshot, and a scroll without one errors out on its own.
     static func forComputerUse(mode: ComputerUseMode, humanPresent: Bool) -> ApprovalGatedAvailability {
-        switch mode {
-        case .off: return .withheld(.switchedOff)
-        // Manual confirms the FIRST capture with the human (`ComputerUsePermissionService`
-        // step 7), and a refused capture never counts as having occurred — so with no human
-        // there is never a screenshot, and a scroll without one errors out on its own.
-        case .manual: return humanPresent ? .available : .withheld(.noApprover)
-        case .semiAutomatic: return humanPresent ? .available : .readOnlyUnattended
-        case .auto: return .available
+        resolve(mode.approvalTier, humanPresent: humanPresent)
+    }
+}
+
+nonisolated extension BashExecutionMode {
+    fileprivate var approvalTier: ApprovalGatedAvailability.ModeTier {
+        switch self {
+        case .off: .off
+        case .manual: .manual
+        case .semiAutomatic: .semiAutomatic
+        case .auto: .auto
+        }
+    }
+}
+
+nonisolated extension ComputerUseMode {
+    fileprivate var approvalTier: ApprovalGatedAvailability.ModeTier {
+        switch self {
+        case .off: .off
+        case .manual: .manual
+        case .semiAutomatic: .semiAutomatic
+        case .auto: .auto
         }
     }
 }

@@ -82,7 +82,11 @@ nonisolated struct MCPLiveCatalogueIndex: Sendable {
             return .published(current: current)
         }
         // Not published. Which refusal depends on whether the server could bring it back.
-        switch statusByServerID[called.serverID] {
+        return refusalForUnpublished(serverID: called.serverID)
+    }
+
+    private func refusalForUnpublished(serverID: UUID) -> MCPLiveStanding {
+        switch statusByServerID[serverID] {
         case nil:
             // Removed from the list: its id never comes back — a server added later is another
             // one — so the tool is gone for the rest of the step, which is what "changed" says.

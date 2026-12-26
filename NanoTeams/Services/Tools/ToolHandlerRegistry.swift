@@ -168,13 +168,7 @@ nonisolated enum ToolHandlerRegistry {
     /// `delegate_to_team`'s description). Used by `RoleEditorMutations` at
     /// save time and by `NTMSRepository.normalizeDelegationToolset` at load
     /// time — single source of truth keeps the two enforcement points in sync.
-    static let delegationToolsExcludedFromToolIDs: Set<String> = [
-        ToolNames.delegateToTeam,
-        ToolNames.cancelDelegation,
-        ToolNames.resumeDelegation,
-        ToolNames.forwardToTeam,
-        "list_teams",
-    ]
+    static let delegationToolsExcludedFromToolIDs: Set<String> = ToolNames.delegationToolsExcludedFromToolIDs
 
     /// Tool names in a given category. Stable, single source of truth.
     ///

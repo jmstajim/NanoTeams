@@ -49,7 +49,7 @@ struct ExternalAgentsSettingsView: View {
             presenceByAgent: presence,
             openTasksByAgent: openCounts,
             bashWarnings: store.activeBashSecurityWarnings,
-            inheritedTokenAtLaunch: NanoTeamsLauncher.inheritedTokenAtLaunch
+            inheritedTokenAtLaunch: HostedMCPStdioRelay.inheritedTokenAtLaunch
         )
     }
 

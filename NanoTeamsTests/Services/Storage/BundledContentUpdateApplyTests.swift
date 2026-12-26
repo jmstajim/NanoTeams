@@ -124,10 +124,10 @@ final class BundledContentUpdateApplyTests: XCTestCase {
         let result = reconcile(teams: &teams, tools: &tools)
 
         XCTAssertTrue(result.touched)
-        let cfg = try XCTUnwrap(SystemTemplates.templateConfigs["faang"])
-        XCTAssertEqual(teams[0].systemPromptTemplate, cfg.system)
-        XCTAssertEqual(teams[0].consultationPromptTemplate, cfg.consultation)
-        XCTAssertEqual(teams[0].meetingPromptTemplate, cfg.meeting)
+        let config = try XCTUnwrap(SystemTemplates.templateConfigs["faang"])
+        XCTAssertEqual(teams[0].systemPromptTemplate, config.system)
+        XCTAssertEqual(teams[0].consultationPromptTemplate, config.consultation)
+        XCTAssertEqual(teams[0].meetingPromptTemplate, config.meeting)
     }
 
     // MARK: - Team settings

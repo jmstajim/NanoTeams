@@ -16,8 +16,10 @@ nonisolated enum ControlActor: Codable, Hashable, Sendable {
     /// Whether this is the external agent `agentID` — what makes an event about the action an
     /// echo for that agent: it already has the result from its own call.
     func isExternalAgent(_ agentID: UUID) -> Bool {
-        if case .externalAgent(let identity) = self { return identity.id == agentID }
-        return false
+        switch self {
+        case .person, .builtInAutovisor: false
+        case .externalAgent(let identity): identity.id == agentID
+        }
     }
 
     /// Whether an automated supervisor — the built-in Autovisor or an external agent — acted. A

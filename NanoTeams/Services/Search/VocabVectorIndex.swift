@@ -184,7 +184,7 @@ nonisolated struct VocabVectorIndex: Sendable {
     /// still return `[]` rather than reading out-of-bounds memory.
     func nearestTokens(
         to queryVec: [Float],
-        k: Int,
+        limit: Int,
         threshold: Float,
         excluding: Set<String> = []
     ) -> [(token: String, score: Float)] {
@@ -196,7 +196,7 @@ nonisolated struct VocabVectorIndex: Sendable {
             print("[VocabVectorIndex] nearestTokens dim mismatch: query=\(queryVec.count), index=\(meta.dims)")
             return []
         }
-        guard !vectors.isEmpty, k > 0 else {
+        guard !vectors.isEmpty, limit > 0 else {
             return []
         }
         let count = meta.tokenMap.count
@@ -226,8 +226,8 @@ nonisolated struct VocabVectorIndex: Sendable {
         // Sort descending by score, take top k. For typical k ≤ 20 and hit
         // counts up to a few hundred, full sort is cheaper than a heap.
         hits.sort { $0.score > $1.score }
-        if hits.count > k {
-            return Array(hits.prefix(k))
+        if hits.count > limit {
+            return Array(hits.prefix(limit))
         }
         return hits
     }
@@ -344,20 +344,20 @@ nonisolated enum VocabVectorBinaryCodec {
 /// vectors come through unchanged — they produce a zero dot product with
 /// anything, which is the correct "no similarity" outcome.
 nonisolated enum VectorMath {
-    static func normalize(_ v: [Float]) -> [Float] {
-        guard !v.isEmpty else { return v }
+    static func normalize(_ vector: [Float]) -> [Float] {
+        guard !vector.isEmpty else { return vector }
         var magnitude: Float = 0
-        v.withUnsafeBufferPointer { buf in
-            vDSP_svesq(buf.baseAddress!, 1, &magnitude, vDSP_Length(v.count))
+        vector.withUnsafeBufferPointer { buf in
+            vDSP_svesq(buf.baseAddress!, 1, &magnitude, vDSP_Length(vector.count))
         }
         let norm = sqrt(magnitude)
-        guard norm > 0 else { return v }
-        var out = [Float](repeating: 0, count: v.count)
+        guard norm > 0 else { return vector }
+        var out = [Float](repeating: 0, count: vector.count)
         var scale: Float = 1 / norm
-        v.withUnsafeBufferPointer { inBuf in
+        vector.withUnsafeBufferPointer { inBuf in
             out.withUnsafeMutableBufferPointer { outBuf in
                 vDSP_vsmul(inBuf.baseAddress!, 1, &scale,
-                           outBuf.baseAddress!, 1, vDSP_Length(v.count))
+                           outBuf.baseAddress!, 1, vDSP_Length(vector.count))
             }
         }
         return out

@@ -102,4 +102,34 @@ final class BubbleInputsTests: XCTestCase {
         let b = BubbleInputs.streaming(content: "x", thinking: nil, processingStatus: nil, hasStreamActivity: true, isStreamingToolCall: true, isCompacting: false)
         XCTAssertNotEqual(a, b, "Tool-call flag flip must propagate through Equatable — the streaming poll relies on it.")
     }
+
+    func testIsCompacting_reflectsStreamingPayload_andIsAlwaysFalseWhenCommitted() async {
+        let compacting = BubbleInputs.streaming(
+            content: "live",
+            thinking: nil,
+            processingStatus: nil,
+            hasStreamActivity: true,
+            isStreamingToolCall: false,
+            isCompacting: true
+        )
+        let idle = BubbleInputs.streaming(
+            content: "live",
+            thinking: nil,
+            processingStatus: nil,
+            hasStreamActivity: true,
+            isStreamingToolCall: false,
+            isCompacting: false
+        )
+        let committed = BubbleInputs.committed(
+            content: "final",
+            thinking: nil,
+            attachmentPaths: [],
+            clippedTexts: []
+        )
+
+        XCTAssertTrue(compacting.isCompacting)
+        XCTAssertFalse(idle.isCompacting)
+        XCTAssertFalse(committed.isCompacting)
+        XCTAssertNotEqual(compacting, idle)
+    }
 }

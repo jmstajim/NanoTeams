@@ -104,41 +104,16 @@ extension TaskSnapshotService {
         guard let content = try? String(contentsOf: dotGit, encoding: .utf8) else {
             return []
         }
+        return collectLinkedGitInfoExcludes(from: content, in: workFolder)
+    }
 
+    private func collectLinkedGitInfoExcludes(from content: String, in workFolder: URL) -> [URL] {
         var results: [URL] = []
         for line in content.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("gitdir:") else { continue }
-            let rawPath = trimmed.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
-            guard !rawPath.isEmpty else { continue }
-
-            let gitdirURL: URL
-            if rawPath.hasPrefix("/") {
-                gitdirURL = URL(fileURLWithPath: rawPath).standardizedFileURL
-            } else {
-                gitdirURL = workFolder.appendingPathComponent(rawPath).standardizedFileURL
+            guard let gitdirURL = resolveLinkedGitdirURL(from: line, in: workFolder) else { continue }
+            if let commonExclude = resolveCommonGitInfoExclude(for: gitdirURL) {
+                results.append(commonExclude)
             }
-
-            // In git worktrees, commondir points back to the common .git directory
-            let commondirFile = gitdirURL.appendingPathComponent("commondir")
-            if fileManager.fileExists(atPath: commondirFile.path),
-               let commonContent = try? String(contentsOf: commondirFile, encoding: .utf8) {
-                let commonTrimmed = commonContent.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !commonTrimmed.isEmpty {
-                    let commonGitDir: URL
-                    if commonTrimmed.hasPrefix("/") {
-                        commonGitDir = URL(fileURLWithPath: commonTrimmed).standardizedFileURL
-                    } else {
-                        commonGitDir = gitdirURL.appendingPathComponent(commonTrimmed).standardizedFileURL
-                    }
-                    let commonExclude = commonGitDir.appendingPathComponent("info/exclude")
-                    if fileManager.fileExists(atPath: commonExclude.path) {
-                        results.append(commonExclude)
-                    }
-                }
-            }
-
-            // Also check gitdir directly (for submodules, or worktrees with direct info/exclude)
             let directExclude = gitdirURL.appendingPathComponent("info/exclude")
             let existingExcludeSet: Set<URL> = Set(results)
             if fileManager.fileExists(atPath: directExclude.path) && !existingExcludeSet.contains(directExclude) {
@@ -146,6 +121,31 @@ extension TaskSnapshotService {
             }
         }
         return results
+    }
+
+    private func resolveLinkedGitdirURL(from line: String, in workFolder: URL) -> URL? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("gitdir:") else { return nil }
+        let rawPath = trimmed.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+        guard !rawPath.isEmpty else { return nil }
+        return rawPath.hasPrefix("/")
+            ? URL(fileURLWithPath: rawPath).standardizedFileURL
+            : workFolder.appendingPathComponent(rawPath).standardizedFileURL
+    }
+
+    private func resolveCommonGitInfoExclude(for gitdirURL: URL) -> URL? {
+        let commondirFile = gitdirURL.appendingPathComponent("commondir")
+        guard fileManager.fileExists(atPath: commondirFile.path),
+              let commonContent = try? String(contentsOf: commondirFile, encoding: .utf8) else {
+            return nil
+        }
+        let commonTrimmed = commonContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !commonTrimmed.isEmpty else { return nil }
+        let commonGitDir = commonTrimmed.hasPrefix("/")
+            ? URL(fileURLWithPath: commonTrimmed).standardizedFileURL
+            : gitdirURL.appendingPathComponent(commonTrimmed).standardizedFileURL
+        let commonExclude = commonGitDir.appendingPathComponent("info/exclude")
+        return fileManager.fileExists(atPath: commonExclude.path) ? commonExclude : nil
     }
 
     /// The content of `snapshots.git/info/exclude` for the work tree as it is now.
@@ -231,12 +231,12 @@ extension TaskSnapshotService {
             "--exclude-standard",
             "-z"
         ]
-        guard let res = try? await runPrivateGit(args, in: workFolder, gitDir: gitDir),
-              res.exitCode == 0,
-              !res.stdoutData.isEmpty else {
+        guard let result = try? await runPrivateGit(args, in: workFolder, gitDir: gitDir),
+              result.exitCode == 0,
+              !result.stdoutData.isEmpty else {
             return
         }
-        let ignoredPaths = parseNullDelimitedTokens(data: res.stdoutData)
+        let ignoredPaths = parseNullDelimitedTokens(data: result.stdoutData)
         guard !ignoredPaths.isEmpty else { return }
 
         let batchSize = 50
@@ -290,9 +290,9 @@ extension TaskSnapshotService {
             addArgs.append("--")
             addArgs.append(contentsOf: addExclusions)
         }
-        let addRes = try await runPrivateGit(addArgs, in: workFolder, gitDir: gitDir)
-        if addRes.exitCode != 0 {
-            throw ExternalAutovisorError("Snapshot add failed: \(addRes.stderr)", code: .commandFailed)
+        let addResult = try await runPrivateGit(addArgs, in: workFolder, gitDir: gitDir)
+        if addResult.exitCode != 0 {
+            throw ExternalAutovisorError("Snapshot add failed: \(addResult.stderr)", code: .commandFailed)
         }
 
         var notShown: [String] = []
@@ -302,16 +302,16 @@ extension TaskSnapshotService {
                 exclusions: exclusions, embedded: Set(scan.embeddedRepositories), startRef: startRef)
         }
 
-        let treeRes = try await runPrivateGit(
+        let treeResult = try await runPrivateGit(
             ["--git-dir=\(gitDir.path)", "--work-tree=\(workFolder.path)", "write-tree"],
             in: workFolder,
             gitDir: gitDir
         )
-        if treeRes.exitCode != 0 {
-            throw ExternalAutovisorError("Snapshot write-tree failed: \(treeRes.stderr)", code: .commandFailed)
+        if treeResult.exitCode != 0 {
+            throw ExternalAutovisorError("Snapshot write-tree failed: \(treeResult.stderr)", code: .commandFailed)
         }
         return StagedTree(
-            tree: treeRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
+            tree: treeResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
             embeddedRepositories: scan.embeddedRepositories,
             notShown: notShown,
             currentRules: current

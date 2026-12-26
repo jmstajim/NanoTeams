@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 // MARK: - Activity Notification Type
 
@@ -64,32 +64,6 @@ nonisolated enum ActivityNotificationType: Hashable {
         }
     }
 
-    func color(isChatMode: Bool) -> Color {
-        switch self {
-        case .supervisorInput: return isChatMode ? Colors.textTertiary : Colors.warning
-        case .failed: return Colors.error
-        // A Pause is the one action that stops the work, and wears the colour a paused role does.
-        case .supervisorEvent(let event, _): return event.kind == .runPaused ? Colors.warning : Colors.success
-        }
-    }
-
-    /// Pre-computed tint fill paired with ``color(isChatMode:)``, for the card background
-    /// behind the notification body.
-    ///
-    /// A second switch rather than `color(...).opacity(...)`: the notification types resolve
-    /// to a CLOSED set of three tokens, so every tint is known ahead of time and the design
-    /// system already ships it. `DynamicTintOpacity` is reserved for colours that arrive as a
-    /// parameter — see `ActivityFeedIconAvatar`, which takes one.
-    func tintColor(isChatMode: Bool) -> Color {
-        switch self {
-        case .supervisorInput: return isChatMode ? Colors.neutralTint : Colors.warningTint
-        case .failed: return Colors.errorTint
-        // A card's block. An event is no card (`SupervisorEventRow`), so this arm only
-        // completes the switch.
-        case .supervisorEvent: return Colors.successTint
-        }
-    }
-
     func title(for role: Role, isChatMode: Bool = false) -> String {
         switch self {
         case .supervisorInput(_, let answer, _, _, _, _, _, _, _):
@@ -137,44 +111,37 @@ nonisolated enum TeamActivityTimelineItem: Identifiable {
 
     var id: String {
         switch self {
-        case .llmMessage(let msg, _, _, let taskID):
-            return "msg-\(taskID)-\(msg.id)"
+        case .llmMessage(let message, _, _, let taskID):
+            return "msg-\(taskID)-\(message.id)"
         case .toolCall(let call, _, _, let taskID):
             return "tool-\(taskID)-\(call.id)"
         case .artifact(let artifact, _, let stepID, let taskID):
-            // Identity = `taskID + the artifact's path RELATIVE TO the task root`.
-            // The persisted `relativePath` is rooted at `.nanoteams/`
-            // (e.g. `tasks/9/runs/0/roles/frontend_step/artifact_index_html.md`,
-            //  or `tasks/5/subtasks/6/runs/0/roles/X/artifact_Y.md` for delegated children).
-            // Stripping everything up to and including `/{taskID}/` yields the
-            // run/role/artifact path that uniquely identifies the artifact within
-            // the task — different roles get different role-dirs, so paths can't
-            // collide. Falls back to `stepID + slug` for transient artifacts not
-            // yet persisted. Pinned by `TimelineArtifactIDCollisionTests`.
-            let resolvedPath = TeamActivityTimelineItem.pathWithinTask(
-                relativePath: artifact.relativePath, taskID: taskID
-            ) ?? "\(stepID)/\(artifact.id)"
-            return "art-\(taskID)-\(resolvedPath)"
-        case .meetingMessage(let msg, _, let taskID):
-            return "meeting-\(taskID)-\(msg.id)"
+            return Self.artifactID(artifact: artifact, stepID: stepID, taskID: taskID)
+        case .meetingMessage(let message, _, let taskID):
+            return "meeting-\(taskID)-\(message.id)"
         case .changeRequest(let request, _, let taskID):
             return "cr-\(taskID)-\(request.id)"
         case .notification(let stepID, _, let type, let createdAt, let taskID):
-            let typeKey: String
-            switch type {
-            case .supervisorInput(_, _, _, _, let tcID, _, _, _, _): typeKey = "input-\(tcID.uuidString)"
-            // Fold the failure timestamp into the id so it stays stable-unique if the
-            // same task ever renders multiple runs' `.failed` steps together (they
-            // share `stepID` = roleID). A bare "fail" key would collide and trip
-            // ForEach's stable-id rule (#22). `createdAt` here is `step.completedAt`
-            // (set atomically on failure; falls back to `updatedAt` only if unset), so
-            // it's stable per failed-step instance.
-            case .failed: typeKey = "fail-\(createdAt.timeIntervalSinceReferenceDate)"
-            case .supervisorEvent(let event, _): typeKey = "sup-event-\(event.id.uuidString)"
-            }
-            return "notif-\(taskID)-\(stepID)-\(typeKey)"
+            return "notif-\(taskID)-\(stepID)-\(Self.notificationTypeKey(type, createdAt: createdAt))"
         case .supervisorTask(_, _, _, _, _, _, let taskID, _):
             return "supervisor-task-\(taskID)"
+        }
+    }
+
+    private static func artifactID(artifact: Artifact, stepID: String, taskID: Int) -> String {
+        let resolvedPath = pathWithinTask(relativePath: artifact.relativePath, taskID: taskID)
+            ?? "\(stepID)/\(artifact.id)"
+        return "art-\(taskID)-\(resolvedPath)"
+    }
+
+    private static func notificationTypeKey(_ type: ActivityNotificationType, createdAt: Date) -> String {
+        switch type {
+        case .supervisorInput(_, _, _, _, let toolCallID, _, _, _, _):
+            return "input-\(toolCallID.uuidString)"
+        case .failed:
+            return "fail-\(createdAt.timeIntervalSinceReferenceDate)"
+        case .supervisorEvent(let event, _):
+            return "sup-event-\(event.id.uuidString)"
         }
     }
 
@@ -214,7 +181,7 @@ nonisolated enum TeamActivityTimelineItem: Identifiable {
         case .llmMessage(_, let role, _, _): return role.baseID
         case .toolCall(_, let role, _, _): return role.baseID
         case .artifact(_, let role, _, _): return role.baseID
-        case .meetingMessage(let msg, _, _): return msg.role.baseID
+        case .meetingMessage(let message, _, _): return message.role.baseID
         case .notification: return nil
         case .changeRequest: return nil
         case .supervisorTask: return Role.supervisor.baseID
@@ -237,14 +204,14 @@ nonisolated enum TeamActivityTimelineItem: Identifiable {
 
     var createdAt: Date {
         switch self {
-        case .llmMessage(let msg, _, _, _):
-            return msg.createdAt
+        case .llmMessage(let message, _, _, _):
+            return message.createdAt
         case .toolCall(let call, _, _, _):
             return call.createdAt
         case .artifact(let artifact, _, _, _):
             return artifact.createdAt
-        case .meetingMessage(let msg, _, _):
-            return msg.createdAt
+        case .meetingMessage(let message, _, _):
+            return message.createdAt
         case .changeRequest(let request, _, _):
             return request.createdAt
         case .notification(_, _, _, let date, _):
@@ -260,8 +227,8 @@ nonisolated enum TeamActivityTimelineItem: Identifiable {
     /// while the preview is still alive. The caller decides whether to pin such
     /// items to the bottom of the feed.
     func isStreamingItem(isStreaming: (UUID) -> Bool) -> Bool {
-        if case .llmMessage(let msg, _, _, _) = self {
-            return isStreaming(msg.id)
+        if case .llmMessage(let message, _, _, _) = self {
+            return isStreaming(message.id)
         }
         return false
     }

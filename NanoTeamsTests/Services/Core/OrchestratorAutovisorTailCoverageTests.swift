@@ -848,6 +848,13 @@ final class BOrchDownloadedModelReadTests: NTMSOrchestratorTestBase, @unchecked 
                        ["http://localhost:1234", "http://localhost:1234"],
                        "both reads must carry the caller's endpoint")
     }
+
+    func testDeleteAutovisor_whenManagerMissingFromIndex_clearsState() async {
+        await sut.openWorkFolder(tempDir)
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = 999_888 }
+        await sut.deleteAutovisor()
+        XCTAssertNil(sut.snapshot?.workFolder.state.autovisorTaskID)
+    }
 }
 
 /// Records what each read was asked about. File-private, so it cannot collide with

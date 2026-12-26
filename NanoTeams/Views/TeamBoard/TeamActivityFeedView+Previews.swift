@@ -632,7 +632,7 @@ import SwiftUI
 
     // 1. Streaming — processing progress (loader + "Processing 42%")
     let processingStepID = UUID().uuidString
-    let processingMsgID = UUID()
+    let processingMessageID = UUID()
     let processingStep = StepExecution(
         id: processingStepID,
         role: .techLead,
@@ -640,13 +640,13 @@ import SwiftUI
         expectedArtifacts: ["Implementation Plan"],
         status: .running,
         llmConversation: [
-            LLMMessage(id: processingMsgID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
+            LLMMessage(id: processingMessageID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
         ]
     )
 
     // 2. Streaming — empty (loader, waiting for first token)
     let emptyStreamStepID = UUID().uuidString
-    let emptyStreamMsgID = UUID()
+    let emptyStreamMessageID = UUID()
     let emptyStreamStep = StepExecution(
         id: emptyStreamStepID,
         role: .productManager,
@@ -654,13 +654,13 @@ import SwiftUI
         expectedArtifacts: ["Product Requirements"],
         status: .running,
         llmConversation: [
-            LLMMessage(id: emptyStreamMsgID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
+            LLMMessage(id: emptyStreamMessageID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
         ]
     )
 
     // 3. Streaming — thinking only (loader in thinking header)
     let thinkingStreamStepID = UUID().uuidString
-    let thinkingStreamMsgID = UUID()
+    let thinkingStreamMessageID = UUID()
     let thinkingStreamStep = StepExecution(
         id: thinkingStreamStepID,
         role: .softwareEngineer,
@@ -668,13 +668,13 @@ import SwiftUI
         expectedArtifacts: ["Engineering Notes"],
         status: .running,
         llmConversation: [
-            LLMMessage(id: thinkingStreamMsgID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
+            LLMMessage(id: thinkingStreamMessageID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
         ]
     )
 
     // 4. Streaming — content arriving (loader in header row)
     let contentStreamStepID = UUID().uuidString
-    let contentStreamMsgID = UUID()
+    let contentStreamMessageID = UUID()
     let contentStreamStep = StepExecution(
         id: contentStreamStepID,
         role: .techLead,
@@ -682,7 +682,7 @@ import SwiftUI
         expectedArtifacts: ["Implementation Plan"],
         status: .running,
         llmConversation: [
-            LLMMessage(id: contentStreamMsgID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
+            LLMMessage(id: contentStreamMessageID, createdAt: MonotonicClock.shared.now(), role: .assistant, content: "")
         ]
     )
 
@@ -729,19 +729,19 @@ import SwiftUI
     // Configure streaming states
     let _ = {
         // 1. Processing progress
-        streaming.beginStreaming(stepID: processingStepID, taskID: 0, messageID: processingMsgID, role: .techLead)
+        streaming.beginStreaming(stepID: processingStepID, taskID: 0, messageID: processingMessageID, role: .techLead)
         streaming.updateProcessingStatus(stepID: processingStepID, taskID: 0, status: .fraction(0.42))
 
         // 2. Empty streaming (no content, no thinking, no progress)
-        streaming.beginStreaming(stepID: emptyStreamStepID, taskID: 0, messageID: emptyStreamMsgID, role: .productManager)
+        streaming.beginStreaming(stepID: emptyStreamStepID, taskID: 0, messageID: emptyStreamMessageID, role: .productManager)
 
         // 3. Thinking only (no content yet)
-        streaming.beginStreaming(stepID: thinkingStreamStepID, taskID: 0, messageID: thinkingStreamMsgID, role: .softwareEngineer)
+        streaming.beginStreaming(stepID: thinkingStreamStepID, taskID: 0, messageID: thinkingStreamMessageID, role: .softwareEngineer)
         streaming.appendThinking(stepID: thinkingStreamStepID, taskID: 0, content: "I need to analyze the project structure and understand the existing codebase before writing any code...")
 
         // 4. Content arriving
-        streaming.beginStreaming(stepID: contentStreamStepID, taskID: 0, messageID: contentStreamMsgID, role: .techLead)
-        streaming.append(stepID: contentStreamStepID, taskID: 0, messageID: contentStreamMsgID, role: .techLead, content: "Based on the requirements, I propose the following architecture for the notification system...")
+        streaming.beginStreaming(stepID: contentStreamStepID, taskID: 0, messageID: contentStreamMessageID, role: .techLead)
+        streaming.append(stepID: contentStreamStepID, taskID: 0, messageID: contentStreamMessageID, role: .techLead, content: "Based on the requirements, I propose the following architecture for the notification system...")
     }()
 
     TeamActivityFeedView(

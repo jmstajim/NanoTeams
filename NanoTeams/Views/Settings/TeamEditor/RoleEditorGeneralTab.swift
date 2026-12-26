@@ -16,10 +16,10 @@ struct RoleEditorGeneralTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 SettingsCard(header: "Identity") {
-                    VStack(alignment: .leading, spacing: Spacing.s) {
-                        HStack(spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.small) {
+                        HStack(spacing: Spacing.medium) {
                             IconPickerButton(
                                 selectedIcon: $editorState.roleIcon,
                                 iconForeground: resolvedIconForeground,
@@ -54,7 +54,7 @@ struct RoleEditorGeneralTab: View {
                     }
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -68,7 +68,7 @@ private struct ColorPaletteRow: View {
     @Binding var selectedHex: String
     let label: String
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text(label)
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)

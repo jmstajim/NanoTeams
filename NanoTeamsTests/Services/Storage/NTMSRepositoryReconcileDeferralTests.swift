@@ -65,16 +65,16 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
     private func seedStaleFAANGPrompt() throws -> Fixture {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let teamIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let roleIdx = try XCTUnwrap(
-            teamsFile.teams[teamIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let teamIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let roleIndex = try XCTUnwrap(
+            teamsFile.teams[teamIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
         let fixture = Fixture(
-            teamID: teamsFile.teams[teamIdx].id,
-            roleID: teamsFile.teams[teamIdx].roles[roleIdx].id,
-            bundledPrompt: teamsFile.teams[teamIdx].roles[roleIdx].prompt
+            teamID: teamsFile.teams[teamIndex].id,
+            roleID: teamsFile.teams[teamIndex].roles[roleIndex].id,
+            bundledPrompt: teamsFile.teams[teamIndex].roles[roleIndex].prompt
         )
-        teamsFile.teams[teamIdx].roles[roleIdx].prompt = Self.staleEdit
+        teamsFile.teams[teamIndex].roles[roleIndex].prompt = Self.staleEdit
         try store.write(teamsFile, to: paths.teamsJSON)
         return fixture
     }
@@ -462,8 +462,8 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         state.activeTaskID = nil
         try store.write(state, to: paths.workFolderJSON)
 
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
-        let report = try XCTUnwrap(ctx.bundledUpdate)
+        let context = try sut.openOrCreateWorkFolder(at: root)
+        let report = try XCTUnwrap(context.bundledUpdate)
 
         XCTAssertEqual(report.deferred.count, 1, "one team, not one entry per task")
         let entry = try XCTUnwrap(report.deferred.first)
@@ -514,20 +514,20 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
 
         // FAANG is the team actually running; Startup must stay untouched-by-deferral.
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let faangID = teamsFile.teams[faangIdx].id
-        let seIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let faangID = teamsFile.teams[faangIndex].id
+        let seIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        let seRoleID = teamsFile.teams[faangIdx].roles[seIdx].id
-        teamsFile.teams[faangIdx].roles[seIdx].prompt = Self.staleEdit
+        let seRoleID = teamsFile.teams[faangIndex].roles[seIndex].id
+        teamsFile.teams[faangIndex].roles[seIndex].prompt = Self.staleEdit
 
-        let startupIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "startup" })
-        let startupSEIdx = try XCTUnwrap(
-            teamsFile.teams[startupIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let startupIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "startup" })
+        let startupSEIndex = try XCTUnwrap(
+            teamsFile.teams[startupIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        let startupBundledPrompt = teamsFile.teams[startupIdx].roles[startupSEIdx].prompt
-        teamsFile.teams[startupIdx].roles[startupSEIdx].prompt = Self.staleEdit
+        let startupBundledPrompt = teamsFile.teams[startupIndex].roles[startupSEIndex].prompt
+        teamsFile.teams[startupIndex].roles[startupSEIndex].prompt = Self.staleEdit
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // The run is PINNED to FAANG while `preferredTeamID` still names a team
@@ -624,13 +624,13 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         // Whatever team is first is what `activeTeam` resolves to.
-        let firstIdx = 0
-        let firstTeamID = teamsFile.teams[firstIdx].id
-        let roleIdx = try XCTUnwrap(
-            teamsFile.teams[firstIdx].roles.firstIndex { !$0.isSupervisor }
+        let firstIndex = 0
+        let firstTeamID = teamsFile.teams[firstIndex].id
+        let roleIndex = try XCTUnwrap(
+            teamsFile.teams[firstIndex].roles.firstIndex { !$0.isSupervisor }
         )
-        let roleID = teamsFile.teams[firstIdx].roles[roleIdx].id
-        teamsFile.teams[firstIdx].roles[roleIdx].prompt = Self.staleEdit
+        let roleID = teamsFile.teams[firstIndex].roles[roleIndex].id
+        teamsFile.teams[firstIndex].roles[roleIndex].prompt = Self.staleEdit
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // No generatedTeam, no run pin, no preferredTeamID — the legacy shape.
@@ -726,11 +726,11 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         // FAANG deferred. Now edit a DIFFERENT team that did reconcile.
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let otherIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "startup" })
-        let otherRoleIdx = try XCTUnwrap(
-            teamsFile.teams[otherIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let otherIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "startup" })
+        let otherRoleIndex = try XCTUnwrap(
+            teamsFile.teams[otherIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        teamsFile.teams[otherIdx].roles[otherRoleIdx].prompt = "MY DELIBERATE EDIT"
+        teamsFile.teams[otherIndex].roles[otherRoleIndex].prompt = "MY DELIBERATE EDIT"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         _ = try sut.openOrCreateWorkFolder(at: root)
@@ -835,11 +835,11 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         // Now dirty an out-of-scope team AND leave FAANG busy.
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let otherIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "engineering" })
-        let otherRoleIdx = try XCTUnwrap(
-            teamsFile.teams[otherIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let otherIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "engineering" })
+        let otherRoleIndex = try XCTUnwrap(
+            teamsFile.teams[otherIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        teamsFile.teams[otherIdx].roles[otherRoleIdx].prompt = "OUT OF SCOPE EDIT"
+        teamsFile.teams[otherIndex].roles[otherRoleIndex].prompt = "OUT OF SCOPE EDIT"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // No version rewind — only the pending set reopens the gate.
@@ -874,13 +874,13 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
 
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let otherIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "engineering" })
-        let otherRoleIdx = try XCTUnwrap(
-            teamsFile.teams[otherIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let otherIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "engineering" })
+        let otherRoleIndex = try XCTUnwrap(
+            teamsFile.teams[otherIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
         let bundled = TeamTemplateFactory.engineering().roles
             .first { $0.systemRoleID == "softwareEngineer" }?.prompt
-        teamsFile.teams[otherIdx].roles[otherRoleIdx].prompt = "STALE"
+        teamsFile.teams[otherIndex].roles[otherRoleIndex].prompt = "STALE"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // Rewind the watermark → this is a bump, so scope widens to everything.
@@ -1048,11 +1048,11 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let mgrIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
-        let bundledManagerPrompt = autovisor.roles[mgrIdx].prompt
-        autovisor.roles[mgrIdx].prompt = "OLD BUILD PROMPT"
+        let bundledManagerPrompt = autovisor.roles[managerIndex].prompt
+        autovisor.roles[managerIndex].prompt = "OLD BUILD PROMPT"
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
 
@@ -1083,11 +1083,11 @@ final class NTMSRepositoryReconcileDeferralTests: XCTestCase {
         let afterAutovisor = try XCTUnwrap(
             after.teams.first { $0.templateID == AutovisorConstants.teamTemplateID }
         )
-        let afterMgr = try XCTUnwrap(afterAutovisor.roles.first {
+        let afterManager = try XCTUnwrap(afterAutovisor.roles.first {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
         XCTAssertEqual(
-            afterMgr.prompt, bundledManagerPrompt,
+            afterManager.prompt, bundledManagerPrompt,
             "the Autovisor carve-out must apply in the fail-closed arm too, or an enabled "
                 + "Autovisor holds the watermark on every open"
         )

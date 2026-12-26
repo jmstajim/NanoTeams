@@ -258,51 +258,40 @@ nonisolated struct MCPGrantCatalogue: Hashable, Sendable {
               let server = server(slug: slug)
         else { return .unknownServer }
 
-        // Where it stands for a person names the repair (`MCPServerStanding.of`). A server that
-        // connected without the token its configuration declares stands at `.running(.connected)`.
-        switch server.standing {
-        case .switchedOff: return .serverDisabled
-        case .offInThisFolder: return .serverOffInThisFolder
-        case .notRunning: return .serverNotRunning
-        case .needsToken: return .serverNeedsToken
+        if let unavailable = Self.unavailableState(for: server.standing) {
+            return unavailable
+        }
+        if MCPToolNaming.isServerGrant(id) {
+            return wholeServerGrantState(for: server)
+        }
+        return perToolGrantState(id: id, in: server)
+    }
+
+    private static func unavailableState(for standing: MCPServerStanding) -> MCPGrantState? {
+        switch standing {
+        case .switchedOff: .serverDisabled
+        case .offInThisFolder: .serverOffInThisFolder
+        case .notRunning: .serverNotRunning
+        case .needsToken: .serverNeedsToken
         case .running(.connecting), .running(.needsAuth), .running(.failed),
              .running(.unsupportedTransport), .running(.incompatible):
-            return .serverUnreachable
-        case .running(.connected): break
+            .serverUnreachable
+        case .running(.connected): nil
         }
-        // A whole-server grant brings the server's APPROVED tools, whichever they are. One whose
-        // server publishes tools and has not one approved brings nothing until someone reviews
-        // one — the reading a per-tool grant of any of them gets, and ahead of a re-read exactly
-        // as it is there, since the read would bring nothing back. Until 2026-09-24 it read
-        // `.live`, and the role held a grant that gave a run no tool while the badge said nothing.
-        // It waits for review only while something IS to review, read by the rule the Settings
-        // list counts with (`toolTally`): a server whose every text the person refused has
-        // nothing waiting, and says so — until 2026-10-28 it read "Waiting for review" beside a
-        // list that showed nothing to review.
-        // A server that published tools the APP could offer none of brings nothing, and says so
-        // — ahead of `.live`, which is what it read until 2026-10-28, with no badge on the role
-        // while a run got nothing. A server that publishes nothing has nothing to review: quiet,
-        // because no repair exists.
-        // While its tool list is being read again nothing of the server ships, so it brings
-        // nothing either.
-        if MCPToolNaming.isServerGrant(id) {
-            let tally = server.toolTally
-            if tally.approved == 0, tally.total > 0 {
-                return tally.toReview > 0 ? .toolUnreviewed : .everyToolRefused
-            }
-            if server.nothingItPublishesCanBeOffered { return .noToolOfferable }
-            return server.catalogueUnverified ? .catalogueBeingReread : .live
+    }
+
+    /// A whole-server grant brings the server's approved tools; review state wins ahead of a re-read.
+    private func wholeServerGrantState(for server: Server) -> MCPGrantState {
+        let tally = server.toolTally
+        if tally.approved == 0, tally.total > 0 {
+            return tally.toReview > 0 ? .toolUnreviewed : .everyToolRefused
         }
-        // A per-tool grant is answered from the listing the server last committed — which is
-        // what `tools` holds while its list is being read again — exactly as the live catalogue
-        // answers a call of it: a tool that listing does not publish, or publishes unreviewed,
-        // is missing or waiting for review whether or not the list is being read, and only a
-        // reviewed one is held back by the read. Until C-5 (2026-09-24) every grant of such a
-        // server read as being read again, badging as "back when the read succeeds" a tool
-        // that waits for a person, or that the server no longer offers. A text the person
-        // refused is decided rather than waiting — the tally counts it apart — and reads so.
-        // A name the listing published and the app could not offer is the app's refusal, not
-        // the server's withdrawal: until 2026-10-28 it read `.toolMissing`.
+        if server.nothingItPublishesCanBeOffered { return .noToolOfferable }
+        return server.catalogueUnverified ? .catalogueBeingReread : .live
+    }
+
+    /// A per-tool grant is answered from the last committed listing; only reviewed tools wait on a re-read.
+    private func perToolGrantState(id: String, in server: Server) -> MCPGrantState {
         guard let tool = server.tools.first(where: { $0.modelFacingName == id })
         else { return server.refusedToolNames.contains(id) ? .toolNotOfferable : .toolMissing }
         guard tool.isReviewed else { return tool.isRejected ? .toolRefused : .toolUnreviewed }

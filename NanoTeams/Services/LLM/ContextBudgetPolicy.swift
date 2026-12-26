@@ -137,7 +137,7 @@ nonisolated enum ContextBudgetPolicy {
     /// Returns the count the server DID process. Note that is not the context window: the same
     /// measurements show Ollama reporting roughly HALF the window when it truncates (1026 of 2048,
     /// 2050 of 4096), which is why nothing here claims to have discovered the window.
-    static func shouldReportTruncation(
+    static func truncationDeltaToReport(
         appendedTokens: Int,
         serverPromptTokens: Int?,
         previousServerPromptTokens: Int?
@@ -349,7 +349,7 @@ nonisolated enum ContextBudgetPolicy {
 
     /// Whether a step has crossed its budget, given the SERVER's own prompt count.
     ///
-    /// Server-only by contract, for the reason `shouldReportTruncation` is: the estimator
+    /// Server-only by contract, for the reason `truncationDeltaToReport` is: the estimator
     /// spans 0.45×–2.58× against real tokenizers (see the table above), so a Cyrillic
     /// conversation reads 2.2× too big and would compact itself on a quarter-full window,
     /// discarding work to solve a problem it does not have.

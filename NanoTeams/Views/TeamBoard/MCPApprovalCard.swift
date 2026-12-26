@@ -10,20 +10,13 @@ struct MCPApprovalCardList: View {
 
     @Environment(NTMSOrchestrator.self) private var store
 
-    nonisolated static func sortedRequests(
-        for taskID: Int, from all: [TaskStepKey: MCPApprovalRequest]
-    ) -> [MCPApprovalRequest] {
-        all.filter { $0.key.taskID == taskID }
-            .map(\.value)
-            .sorted { $0.createdAt < $1.createdAt }
-    }
-
     var body: some View {
-        ForEach(Self.sortedRequests(for: taskID, from: store.mcpApprovalRequests)) { request in
-            MCPApprovalCard(
-                taskID: taskID,
-                request: request,
-                roleName: roleDefinitions.first(where: { $0.id == request.stepID })?.name ?? request.stepID)
+        ApprovalCardListView(
+            taskID: taskID,
+            requests: store.mcpApprovalRequests,
+            roleDefinitions: roleDefinitions
+        ) { request, roleName in
+            MCPApprovalCard(taskID: taskID, request: request, roleName: roleName)
         }
     }
 }
@@ -74,6 +67,259 @@ nonisolated enum MCPApprovalCardText {
     }
 }
 
+// MARK: - Shared approval card helpers
+
+nonisolated protocol ApprovalCardRequest: Identifiable {
+    var stepID: String { get }
+    var createdAt: Date { get }
+}
+
+extension BashApprovalRequest: ApprovalCardRequest {}
+extension ComputerUseApprovalRequest: ApprovalCardRequest {}
+extension MCPApprovalRequest: ApprovalCardRequest {}
+extension MacOSApprovalRequest: ApprovalCardRequest {}
+
+nonisolated enum ApprovalCardSupport {
+    static func sortedRequests<Request: ApprovalCardRequest>(
+        for taskID: Int,
+        from all: [TaskStepKey: Request]
+    ) -> [Request] {
+        all.filter { $0.key.taskID == taskID }
+            .map(\.value)
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    @MainActor
+    static func toggleAdvice(
+        task: inout Task<Void, Never>?,
+        cancel: @MainActor () -> Void,
+        run: @escaping @MainActor () async -> Void
+    ) {
+        if task != nil {
+            cancel()
+            return
+        }
+        task = Task {
+            await run()
+        }
+    }
+}
+
+struct ApprovalCardListView<Request: ApprovalCardRequest, Card: View>: View {
+    let taskID: Int
+    let requests: [TaskStepKey: Request]
+    let roleDefinitions: [TeamRoleDefinition]
+    var defaultRoleName: String? = nil
+    @ViewBuilder let card: (Request, String) -> Card
+
+    var body: some View {
+        let sorted = ApprovalCardSupport.sortedRequests(for: taskID, from: requests)
+        ForEach(sorted) { request in
+            let roleName = roleDefinitions.first(where: { $0.id == request.stepID })?.name
+                ?? defaultRoleName
+                ?? request.stepID
+            card(request, roleName)
+        }
+    }
+}
+
+struct ApprovalArgumentsBlock: View {
+    let hasNoArguments: Bool
+    let display: String
+    let hadHidden: Bool
+    let hiddenWarningText: String
+    let maxHeight: CGFloat
+    let measuredHeight: CGFloat
+    let onMeasuredHeightChange: (CGFloat) -> Void
+    var hasLeadingAccentWarning: Bool = false
+
+    var body: some View {
+        if hasNoArguments {
+            Text("No arguments")
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .padding(Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Colors.surfaceOverlay)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+                )
+        } else {
+            if hadHidden {
+                hiddenCharactersWarning
+            }
+            ScrollView {
+                Text(display)
+                    .font(Typography.monoCaption)
+                    .foregroundStyle(Colors.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onMeasuredHeightChange($0) }
+            }
+            .frame(height: min(measuredHeight, maxHeight))
+            .padding(Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Colors.surfaceOverlay)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
+            )
+        }
+    }
+
+    private var hiddenCharactersWarning: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+            StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
+            Text(hiddenWarningText)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Spacing.xs)
+        .padding(.leading, hasLeadingAccentWarning ? 2 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Colors.warningTint)
+        .overlay(alignment: .leading) {
+            if hasLeadingAccentWarning {
+                Rectangle().fill(Colors.warning).frame(width: 2)
+            }
+        }
+    }
+}
+
+struct ApprovalAskAIButton: View {
+    let isLoading: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.xxs) {
+                if isLoading {
+                    NTMSLoader(font: Typography.termXs, color: Colors.accent)
+                } else {
+                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
+                }
+                Text(isLoading ? "Stop" : "Ask AI")
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.terminalSecondary)
+        .fixedSize()
+        .layoutProbe("approval-action:Ask AI")
+    }
+}
+
+struct ApprovalVerdictRow: View {
+    let allowed: Bool
+    let reason: String
+    var explanation: String? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Spacing.xs) {
+            StatusGlyph(
+                glyph: allowed ? TerminalGlyph.done : TerminalGlyph.failed,
+                color: allowed ? Colors.success : Colors.error)
+            if let explanation, !explanation.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text(explanation)
+                        .font(Typography.caption)
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    reasonText
+                }
+            } else {
+                reasonText
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var reasonText: some View {
+        Text(reason)
+            .font(Typography.caption)
+            .foregroundStyle(Colors.textSecondary)
+            .lineLimit(4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct ApprovalCardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(Spacing.small)
+            .padding(.leading, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Colors.surfaceElevated)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Colors.warning)
+                    .frame(width: 2)
+            }
+    }
+}
+
+struct SingleDecisionApprovalAdviceView: View {
+    let grant: ApprovalGrant?
+    var allowLabel: String = "Allow"
+    let onAllow: @MainActor () -> Void
+    let onDeny: @MainActor () -> Void
+    let onAlways: @MainActor () -> Void
+    let fetchDecision: @MainActor () async -> (allowed: Bool, reason: String)?
+
+    @State private var verdict: (allowed: Bool, reason: String)? = nil
+    @State private var adviceResolvedEmpty = false
+    @State private var adviceTask: Task<Void, Never>? = nil
+
+    private var isLoading: Bool { adviceTask != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            ApprovalActionRow(
+                grant: grant,
+                allowLabel: allowLabel,
+                onAllow: onAllow,
+                onDeny: onDeny,
+                onAlways: onAlways
+            ) {
+                ApprovalAskAIButton(isLoading: isLoading) { toggle() }
+            }
+
+            if adviceResolvedEmpty {
+                Text("Nothing to review — the call was already resolved.")
+                    .font(Typography.caption)
+                    .foregroundStyle(Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let verdict {
+                ApprovalVerdictRow(allowed: verdict.allowed, reason: verdict.reason)
+            }
+        }
+        .onDisappear { cancelAdvice() }
+    }
+
+    private func toggle() {
+        ApprovalCardSupport.toggleAdvice(task: &adviceTask, cancel: cancelAdvice) {
+            let result = await fetchDecision()
+            if Task.isCancelled { return }
+            if let result {
+                verdict = result
+                adviceResolvedEmpty = false
+            } else {
+                verdict = nil
+                adviceResolvedEmpty = true
+            }
+            adviceTask = nil
+        }
+    }
+
+    private func cancelAdvice() {
+        adviceTask?.cancel()
+        adviceTask = nil
+    }
+}
+
 // MARK: - MCP approval card
 
 /// One MCP call HELD awaiting a person's decision.
@@ -113,28 +359,33 @@ private struct MCPApprovalCard: View {
                 crossServerTransferWarning(transferNote)
             }
 
-            argumentsBlock
+            let shown = request.argumentsDisplay
+            ApprovalArgumentsBlock(
+                hasNoArguments: request.hasNoArguments,
+                display: shown.display,
+                hadHidden: shown.hadHidden,
+                hiddenWarningText: "These arguments contain invisible or direction-changing characters. "
+                    + "They are shown below as \\u{…} and will be sent as written.",
+                maxHeight: MCPApprovalCardText.argumentsMaxHeight,
+                measuredHeight: argumentsHeight,
+                onMeasuredHeightChange: { argumentsHeight = $0 }
+            )
             chips
 
-            MCPApprovalAdviceView(
-                taskID: taskID,
-                stepID: request.stepID,
-                callKey: request.callKey,
+            SingleDecisionApprovalAdviceView(
                 grant: MCPApprovalCardText.grant(offerAlways: request.offerAlways),
                 onAllow: { resolve(.allow) },
                 onDeny: { resolve(.deny) },
-                onAlways: { resolve(.alwaysAllow) })
-                .id(request.createdAt)
+                onAlways: { resolve(.alwaysAllow) },
+                fetchDecision: {
+                    let decision = await store.requestMCPJudgeAdvice(
+                        taskID: taskID, stepID: request.stepID, callKey: request.callKey)
+                    return decision.map { (allowed: $0.allowed, reason: $0.reason) }
+                }
+            )
+            .id(request.createdAt)
         }
-        .padding(Spacing.s)
-        .padding(.leading, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Colors.surfaceElevated)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Colors.warning)
-                .frame(width: 2)
-        }
+        .modifier(ApprovalCardSurface())
     }
 
     /// The tool is named once, by the server's own title for it; the `mcp__…` name the model
@@ -152,66 +403,10 @@ private struct MCPApprovalCard: View {
         .help(request.toolName)
     }
 
-    /// Never truncated, and scrollable rather than clipped: a long argument document is
-    /// exactly the case worth reading closely. Shown through `argumentsDisplay`, so a hidden
-    /// character reads as `\u{XXXX}` rather than as nothing — with a warning above it.
-    ///
-    /// Sized to its text up to the cap (`MCPApprovalCardText.argumentsHeight`): a `ScrollView`
-    /// capped with `maxHeight` alone is greedy, and in the feed it drew "{}" in a 220-point box
-    /// (F34). A call that sends nothing says so in words.
-    @ViewBuilder
-    private var argumentsBlock: some View {
-        if request.hasNoArguments {
-            Text("No arguments")
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .padding(Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Colors.surfaceOverlay)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-                )
-        } else {
-            let shown = request.argumentsDisplay
-            if shown.hadHidden { hiddenCharactersWarning }
-            ScrollView {
-                Text(shown.display)
-                    .font(Typography.monoCaption)
-                    .foregroundStyle(Colors.textPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { argumentsHeight = $0 }
-            }
-            .frame(height: MCPApprovalCardText.argumentsHeight(measured: argumentsHeight))
-            .padding(Spacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Colors.surfaceOverlay)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(Colors.borderSubtle.opacity(0.55), lineWidth: Spacing.hairline)
-            )
-        }
-    }
-
     private func crossServerTransferWarning(_ note: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
             StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
             Text(note)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(Spacing.xs)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Colors.warningTint)
-    }
-
-    private var hiddenCharactersWarning: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-            StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
-            Text("These arguments contain invisible or direction-changing characters. "
-                + "They are shown below as \\u{…} and will be sent as written.")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -240,114 +435,12 @@ private struct MCPApprovalCard: View {
     }
 }
 
-// MARK: - On-demand "Ask AI" advice on held MCP calls
-
-/// Action row + read-only "Ask AI" advisor for a held MCP tool call. Hosted with
-/// `.id(request.createdAt)` so in-flight advice requests and verdicts are scoped to a single
-/// held-call instance and cancelled when Allow / Deny / Always allow removes the card.
-private struct MCPApprovalAdviceView: View {
-    let taskID: Int
-    let stepID: String
-    let callKey: String
-    let grant: ApprovalGrant?
-    let onAllow: @MainActor () -> Void
-    let onDeny: @MainActor () -> Void
-    let onAlways: @MainActor () -> Void
-
-    @Environment(NTMSOrchestrator.self) private var store
-    @State private var verdict: MCPJudgeService.Decision? = nil
-    @State private var adviceResolvedEmpty = false
-    @State private var adviceTask: Task<Void, Never>? = nil
-
-    private var isLoading: Bool { adviceTask != nil }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            ApprovalActionRow(
-                grant: grant,
-                onAllow: onAllow,
-                onDeny: onDeny,
-                onAlways: onAlways
-            ) {
-                askAIButton
-            }
-
-            if adviceResolvedEmpty {
-                Text("Nothing to review — the call was already resolved.")
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let verdict {
-                verdictRow(verdict)
-            }
-        }
-        .onDisappear { cancelAdvice() }
-    }
-
-    private var askAIButton: some View {
-        Button { toggle() } label: {
-            HStack(spacing: Spacing.xxs) {
-                if isLoading {
-                    NTMSLoader(font: Typography.termXs, color: Colors.accent)
-                } else {
-                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
-                }
-                Text(isLoading ? "Stop" : "Ask AI")
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.terminalSecondary)
-        .fixedSize()
-        .layoutProbe("approval-action:Ask AI")
-    }
-
-    private func verdictRow(_ verdict: MCPJudgeService.Decision) -> some View {
-        HStack(alignment: .top, spacing: Spacing.xs) {
-            StatusGlyph(
-                glyph: verdict.allowed ? TerminalGlyph.done : TerminalGlyph.failed,
-                color: verdict.allowed ? Colors.success : Colors.error)
-            Text(verdict.reason)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func toggle() {
-        if isLoading {
-            cancelAdvice()
-            return
-        }
-        adviceTask = Task {
-            let result = await store.requestMCPJudgeAdvice(
-                taskID: taskID, stepID: stepID, callKey: callKey)
-            if Task.isCancelled { return }
-            if let result {
-                verdict = result
-                adviceResolvedEmpty = false
-            } else {
-                verdict = nil
-                adviceResolvedEmpty = true
-            }
-            adviceTask = nil
-        }
-    }
-
-    private func cancelAdvice() {
-        adviceTask?.cancel()
-        adviceTask = nil
-    }
-}
-
 #Preview("MCP Approval — Cross-Server & Headers") {
     @Previewable @State var store = PreviewStore.make()
     let previewDate = Calendar.current.date(
         from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
     ) ?? Date()
-    let req = MCPApprovalRequest(
+    let request = MCPApprovalRequest(
         taskID: 1,
         stepID: "software_engineer",
         callKey: "preview-mcp-1",
@@ -377,9 +470,9 @@ private struct MCPApprovalAdviceView: View {
         priorServerNames: ["GitHub"],
         createdAt: previewDate
     )
-    MCPApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+    MCPApprovalCard(taskID: 1, request: request, roleName: "Software Engineer")
         .environment(store)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 480)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

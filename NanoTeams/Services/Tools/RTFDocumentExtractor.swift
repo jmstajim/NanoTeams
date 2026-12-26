@@ -11,7 +11,7 @@ nonisolated struct RTFDocumentExtractor: DocumentFormatExtractor {
     func extract(from url: URL) -> DocumentExtractionOutcome {
         do {
             var attrs: NSDictionary?
-            let attr = try NSAttributedString(
+            let attributedString = try NSAttributedString(
                 url: url,
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: &attrs
@@ -21,7 +21,7 @@ nonisolated struct RTFDocumentExtractor: DocumentFormatExtractor {
             {
                 return .failure(reason: "file is not valid RTF (detected: \(detected))")
             }
-            let text = attr.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = attributedString.string.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty
                 // `NSAttributedString` decodes the whole document, so this verdict covers
                 // all of it.

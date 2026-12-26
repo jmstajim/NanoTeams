@@ -70,7 +70,7 @@ struct TeamSettingsCollaborationSection: View {
             header: "Collaboration",
             info: MeetingsSwitchPresentation.footer(for: availability)
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 // The master switch. Off withholds `request_team_meeting` and
                 // `request_changes` from every role's step schema (see
                 // `TeamSettings.meetingsEnabled`); the rows below stay visible but
@@ -162,7 +162,7 @@ struct TeamSettingsCollaborationSection: View {
                 onSave: {}
             )
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
     }
     .frame(width: 480)
     .background(Colors.surfacePrimary)

@@ -125,15 +125,15 @@ final class TeamGenerationServiceLoggerWiringTests: XCTestCase {
             ) -> AsyncThrowingStream<StreamEvent, Error> {
                 if let logger {
                     let url = URL(string: "https://test.invalid/api/v1/chat")!
-                    let req = NetworkLogger.createRequestRecord(
+                    let request = NetworkLogger.createRequestRecord(
                         url: url, method: "POST", body: nil,
                         stepID: stepID, roleName: roleName)
-                    logger.append(req)
-                    let resp = NetworkLogger.createResponseRecord(
-                        for: req, statusCode: 200, durationMs: 12.0,
+                    logger.append(request)
+                    let response = NetworkLogger.createResponseRecord(
+                        for: request, statusCode: 200, durationMs: 12.0,
                         body: "{}", error: nil
                     )
-                    logger.append(resp)
+                    logger.append(response)
                 }
                 return AsyncThrowingStream { $0.finish() }
             }

@@ -79,8 +79,8 @@ extension LLMExecutionService {
     /// here while `clean` emptied it, and the tokens-only nudge fired with no
     /// token in sight; and `" \u{301}"` (space + combining acute, one
     /// Character) was dropped whole where `clean` keeps the mark.
-    static func stripLeadingWhitespace(_ s: String) -> String {
-        String(s.unicodeScalars.drop(while: { ModelTokenCleaner.edgeWhitespace.contains($0) }))
+    static func stripLeadingWhitespace(_ text: String) -> String {
+        String(text.unicodeScalars.drop(while: { ModelTokenCleaner.edgeWhitespace.contains($0) }))
     }
 
     /// Trims BOTH ends, for the marker rewind only.
@@ -119,8 +119,8 @@ extension LLMExecutionService {
     /// `testHarmonyEnvelope_pureToolCallAfterReasoning_stripsGapToEmpty` for the
     /// all-whitespace case, `testRewind_tokensOnlyProse_staysDetectableAsTokensOnly`
     /// for the all-tokens one.
-    static func stripSurroundingWhitespace(_ s: String) -> String {
-        s.trimmingCharacters(in: ModelTokenCleaner.edgeWhitespace)
+    static func stripSurroundingWhitespace(_ text: String) -> String {
+        text.trimmingCharacters(in: ModelTokenCleaner.edgeWhitespace)
     }
 
     // MARK: - LLM Streaming
@@ -147,92 +147,108 @@ extension LLMExecutionService {
                 toolCallingMode: config.toolCallingMode)
         }
 
-        // Every name a parser may resolve this call. `tools` is what this step advertised,
-        // so it is the only place an `mcp__…` name can enter the parse at all.
-        let knownNames = HarmonyToolCallParser.knownNames(advertising: tools)
-        let streamingMessageID = UUID()
+        let loopScanTask = delegate.loadedTask(taskID)
+        var state = StreamCallState(
+            stepID: stepID,
+            taskID: taskID,
+            roleForMessage: roleForMessage,
+            streamingMessageID: UUID(),
+            knownNames: HarmonyToolCallParser.knownNames(advertising: tools),
+            delegate: delegate,
+            config: config,
+            tools: tools,
+            loopScanEnabled: loopScanTask != nil,
+            loopScanIsTopLevel: loopScanTask?.parentTaskID == nil,
+            onResolvedModel: onResolvedModel
+        )
+
+        await beginStreamingMessageIfLive(state: state)
+
+        do {
+            try await consumeStreamingEvents(
+                client: client,
+                config: config,
+                messages: conversationMessages,
+                tools: tools,
+                logger: networkLogger,
+                stepID: stepID,
+                roleName: roleName,
+                state: &state
+            )
+            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
+            state.resolvedToolCalls = resolveStreamToolCalls(state: &state)
+            await finalizeStreamTurn(state: state)
+        } catch is CancellationError {
+            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
+            await commitStreamedContent(state: state)
+            throw CancellationError()
+        } catch LLMClientError.nativeToolCallRejected(let reason) {
+            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
+            state.nativeCallRejection = reason
+            state.nativeCallAttempt = Self.renderedAttempt(state.toolAccumulator.finalize())
+            state.resolvedToolCalls = []
+            await commitStreamedContent(state: state)
+        } catch {
+            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
+            throw error
+        }
+
+        return makeStreamingResult(state: state)
+    }
+
+    private func consumeStreamingEvents(
+        client: any LLMClient,
+        config: LLMConfig,
+        messages: [ChatMessage],
+        tools: [ToolSchema],
+        logger: NetworkLogger?,
+        stepID: String,
+        roleName: String?,
+        state: inout StreamCallState
+    ) async throws {
+        // prefix-cache-owner: the role step itself — `runOneLLMToolIteration` records
+        // `.step(taskID:stepID:)` before this send and resolves the verdict after it.
+        for try await event in client.streamChat(
+            config: config, messages: messages, tools: tools,
+            logger: logger, stepID: stepID, roleName: roleName)
+        {
+            if Task.isCancelled { throw CancellationError() }
+            if handleStreamingEvent(event, state: &state) { break }
+        }
+        if Task.isCancelled { throw CancellationError() }
+    }
+
+    private func finalizeStreamTurn(state: StreamCallState) async {
+        if state.thinkingLoopSignal != nil {
+            // Top-level thinking-loop break: discard the looping generation instead of committing.
+            await state.delegate.discardStreaming(
+                stepID: state.stepID, messageID: state.streamingMessageID, taskID: state.taskID)
+        } else {
+            await commitStreamedContent(state: state)
+        }
+    }
+
+    private struct StreamCallState {
+        let stepID: String
+        let taskID: Int
+        let roleForMessage: Role
+        let streamingMessageID: UUID
+        let knownNames: Set<String>
+        let delegate: LLMExecutionDelegate
+        let config: LLMConfig
+        let tools: [ToolSchema]
+        let loopScanEnabled: Bool
+        let loopScanIsTopLevel: Bool
+        let onResolvedModel: ((String) -> Void)?
+
         var assistantCollected = ""
         var thinkingCollected = ""
-        // Cadence from delta sizes, never from re-counting the buffers: the old
-        // `thinkingCollected.count + assistantCollected.count` here walked every
-        // grapheme of both buffers per stream event — O(buffer) per delta,
-        // quadratic across the stream, and unsaveable by the throttle because
-        // the count WAS the throttle's input. Every buffer mutation below
-        // reports its size to the gate (two `+=` sites, one truncation).
-        // `.everyChars` is legal here because the probe behind it —
-        // `LoopScanner.scanStreaming` — truncates each channel to a fixed tail
-        // window before scanning, so its cost is constant in the accumulated
-        // length. The case name is that claim; see `StreamProbeCadence`.
         var loopScanGate = StreamProbeGate(
             cadence: .everyChars(LLMConstants.streamLoopScanCadenceChars))
-        // Same principle for the CANONICAL duplicate-call probe: its input is the
-        // growing args blob, so running it per `toolCallDeltas` event was O(args)
-        // JSON work per delta (the raw fast path short-circuits only when a
-        // duplicate EXISTS — the healthy two-distinct-calls stream fell through
-        // to a full canonical pass every delta). The cheap byte-identity probe
-        // (`hasRawDuplicate`, fed by running hashes) still runs per delta and
-        // catches every observed loop; the canonical pass runs on this cadence.
-        // GEOMETRIC, not arithmetic. The probe behind this one re-reads the WHOLE
-        // accumulated args blob (parse + canonicalize + hash, ~8 passes), so an
-        // arithmetic cadence summed to Θ(A²/cadence) across a stream — the exact
-        // asymmetry the harmony branch never had. Latent today (no shipping client
-        // emits `toolCallDeltas`), fixed here rather than left as a trap the first
-        // OpenAI-compatible client would spring. No unit clause here (`firstAtUnits:
-        // 0`, no `noteUnit()`): byte growth alone bounds Σ parse work at 3× the
-        // final blob, and there is no "many tiny envelopes" shape on this path —
-        // the per-delta byte-identity probe already catches it.
         var toolDeltaScanGate = StreamProbeGate(
             cadence: .geometric(growthNumerator: 3, growthDenominator: 2, firstAtUnits: 0))
-
-        // Pre-create empty LLMMessage for inline streaming (no visual jump on commit)
-        if isExecutionLive(stepID: stepID, taskID: taskID) {
-            await delegate.beginStreaming(
-                stepID: stepID, taskID: taskID,
-                messageID: streamingMessageID, role: roleForMessage, isCompacting: false)
-            #if DEBUG
-            // The end of the submit's silence: from here the bubble says `Processing…`.
-            // A no-op unless a submit measurement is open and still awaiting its first
-            // stream frame, so ordinary mid-run turns cost nothing.
-            SubmitLatencyProbe.markStream()
-            #endif
-            // Claim the prompt-processing window for EVERY provider, strictly
-            // AFTER `beginStreaming` (which resets the status to nil). This is a
-            // fact we own — we are about to issue the send — not an inference
-            // about the server, so it needs no provider gate. LM Studio REFINES
-            // it to `.fraction` below when its `prompt_processing.*` frames
-            // arrive; Ollama has nothing further to say (its stream yields
-            // nothing at all until the first token), so `.indeterminate` stands
-            // for the whole load+prefill window. Without this the bubble reads
-            // "Waiting…" — which the user reports as "nothing is happening" —
-            // for a window measured in tens of seconds on large prompts.
-            delegate.updateStreamingProcessingStatus(
-                stepID: stepID, taskID: taskID, status: .indeterminate)
-        }
-
-        // Every content delta that does not complete a Harmony envelope goes to the preview as
-        // it arrives. A batch stood here (`pendingUI`: flushed at 200 characters or 0.2 s after
-        // the previous flush), and its decision ran only when the NEXT delta arrived — so a
-        // provider that goes quiet with the request still open kept the tail off screen until
-        // the stream ended. Native tool calling on Ollama is that provider: it sends nothing
-        // while the model writes a call's arguments (MeditationApp task 111, 2026-09-13: the
-        // preview stopped at "…Now I'll write the" for 118 s). The batch saved nothing either:
-        // the preview is `@ObservationIgnored`, the feed polls it through `LiveMessageBubble`, and
-        // `StreamingPreviewManager.append` costs O(delta).
-        func appendAssistant(_ text: String) {
-            guard !text.isEmpty else { return }
-            // Strip leading whitespace while the buffer is still empty so the
-            // `[/reasoning]\n\n\n\n…` gap doesn't survive into the live preview.
-            let delta = assistantCollected.isEmpty
-                ? Self.stripLeadingWhitespace(text)
-                : text
-            guard !delta.isEmpty else { return }
-            assistantCollected += delta
-            loopScanGate.noteDelta(count: delta.count)
-            delegate.appendStreamingPreview(
-                stepID: stepID, taskID: taskID,
-                messageID: streamingMessageID, role: roleForMessage, content: delta)
-        }
-
+        var harmonyProbeGate = StreamProbeGate(
+            cadence: .geometric(growthNumerator: 3, growthDenominator: 2, firstAtUnits: 2))
         var toolAccumulator = ToolCallAccumulator()
         var sawHarmonyMarker = false
         var harmonyBuffer = ""
@@ -244,498 +260,277 @@ extension LLMExecutionService {
         var capturedResolvedModelName: String?
         var nativeCallRejection: String?
         var nativeCallAttempt: String?
-        /// Once a byte-identical duplicate has arrived among native deltas, further tool deltas
-        /// are dropped rather than the stream broken: on both native routes the terminal usage
-        /// rides the LAST chunk (Ollama puts the calls themselves on it), and a `break` there
-        /// threw away the count that drives the fill indicator, the truncation detector and
-        /// the compaction trigger. The post-stream dedup is unconditional either way.
         var duplicateNativeCallsSeen = false
+        var processingProgressCleared = false
+        var resolvedToolCalls: [StepToolCall] = []
+        var thinkingLoopSignal: LoopSignal?
+    }
 
-        /// Commits streaming content (final or partial on cancellation).
-        func commitStreamingContent() async {
-            // `isExecutionLive` is the post-teardown barrier: this runs from the
-            // cancellation catch path too, and an orphan whose executionStates
-            // entry was already removed (bulk cancel / timed-out cancel) must NOT
-            // commit into whatever now answers to the captured taskID.
-            if isExecutionLive(stepID: stepID, taskID: taskID) {
-                let cleanedContent = ModelTokenCleaner.clean(assistantCollected)
-                // Reasoning is persisted RAW — no `stripTokens`, no `clean`. The
-                // channel's whole job now is to show what the model actually wrote,
-                // and a `<|call|>{...}<|end|>` it rehearsed there is precisely the
-                // thing a reader needs to SEE unaltered to understand why no tool ran
-                // (nothing reads reasoning for tool calls — see the route list in
-                // `performStreamingCall`). Stripping also disagreed with the live
-                // preview, which never stripped (`StreamingPreviewManager.appendThinking`):
-                // the envelope streamed on screen and then vanished at commit.
-                //
-                // Safe for the wire by construction: `thinking` never leaves the display
-                // record — `ConversationReplay.rebuildFromDisplayRecord` builds
-                // `ChatMessage`s from `content` alone — and `TaskMutationService
-                // .commitStreamingContent` stores this value verbatim.
-                //
-                // Drop whitespace-only reasoning (some models emit an empty
-                // `[reasoning]...[/reasoning]` block with just newlines) so we don't
-                // persist a thinking disclosure that expands to nothing.
-                let thinkingToCommit: String? =
-                    thinkingCollected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? nil : thinkingCollected
-                await delegate.commitStreaming(
-                    stepID: stepID, taskID: taskID,
-                    content: cleanedContent, thinking: thinkingToCommit)
+    private enum StreamContentAction {
+        case append(String)
+        case consumed
+        case breakStream
+    }
+
+    private func beginStreamingMessageIfLive(state: StreamCallState) async {
+        guard isExecutionLive(stepID: state.stepID, taskID: state.taskID) else { return }
+        await state.delegate.beginStreaming(
+            stepID: state.stepID, taskID: state.taskID,
+            messageID: state.streamingMessageID, role: state.roleForMessage, isCompacting: false)
+        #if DEBUG
+        SubmitLatencyProbe.markStream()
+        #endif
+        state.delegate.updateStreamingProcessingStatus(
+            stepID: state.stepID, taskID: state.taskID, status: .indeterminate)
+    }
+
+    private func clearProcessingProgressIfNeeded(state: inout StreamCallState) {
+        guard !state.processingProgressCleared else { return }
+        state.delegate.clearStreamingProcessingStatus(stepID: state.stepID, taskID: state.taskID)
+        state.processingProgressCleared = true
+    }
+
+    private func appendAssistantDelta(_ text: String, state: inout StreamCallState) {
+        guard !text.isEmpty else { return }
+        let delta = state.assistantCollected.isEmpty ? Self.stripLeadingWhitespace(text) : text
+        guard !delta.isEmpty else { return }
+        state.assistantCollected += delta
+        state.loopScanGate.noteDelta(count: delta.count)
+        state.delegate.appendStreamingPreview(
+            stepID: state.stepID, taskID: state.taskID,
+            messageID: state.streamingMessageID, role: state.roleForMessage, content: delta)
+    }
+
+    private func handleStreamingEvent(_ event: StreamEvent, state: inout StreamCallState) -> Bool {
+        if !event.thinkingDelta.isEmpty {
+            handleThinkingDelta(event.thinkingDelta, state: &state)
+        }
+        if !state.processingProgressCleared, let progress = event.processingProgress {
+            state.delegate.updateStreamingProcessingStatus(
+                stepID: state.stepID, taskID: state.taskID, status: .fraction(progress))
+        }
+        if !event.contentDelta.isEmpty {
+            switch handleContentDelta(event.contentDelta, state: &state) {
+            case .breakStream:
+                return true
+            case .consumed:
+                return false
+            case .append(let delta):
+                appendAssistantDelta(delta, state: &state)
             }
         }
+        if !event.toolCallDeltas.isEmpty, !state.duplicateNativeCallsSeen {
+            handleToolCallDeltas(event.toolCallDeltas, state: &state)
+        }
+        captureStreamMetadata(event, state: &state)
+        return scanForStreamLoop(state: &state)
+    }
 
-        // Tracks whether we've already cleared `processingProgress` after the
-        // first generation delta arrived. Once either thinking or content
-        // starts streaming, prompt processing is implicitly done — clear the
-        // indicator so it doesn't visually freeze at "Processing 99%". LM
-        // Studio doesn't always emit a `prompt_processing.end` event (the
-        // last `prompt_processing.progress` can be 0.99, then generation
-        // starts without a terminating event); without this fallback the
-        // UI shows "Processing 99%" alongside the model actively producing
-        // tokens until the whole stream completes.
-        var processingProgressCleared = false
-        /// Resolved inside the `do` block, before the turn is committed. Declared out here
-        /// so the return can read it; the cancellation path throws, so it stays empty there.
-        var resolvedToolCalls: [StepToolCall] = []
+    private func handleThinkingDelta(_ delta: String, state: inout StreamCallState) {
+        state.thinkingCollected += delta
+        state.loopScanGate.noteDelta(count: delta.count)
+        state.delegate.appendStreamingThinking(stepID: state.stepID, taskID: state.taskID, content: delta)
+        state.delegate.markStreamActivity(stepID: state.stepID, taskID: state.taskID)
+        clearProcessingProgressIfNeeded(state: &state)
+    }
 
-        // In-stream loop detection — the single point that replaces both the old
-        // `DelegationLoopWatcher.considerStreamingBuffer` AND the orchestrator's
-        // `considerStreamingForLoopDetection` dispatcher. Routed by task kind:
-        //   - top-level → set `thinkingLoopSignal` + break; recovery in `runOneLLMToolIteration`.
-        //   - child     → `noteStreamLoop` (parent interrupt, no break).
-        // Resolved once (`parentTaskID` is step-invariant). `performStreamingCall` is
-        // `@MainActor`, so the `delegate` calls below are synchronous on the actor —
-        // that's what lets `noteStreamLoop` return the I4 throttle decision in-line.
-        let loopScanTask = delegate.loadedTask(taskID)
-        let loopScanEnabled = loopScanTask != nil
-        let loopScanIsTopLevel = loopScanTask?.parentTaskID == nil
-        var thinkingLoopSignal: LoopSignal?
-        /// Returns `true` when the caller should break the stream (top-level loop).
-        func scanForStreamLoop() -> Bool {
-            guard loopScanEnabled else { return false }
-            guard loopScanGate.isDue else { return false }
-            if loopScanIsTopLevel {
-                guard let signal = LoopScanner.scanStreaming(
-                    thinking: thinkingCollected, content: "", scope: .thinkingOnly
-                ) else { loopScanGate.recordProbe(); return false }
-                thinkingLoopSignal = signal
-                return true
+    private func handleContentDelta(_ delta: String, state: inout StreamCallState) -> StreamContentAction {
+        clearProcessingProgressIfNeeded(state: &state)
+        state.delegate.markStreamActivity(stepID: state.stepID, taskID: state.taskID)
+        if state.sawHarmonyMarker {
+            return handleHarmonyContinuationDelta(delta, state: &state)
+        }
+        return handleProseOrMarkerDelta(delta, state: &state)
+    }
+
+    private func handleHarmonyContinuationDelta(_ delta: String, state: inout StreamCallState) -> StreamContentAction {
+        state.harmonyBuffer += delta
+        state.harmonyProbeGate.noteDelta(count: delta.count)
+        state.delegate.appendStreamingThinking(stepID: state.stepID, taskID: state.taskID, content: delta)
+        if delta.contains(HarmonyToolCallParser.callMarker) || delta.contains("<|end|>") {
+            state.harmonyProbeGate.noteUnit()
+            if state.harmonyProbeGate.probeIsDue() {
+                let extracted = harmonyParser.extractAllToolCalls(
+                    from: state.harmonyBuffer, knownNames: state.knownNames)
+                if Self.containsDuplicateToolCalls(extracted) {
+                    return .breakStream
+                }
             }
+        }
+        return .consumed
+    }
+
+    private func handleProseOrMarkerDelta(_ delta: String, state: inout StreamCallState) -> StreamContentAction {
+        state.uiBuffer += delta
+        guard StreamMarkerWindow.harmonyNeedleArrived(
+            buffer: state.uiBuffer, newDeltaCount: delta.count
+        ) else {
+            return .append(delta)
+        }
+        state.uiBuffer = HarmonySentinelNormalizer.normalize(state.uiBuffer, knownNames: state.knownNames)
+        state.sawHarmonyMarker = true
+        state.delegate.markStreamingToolCall(stepID: state.stepID, taskID: state.taskID)
+        state.harmonyBuffer = state.uiBuffer
+        state.harmonyProbeGate.seed(
+            adoptedLength: state.harmonyBuffer.count,
+            units: Self.closeMarkerCount(in: state.harmonyBuffer))
+        if state.harmonyProbeGate.probeIsDue(),
+           Self.containsDuplicateToolCalls(
+               harmonyParser.extractAllToolCalls(from: state.harmonyBuffer, knownNames: state.knownNames)) {
+            return .breakStream
+        }
+        rewindPreviewToEarliestMarker(state: &state)
+        return .consumed
+    }
+
+    private func rewindPreviewToEarliestMarker(state: inout StreamCallState) {
+        guard let lower = Self.earliestHarmonyMarkerIndex(in: state.uiBuffer) else { return }
+        let preMarker = Self.stripSurroundingWhitespace(String(state.uiBuffer[..<lower]))
+        state.loopScanGate.noteReplacement(
+            oldCount: state.assistantCollected.count,
+            newCount: preMarker.count)
+        state.assistantCollected = preMarker
+        state.delegate.replaceStreamingPreview(
+            stepID: state.stepID,
+            taskID: state.taskID,
+            messageID: state.streamingMessageID,
+            role: state.roleForMessage,
+            content: preMarker
+        )
+        state.delegate.appendStreamingThinking(
+            stepID: state.stepID, taskID: state.taskID, content: String(state.uiBuffer[lower...]))
+    }
+
+    private nonisolated static func earliestHarmonyMarkerIndex(in buffer: String) -> String.Index? {
+        var earliestLower: String.Index?
+        for marker in HarmonyToolCallParser.harmonyMarkers {
+            guard let range = buffer.range(of: marker) else { continue }
+            if let current = earliestLower {
+                if range.lowerBound < current { earliestLower = range.lowerBound }
+            } else {
+                earliestLower = range.lowerBound
+            }
+        }
+        return earliestLower
+    }
+
+    private func handleToolCallDeltas(_ deltas: [StreamEvent.ToolCallDelta], state: inout StreamCallState) {
+        state.toolAccumulator.absorb(deltas)
+        clearProcessingProgressIfNeeded(state: &state)
+        state.delegate.markStreamActivity(stepID: state.stepID, taskID: state.taskID)
+        state.delegate.markStreamingToolCall(stepID: state.stepID, taskID: state.taskID)
+        for toolDelta in deltas {
+            let fragment = (toolDelta.name ?? "") + (toolDelta.argumentsDelta ?? "")
+            if !fragment.isEmpty {
+                state.delegate.appendStreamingThinking(
+                    stepID: state.stepID, taskID: state.taskID, content: fragment)
+            }
+        }
+        if state.toolAccumulator.hasRawDuplicate {
+            state.duplicateNativeCallsSeen = true
+            return
+        }
+        let deltaChars = deltas.reduce(0) {
+            $0 + ($1.argumentsDelta?.count ?? 0) + ($1.name?.count ?? 0)
+        }
+        state.toolDeltaScanGate.noteDelta(count: deltaChars)
+        if state.toolDeltaScanGate.probeIsDue(),
+           Self.containsDuplicateToolCalls(state.toolAccumulator.finalize()) {
+            state.duplicateNativeCallsSeen = true
+        }
+    }
+
+    private func captureStreamMetadata(_ event: StreamEvent, state: inout StreamCallState) {
+        if let usage = event.tokenUsage { state.capturedUsage = usage }
+        if let prefill = event.serverPrefill { state.capturedPrefill = prefill }
+        if let residency = event.clientResidency { state.capturedResidency = residency }
+        if let doneReason = event.serverDoneReason { state.capturedDoneReason = doneReason }
+        guard let modelName = event.resolvedModelName else { return }
+        state.capturedResolvedModelName = modelName
+        if !modelName.isEmpty, modelName != state.config.modelName {
+            state.onResolvedModel?(modelName)
+        }
+    }
+
+    /// Returns `true` when the caller should break the stream (top-level loop).
+    private func scanForStreamLoop(state: inout StreamCallState) -> Bool {
+        guard state.loopScanEnabled, state.loopScanGate.isDue else { return false }
+        if state.loopScanIsTopLevel {
             guard let signal = LoopScanner.scanStreaming(
-                thinking: thinkingCollected, content: assistantCollected, scope: .thinkingAndContent
-            ) else { loopScanGate.recordProbe(); return false }
-            // Advance the throttle baseline only when the watcher says so (fired or
-            // in cooldown). On the no-waiter race it returns false → hold so the next
-            // growth window re-scans until the parent awaiter registers (I4).
-            if delegate.noteStreamLoop(taskID: taskID, stepID: stepID, signal: signal) {
-                loopScanGate.recordProbe()
+                thinking: state.thinkingCollected, content: "", scope: .thinkingOnly
+            ) else {
+                state.loopScanGate.recordProbe()
+                return false
             }
+            state.thinkingLoopSignal = signal
+            return true
+        }
+        guard let signal = LoopScanner.scanStreaming(
+            thinking: state.thinkingCollected, content: state.assistantCollected, scope: .thinkingAndContent
+        ) else {
+            state.loopScanGate.recordProbe()
             return false
         }
-
-        // Gates the (expensive, whole-buffer) `harmonyParser.extractAllToolCalls(...)`
-        // duplicate probe: first fire at the second close marker (before that dedup is
-        // impossible by definition), then geometric re-probes so the total parse work
-        // stays amortized-linear in the stream. See `harmonyProbeGate` (:279).
-        var harmonyProbeGate = StreamProbeGate(
-            cadence: .geometric(growthNumerator: 3, growthDenominator: 2, firstAtUnits: 2))
-        // Three sites below `break` out of the for-await the moment the parser sees two
-        // identical tool calls in one stream (canonical `name`+sortedKeys(args) signature).
-        // The `break` IS the whole mechanism — the AsyncThrowingStream's `onTermination`
-        // handler in `NativeLMStudioClient` cancels the underlying URLSession bytes stream,
-        // so the model isn't allowed to keep emitting more duplicates. Nothing downstream
-        // distinguishes this exit from a normal end: the dedup below runs unconditionally
-        // either way, and the partial turn is committed by the same `commitStreamingContent`.
-        do {
-            // prefix-cache-owner: the role step itself — `runOneLLMToolIteration` records
-            // `.step(taskID:stepID:)` before this send and resolves the verdict after it.
-            for try await event in client.streamChat(
-                config: config, messages: conversationMessages, tools: tools,
-                logger: networkLogger, stepID: stepID, roleName: roleName)
-            {
-                if Task.isCancelled { throw CancellationError() }
-
-                if !event.thinkingDelta.isEmpty {
-                    thinkingCollected += event.thinkingDelta
-                    loopScanGate.noteDelta(count: event.thinkingDelta.count)
-                    delegate.appendStreamingThinking(stepID: stepID, taskID: taskID, content: event.thinkingDelta)
-                    delegate.markStreamActivity(stepID: stepID, taskID: taskID)
-                    if !processingProgressCleared {
-                        delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-                        processingProgressCleared = true
-                    }
-                }
-
-                // Forward processing progress to UI — but only while we're
-                // genuinely in the prompt-processing phase. Once any generation
-                // delta has arrived (`processingProgressCleared == true`),
-                // ignore late `prompt_processing.*` events that would re-flash
-                // the indicator. This is defensive — in practice the events
-                // arrive monotonically before any generation, but we don't
-                // want a stale event to revive the "Processing X%" status
-                // after the user is already seeing tokens.
-                if !processingProgressCleared, let progress = event.processingProgress {
-                    delegate.updateStreamingProcessingStatus(
-                        stepID: stepID, taskID: taskID, status: .fraction(progress))
-                }
-
-                if !event.contentDelta.isEmpty {
-                    if !processingProgressCleared {
-                        delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-                        processingProgressCleared = true
-                    }
-                    // Mark stream activity even when content lands in
-                    // `harmonyBuffer` (invisible to the UI's content preview).
-                    // Without this the bubble shows "Waiting" while the
-                    // model is actively emitting a long tool-call argument.
-                    delegate.markStreamActivity(stepID: stepID, taskID: taskID)
-                    let delta = event.contentDelta
-                    if sawHarmonyMarker {
-                        harmonyBuffer += delta
-                        harmonyProbeGate.noteDelta(count: delta.count)
-                        // Surface the envelope text AS THINKING — UI preview
-                        // only: this pipe never touches `thinkingCollected`,
-                        // and commit persists its token-stripped form. The
-                        // user watches the tool call being typed in the live
-                        // Thinking section instead of staring at a frozen
-                        // bubble.
-                        delegate.appendStreamingThinking(stepID: stepID, taskID: taskID, content: delta)
-                        // Whole-buffer re-extract & dedup only when the growth
-                        // gate says a probe is due — see the `harmonyProbeGate`
-                        // declaration above (`:279` was `loopScanGate`'s
-                        // neighbourhood; the gate this branch reads is declared
-                        // ~60 lines up, and three baseline `why`s copied the wrong
-                        // number from here — CLAUDE.md #111) for why the per-close
-                        // probe was O(segments × buffer) and why a cursor cannot
-                        // replace the whole-buffer parse.
-                        if delta.contains(HarmonyToolCallParser.callMarker) || delta.contains("<|end|>") {
-                            harmonyProbeGate.noteUnit()
-                            if harmonyProbeGate.probeIsDue() {
-                                let extracted = harmonyParser.extractAllToolCalls(from: harmonyBuffer, knownNames: knownNames)
-                                if Self.containsDuplicateToolCalls(extracted) {
-                                    break
-                                }
-                            }
-                        }
-                    } else {
-                        uiBuffer += delta
-                        let harmonyMarkers = HarmonyToolCallParser.harmonyMarkers
-                        // Windowed detection: the delta plus a needle-sized overlap is all
-                        // a marker or a mangled sentinel (see `HarmonySentinelNormalizer` —
-                        // `gemma-4-e4b` splices `<|tool_call|>` into the `<|call|>` this
-                        // prompt teaches) can newly complete. Scanning the WHOLE buffer
-                        // here was CLAUDE.md #106: ≥4 full-buffer searches per delta,
-                        // quadratic across every plain-prose reply. The full normalize +
-                        // range(of:) below run at most once per stream, on detection.
-                        if StreamMarkerWindow.harmonyNeedleArrived(
-                            buffer: uiBuffer, newDeltaCount: delta.count) {
-                            let normalizedBuffer = HarmonySentinelNormalizer.normalize(uiBuffer, knownNames: knownNames)
-                            // Adopt the normalized buffer WHOLESALE rather than keeping it
-                            // local. Everything below indexes into `uiBuffer`
-                            // (`range(of: marker)`, `uiBuffer[..<lower]`, `uiBuffer[lower...]`)
-                            // and normalization changes length, so two strings here would
-                            // desynchronize by exactly the repaired span. The single
-                            // assignment is also what makes the three downstream consumers
-                            // agree: this detection, `harmonyBuffer` (route 2 at the tail of
-                            // this method), and `envelopeSource` in `classifyHarmonyCallIssue`.
-                            uiBuffer = normalizedBuffer
-                            sawHarmonyMarker = true
-                            // The stream just committed to an envelope:
-                            // visible PROSE freezes here and raw tokens flow
-                            // into `harmonyBuffer`; the deltas re-surface in
-                            // the THINKING preview (pipe below + the
-                            // sawHarmonyMarker branch above), whose animated
-                            // row becomes the live indicator. Flag the
-                            // tool-call state so (a) the Thinking loader
-                            // keeps animating despite frozen prose and
-                            // (b) the indicator can fall back to "Generating"
-                            // while the thinking preview is still empty.
-                            delegate.markStreamingToolCall(stepID: stepID, taskID: taskID)
-                            harmonyBuffer = uiBuffer
-                            // Seed the close-marker count from what THIS delta already
-                            // carried. Counting only inside the `sawHarmonyMarker` branch
-                            // above under-counted by exactly the detection delta, so the
-                            // gate was chunking-dependent: two byte-identical envelopes
-                            // framed as two deltas left the counter at 1, and framed as one
-                            // coalesced delta never reached the check at all. Either way the
-                            // break never fired — and back then the post-loop dedup only ran
-                            // when it HAD fired, so BOTH identical calls were dispatched.
-                            harmonyProbeGate.seed(
-                                adoptedLength: harmonyBuffer.count,
-                                units: Self.closeMarkerCount(in: harmonyBuffer))
-                            if harmonyProbeGate.probeIsDue(),
-                               Self.containsDuplicateToolCalls(
-                                   harmonyParser.extractAllToolCalls(from: harmonyBuffer, knownNames: knownNames)) {
-                                break
-                            }
-                            // Truncate to content before the earliest marker.
-                            // uiBuffer is the complete record of all deltas — use it as
-                            // source of truth to handle markers split across flush boundaries.
-                            var earliestLower: String.Index?
-                            for marker in harmonyMarkers {
-                                if let range = uiBuffer.range(of: marker) {
-                                    if earliestLower == nil || range.lowerBound < earliestLower! {
-                                        earliestLower = range.lowerBound
-                                    }
-                                }
-                            }
-                            if let lower = earliestLower {
-                                // Trim BOTH ends of the rewind buffer — this is a
-                                // separate funnel into `assistantCollected`, so the
-                                // same gap can sneak through if the marker arrives in
-                                // the same chunk as the `[/reasoning]\n\n\n\n` tail,
-                                // and the model's own `\n\n` before `<|call|>` would
-                                // otherwise sit on screen as blank lines for the whole
-                                // envelope assembly.
-                                //
-                                // WHITESPACE only here. Do NOT fold
-                                // `ModelTokenCleaner.stripTokens` into this value:
-                                // `+StepFlowControl`'s tokens-only retry fires on
-                                // `!assistantContent.isEmpty && clean(assistantContent).isEmpty`,
-                                // so handing it pre-cleaned content makes that
-                                // diagnostic unreachable. The preview gets this same
-                                // value and strips it for the screen itself; the wire
-                                // is unaffected either way (`clean(trim(x)) == clean(x)`).
-                                let preMarker = Self.stripSurroundingWhitespace(String(uiBuffer[..<lower]))
-                                loopScanGate.noteReplacement(
-                                    oldCount: assistantCollected.count,
-                                    newCount: preMarker.count)
-                                assistantCollected = preMarker
-                                // Rewind the on-screen preview so partial marker
-                                // prefixes (e.g. `<`, `<|`) that earlier deltas
-                                // already delivered don't linger. The manager is
-                                // handed the SAME value `assistantCollected` now holds
-                                // — tokens included (`<|end|>` is not in
-                                // `harmonyMarkers`, so it can precede the earliest
-                                // one) — and derives the display from it as it does
-                                // from the stream (`ModelTokenCleaner.clean`, the
-                                // trailing run held), re-seeding its raw stream with
-                                // these bytes: screen and commit agree by construction
-                                // at this seam too. Until 2026-09-14 a token-stripped
-                                // copy went here "for the readers of the delegate
-                                // argument"; `clean` is not idempotent (`<<|x|>` +
-                                // `|y|>`), so a pre-stripped seed was a different
-                                // stream than the one commit strips.
-                                delegate.replaceStreamingPreview(
-                                    stepID: stepID,
-                                    taskID: taskID,
-                                    messageID: streamingMessageID,
-                                    role: roleForMessage,
-                                    content: preMarker
-                                )
-                                // The post-marker slice the rewind just removed
-                                // from the content preview re-surfaces as live
-                                // THINKING (preview-only, not persisted) so no
-                                // streamed text ever just vanishes from screen.
-                                delegate.appendStreamingThinking(
-                                    stepID: stepID, taskID: taskID, content: String(uiBuffer[lower...]))
-                            }
-                            continue
-                        }
-                        appendAssistant(delta)
-                    }
-                }
-
-                if !event.toolCallDeltas.isEmpty, !duplicateNativeCallsSeen {
-                    toolAccumulator.absorb(event.toolCallDeltas)
-                    // OpenAI-style tool-call deltas don't materialize in the
-                    // content preview — the UI only renders the call card
-                    // after the stream ends. Mark activity, flag tool-call
-                    // streaming, and surface the fragments AS THINKING
-                    // (preview-only) so the user watches the call being
-                    // typed instead of staring at a frozen bubble.
-                    if !processingProgressCleared {
-                        delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-                        processingProgressCleared = true
-                    }
-                    delegate.markStreamActivity(stepID: stepID, taskID: taskID)
-                    delegate.markStreamingToolCall(stepID: stepID, taskID: taskID)
-                    for toolDelta in event.toolCallDeltas {
-                        let fragment = (toolDelta.name ?? "") + (toolDelta.argumentsDelta ?? "")
-                        if !fragment.isEmpty {
-                            delegate.appendStreamingThinking(stepID: stepID, taskID: taskID, content: fragment)
-                        }
-                    }
-
-                    // Two-tier duplicate detection (CLAUDE.md #106 — the gate must
-                    // not cost the work it gates): byte-identical duplicates surface
-                    // per delta from running hashes, O(#calls); the canonical
-                    // whitespace/key-order comparison — a full JSON parse of every
-                    // args blob — fires on the cadence gate only.
-                    if toolAccumulator.hasRawDuplicate {
-                        duplicateNativeCallsSeen = true
-                    } else {
-                        toolDeltaScanGate.noteDelta(count: event.toolCallDeltas.reduce(0) {
-                            $0 + ($1.argumentsDelta?.count ?? 0) + ($1.name?.count ?? 0)
-                        })
-                        if toolDeltaScanGate.probeIsDue(),
-                           Self.containsDuplicateToolCalls(toolAccumulator.finalize())
-                        {
-                            duplicateNativeCallsSeen = true
-                        }
-                    }
-                }
-
-                if let u = event.tokenUsage { capturedUsage = u }
-                if let p = event.serverPrefill { capturedPrefill = p }
-                if let r = event.clientResidency { capturedResidency = r }
-                if let d = event.serverDoneReason { capturedDoneReason = d }
-                if let m = event.resolvedModelName {
-                    capturedResolvedModelName = m
-                    if !m.isEmpty, m != config.modelName {
-                        onResolvedModel?(m)
-                    }
-                }
-
-                // In-stream loop scan (cadence-throttled). For child tasks this fires
-                // the parent interrupt and returns false (no break). For top-level it
-                // sets `thinkingLoopSignal` and returns true → break + discard + retry.
-                if scanForStreamLoop() { break }
-            }
-
-            if Task.isCancelled { throw CancellationError() }
-
-            // Clear processing progress (stream completed successfully OR was
-            // broken early by loop detection — either way, generation is done
-            // from this iteration's perspective).
-            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-
-            // Resolve tool calls BEFORE the turn is committed. Every input below is final
-            // once the stream loop exits, so the position is free — and it has to be
-            // here, because route 3 can move text out of the content channel. Resolving
-            // after the commit would fork the display record from the wire permanently:
-            // the raw payload would already be in `step.llmConversation`, and since
-            // `HarmonyToolCallEnvelope.appendedWireText` re-materializes the call on top
-            // of non-empty content, every stateless resend would carry that call twice.
-
-            // 1. Provider-native `tool_calls` deltas always win.
-            resolvedToolCalls = toolAccumulator.finalize()
-            // 2. Harmony envelope in the content channel.
-            if resolvedToolCalls.isEmpty, sawHarmonyMarker {
-                resolvedToolCalls = harmonyParser.extractAllToolCalls(from: harmonyBuffer, knownNames: knownNames)
-            }
-            //
-            // There is NO route out of `thinkingCollected`. A reasoning channel carrying
-            // `<|call|>{...}<|end|>` is the model REHEARSING a call, not making one, and
-            // this app answers it by leaving the text where the model wrote it: the
-            // envelope stays visible in the Thinking disclosure (raw, see
-            // `commitStreamingContent`) and the turn resolves zero calls, so the ordinary
-            // no-tool-call handling in `+StepFlowControl` drives the next iteration.
-            // A route reading reasoning DID exist (added for qwen3.6-mlx, which
-            // stochastically emitted whole envelopes on `reasoning.delta`); it executed
-            // deliberation as if it were action, which is the defect, not the recovery.
-            //
-            // `thinkingCollected` IS read once more, downstream and for DIAGNOSIS only:
-            // `handleNoToolCalls` asks `ConversationRepairService.reasoningChannelToolCallNames`
-            // what the model wrote there, so the nudge for a turn that resolved nothing can
-            // name the channel that swallowed it. That reader dispatches nothing and must not
-            // grow into a route.
-            //
-            // 3. Last resort: a reply carrying no sentinel at all. Gated on
-            // `!sawHarmonyMarker` — once a marker was seen, recovery belongs to route 2
-            // and `classifyHarmonyCallIssue`, which can name the defect. See
-            // `BareToolCallSalvage` for why this is the only place that accepts an
-            // unframed call, and what it refuses to infer.
-            if resolvedToolCalls.isEmpty, !sawHarmonyMarker,
-               let salvaged = BareToolCallSalvage.salvage(
-                   from: assistantCollected, advertised: tools)
-            {
-                resolvedToolCalls = [salvaged]
-                // The promoted text leaves the content channel — otherwise the turn
-                // renders twice, once as a raw-JSON bubble and once as a tool card, and
-                // the wire carries the call twice for the same reason. It re-surfaces as
-                // live THINKING (preview-only, not persisted), exactly as the mid-stream
-                // Harmony rewind does, so no streamed text ever just vanishes from screen.
-                let promoted = assistantCollected
-                assistantCollected = ""
-                delegate.replaceStreamingPreview(
-                    stepID: stepID, taskID: taskID, messageID: streamingMessageID,
-                    role: roleForMessage, content: "")
-                delegate.appendStreamingThinking(
-                    stepID: stepID, taskID: taskID, content: promoted)
-            }
-            // Drop later occurrences of any duplicated (name, args) signature — only the
-            // first instance of each is kept and executed.
-            //
-            // UNCONDITIONAL, not gated on whether a streaming `break` fired. That gate
-            // assumed a duplicate could only arrive that way, but the break has its own
-            // preconditions (native deltas, or Harmony with the probe gate due) and
-            // a reply can carry an exact repeat without tripping any of them: measured on
-            // a real run, a byte-identical 2795-byte `edit_file` executed twice inside one
-            // 56-call response. Re-running an identical call cannot produce a different
-            // result — the second is pure cost, and for a mutating tool it is a second
-            // write attempt against state the first one already changed.
-            resolvedToolCalls = Self.deduplicateToolCalls(resolvedToolCalls)
-            // ONE id per call, minted here or carried from the provider, and read by every
-            // later frame: the assistant turn's `ChatToolCall.id`, the runtime's
-            // `ToolExecutionResult.providerID`, the `.tool` message's `toolCallID`. Until
-            // 2026-09-13 each of those minted its own `UUID()` when the call carried none —
-            // harmless on a wire that renders no ids, and a broken pairing on the OpenAI shape,
-            // whose `tool_call_id` must name the call it answers.
-            resolvedToolCalls = Self.assigningProviderIDs(resolvedToolCalls)
-
-            if thinkingLoopSignal != nil {
-                // Top-level thinking-loop break: DISCARD the looping generation —
-                // do NOT commit it as a turn. Removes the pre-created empty assistant
-                // message (no orphan bubble) and clears the preview. The recovery in
-                // `runOneLLMToolIteration` retries the same request statelessly.
-                await delegate.discardStreaming(
-                    stepID: stepID, messageID: streamingMessageID, taskID: taskID)
-            } else {
-                // Commit content streamed so far (full on normal end; partial when
-                // we broke out on a duplicate tool call).
-                await commitStreamingContent()
-            }
-        } catch is CancellationError {
-            // Commit partial content on cancellation
-            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-            await commitStreamingContent()
-            throw CancellationError()
-        } catch LLMClientError.nativeToolCallRejected(let reason) {
-            // The server could not read the model's native call. That is a TURN, not a
-            // transport failure: whatever streamed before the rejection is committed as the
-            // turn's content, no call resolves, and the no-call branch below names the defect
-            // to the model (`handleNoToolCalls`). Throwing would hand it to the retry loop,
-            // which resends the identical prompt — the shape this arm exists to stop.
-            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-            nativeCallRejection = reason
-            nativeCallAttempt = Self.renderedAttempt(toolAccumulator.finalize())
-            resolvedToolCalls = []
-            await commitStreamingContent()
-        } catch {
-            // Transport/server failure mid-stream. The retry lives in
-            // `+StepLifecycle`, which posts an "LLM server error … Retrying in Ns…"
-            // notice and then SLEEPS (`retryDelaySeconds`, 10s by default) before
-            // re-entering — and only that re-entry's `beginStreaming` resets the
-            // status. Without this clear the bubble spends the whole sleep
-            // insisting the server is processing our prompt while nothing is in
-            // flight: a frozen "Processing 47%" on LM Studio, a frozen
-            // "Processing…" on Ollama. Cleared, the resolver falls through to
-            // "Waiting…", which is exactly what is happening — we are waiting to
-            // retry. No commit here: the do-block's success path and the
-            // cancellation arm above own that, and a failed stream has no turn to
-            // commit. Errors that arrive mid-GENERATION are unaffected (the first
-            // delta already cleared the status, so this is a no-op for them).
-            delegate.clearStreamingProcessingStatus(stepID: stepID, taskID: taskID)
-            throw error
+        if state.delegate.noteStreamLoop(taskID: state.taskID, stepID: state.stepID, signal: signal) {
+            state.loopScanGate.recordProbe()
         }
+        return false
+    }
 
-        return StreamingResult(
-            assistantContent: assistantCollected,
-            thinkingContent: thinkingCollected,
-            resolvedToolCalls: resolvedToolCalls,
-            sawHarmonyMarker: sawHarmonyMarker,
-            harmonyBuffer: harmonyBuffer,
-            tokenUsage: capturedUsage,
-            serverPrefill: capturedPrefill,
-            clientResidency: capturedResidency,
-            thinkingLoopSignal: thinkingLoopSignal,
-            serverDoneReason: capturedDoneReason,
-            nativeCallRejection: nativeCallRejection,
-            nativeCallAttempt: nativeCallAttempt,
-            toolCallingMode: config.toolCallingMode,
-            resolvedModelName: capturedResolvedModelName
+    private func resolveStreamToolCalls(state: inout StreamCallState) -> [StepToolCall] {
+        // 1. Provider-native `tool_calls` deltas always win.
+        var resolvedToolCalls = state.toolAccumulator.finalize()
+        // 2. Harmony envelope in the content channel (never from reasoning).
+        if resolvedToolCalls.isEmpty, state.sawHarmonyMarker {
+            resolvedToolCalls = harmonyParser.extractAllToolCalls(
+                from: state.harmonyBuffer, knownNames: state.knownNames)
+        }
+        // 3. Last resort: unframed reply with no sentinel.
+        if resolvedToolCalls.isEmpty, !state.sawHarmonyMarker,
+           let salvaged = BareToolCallSalvage.salvage(
+               from: state.assistantCollected, advertised: state.tools)
+        {
+            resolvedToolCalls = [salvaged]
+            let promoted = state.assistantCollected
+            state.assistantCollected = ""
+            state.delegate.replaceStreamingPreview(
+                stepID: state.stepID, taskID: state.taskID, messageID: state.streamingMessageID,
+                role: state.roleForMessage, content: "")
+            state.delegate.appendStreamingThinking(
+                stepID: state.stepID, taskID: state.taskID, content: promoted)
+        }
+        resolvedToolCalls = Self.deduplicateToolCalls(resolvedToolCalls)
+        return Self.assigningProviderIDs(resolvedToolCalls)
+    }
+
+    private func commitStreamedContent(state: StreamCallState) async {
+        // Post-teardown barrier for both normal and cancellation commits.
+        guard isExecutionLive(stepID: state.stepID, taskID: state.taskID) else { return }
+        let cleanedContent = ModelTokenCleaner.clean(state.assistantCollected)
+        let thinkingToCommit: String? =
+            state.thinkingCollected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil : state.thinkingCollected
+        await state.delegate.commitStreaming(
+            stepID: state.stepID, taskID: state.taskID,
+            content: cleanedContent, thinking: thinkingToCommit)
+    }
+
+    private func makeStreamingResult(state: StreamCallState) -> StreamingResult {
+        StreamingResult(
+            assistantContent: state.assistantCollected,
+            thinkingContent: state.thinkingCollected,
+            resolvedToolCalls: state.resolvedToolCalls,
+            sawHarmonyMarker: state.sawHarmonyMarker,
+            harmonyBuffer: state.harmonyBuffer,
+            tokenUsage: state.capturedUsage,
+            serverPrefill: state.capturedPrefill,
+            clientResidency: state.capturedResidency,
+            thinkingLoopSignal: state.thinkingLoopSignal,
+            serverDoneReason: state.capturedDoneReason,
+            nativeCallRejection: state.nativeCallRejection,
+            nativeCallAttempt: state.nativeCallAttempt,
+            toolCallingMode: state.config.toolCallingMode,
+            resolvedModelName: state.capturedResolvedModelName
         )
     }
 
@@ -874,34 +669,13 @@ extension LLMExecutionService {
         let stepKey = TaskStepKey(taskID: taskID, stepID: stepID)
         let hasContent = !result.assistantContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasToolCalls = !result.resolvedToolCalls.isEmpty
-        // A rejected native call is a turn the model MADE even when nothing of it reached the
-        // client (Ollama's grammar refuses before any delta): without an assistant turn here
-        // the nudge that follows would sit directly after the previous tool result and point
-        // at "the turn immediately before this note" — a turn the model cannot see (R3.8.4;
-        // review of 2026-09-13). The wire gets the turn with whatever content streamed, empty
-        // included; the attempt itself goes to the card, never onto the wire.
         let isRejectedTurn = result.nativeCallRejection != nil
-        let reasoning: String? =
-            result.toolCallingMode == .native
-                && !result.thinkingContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? result.thinkingContent : nil
+        let reasoning = Self.nativeModeReasoning(from: result)
 
-        // Append the assistant turn to the in-memory conversation — the conversation
-        // IS the request on every iteration (stateless full history), so a turn the
-        // model produced must be recorded here or the next call shows it tool results
-        // for calls it has no record of making.
-        // NOTE: The LLMMessage and StepMessage are already committed by commitStreaming()
-        // in performStreamingCall(), so we only update conversationMessages here.
         if hasContent || hasToolCalls || isRejectedTurn {
-            let cleanedContent = hasContent ? ModelTokenCleaner.clean(result.assistantContent) : nil
             if hasToolCalls {
-                let toolCallMessages = result.resolvedToolCalls.map { call in
-                    ChatToolCall(
-                        id: call.providerID ?? UUID().uuidString,
-                        name: call.name,
-                        argumentsJSON: call.argumentsJSON
-                    )
-                }
+                let cleanedContent = hasContent ? ModelTokenCleaner.clean(result.assistantContent) : nil
+                let toolCallMessages = Self.mapChatToolCalls(from: result.resolvedToolCalls)
                 appendAssistantTurn(
                     ChatMessage(
                         role: .assistant,
@@ -911,47 +685,15 @@ extension LLMExecutionService {
                     ),
                     stepKey: stepKey, to: &conversationMessages)
             } else {
-                // Zero resolved calls. Content truncation at the marker exists so resolved
-                // calls can re-materialize from `toolCalls` — but with none resolved,
-                // nothing re-materializes the envelope, so the turn must ALSO carry the
-                // unresolved buffer verbatim. The prose-less shape already does (the anchor
-                // branch below); this covers the model that narrates a line BEFORE
-                // `<|call|>` — CubeCraft task 8 run 0: the resent turn held only "Now I
-                // have enough context…" while the retry nudge claimed the attempt was
-                // "quoted verbatim in your previous turn". Same cap, same rationale as the
-                // anchor branch.
-                var content = cleanedContent
-                if let anchor = Self.unresolvedEnvelopeAnchor(result.harmonyBuffer) {
-                    content = [cleanedContent, anchor]
-                        .compactMap { $0 }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: "\n\n")
-                }
+                let content = Self.contentWithUnresolvedAnchor(
+                    hasContent: hasContent,
+                    assistantContent: result.assistantContent,
+                    harmonyBuffer: result.harmonyBuffer)
                 appendAssistantTurn(
                     ChatMessage(role: .assistant, content: content, reasoning: reasoning),
                     stepKey: stepKey, to: &conversationMessages)
             }
         } else {
-            // The model produced a turn that yields no assistant content and no resolved
-            // tool calls — typically a Harmony tool-call envelope the parser consumed but
-            // couldn't resolve (malformed JSON). The turn DID happen, so record an empty
-            // anchor for it: it keeps the transcript's turn structure honest (the retry
-            // nudge that follows is a reply to SOMETHING) and keeps the conversation
-            // growing, so a malformed iteration can't leave the array byte-identical to
-            // the previous one. `conversationMessages` is in-memory wire state only — any
-            // user-visible LLMMessage/StepMessage commit is owned by commitStreaming()
-            // (the streaming LLMMessage is pre-created at stream start), so appending this
-            // anchor has no UI or persistence effect.
-            //
-            // When there IS a Harmony buffer, the anchor carries it VERBATIM instead of
-            // being empty. Truncating content at the first marker exists so the envelope
-            // can be re-materialized from `toolCalls` — but with zero resolved calls
-            // there is nothing to re-materialize, so the truncation only erases the one
-            // thing the model needs. The 2026-08-13 gemma run shows the cost: it was told
-            // "your JSON could not be parsed" while its own turn replayed as a bare
-            // `[Assistant]`, and spent a 19-second reasoning block insisting it had sent
-            // the arguments — which it had. Capped, because a runaway buffer must not
-            // become a permanent prefix.
             appendAssistantTurn(
                 ChatMessage(
                     role: .assistant,
@@ -959,16 +701,49 @@ extension LLMExecutionService {
                     reasoning: reasoning),
                 stepKey: stepKey, to: &conversationMessages)
         }
+        await appendRestampedToolCallsIfNeeded(
+            result.resolvedToolCalls, stepID: stepID, taskID: taskID)
+    }
 
-        if hasToolCalls {
-            // Re-stamp so tool calls appear after the assistant/thinking message in timeline
-            let restamped = result.resolvedToolCalls.map { call in
-                var c = call
-                c.createdAt = MonotonicClock.shared.now()
-                return c
-            }
-            await appendToolCalls(stepID: stepID, taskID: taskID, toolCalls: restamped)
+    private static func nativeModeReasoning(from result: StreamingResult) -> String? {
+        guard result.toolCallingMode == .native,
+              !result.thinkingContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
         }
+        return result.thinkingContent
+    }
+
+    private static func mapChatToolCalls(from calls: [StepToolCall]) -> [ChatToolCall] {
+        calls.map { call in
+            ChatToolCall(
+                id: call.providerID ?? UUID().uuidString,
+                name: call.name,
+                argumentsJSON: call.argumentsJSON
+            )
+        }
+    }
+
+    private static func contentWithUnresolvedAnchor(
+        hasContent: Bool, assistantContent: String, harmonyBuffer: String
+    ) -> String? {
+        let cleanedContent = hasContent ? ModelTokenCleaner.clean(assistantContent) : nil
+        guard let anchor = unresolvedEnvelopeAnchor(harmonyBuffer) else { return cleanedContent }
+        return [cleanedContent, anchor]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    private func appendRestampedToolCallsIfNeeded(
+        _ calls: [StepToolCall], stepID: String, taskID: Int
+    ) async {
+        guard !calls.isEmpty else { return }
+        let restamped = calls.map { call in
+            var copy = call
+            copy.createdAt = MonotonicClock.shared.now()
+            return copy
+        }
+        await appendToolCalls(stepID: stepID, taskID: taskID, toolCalls: restamped)
     }
 
     /// Appends `turn` to the wire and, when it qualifies, pushes its WIRE content onto the

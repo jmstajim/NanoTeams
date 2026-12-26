@@ -39,8 +39,7 @@ struct WatchtowerAutovisorCard: View {
     nonisolated static let compactHeaderBreakpoint: CGFloat = 340
 
     nonisolated static func isCompactHeader(forWidth width: CGFloat?) -> Bool {
-        guard let width, width.isFinite else { return false }
-        return width < compactHeaderBreakpoint
+        WatchtowerLayout.isWidthBelow(width, breakpoint: compactHeaderBreakpoint)
     }
 
     private var isEnabled: Bool { store.workFolder?.settings.autovisorEnabled ?? false }
@@ -150,16 +149,23 @@ struct WatchtowerAutovisorCard: View {
         Task { await store.setAutovisorEnabled(next) }
     }
 
-    private var toggleHelpText: String {
-        if isEnabled { return "Autovisor is on — click to turn off" }
-        if needsSetup { return "Set up Autovisor — pick a goal first" }
-        return "Autovisor is off — click to turn on"
+    private var toggleCopy: (help: String, accessibilityHint: String) {
+        if isEnabled {
+            return ("Autovisor is on — click to turn off", "Turns Autovisor off")
+        }
+        if needsSetup {
+            return ("Set up Autovisor — pick a goal first", "Opens the Autovisor setup pane")
+        }
+        return ("Autovisor is off — click to turn on", "Turns Autovisor on")
     }
 
-    private var toggleAccessibilityHint: String {
-        if isEnabled { return "Turns Autovisor off" }
-        if needsSetup { return "Opens the Autovisor setup pane" }
-        return "Turns Autovisor on"
+    private var toggleHelpText: String { toggleCopy.help }
+    private var toggleAccessibilityHint: String { toggleCopy.accessibilityHint }
+
+    private func stripIconColor(for current: WatchtowerAutovisorCardPresentation) -> Color {
+        if current.showsExternalDriverRow { return Colors.cyan }
+        if current.isEnabled { return Colors.accent }
+        return Colors.textSecondary
     }
 
     private func stripHeader(_ current: WatchtowerAutovisorCardPresentation) -> some View {
@@ -168,11 +174,7 @@ struct WatchtowerAutovisorCard: View {
         return HStack(spacing: compact ? Spacing.xs : Spacing.xsPlus) {
             Image(systemName: AutovisorConstants.symbolName)
                 .font(Typography.termSm)
-                .foregroundStyle(
-                    current.showsExternalDriverRow
-                        ? Colors.cyan
-                        : (current.isEnabled ? Colors.accent : Colors.textSecondary)
-                )
+                .foregroundStyle(stripIconColor(for: current))
                 .accessibilityHidden(true)
 
             Text(current.showsExternalDriverRow ? "External" : "Autovisor")
@@ -197,7 +199,7 @@ struct WatchtowerAutovisorCard: View {
                     .help(summaryHelp)
             }
 
-            Spacer(minLength: compact ? Spacing.xs : Spacing.s)
+            Spacer(minLength: compact ? Spacing.xs : Spacing.small)
 
             if current.showsExternalDriverRow {
                 Button {
@@ -248,7 +250,7 @@ struct WatchtowerAutovisorCard: View {
                 inlineToggle(isOn: current.isEnabled)
             }
         }
-        .padding(.horizontal, compact ? Spacing.s : Spacing.m)
+        .padding(.horizontal, compact ? Spacing.small : Spacing.medium)
         .frame(height: 32)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
@@ -292,8 +294,8 @@ struct WatchtowerAutovisorCard: View {
                 composer
             }
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -384,42 +386,52 @@ struct WatchtowerAutovisorCard: View {
         hasSeeded = true
     }
 
+    private func scheduleDebouncedCommit(
+        _ newValue: String,
+        task: inout Task<Void, Never>?,
+        lastSynced: inout String?,
+        currentValue: @escaping @MainActor () -> String?,
+        write: @escaping @MainActor (String) async -> Void
+    ) {
+        task?.cancel()
+        if newValue == lastSynced { return }
+        lastSynced = nil
+        guard hasSeeded,
+              let folderID = store.workFolder?.id,
+              currentValue() != newValue else { return }
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, store.workFolder?.id == folderID else { return }
+            if currentValue() != newValue {
+                await write(newValue)
+            }
+        }
+    }
+
     /// Debounced write-through to `settings.autovisorGoal` (mirrors the editor
     /// in AutovisorSettingsView). Skips initial/external `seed()` writes and pins
     /// the deferred commit to the originating work folder so mounting already
     /// expanded cannot overwrite newer edits or another folder after unmount.
     private func commitGoal(_ newValue: String) {
-        goalSaveTask?.cancel()
-        if newValue == lastSyncedGoal { return }
-        lastSyncedGoal = nil
-        guard hasSeeded,
-              let folderID = store.workFolder?.id,
-              store.workFolder?.settings.autovisorGoal != newValue else { return }
-        goalSaveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled, store.workFolder?.id == folderID else { return }
-            if store.workFolder?.settings.autovisorGoal != newValue {
-                await store.updateAutovisorGoal(newValue)
-            }
-        }
+        scheduleDebouncedCommit(
+            newValue,
+            task: &goalSaveTask,
+            lastSynced: &lastSyncedGoal,
+            currentValue: { store.workFolder?.settings.autovisorGoal },
+            write: { await store.updateAutovisorGoal($0) }
+        )
     }
 
     /// Debounced write-through to `settings.autovisorMemory`. The manager writes
     /// here too via `update_scratchpad`; both funnel through `updateAutovisorMemory`.
     private func commitMemory(_ newValue: String) {
-        memorySaveTask?.cancel()
-        if newValue == lastSyncedMemory { return }
-        lastSyncedMemory = nil
-        guard hasSeeded,
-              let folderID = store.workFolder?.id,
-              store.workFolder?.settings.autovisorMemory != newValue else { return }
-        memorySaveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled, store.workFolder?.id == folderID else { return }
-            if store.workFolder?.settings.autovisorMemory != newValue {
-                await store.updateAutovisorMemory(newValue)
-            }
-        }
+        scheduleDebouncedCommit(
+            newValue,
+            task: &memorySaveTask,
+            lastSynced: &lastSyncedMemory,
+            currentValue: { store.workFolder?.settings.autovisorMemory },
+            write: { await store.updateAutovisorMemory($0) }
+        )
     }
 
     private func send() {

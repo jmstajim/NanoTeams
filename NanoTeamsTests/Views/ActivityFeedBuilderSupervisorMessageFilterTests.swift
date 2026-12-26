@@ -30,44 +30,44 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// strips the prefix and `stripAttachedFiles` finds no markers.
     /// This is the C4 atomicity-race case that the predicate must catch.
     func testShouldSuppress_supervisorMessage_attributionOnly_isTrue() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertTrue(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertTrue(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` with whitespace-only body after the prefix
     /// also counts as empty.
     func testShouldSuppress_supervisorMessage_whitespaceOnlyBody_isTrue() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "   \n\n",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertTrue(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertTrue(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` with real text body — must NOT suppress.
     func testShouldSuppress_supervisorMessage_withBody_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "Look at this please",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` carrying only a skill (no typed text) — the skill
     /// re-extracts into `clippedTexts`, so the message is NOT empty.
     func testShouldSuppress_supervisorMessage_skillOnly_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "## Skill: review\nskill body",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` with no body but attached files — the
@@ -79,12 +79,12 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
         ## Attached Files
         - /path/to/file.swift
         """
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: raw,
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` with no body but a clipped text — clip
@@ -96,24 +96,24 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
         ## Clipped Text
         let x = 1
         """
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: raw,
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorMessage` with thinking but otherwise empty — the
     /// thinking section is rendered, must NOT suppress.
     func testShouldSuppress_supervisorMessage_thinkingOnly_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "",
             thinking: "internal monologue",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// Other source contexts must NOT suppress even when empty —
@@ -121,21 +121,21 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// (consultation / changeRequest producers always write non-empty
     /// payloads, so empty content there means a regression).
     func testShouldSuppress_consultationContext_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             sourceRole: .softwareEngineer, sourceContext: .consultation
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     func testShouldSuppress_changeRequestContext_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             sourceRole: .codeReviewer, sourceContext: .changeRequest
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     /// `.supervisorFeedback` shares the bubble STYLING with `.supervisorMessage` but not this
@@ -148,12 +148,12 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// RED: widen the guard to `rendersAsSupervisorUtterance` → this fails, and a genuine
     /// empty-feedback regression starts disappearing from the feed instead of showing.
     func testShouldSuppress_supervisorFeedbackContext_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             sourceRole: .supervisor, sourceContext: .supervisorFeedback
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
         XCTAssertTrue(
             MessageSourceContext.supervisorFeedback.rendersAsSupervisorUtterance,
             "anti-vacuity: it really does share the Supervisor styling — that is what makes "
@@ -162,21 +162,21 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     }
 
     func testShouldSuppress_meetingContext_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             sourceRole: .productManager, sourceContext: .meeting
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     func testShouldSuppress_nilSourceContext_isFalse() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .assistant,
             content: "",
             sourceContext: nil
         )
-        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(msg))
+        XCTAssertFalse(ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage(message))
     }
 
     // MARK: - Builder integration (C1 end-to-end)
@@ -187,7 +187,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// branch internally, breaking the SwiftUI structural-identity
     /// invariant `SelectableMessageText` depends on.
     func testBuilder_dropsEmptySupervisorMessageItem() async {
-        let emptyMsg = LLMMessage(
+        let emptyMessage = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
@@ -198,7 +198,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
             title: "SWE Step",
             status: .done,
             updatedAt: MonotonicClock.shared.now(),
-            llmConversation: [emptyMsg]
+            llmConversation: [emptyMessage]
         )
         let items = ActivityFeedBuilder.buildTimelineItems(
             steps: [step],
@@ -219,7 +219,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// — the bubble must be alive even before first delta lands so the
     /// `MessageBubbleStreamingIndicator` can render Waiting/Generating.
     func testBuilder_keepsStreamingSupervisorMessage_evenIfRawIsEmpty() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
@@ -230,14 +230,14 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
             title: "SWE Step",
             status: .running,
             updatedAt: MonotonicClock.shared.now(),
-            llmConversation: [msg]
+            llmConversation: [message]
         )
         let items = ActivityFeedBuilder.buildTimelineItems(
             steps: [step],
             run: nil,
             stepArtifactContentCache: [:],
             debugModeEnabled: false,
-            isStreaming: { id in id == msg.id }
+            isStreaming: { id in id == message.id }
         )
         let llmItems = items.filter {
             if case .llmMessage = $0.item { return true }
@@ -249,7 +249,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
 
     /// Non-empty supervisor messages must round-trip through the builder.
     func testBuilder_keepsSupervisorMessageWithBody() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "Real body text",
             sourceRole: .supervisor, sourceContext: .supervisorMessage
@@ -260,7 +260,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
             title: "SWE Step",
             status: .done,
             updatedAt: MonotonicClock.shared.now(),
-            llmConversation: [msg]
+            llmConversation: [message]
         )
         let items = ActivityFeedBuilder.buildTimelineItems(
             steps: [step],
@@ -280,7 +280,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
     /// a regression signal (consultation producers should never write
     /// empty bodies).
     func testBuilder_keepsEmptyConsultationMessage_asRegressionSignal() async {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             sourceRole: .softwareEngineer, sourceContext: .consultation
@@ -291,7 +291,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
             title: "SWE Step",
             status: .done,
             updatedAt: MonotonicClock.shared.now(),
-            llmConversation: [msg]
+            llmConversation: [message]
         )
         let items = ActivityFeedBuilder.buildTimelineItems(
             steps: [step],
@@ -306,7 +306,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
         // — but for a different reason than supervisor suppression. Pin
         // the expectation to that pre-existing rule by including thinking
         // so the message survives the line-179 filter.
-        let msgWithThinking = LLMMessage(
+        let messageWithThinking = LLMMessage(
             createdAt: date(0), role: .user,
             content: "",
             thinking: "rationale",
@@ -318,7 +318,7 @@ final class ActivityFeedBuilderSupervisorMessageFilterTests: XCTestCase {
             title: "SWE Step",
             status: .done,
             updatedAt: MonotonicClock.shared.now(),
-            llmConversation: [msgWithThinking]
+            llmConversation: [messageWithThinking]
         )
         let itemsWithThinking = ActivityFeedBuilder.buildTimelineItems(
             steps: [stepWithThinking],

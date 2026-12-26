@@ -13,56 +13,28 @@ struct ComputerUseSettingsView: View {
     private var mode: ComputerUseMode { config.computerUseMode }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Spacing.s) {
-                introCard
-                executionCard
-                if config.computerUseMode != .off {
-                    // The judge only rules in Auto mode — omit the card entirely
-                    // outside Auto so it never renders an unused toggle.
-                    if Self.showsJudgeCard(mode: mode) {
-                        judgeCard
-                    }
-                    behaviorCard
-                    advancedCard
-                }
-            }
-            .padding(Spacing.m)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
-    }
-
-    // MARK: - Intro
-
-    private var introCard: some View {
-        HStack(spacing: Spacing.xs) {
-            Text("Screen control")
-                .font(Typography.subheadlineSemibold)
-                .foregroundStyle(Colors.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            InfoTip(
-                "These tools let a role take a screenshot and then click, type, and scroll to operate other apps. The **Assistant, Coding Assistant, and Autovisor** roles have them by default; grant other roles in the Team Editor (Tools → Computer Use). By default every action asks for **your approval**. The app detects whether your main model can see screenshots — when it can't, the **Vision model** (Settings → Vision) describes them instead. macOS will ask for Screen Recording and Accessibility permission the first time.",
+        @Bindable var config = config
+        SettingsPageScrollContainer {
+            SettingsIntroHeader(
+                title: "Screen control",
+                info: "These tools let a role take a screenshot and then click, type, and scroll to operate other apps. The **Assistant, Coding Assistant, and Autovisor** roles have them by default; grant other roles in the Team Editor (Tools → Computer Use). By default every action asks for **your approval**. The app detects whether your main model can see screenshots — when it can't, the **Vision model** (Settings → Vision) describes them instead. macOS will ask for Screen Recording and Accessibility permission the first time.",
                 accessibilityLabel: "About screen control"
             )
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Spacing.xs)
-        .padding(.bottom, Spacing.xs)
-        .infoTipHoverScope()
-    }
-
-    // MARK: - Execution
-
-    private var executionCard: some View {
-        @Bindable var config = config
-        return SettingsCard(
-            header: "Approval",
-            info: config.computerUseMode.settingDescription
-        ) {
-            TerminalSegmentedPicker(
+            SettingsExecutionModeCard(
+                header: "Approval",
+                info: config.computerUseMode.settingDescription,
                 selection: $config.computerUseMode,
-                options: ComputerUseMode.allCases.map { ($0, $0.displayName) })
+                title: \.displayName
+            )
+            if config.computerUseMode != .off {
+                // The judge only rules in Auto mode — omit the card entirely
+                // outside Auto so it never renders an unused toggle.
+                if Self.showsJudgeCard(mode: mode) {
+                    judgeCard
+                }
+                behaviorCard
+                advancedCard
+            }
         }
     }
 
@@ -81,7 +53,7 @@ struct ComputerUseSettingsView: View {
     private var judgeCard: some View {
         @Bindable var config = config
         return SettingsCard(header: "Judge") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Enable LLM judge",
                     icon: "checkmark.seal",
@@ -93,25 +65,15 @@ struct ComputerUseSettingsView: View {
                         .font(Typography.caption)
                         .foregroundStyle(Colors.warning)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 16 + Spacing.s + Spacing.xs)
+                        .padding(.leading, 16 + Spacing.small + Spacing.xs)
                 }
 
                 if Self.showsJudgeDetails(mode: mode, judgeEnabled: config.computerUseJudgeEnabled) {
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
-                        HStack(spacing: Spacing.xs) {
-                            Text("Judge strictness")
-                                .font(Typography.caption.weight(.medium))
-                                .foregroundStyle(Colors.textSecondary)
-                            InfoTip(
-                                config.computerUseRestrictionLevel.settingDescription,
-                                accessibilityLabel: "About judge strictness")
-                            Spacer(minLength: 0)
-                        }
-                        .infoTipHoverScope()
-                        TerminalSegmentedPicker(
-                            selection: $config.computerUseRestrictionLevel,
-                            options: ComputerUseRestrictionLevel.allCases.map { ($0, $0.displayName) })
-                    }
+                    SettingsJudgeStrictnessSection(
+                        selection: $config.computerUseRestrictionLevel,
+                        description: config.computerUseRestrictionLevel.settingDescription,
+                        options: ComputerUseRestrictionLevel.allCases.map { ($0, $0.displayName) }
+                    )
                 }
             }
         }
@@ -126,7 +88,7 @@ struct ComputerUseSettingsView: View {
     private var behaviorCard: some View {
         @Bindable var config = config
         return SettingsCard(header: "Behavior") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Raise the target window before acting",
                     icon: "macwindow.on.rectangle",
@@ -147,7 +109,7 @@ struct ComputerUseSettingsView: View {
     private var advancedCard: some View {
         SettingsCard(header: "Restrictions") {
             SettingsDisclosureRow(title: "Advanced restrictions", icon: "hand.raised", isExpanded: $showAdvanced) {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     listField(
                         title: "Allowed apps",
                         hint: "App names or bundle ids the tools may target. Empty = any app.",
@@ -161,7 +123,7 @@ struct ComputerUseSettingsView: View {
                         hint: "Deny these key combos, e.g. cmd+q (regex or substring).",
                         keyPath: \.computerUseBlockedKeyCombos)
                 }
-                .padding(.top, Spacing.s)
+                .padding(.top, Spacing.small)
             }
         }
     }

@@ -407,7 +407,7 @@ nonisolated enum MessageSourceContext: String, Codable, CaseIterable {
     /// `RevisionSheet` / `CorrectRoleSheet` are text-only and there is no
     /// `revisionCommentAttachmentPaths` to make a marker mean anything.
     ///
-    /// Both readers — the feed (`TeamActivityFeedView+Streaming.resolveBubbleInputs`) and
+    /// Both readers — the feed (`TeamActivityFeedView+Streaming.resolveBubbleInputs(message:streaming:)`) and
     /// `conversation_log.md` (`ConversationTranscriptRenderer`) — go through this property.
     /// They used to disagree: the feed covered `.supervisorAnswer`, the transcript did not,
     /// so an answer carrying markers rendered as cards on screen and as raw marker text on
@@ -687,11 +687,7 @@ nonisolated struct LLMMessage: Codable, Identifiable, Hashable {
     /// Where this turn came from, for its header — see ``SourceAttribution``. The only place
     /// these rules live; ``sourceContextDisplayLabel`` is this, joined.
     var sourceAttribution: SourceAttribution {
-        let trimmedAuthor = authorLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        // An automated Supervisor turn no agent signed still says it was not the person.
-        let author = (trimmedAuthor?.isEmpty == false)
-            ? trimmedAuthor
-            : (isFromAutomatedSupervisor == true ? Self.automatedSupervisorLabel : nil)
+        let author = resolvedAuthorLabel
         // Unprompted Supervisor utterances carry no secondary "(message)" /
         // "(supervisor feedback)" label in either the feed or `conversation_log.md` — the
         // avatar + role name already convey the context; only the author when not the person.
@@ -700,14 +696,8 @@ nonisolated struct LLMMessage: Codable, Identifiable, Hashable {
         // a hand-written `==` list (CLAUDE.md #51): `.supervisorAnswer` retains
         // `"supervisor answer"` here for `conversation_log.md`, while
         // `MessageBubbleView.headerAttribution` suppresses it in the feed bubble.
-        if let ctx = sourceContext, ctx.rendersAsSupervisorUtterance && !ctx.resolvesSupervisorAsk {
-            return SourceAttribution(context: nil, author: author)
-        }
-        // The red bubble + self-describing content already convey "server error";
-        // a "(serverError)" label would be redundant noise.
-        if sourceContext == .serverError { return .none }
-        if let ctx = sourceContext {
-            return SourceAttribution(context: ctx.displayLabel, author: author)
+        if let context = sourceContext {
+            return attribution(for: context, author: author)
         }
         if role == .user && sourceRole == nil {
             // A bare user turn is the person's `input` unless someone else signed it.
@@ -716,6 +706,23 @@ nonisolated struct LLMMessage: Codable, Identifiable, Hashable {
         }
         if sourceRole != nil { return SourceAttribution(context: "consultation", author: nil) }
         return SourceAttribution(context: nil, author: author)
+    }
+
+    private var resolvedAuthorLabel: String? {
+        let trimmedAuthor = authorLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedAuthor?.isEmpty == false { return trimmedAuthor }
+        // An automated Supervisor turn no agent signed still says it was not the person.
+        return isFromAutomatedSupervisor == true ? Self.automatedSupervisorLabel : nil
+    }
+
+    private func attribution(for context: MessageSourceContext, author: String?) -> SourceAttribution {
+        if context.rendersAsSupervisorUtterance && !context.resolvesSupervisorAsk {
+            return SourceAttribution(context: nil, author: author)
+        }
+        // The red bubble + self-describing content already convey "server error";
+        // a "(serverError)" label would be redundant noise.
+        if context == .serverError { return .none }
+        return SourceAttribution(context: context.displayLabel, author: author)
     }
 
     /// ``sourceAttribution`` joined into one string (`supervisor answer · Claude Code`) — the

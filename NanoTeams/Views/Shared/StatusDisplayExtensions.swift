@@ -1,8 +1,41 @@
 import SwiftUI
 
+// Key paths, NOT resolved `Color`s. A `static let` holding `Colors.x` is evaluated ONCE, on
+// first access, and freezes whatever theme was active at that moment — every later theme
+// switch leaves it stale until relaunch. Measured 2026-09-09: with the app opened under
+// `rose` and switched to `cobalt`, `Colors.warning` correctly returned #F2E85C while this
+// map still handed out #A29DCE. The same staleness was diagnosed and fixed for the NSColor
+// accessors in `Colors.swift` (see the note above `nsTextPrimary`); these maps were missed.
+// Storing the key path keeps the lookup static and moves resolution to call time, where
+// `Colors.themed` already memoizes per theme.
+nonisolated struct StatusDisplaySpec {
+    let tint: KeyPath<ThemePalette, UInt64>
+    let systemImage: String
+
+    static var running: StatusDisplaySpec { .init(tint: \.info, systemImage: "circle.inset.filled") }
+    static var paused: StatusDisplaySpec { .init(tint: \.warning, systemImage: "pause.circle") }
+    static var needsInput: StatusDisplaySpec { .init(tint: \.gold, systemImage: "questionmark.bubble") }
+    static var failed: StatusDisplaySpec { .init(tint: \.error, systemImage: "xmark.circle") }
+    static var done: StatusDisplaySpec { .init(tint: \.success, systemImage: "checkmark.circle") }
+}
+
+nonisolated protocol StatusDisplayProviding: Hashable {
+    var displaySpec: StatusDisplaySpec { get }
+}
+
+nonisolated extension StatusDisplayProviding {
+    var tintColor: Color {
+        Colors.themed(displaySpec.tint)
+    }
+
+    var systemImageName: String {
+        displaySpec.systemImage
+    }
+}
+
 // MARK: - StepStatus Display Extensions
 
-extension StepStatus {
+extension StepStatus: StatusDisplayProviding {
     private static let displayLabelMap: [StepStatus: String] = [
         .pending: "Pending",
         .running: "Running",
@@ -26,99 +59,54 @@ extension StepStatus {
         Self.shortDisplayLabelOverrides[self] ?? displayLabel
     }
 
-    // Key paths, NOT resolved `Color`s. A `static let` holding `Colors.x` is evaluated ONCE, on
-    // first access, and freezes whatever theme was active at that moment — every later theme
-    // switch leaves it stale until relaunch. Measured 2026-09-09: with the app opened under
-    // `rose` and switched to `cobalt`, `Colors.warning` correctly returned #F2E85C while this
-    // map still handed out #A29DCE. The same staleness was diagnosed and fixed for the NSColor
-    // accessors in `Colors.swift` (see the note above `nsTextPrimary`); these maps were missed.
-    // Storing the key path keeps the lookup static and moves resolution to call time, where
-    // `Colors.themed` already memoizes per theme.
-    private static let tintColorMap: [StepStatus: KeyPath<ThemePalette, UInt64>] = [
-        .pending: \.neutral,
-        .running: \.info,
-        .paused: \.warning,
-        .needsSupervisorInput: \.gold,
-        .needsApproval: \.purple,
-        .failed: \.error,
-        .done: \.success,
-    ]
-
-    var tintColor: Color { // periphery:ignore
-        Colors.themed(Self.tintColorMap[self] ?? \.neutral)
-    }
-
-    private static let systemImageNameMap: [StepStatus: String] = [
-        .pending: "circle.dotted",
-        .running: "circle.inset.filled",
-        .paused: "pause.circle",
-        .needsSupervisorInput: "questionmark.bubble",
-        .needsApproval: "checkmark.seal",
-        .failed: "xmark.circle",
-        .done: "checkmark.circle",
-    ]
-
-    var systemImageName: String {
-        Self.systemImageNameMap[self] ?? "circle"
+    var displaySpec: StatusDisplaySpec {
+        switch self {
+        case .pending: .init(tint: \.neutral, systemImage: "circle.dotted")
+        case .running: .running
+        case .paused: .paused
+        case .needsSupervisorInput: .needsInput
+        case .needsApproval: .init(tint: \.purple, systemImage: "checkmark.seal")
+        case .failed: .failed
+        case .done: .done
+        }
     }
 }
 
 // MARK: - TaskStatus Display Extensions
 
-extension TaskStatus {
-    // Key paths, NOT resolved `Color`s — see the note on `StepStatus.tintColorMap` above.
-    private static let tintColorMap: [TaskStatus: KeyPath<ThemePalette, UInt64>] = [
-        .running: \.info,
-        .done: \.success,
-        .paused: \.warning,
-        .waiting: \.neutral,
-        .needsSupervisorInput: \.gold,
-        .needsSupervisorAcceptance: \.purple,
-        .failed: \.error,
-    ]
-
-    var tintColor: Color {
-        Colors.themed(Self.tintColorMap[self] ?? \.neutral)
-    }
-
-    private static let systemImageNameMap: [TaskStatus: String] = [
-        .running: "circle.inset.filled",
-        .done: "checkmark.circle",
-        .paused: "pause.circle",
-        .waiting: "circle",
-        .needsSupervisorInput: "questionmark.bubble",
-        .needsSupervisorAcceptance: "eye.circle",
-        .failed: "xmark.circle",
-    ]
-
-    var systemImageName: String {
-        Self.systemImageNameMap[self] ?? "circle"
+extension TaskStatus: StatusDisplayProviding {
+    var displaySpec: StatusDisplaySpec {
+        switch self {
+        case .running: .running
+        case .done: .done
+        case .paused: .paused
+        case .waiting: .init(tint: \.neutral, systemImage: "circle")
+        case .needsSupervisorInput: .needsInput
+        case .needsSupervisorAcceptance: .init(tint: \.purple, systemImage: "eye.circle")
+        case .failed: .failed
+        }
     }
 
     // MARK: - Chat Mode Overrides
 
-    func displayLabel(isChatMode: Bool) -> String {
-        guard isChatMode else { return displayLabel }
+    private func resolvesAsChat(isChatMode: Bool) -> Bool {
+        guard isChatMode else { return false }
         switch self {
-        case .running, .needsSupervisorInput, .paused: return "Chat"
-        default: return displayLabel
+        case .running, .needsSupervisorInput, .paused: return true
+        default: return false
         }
+    }
+
+    func displayLabel(isChatMode: Bool) -> String {
+        resolvesAsChat(isChatMode: isChatMode) ? "Chat" : displayLabel
     }
 
     func tintColor(isChatMode: Bool) -> Color {
-        guard isChatMode else { return tintColor }
-        switch self {
-        case .running, .needsSupervisorInput, .paused: return Colors.textTertiary
-        default: return tintColor
-        }
+        resolvesAsChat(isChatMode: isChatMode) ? Colors.textTertiary : tintColor
     }
 
     func systemImageName(isChatMode: Bool) -> String {
-        guard isChatMode else { return systemImageName }
-        switch self {
-        case .running, .needsSupervisorInput, .paused: return "bubble.left.and.bubble.right"
-        default: return systemImageName
-        }
+        resolvesAsChat(isChatMode: isChatMode) ? "bubble.left.and.bubble.right" : systemImageName
     }
 }
 

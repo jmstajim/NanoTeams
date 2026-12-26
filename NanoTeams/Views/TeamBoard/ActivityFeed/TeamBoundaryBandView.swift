@@ -27,7 +27,7 @@ struct TeamBoundaryBandView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .background(Colors.purpleTint, in: Rectangle())
         .overlay(alignment: .leading) {

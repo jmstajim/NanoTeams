@@ -79,7 +79,8 @@ final class QuickCapturePanelStalenessCoverageTests: XCTestCase {
             hotkeyManager: AcceptingStalenessHotkeyManager(),
             modeCoordinator: coordinator,
             formState: QuickCaptureFormState(),
-            selectionCapturer: InertSelectionCapturer()
+            selectionCapturer: InertSelectionCapturer(),
+            panelContentBuilder: QuickCapturePanelContentFactory.makeContentView
         )
         store = TestOrchestrator.make()
         await store.openWorkFolder(tempDir)

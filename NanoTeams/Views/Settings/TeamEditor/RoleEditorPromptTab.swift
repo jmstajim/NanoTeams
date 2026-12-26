@@ -23,7 +23,7 @@ struct RoleEditorPromptTab: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: "Role Guidance")
                 InfoTip(
@@ -42,14 +42,14 @@ struct RoleEditorPromptTab: View {
                 .help("Preview the complete system prompt that the LLM receives, with this guidance inserted into the template")
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.top, Spacing.s)
+            .padding(.top, Spacing.small)
             .infoTipHoverScope()
 
             TextEditor(text: $editorState.rolePrompt)
                 .font(Typography.termBase)
                 .inputSurface(.editor) { PromptMarker() }
                 .padding(.horizontal, Spacing.standard)
-                .padding(.bottom, Spacing.s)
+                .padding(.bottom, Spacing.small)
 
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: "Meeting Guidance")
@@ -67,7 +67,7 @@ struct RoleEditorPromptTab: View {
                 .frame(minHeight: 60, maxHeight: 140)
                 .inputSurface(.editor) { PromptMarker() }
                 .padding(.horizontal, Spacing.standard)
-                .padding(.bottom, Spacing.s)
+                .padding(.bottom, Spacing.small)
         }
         .sheet(isPresented: $editorState.showingPromptPreview) {
             PromptPreviewSheet(

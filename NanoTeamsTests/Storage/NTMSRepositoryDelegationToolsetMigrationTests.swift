@@ -145,19 +145,19 @@ final class NTMSRepositoryDelegationToolsetMigrationTests: XCTestCase {
         XCTAssertNotNil(codingAgentTeam, "Coding Agent must bootstrap as a default team")
 
         try repository.updateTeams(at: workFolder, activeTask: nil) { teams in
-            guard let teamIdx = teams.firstIndex(where: { $0.templateID == "codingAgent" }),
-                  let roleIdx = teams[teamIdx].roles.firstIndex(where: { !$0.isSupervisor })
+            guard let teamIndex = teams.firstIndex(where: { $0.templateID == "codingAgent" }),
+                  let roleIndex = teams[teamIndex].roles.firstIndex(where: { !$0.isSupervisor })
             else {
                 XCTFail("Coding Agent role missing")
                 return
             }
             // Force-inject delegate_to_team via direct toolIDs mutation, bypassing
             // any save-handler stripping. After the next open, migration must clean it up.
-            if !teams[teamIdx].roles[roleIdx].toolIDs.contains(ToolNames.delegateToTeam) {
-                teams[teamIdx].roles[roleIdx].toolIDs.append(ToolNames.delegateToTeam)
+            if !teams[teamIndex].roles[roleIndex].toolIDs.contains(ToolNames.delegateToTeam) {
+                teams[teamIndex].roles[roleIndex].toolIDs.append(ToolNames.delegateToTeam)
             }
-            if !teams[teamIdx].roles[roleIdx].toolIDs.contains("list_teams") {
-                teams[teamIdx].roles[roleIdx].toolIDs.append("list_teams")
+            if !teams[teamIndex].roles[roleIndex].toolIDs.contains("list_teams") {
+                teams[teamIndex].roles[roleIndex].toolIDs.append("list_teams")
             }
         }
 

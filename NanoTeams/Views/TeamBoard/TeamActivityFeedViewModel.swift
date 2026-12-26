@@ -227,26 +227,26 @@ final class TeamActivityFeedViewModel {
             }
             var stepCount = 0
             var artifactCount = 0
-            var meetingMsgCount = 0
-            var llmMsgCount = 0
+            var meetingMessageCount = 0
+            var llmMessageCount = 0
             var toolCallCount = 0
             var changeRequestCount = 0
             for d in descendants {
                 stepCount += d.run.steps.count
                 for step in d.run.steps {
                     artifactCount += step.artifacts.count
-                    llmMsgCount += step.llmConversation.count
+                    llmMessageCount += step.llmConversation.count
                     toolCallCount += step.toolCalls.count
                 }
-                meetingMsgCount += d.run.meetings.reduce(0) { $0 + $1.messages.count }
+                meetingMessageCount += d.run.meetings.reduce(0) { $0 + $1.messages.count }
                 changeRequestCount += d.run.changeRequests.count
             }
             return DescendantSummary(
                 descendantIDsHash: hasher.finalize(),
                 stepCount: stepCount,
                 artifactCount: artifactCount,
-                meetingMessageCount: meetingMsgCount,
-                llmMessageCount: llmMsgCount,
+                meetingMessageCount: meetingMessageCount,
+                llmMessageCount: llmMessageCount,
                 toolCallCount: toolCallCount,
                 changeRequestCount: changeRequestCount
             )
@@ -261,15 +261,15 @@ final class TeamActivityFeedViewModel {
         descendants: [ActivityFeedBuilder.DescendantTask] = [],
         composerVisible: Bool = true
     ) -> TimelineFingerprint {
-        let meetingMsgCount = (run?.meetings ?? []).reduce(0) { $0 + $1.messages.count }
-        let llmMsgCount = steps.reduce(0) { $0 + $1.llmConversation.count }
+        let meetingMessageCount = (run?.meetings ?? []).reduce(0) { $0 + $1.messages.count }
+        let llmMessageCount = steps.reduce(0) { $0 + $1.llmConversation.count }
         let toolCallCount = steps.reduce(0) { $0 + $1.toolCalls.count }
         return TimelineFingerprint(
             activeTaskID: activeTaskID,
             stepCount: steps.count,
             artifactCount: steps.reduce(0) { $0 + $1.artifacts.count },
-            meetingMessageCount: meetingMsgCount,
-            llmMessageCount: llmMsgCount,
+            meetingMessageCount: meetingMessageCount,
+            llmMessageCount: llmMessageCount,
             toolCallCount: toolCallCount,
             changeRequestCount: run?.changeRequests.count ?? 0,
             // Shared with `emitItems` and `SupervisorQuestionInbox.pending` so the
@@ -319,25 +319,27 @@ final class TeamActivityFeedViewModel {
         // non-escaping so a `@MainActor` method is callable from the nonisolated
         // builder without hopping actors.
         let build = ActivityFeedBuilder.buildTimeline(
-            steps: steps,
-            run: run,
-            teamRoles: teamRoles,
-            activeTaskID: activeTaskID,
-            descendantTasks: descendantTasks,
-            supervisorBrief: supervisorBrief,
-            supervisorBriefDate: supervisorBriefDate,
-            supervisorTask: supervisorTask,
-            supervisorClippedTexts: supervisorClippedTexts,
-            supervisorAttachmentPaths: supervisorAttachmentPaths,
-            supervisorProjectFolderURL: supervisorProjectFolderURL,
-            supervisorAuthorLabel: supervisorAuthorLabel,
-            stepArtifactContentCache: stepArtifactContentCache,
-            debugModeEnabled: debugModeEnabled,
-            activeQuestions: activeQuestions,
-            // The other half of the same gate: `activeQuestions` above suppresses the
-            // paired BUBBLE, this suppresses the trailing ask CARD, and both must yield
-            // only to a composer that is actually on screen.
-            activeQuestionsRenderedElsewhere: composerVisible,
+            input: ActivityFeedBuilder.TimelineInput(
+                steps: steps,
+                run: run,
+                teamRoles: teamRoles,
+                activeTaskID: activeTaskID,
+                descendantTasks: descendantTasks,
+                supervisorBrief: supervisorBrief,
+                supervisorBriefDate: supervisorBriefDate,
+                supervisorTask: supervisorTask,
+                supervisorClippedTexts: supervisorClippedTexts,
+                supervisorAttachmentPaths: supervisorAttachmentPaths,
+                supervisorProjectFolderURL: supervisorProjectFolderURL,
+                supervisorAuthorLabel: supervisorAuthorLabel,
+                stepArtifactContentCache: stepArtifactContentCache,
+                debugModeEnabled: debugModeEnabled,
+                activeQuestions: activeQuestions,
+                // The other half of the same gate: `activeQuestions` above suppresses the
+                // paired BUBBLE, this suppresses the trailing ask CARD, and both must yield
+                // only to a composer that is actually on screen.
+                activeQuestionsRenderedElsewhere: composerVisible
+            ),
             askIndex: { self.askIndex(taskID: $0, step: $1) },
             escalationThinking: { self.escalationThinking(step: $0, answerMessageID: $1, compute: $2) },
             isStreaming: isStreaming

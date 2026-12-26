@@ -70,19 +70,19 @@ enum MeetingCoordinator {
         meeting: TeamMeeting,
         context: TeamMeetingService.MeetingContext
     ) -> String {
-        var msg = "## Team meeting\nTopic: \(meeting.topic)\n"
-        msg += "Initiated by: \(displayName(of: context.initiatedBy, context: context))\n"
+        var header = "## Team meeting\nTopic: \(meeting.topic)\n"
+        header += "Initiated by: \(displayName(of: context.initiatedBy, context: context))\n"
         let names = context.participants.map { displayName(of: $0, context: context) }
-        msg += "Participants: \(names.joined(separator: ", "))\n"
+        header += "Participants: \(names.joined(separator: ", "))\n"
         if let additionalContext = meeting.context?.trimmingCharacters(in: .whitespacesAndNewlines),
            !additionalContext.isEmpty {
             // A nested heading, not a `Context:` label: the body can be several lines (the
             // change-request context is), and a label followed by a paragraph merges the
             // paragraph into the line above on a wire that decodes `## `/`### ` as its one
             // boundary family (R1.3.2).
-            msg += "\n### Context\n\(additionalContext)\n"
+            header += "\n### Context\n\(additionalContext)\n"
         }
-        return msg
+        return header
     }
 
     /// One already-spoken turn, rendered as its own message so the transcript grows by appending.
@@ -162,34 +162,53 @@ enum MeetingCoordinator {
                 + "rationale and the next steps, drawn from the whole discussion."
         }
         if isDiscussionClub {
-            let conciseness: String
-            if turnNumber >= maxTurns - 1 {
-                conciseness = "1-2 sentences max. Final remarks only."
-            } else if turnNumber > maxTurns / 2 {
-                conciseness = "2-3 sentences. Be very concise."
-            } else {
-                conciseness = "3-5 sentences."
-            }
-            let closing = isCoordinator && turnNumber >= maxTurns - 1
-                ? " Then call `conclude_meeting` with what the group settled on, in its own words."
-                : ""
-            return "\(counter) Your turn, \(speakerName). \(conciseness) "
-                + "Build on what was said — don't repeat your earlier points." + closing
-        }
-        if isCoordinator && turnNumber >= maxTurns - 2 {
-            return "\(counter) Final turns: summarize the key points, then call "
-                + "`conclude_meeting` with the group's decision."
-        }
-        if isCoordinator && turnNumber >= maxTurns / 2 {
-            return "\(counter) As coordinator, steer toward a decision: summarize agreements "
-                + "and remaining disagreements. When the group has converged, call `conclude_meeting`."
+            return discussionClubDirective(
+                counter: counter, speakerName: speakerName, turnNumber: turnNumber,
+                maxTurns: maxTurns, isCoordinator: isCoordinator)
         }
         if isCoordinator {
-            return "\(counter) As the coordinator, help guide the discussion toward a decision — "
-                + "you end the meeting with `conclude_meeting` once it is reached. "
-                + "Provide your input as \(speakerName)."
+            return coordinatorTurnDirective(
+                counter: counter, speakerName: speakerName, turnNumber: turnNumber, maxTurns: maxTurns)
         }
         return "\(counter) Provide your input as \(speakerName). "
             + "Be concise and focused on the topic."
+    }
+
+    private nonisolated static func discussionClubDirective(
+        counter: String,
+        speakerName: String,
+        turnNumber: Int,
+        maxTurns: Int,
+        isCoordinator: Bool
+    ) -> String {
+        let conciseness: String
+        if turnNumber >= maxTurns - 1 {
+            conciseness = "1-2 sentences max. Final remarks only."
+        } else if turnNumber > maxTurns / 2 {
+            conciseness = "2-3 sentences. Be very concise."
+        } else {
+            conciseness = "3-5 sentences."
+        }
+        let closing = isCoordinator && turnNumber >= maxTurns - 1
+            ? " Then call `conclude_meeting` with what the group settled on, in its own words."
+            : ""
+        return "\(counter) Your turn, \(speakerName). \(conciseness) "
+            + "Build on what was said — don't repeat your earlier points." + closing
+    }
+
+    private nonisolated static func coordinatorTurnDirective(
+        counter: String, speakerName: String, turnNumber: Int, maxTurns: Int
+    ) -> String {
+        if turnNumber >= maxTurns - 2 {
+            return "\(counter) Final turns: summarize the key points, then call "
+                + "`conclude_meeting` with the group's decision."
+        }
+        if turnNumber >= maxTurns / 2 {
+            return "\(counter) As coordinator, steer toward a decision: summarize agreements "
+                + "and remaining disagreements. When the group has converged, call `conclude_meeting`."
+        }
+        return "\(counter) As the coordinator, help guide the discussion toward a decision — "
+            + "you end the meeting with `conclude_meeting` once it is reached. "
+            + "Provide your input as \(speakerName)."
     }
 }

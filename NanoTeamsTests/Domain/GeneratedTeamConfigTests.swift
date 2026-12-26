@@ -253,8 +253,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
                 "supervisor_requires": ["X"]
             }
             """.data(using: .utf8)!
-            let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-            XCTAssertEqual(cfg.acceptanceMode, .finalOnly, "Variant '\(variant)' should decode")
+            let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+            XCTAssertEqual(config.acceptanceMode, .finalOnly, "Variant '\(variant)' should decode")
         }
     }
 
@@ -271,9 +271,9 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": ["X"]
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertNil(cfg.supervisorMode)
-        XCTAssertNil(cfg.acceptanceMode)
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertNil(config.supervisorMode)
+        XCTAssertNil(config.acceptanceMode)
     }
 
     // MARK: - Validation: name + roles non-empty
@@ -291,8 +291,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": ["X"]
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertEqual(cfg.name, "Build a calculator app")
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertEqual(config.name, "Build a calculator app")
     }
 
     func testDecode_whitespaceOnlyName_synthesizesFromDescription() throws {
@@ -305,8 +305,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": ["X"]
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertEqual(cfg.name, "Build a calculator app")
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertEqual(config.name, "Build a calculator app")
     }
 
     func testDecode_emptyNameAndDescription_throws() {
@@ -354,8 +354,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": []
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertEqual(cfg.roles[0].requiresArtifacts, ["Supervisor Task"])
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertEqual(config.roles[0].requiresArtifacts, ["Supervisor Task"])
     }
 
     func testDecode_orphanProducesArtifact_autoSynthesizesArtifactAndPromotes() throws {
@@ -372,10 +372,10 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": []
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertTrue(cfg.artifacts.contains { $0.name == "NotDeclared" },
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertTrue(config.artifacts.contains { $0.name == "NotDeclared" },
                       "Orphan produced artifact should be auto-declared.")
-        XCTAssertTrue(cfg.supervisorRequires.contains("NotDeclared"),
+        XCTAssertTrue(config.supervisorRequires.contains("NotDeclared"),
                       "Orphan produced artifact should be promoted to supervisor_requires.")
     }
 
@@ -396,8 +396,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": []
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertEqual(cfg.supervisorRequires.filter { $0 == "Report" }.count, 1,
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertEqual(config.supervisorRequires.filter { $0 == "Report" }.count, 1,
                        "The shared unconsumed artifact must be promoted exactly once, not once per producer.")
     }
 
@@ -413,8 +413,8 @@ final class GeneratedTeamConfigTests: XCTestCase {
             "supervisor_requires": ["Report"]
         }
         """.data(using: .utf8)!
-        let cfg = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
-        XCTAssertEqual(cfg.supervisorRequires, ["Report"],
+        let config = try JSONDecoder().decode(GeneratedTeamConfig.self, from: json)
+        XCTAssertEqual(config.supervisorRequires, ["Report"],
                        "An artifact already listed in supervisor_requires must not be appended again by promotion.")
     }
 

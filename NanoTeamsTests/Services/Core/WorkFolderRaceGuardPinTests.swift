@@ -82,16 +82,16 @@ final class WorkFolderRaceGuardPinTests: XCTestCase {
         // Assembled at runtime: a literal here would let this file's own prose satisfy a
         // future scan of the test target (CLAUDE.md, 2026-08-07).
         let guardNeedle = "guard workFolderURL == " + "folderURL"
-        guard let pauseIdx = text.range(of: "await pauseRun(")?.upperBound,
-              let guardIdx = text.range(of: guardNeedle)?.lowerBound,
-              let writeIdx = text.range(of: "await mutateTask(")?.lowerBound
+        guard let pauseIndex = text.range(of: "await pauseRun(")?.upperBound,
+              let guardIndex = text.range(of: guardNeedle)?.lowerBound,
+              let writeIndex = text.range(of: "await mutateTask(")?.lowerBound
         else {
             return XCTFail(
                 "switchTeam must re-check the captured work folder between `pauseRun` and "
                     + "`mutateTask`; one of the three anchors is missing")
         }
         XCTAssertTrue(
-            pauseIdx < guardIdx && guardIdx < writeIdx,
+            pauseIndex < guardIndex && guardIndex < writeIndex,
             "the folder re-check must sit AFTER the suspension it guards and BEFORE the write")
     }
 
@@ -106,11 +106,11 @@ final class WorkFolderRaceGuardPinTests: XCTestCase {
     func testCoordinatorInstall_reChecksTheFolderAfterStart() throws {
         let text = try body(
             of: "setUpSearchIndexCoordinatorIfEnabled(lifecycle:", in: workFolderManagementSource())
-        guard let startIdx = text.range(of: "await coordinator.start()")?.upperBound,
-              let assignIdx = text.range(of: "searchIndexCoordinator = coordinator")?.lowerBound
+        guard let startIndex = text.range(of: "await coordinator.start()")?.upperBound,
+              let assignIndex = text.range(of: "searchIndexCoordinator = coordinator")?.lowerBound
         else { return XCTFail("the install anchors are missing") }
 
-        let between = String(text[startIdx..<assignIdx])
+        let between = String(text[startIndex..<assignIndex])
         XCTAssertTrue(
             between.contains("workFolderURL == " + "url"),
             "the coordinator must not be published for a folder that is no longer open")
@@ -132,11 +132,11 @@ final class WorkFolderRaceGuardPinTests: XCTestCase {
         XCTAssertTrue(
             text.contains(bindNeedle),
             "the promotion must observe whether its own scan was published")
-        guard let bindIdx = text.range(of: bindNeedle)?.upperBound,
-              let concludeIdx = text.range(of: "injectedFiles.contains")?.lowerBound
+        guard let bindIndex = text.range(of: bindNeedle)?.upperBound,
+              let concludeIndex = text.range(of: "injectedFiles.contains")?.lowerBound
         else { return XCTFail("the conclusion anchor is missing") }
         XCTAssertTrue(
-            String(text[bindIdx..<concludeIdx]).contains("authoritative"),
+            String(text[bindIndex..<concludeIndex]).contains("authoritative"),
             "the conclusion must be gated on the scan being this call's own")
     }
 
@@ -182,31 +182,36 @@ final class WorkFolderRaceGuardPinTests: XCTestCase {
     /// it holds the pass in its `timedOutAt` write and in its last pause (`TaskWriteHold`) while the
     /// next open reads and commits.
     func testRunTimeouts_reChecksTheFolderAcrossBothSuspensions() throws {
-        guard let text = RatchetSourceScan.functionBody(
+        let source = try schedulingSource()
+        guard let outerText = RatchetSourceScan.functionBody(
             after: "func evaluateRunTimeouts(now: Date = MonotonicClock.shared.now(), within lifecycle:",
-            in: try schedulingSource())
+            in: source),
+              let helperText = RatchetSourceScan.functionBody(
+            after: "private func pauseTimedOutTask(",
+            in: source)
         else {
             return XCTFail("the watchdog no longer takes the poll loop's lifecycle — re-aim this pin "
                 + "at whatever now tells it which folder it runs in")
         }
         let guardNeedle = "guard isCurrentFolderLifecycle(" + "lifecycle)"
 
-        guard let loopIdx = text.range(of: "for taskID in activeIDs")?.upperBound,
-              let mutateIdx = text.range(of: "await mutateTask(")?.lowerBound,
-              let pauseIdx = text.range(of: "await pauseRun(")?.lowerBound
+        guard let loopIndex = outerText.range(of: "for taskID in activeTimeoutCandidateIDs()")?.upperBound,
+              let pauseCallIndex = outerText.range(of: "await pauseTimedOutTask(")?.lowerBound,
+              let mutateIndex = helperText.range(of: "await mutateTask(")?.lowerBound,
+              let pauseIndex = helperText.range(of: "await pauseRun(")?.lowerBound
         else { return XCTFail("the watchdog's anchors are missing") }
 
-        // One re-check inside the loop before the read that feeds the writes (covers the
-        // PREVIOUS iteration's two suspensions), and one between the two suspensions of THIS
-        // iteration.
+        // One re-check inside the loop before acting on an id sampled before it (covers the
+        // PREVIOUS iteration's suspensions), and one between the two suspensions of THIS
+        // iteration inside `pauseTimedOutTask`.
         XCTAssertTrue(
-            String(text[loopIdx..<mutateIdx]).contains(guardNeedle),
+            String(outerText[loopIndex..<pauseCallIndex]).contains(guardNeedle),
             "the loop body must re-check the folder before acting on an id sampled before it")
         XCTAssertTrue(
-            String(text[mutateIdx..<pauseIdx]).contains(guardNeedle),
+            String(helperText[mutateIndex..<pauseIndex]).contains(guardNeedle),
             "a switch during the persist must not be followed by a pause in the new folder")
         XCTAssertFalse(
-            text.contains("currentFolderLifecycle"),
+            outerText.contains("currentFolderLifecycle") || helperText.contains("currentFolderLifecycle"),
             "the watchdog asks the lifecycle it was handed: a lifecycle read after a suspension "
                 + "names whichever folder is current by then")
     }

@@ -14,49 +14,7 @@ nonisolated enum PlaceholderParser {
         from template: String,
         placeholders: [(key: String, label: String, category: String)]
     ) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let defaultFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let defaultAttrs: [NSAttributedString.Key: Any] = [
-            .font: defaultFont,
-            .foregroundColor: Colors.nsTextPrimary,
-        ]
-
-        var remaining = template
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return NSAttributedString(string: template, attributes: defaultAttrs)
-        }
-
-        while !remaining.isEmpty {
-            let nsRemaining = remaining as NSString
-            let searchRange = NSRange(location: 0, length: nsRemaining.length)
-            guard let match = regex.firstMatch(in: remaining, range: searchRange),
-                  match.numberOfRanges >= 2 else {
-                result.append(NSAttributedString(string: remaining, attributes: defaultAttrs))
-                break
-            }
-
-            let matchRange = match.range
-            let keyRange = match.range(at: 1)
-            let key = nsRemaining.substring(with: keyRange)
-
-            if matchRange.location > 0 {
-                let prefix = nsRemaining.substring(to: matchRange.location)
-                result.append(NSAttributedString(string: prefix, attributes: defaultAttrs))
-            }
-
-            if let placeholder = placeholders.first(where: { $0.key == key }) {
-                let attachment = PlaceholderAttachment(key: key, label: placeholder.label, category: placeholder.category)
-                result.append(NSAttributedString(attachment: attachment))
-            } else {
-                let text = nsRemaining.substring(with: matchRange)
-                result.append(NSAttributedString(string: text, attributes: defaultAttrs))
-            }
-
-            let afterMatch = matchRange.location + matchRange.length
-            remaining = nsRemaining.substring(from: afterMatch)
-        }
-
-        return result
+        attributedString(from: template, placeholders: placeholders, resolvedValues: [:])
     }
 
     /// Convert an attributed string (with chip attachments) back to a plain template string.

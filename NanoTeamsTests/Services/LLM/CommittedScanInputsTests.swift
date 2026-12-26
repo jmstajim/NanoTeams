@@ -36,7 +36,7 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
 
     // MARK: - Helpers
 
-    private func msg(_ role: LLMRole, _ content: String, _ offset: Int) -> LLMMessage {
+    private func message(_ role: LLMRole, _ content: String, _ offset: Int) -> LLMMessage {
         LLMMessage(createdAt: base.addingTimeInterval(Double(offset)),
                    role: role, content: content, thinking: role == .assistant ? "t\(offset)" : nil)
     }
@@ -78,7 +78,7 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
             var conversation: [LLMMessage] = []
             for i in 0..<n {
                 let roles: [LLMRole] = [.assistant, .user, .system, .tool]
-                conversation.append(msg(roles[Int.random(in: 0..<roles.count, using: &rng)],
+                conversation.append(message(roles[Int.random(in: 0..<roles.count, using: &rng)],
                                         "c\(i)", i))
             }
             for limit in [1, 2, 5, 9] {
@@ -95,10 +95,10 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
     /// Neither looks at timestamps, so an out-of-order conversation must not diverge.
     func testTailWalk_matchesArrayOrder_onAnOutOfOrderConversation() {
         let conversation = [
-            msg(.assistant, "a", 9),
-            msg(.user, "u", 1),
-            msg(.assistant, "b", 3),
-            msg(.assistant, "c", 2)
+            message(.assistant, "a", 9),
+            message(.user, "u", 1),
+            message(.assistant, "b", 3),
+            message(.assistant, "c", 2)
         ]
         assertSame(CommittedScanInputs.recentAssistantTurns(in: conversation, limit: 2),
                    eager(conversation, 2),
@@ -115,15 +115,15 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
         XCTAssertTrue(CommittedScanInputs.recentAssistantTurns(in: [], limit: 5).isEmpty,
                       "empty conversation")
         XCTAssertTrue(
-            CommittedScanInputs.recentAssistantTurns(in: [msg(.assistant, "a", 0)], limit: 0).isEmpty,
+            CommittedScanInputs.recentAssistantTurns(in: [message(.assistant, "a", 0)], limit: 0).isEmpty,
             "limit 0 must return nothing rather than everything — the guard is what stops "
                 + "`tail.count == limit` from never matching")
         XCTAssertTrue(
-            CommittedScanInputs.recentAssistantTurns(in: [msg(.user, "u", 0)], limit: 5).isEmpty,
+            CommittedScanInputs.recentAssistantTurns(in: [message(.user, "u", 0)], limit: 5).isEmpty,
             "no assistant turns at all")
         XCTAssertEqual(
             CommittedScanInputs.recentAssistantTurns(
-                in: [msg(.assistant, "a", 0), msg(.assistant, "b", 1)], limit: 5).map(\.content),
+                in: [message(.assistant, "a", 0), message(.assistant, "b", 1)], limit: 5).map(\.content),
             ["a", "b"],
             "fewer assistant turns than the limit must return all of them, oldest-first")
     }
@@ -145,7 +145,7 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
     func testTailWalk_examinesOnlyTheTail_notTheWholeConversation() {
         var conversation: [LLMMessage] = []
         for i in 0..<1_000 {
-            conversation.append(msg(i % 2 == 0 ? .assistant : .user, "c\(i)", i))
+            conversation.append(message(i % 2 == 0 ? .assistant : .user, "c\(i)", i))
         }
         CommittedScanInputProbe.reset()
         _ = CommittedScanInputs.recentAssistantTurns(in: conversation, limit: 5)
@@ -166,8 +166,8 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
     /// all at the FRONT genuinely costs a full walk, and the walk must not pretend
     /// otherwise by stopping early and returning the wrong turns.
     func testTailWalk_walksTheWholeConversationWhenItMust_andIsStillCorrect() {
-        var conversation: [LLMMessage] = (0..<3).map { msg(.assistant, "a\($0)", $0) }
-        conversation += (3..<500).map { msg(.user, "u\($0)", $0) }
+        var conversation: [LLMMessage] = (0..<3).map { message(.assistant, "a\($0)", $0) }
+        conversation += (3..<500).map { message(.user, "u\($0)", $0) }
         CommittedScanInputProbe.reset()
         let out = CommittedScanInputs.recentAssistantTurns(in: conversation, limit: 5)
         XCTAssertEqual(out.map(\.content), ["a0", "a1", "a2"],
@@ -200,7 +200,7 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
                           + "assertion below would pass vacuously")
         // Strip line comments so this can only be satisfied by CODE: without it the pin
         // passes on a file where the guard was deleted and only its explanation remains.
-        let src = try String(contentsOf: url, encoding: .utf8)
+        let source = try String(contentsOf: url, encoding: .utf8)
             .components(separatedBy: "\n")
             .map { line -> String in
                 guard let c = line.range(of: "//") else { return line }
@@ -208,22 +208,22 @@ final class CommittedScanInputsTests: NTMSOrchestratorTestBase, @unchecked Senda
             }
             .joined(separator: "\n")
 
-        guard let commit = src.range(of: "func commitStreaming") else {
+        guard let commit = source.range(of: "func commitStreaming") else {
             return XCTFail("commitStreaming not found — did the file move?")
         }
-        let body = String(src[commit.upperBound...])
-        guard let guardIdx = body.range(of: "watchesCommitted(taskID:") else {
+        let body = String(source[commit.upperBound...])
+        guard let guardIndex = body.range(of: "watchesCommitted(taskID:") else {
             return XCTFail("commitStreaming no longer asks the watcher whether a committed "
                 + "scan applies — every non-delegated task is back to walking "
                 + "its conversation once per turn to build discarded tuples")
         }
-        guard let buildIdx = body.range(of: "recentAssistantTurns(") else {
+        guard let buildIndex = body.range(of: "recentAssistantTurns(") else {
             return XCTFail("commitStreaming no longer builds the assistant tail — if the "
                 + "committed scan was removed, remove this pin too; if it was "
                 + "renamed, re-aim it (CLAUDE.md #104)")
         }
         XCTAssertLessThan(
-            guardIdx.lowerBound, buildIdx.lowerBound,
+            guardIndex.lowerBound, buildIndex.lowerBound,
             "the watcher must be asked BEFORE the arguments are built. Below it, the guard "
                 + "still returns the right answer and still pays the whole cost")
     }

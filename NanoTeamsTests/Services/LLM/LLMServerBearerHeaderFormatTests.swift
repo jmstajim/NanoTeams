@@ -9,9 +9,9 @@ import XCTest
 final class LLMServerBearerHeaderFormatTests: XCTestCase {
 
     private func header(for token: String) -> String? {
-        var req = URLRequest(url: URL(string: "http://x:1")!)
-        req.applyLLMServerBearer(literal: token)
-        return req.value(forHTTPHeaderField: "Authorization")
+        var request = URLRequest(url: URL(string: "http://x:1")!)
+        request.applyLLMServerBearer(literal: token)
+        return request.value(forHTTPHeaderField: "Authorization")
     }
 
     func testFormat_isExactlyBearerSpaceToken() {
@@ -60,10 +60,10 @@ final class LLMServerBearerHeaderFormatTests: XCTestCase {
         // URLRequest header keys are case-insensitive per RFC 7230. Sanity
         // check that no future change starts setting "authorization" lowercase
         // and breaks "Authorization" lookups in test assertions.
-        var req = URLRequest(url: URL(string: "http://x:1")!)
-        req.applyLLMServerBearer(literal: "tok")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "authorization"), "Bearer tok")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "AUTHORIZATION"), "Bearer tok")
+        var request = URLRequest(url: URL(string: "http://x:1")!)
+        request.applyLLMServerBearer(literal: "tok")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "authorization"), "Bearer tok")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "AUTHORIZATION"), "Bearer tok")
     }
 }

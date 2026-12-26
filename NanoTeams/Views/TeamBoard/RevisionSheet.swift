@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// Sheet for requesting changes to a role's output with feedback text.
-/// Used in `TeamActivityFeedView` when a role needs revision.
-struct RevisionSheet: View {
-    let roleName: String
+struct RoleFeedbackSheet: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let fieldLabel: String
+    let editorAccessibilityLabel: String
+    let submitTitle: String
     @Binding var comment: String
     @Binding var isPresented: Bool
     let onSubmit: () -> Void
@@ -11,20 +14,20 @@ struct RevisionSheet: View {
     @Environment(DictationService.self) private var dictation
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             SheetHeader(
-                title: "Request Changes",
-                subtitle: "Provide feedback for \(roleName) to address",
-                systemImage: "exclamationmark.bubble"
+                title: title,
+                subtitle: subtitle,
+                systemImage: systemImage
             )
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
-                MonoLabel(text: "Feedback")
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                MonoLabel(text: fieldLabel)
 
                 TextEditor(text: $comment)
                     .frame(height: SheetLayout.textEditorHeight)
                     .inputSurface(.editor)
-                    .accessibilityLabel("Feedback text")
+                    .accessibilityLabel(editorAccessibilityLabel)
             }
 
             HStack {
@@ -40,7 +43,7 @@ struct RevisionSheet: View {
 
                 DictationMicButton(text: $comment)
 
-                Button("Submit Feedback") {
+                Button(submitTitle) {
                     // Flush pending dictation so the final transcript lands
                     // in `comment` before `onSubmit` reads it upstream.
                     dictation.flushAndThen {
@@ -54,10 +57,33 @@ struct RevisionSheet: View {
                 .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: SheetLayout.standardWidth)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)
+    }
+}
+
+/// Sheet for requesting changes to a role's output with feedback text.
+/// Used in `TeamActivityFeedView` when a role needs revision.
+struct RevisionSheet: View {
+    let roleName: String
+    @Binding var comment: String
+    @Binding var isPresented: Bool
+    let onSubmit: () -> Void
+
+    var body: some View {
+        RoleFeedbackSheet(
+            title: "Request Changes",
+            subtitle: "Provide feedback for \(roleName) to address",
+            systemImage: "exclamationmark.bubble",
+            fieldLabel: "Feedback",
+            editorAccessibilityLabel: "Feedback text",
+            submitTitle: "Submit Feedback",
+            comment: $comment,
+            isPresented: $isPresented,
+            onSubmit: onSubmit
+        )
     }
 }
 

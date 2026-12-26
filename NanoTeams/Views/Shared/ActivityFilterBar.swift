@@ -106,16 +106,19 @@ private struct HideActivityButton: View {
     let action: @MainActor () -> Void
     @State private var isHovered = false
 
+    private func iconColor(activeHover: Bool) -> Color {
+        if isDisabled { return Colors.textQuaternary }
+        if activeHover { return Colors.textPrimary }
+        return Colors.textSecondary
+    }
+
     var body: some View {
-        let activeHover = !isDisabled && isHovered
+        let isEnabled = isDisabled == false
+        let activeHover = isEnabled && isHovered
         Button(action: action) {
             Image(systemName: "eye.slash")
                 .font(Typography.termXs)
-                .foregroundStyle(
-                    isDisabled
-                        ? Colors.textQuaternary
-                        : (activeHover ? Colors.textPrimary : Colors.textSecondary)
-                )
+                .foregroundStyle(iconColor(activeHover: activeHover))
                 .frame(minWidth: 22, minHeight: 20)
                 .background(activeHover ? Colors.surfaceHover : Color.clear, ignoresSafeAreaEdges: [])
                 .contentShape(Rectangle())

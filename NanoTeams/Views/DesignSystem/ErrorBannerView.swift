@@ -13,43 +13,45 @@ struct ErrorBannerView: View {
     enum Style {
         case error, info
 
-        var icon: String {
+        private struct Spec {
+            let icon: String
+            let iconColor: Color
+            let fill: Color
+            let border: Color
+            let barColor: Color
+        }
+
+        // Computed on access (never cached in a `static let`) so theme switches resolve fresh Colors.
+        private var spec: Spec {
             switch self {
-            case .error: "exclamationmark.triangle"
-            case .info: "info.circle"
+            case .error:
+                Spec(
+                    icon: "exclamationmark.triangle",
+                    iconColor: Colors.error,
+                    fill: Colors.errorTint,
+                    border: Colors.errorBorder,
+                    barColor: Colors.error
+                )
+            case .info:
+                Spec(
+                    icon: "info.circle",
+                    iconColor: Colors.neutral,
+                    fill: Colors.neutralTint,
+                    border: Colors.neutralBorder,
+                    barColor: Colors.accent
+                )
             }
         }
 
-        var iconColor: Color {
-            switch self {
-            case .error: Colors.error
-            case .info: Colors.neutral
-            }
-        }
-
-        var fill: Color {
-            switch self {
-            case .error: Colors.errorTint
-            case .info: Colors.neutralTint
-            }
-        }
-
-        var border: Color {
-            switch self {
-            case .error: Colors.errorBorder
-            case .info: Colors.neutralBorder
-            }
-        }
-        var barColor: Color {
-            switch self {
-            case .error: Colors.error
-            case .info: Colors.accent
-            }
-        }
+        var icon: String { spec.icon }
+        var iconColor: Color { spec.iconColor }
+        var fill: Color { spec.fill }
+        var border: Color { spec.border }
+        var barColor: Color { spec.barColor }
     }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: style.icon)
                 .font(Typography.termBase.weight(.semibold))
                 .foregroundStyle(style.iconColor)
@@ -67,8 +69,8 @@ struct ErrorBannerView: View {
                 .padding(.leading, Spacing.xs)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: 560)
         .background(style.fill, ignoresSafeAreaEdges: [])
         .background(Colors.surfaceCard, ignoresSafeAreaEdges: [])
@@ -113,8 +115,8 @@ struct ErrorBannerModifier: ViewModifier {
                         dismiss()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, Spacing.s)
-                    .padding(.horizontal, Spacing.m)
+                    .padding(.top, Spacing.small)
+                    .padding(.horizontal, Spacing.medium)
                 }
             }
             .animation(reduceMotion ? nil : Animations.quick, value: displayedMessage)
@@ -157,11 +159,11 @@ extension View {
 }
 
 #Preview("Error & Info Banners") {
-    VStack(spacing: Spacing.m) {
+    VStack(spacing: Spacing.medium) {
         ErrorBannerView(message: "Could not open storage folder", style: .error)
         ErrorBannerView(message: "Search index rebuilt in 0.4s", style: .info)
     }
-    .padding(Spacing.l)
+    .padding(Spacing.large)
     .frame(width: 480)
     .background(Colors.surfacePrimary)
     .fontDesign(.monospaced)

@@ -62,7 +62,8 @@ final class QuickCapturePanelContentCoverageTests: XCTestCase {
         let controller = QuickCaptureController(
             hotkeyManager: AcceptingHotkeyManager(),
             formState: QuickCaptureFormState(),
-            selectionCapturer: InertSelectionCapturer()
+            selectionCapturer: InertSelectionCapturer(),
+            panelContentBuilder: QuickCapturePanelContentFactory.makeContentView
         )
         store = TestOrchestrator.make()
         await store.openWorkFolder(tempDir)
@@ -96,6 +97,9 @@ final class QuickCapturePanelContentCoverageTests: XCTestCase {
 
         controller.store = store
         controller.updatePanelContent()   // no panel
+
+        controller.panelContentBuilder = nil
+        controller.updatePanelContent()   // no content builder
 
         XCTAssertNil(controller._testPanel, "no panel was ever presented")
     }

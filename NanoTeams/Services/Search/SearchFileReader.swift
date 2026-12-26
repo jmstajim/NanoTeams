@@ -65,8 +65,6 @@ nonisolated extension SearchExecutor {
     ) -> StreamReadOutcome {
         let handle: FileHandle
         do {
-            // Verified AFTER the open: the walk judged a name, this judges what the kernel
-            // handed back, so a name re-pointed in between is refused rather than read (#376).
             handle = try VerifiedFile.openForReading(url, resolver: resolver)
         } catch is SandboxPathError {
             return .ioError(reason: "symlink points outside the work folder")
@@ -74,16 +72,18 @@ nonisolated extension SearchExecutor {
             return .ioError(reason: "could not open: \(ToolErrorHandler.classify(error).message)")
         }
         defer { try? handle.close() }
+        if let sizeOutcome = preflightSizeOutcome(of: handle) { return sizeOutcome }
+        return readChunkedUTF8(from: handle)
+    }
 
-        // Size gate BEFORE any read. A 0-byte file is legitimate empty text (one empty line),
-        // not a binary — classifying it otherwise would inflate `skipped_binary_count` on every
-        // placeholder file in the tree. Read off the verified HANDLE, not the path.
-        if let size = (try? handle.seekToEnd()).map(Int.init) {
-            try? handle.seek(toOffset: 0)
-            if size == 0 { return .text(Data()) }
-            if size > maxSearchableFileBytes { return .tooLarge }
-        }
+    private static func preflightSizeOutcome(of handle: FileHandle) -> StreamReadOutcome? {
+        guard let size = (try? handle.seekToEnd()).map(Int.init) else { return nil }
+        try? handle.seek(toOffset: 0)
+        if size == 0 { return .text(Data()) }
+        return size > maxSearchableFileBytes ? .tooLarge : nil
+    }
 
+    private static func readChunkedUTF8(from handle: FileHandle) -> StreamReadOutcome {
         var buffer = Data()
         let chunkSize = 1 << 20
         var sniffed = false
@@ -91,25 +91,12 @@ nonisolated extension SearchExecutor {
             if Task.isCancelled { return .cancelled }
             let chunk: Data
             do {
-                // Per Apple's docs, `nil` from `read(upToCount:)` signals EOF
-                // (NOT a non-regular-handle hiccup — those surface via `throws`).
-                // I/O errors come through the `catch` arm and route to `.ioError`.
                 guard let read = try handle.read(upToCount: chunkSize) else { break }
                 chunk = read
             } catch {
                 return .ioError(reason: "read failed: \(ToolErrorHandler.classify(error).message)")
             }
             if chunk.isEmpty { break }
-
-            // Binary sniff on the first chunk only. Without it every `.png` / `.mp4` /
-            // `.profraw` in the tree was read IN FULL and UTF-8-validated purely to become
-            // `skippedBinaryCount += 1`. It also keeps binaries out of the scanner, which
-            // matters more than the I/O: invalid UTF-8 marks every line non-ASCII, so each one
-            // would fall through to the ICU slow path.
-            //
-            // A file that is valid UTF-8 yet contains a literal NUL in its first 8 KB now
-            // classifies as binary. That is the documented git/ripgrep heuristic and is pinned
-            // by `testBinaryGate_utf8FileWithEmbeddedNUL_classifiedAsBinary`.
             if !sniffed {
                 sniffed = true
                 if chunk.prefix(binarySniffBytes).contains(0) { return .binary }

@@ -70,16 +70,16 @@ final class TaskSnapshotStoreIntegrityTests: XCTestCase {
 
     /// The blob a snapshot ref holds at `path`, read with a plain `cat-file` (no filters).
     private func blob(_ ref: String, _ path: String) throws -> Data {
-        let res = try ProcessRunner.runGit(
+        let result = try ProcessRunner.runGit(
             ["--git-dir=\(gitDir.path)", "cat-file", "blob", "\(ref):\(path)"], in: tempDir)
-        XCTAssertEqual(res.exitCode, 0, "cat-file \(ref):\(path): \(res.stderr)")
-        return Data(res.stdout.utf8)
+        XCTAssertEqual(result.exitCode, 0, "cat-file \(ref):\(path): \(result.stderr)")
+        return Data(result.stdout.utf8)
     }
 
     private func blobID(_ ref: String, _ path: String) throws -> String {
-        let res = try ProcessRunner.runGit(
+        let result = try ProcessRunner.runGit(
             ["--git-dir=\(gitDir.path)", "rev-parse", "\(ref):\(path)"], in: tempDir)
-        return res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// A script that leaves `marker` behind and swallows its input — run as a clean filter it
@@ -106,6 +106,21 @@ final class TaskSnapshotStoreIntegrityTests: XCTestCase {
         let a = TaskSnapshotService.snapshotMomentMilliseconds()
         let b = TaskSnapshotService.snapshotMomentMilliseconds()
         XCTAssertLessThan(a, b, "moments are strictly increasing")
+    }
+
+    func testCommitRecord_commitWithoutSnapshotMomentTrailer_fallsBackToCommitterTime() async throws {
+        try write("seed\n", "seed.txt")
+        try await snapshot(.start)
+        let treeResult = try ProcessRunner.runGit(
+            ["--git-dir=\(gitDir.path)", "rev-parse", "refs/nanoteams/1/1/1/start^{tree}"], in: tempDir)
+        let tree = treeResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let commitResult = try ProcessRunner.runGit(
+            ["--git-dir=\(gitDir.path)", "-c", "user.name=T", "-c", "user.email=t@t",
+             "commit-tree", tree, "-m", "legacy"], in: tempDir)
+        let sha = commitResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let record = await service.commitRecord(sha, workFolder: work, gitDir: gitDir)
+        XCTAssertNotNil(record.time)
+        XCTAssertTrue(record.repairs.isEmpty)
     }
 
     func testFilterPlantedInStoreConfig_withWorkTreeAttributes_neverRuns_andTheBlobIsTheFile() async throws {
@@ -301,8 +316,8 @@ final class TaskSnapshotStoreIntegrityTests: XCTestCase {
         let orphans = ["snapshots-reference-\(UUID().uuidString).git", "snapshots-reference-x.git"]
         for name in orphans {
             let orphan = internalDir.appendingPathComponent(name, isDirectory: true)
-            let initRes = try ProcessRunner.runGit(["init", "--bare", "--template=", orphan.path], in: tempDir)
-            XCTAssertEqual(initRes.exitCode, 0, initRes.stderr)
+            let initResult = try ProcessRunner.runGit(["init", "--bare", "--template=", orphan.path], in: tempDir)
+            XCTAssertEqual(initResult.exitCode, 0, initResult.stderr)
         }
         let lookalike = internalDir.appendingPathComponent("snapshots-reference-notes.txt")
         try Data("keep".utf8).write(to: lookalike)
@@ -331,8 +346,8 @@ final class TaskSnapshotStoreIntegrityTests: XCTestCase {
         let refsBefore = try await service.listTaskRefs(workFolder: work, taskID: 1)
         let internalDir = gitDir.deletingLastPathComponent()
         let scratch = internalDir.appendingPathComponent("snapshots-reference-\(UUID().uuidString).git", isDirectory: true)
-        let initRes = try ProcessRunner.runGit(["init", "--bare", "--template=", scratch.path], in: tempDir)
-        XCTAssertEqual(initRes.exitCode, 0, initRes.stderr)
+        let initResult = try ProcessRunner.runGit(["init", "--bare", "--template=", scratch.path], in: tempDir)
+        XCTAssertEqual(initResult.exitCode, 0, initResult.stderr)
         let gitLock = gitDir.appendingPathComponent("index.lock")
         try Data().write(to: gitLock)
 

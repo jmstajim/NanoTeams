@@ -60,7 +60,7 @@ struct CloseButton: View {
 }
 
 #Preview {
-    HStack(spacing: Spacing.m) {
+    HStack(spacing: Spacing.medium) {
         CloseButton(action: {})
         CloseButton(bordered: false, action: {})
     }

@@ -258,4 +258,14 @@ final class EmbeddingModelCatalogTests: XCTestCase {
         await inFlight
         XCTAssertFalse(catalog.isFetching("http://x:1234"))
     }
+
+    func testDefaultClientFactory_routesInvalidURLWithAndWithoutTokenOverride() async {
+        let catalog = EmbeddingModelCatalog()
+        let withoutToken = await catalog.refresh(url: "http://[::1", tokenOverride: nil)
+        let withToken = await catalog.refresh(url: "http://[::1", tokenOverride: "typed")
+
+        XCTAssertFalse(withoutToken)
+        XCTAssertFalse(withToken)
+        XCTAssertNotNil(catalog.error(for: "http://[::1"))
+    }
 }

@@ -216,7 +216,7 @@ final class ComputerUseDispatcherCoverageTests: XCTestCase, @unchecked Sendable 
     /// RED: pass `warnOnMiss: true` for right-clicks → the envelope grows a "did not land on any
     /// element" warning.
     func testRightClick_doesNotWarnAboutMissingEveryElement() async {
-        seedCapture(elements: [AXElementInfo(role: "AXButton", label: "Post", x: 0, y: 0, w: 5, h: 5,
+        seedCapture(elements: [AXElementInfo(role: "AXButton", label: "Post", x: 0, y: 0, width: 5, height: 5,
                                              cx: 2, cy: 2, web: false)])
 
         let right = await dispatch(.click(x: 90, y: 90, button: "right", double: false, target: nil))
@@ -417,6 +417,54 @@ final class ComputerUseDispatcherCoverageTests: XCTestCase, @unchecked Sendable 
     }
 
     // MARK: - Signal guard
+
+    /// A cancelled `ui_type` must not type anything and must still pair the wire with a
+    /// `CANCELLED` `.tool` envelope so Pause → Resume never leaves an orphaned `tool_call`.
+    func testType_whenCancelledBeforeAction_appendsCancelledAndSynthesizesNothing() async {
+        let env = env!
+        let sut = sut!
+        let callResult = result(.typeText(text: "secret", target: "Safari"), tool: ToolNames.uiType)
+        let task = Task { @MainActor () -> [ChatMessage] in
+            while !Task.isCancelled { await Task.yield() }
+            var out: [ChatMessage] = []
+            await sut.appendComputerUseResult(
+                result: callResult, toolCallID: UUID(),
+                stepID: Self.stepID, taskID: Self.taskID, allowedToolNames: [],
+                client: UnreachableChatClient(), config: LLMConfig(), networkLogger: nil,
+                conversationMessages: &out, tracker: nil)
+            return out
+        }
+        task.cancel()
+        let messages = await task.value
+
+        XCTAssertEqual(env.input.synthesisLog, [])
+        XCTAssertEqual(messages.first?.role, .tool)
+        XCTAssertTrue(envelope(messages).contains("\"CANCELLED\""), "got: \(envelope(messages))")
+    }
+
+    /// A cancelled `ui_key` must not press any key and must still pair the wire with a
+    /// `CANCELLED` `.tool` envelope.
+    func testPressKey_whenCancelledBeforeAction_appendsCancelledAndSynthesizesNothing() async {
+        let env = env!
+        let sut = sut!
+        let callResult = result(.pressKey(keys: "cmd+s", target: "Safari"), tool: ToolNames.uiKey)
+        let task = Task { @MainActor () -> [ChatMessage] in
+            while !Task.isCancelled { await Task.yield() }
+            var out: [ChatMessage] = []
+            await sut.appendComputerUseResult(
+                result: callResult, toolCallID: UUID(),
+                stepID: Self.stepID, taskID: Self.taskID, allowedToolNames: [],
+                client: UnreachableChatClient(), config: LLMConfig(), networkLogger: nil,
+                conversationMessages: &out, tracker: nil)
+            return out
+        }
+        task.cancel()
+        let messages = await task.value
+
+        XCTAssertEqual(env.input.synthesisLog, [])
+        XCTAssertEqual(messages.first?.role, .tool)
+        XCTAssertTrue(envelope(messages).contains("\"CANCELLED\""), "got: \(envelope(messages))")
+    }
 
     /// The finalizer is dispatched by signal case; a non-computer-use result reaching it must do
     /// nothing at all rather than fall through to some default action.

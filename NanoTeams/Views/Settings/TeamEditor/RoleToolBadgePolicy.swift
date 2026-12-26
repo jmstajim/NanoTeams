@@ -90,52 +90,40 @@ nonisolated enum ToolAvailabilityRequirement: Hashable, Sendable, CaseIterable {
     /// resolve it.
     case mcpToolLive
 
+    private static let unmetHintsByRequirement: [ToolAvailabilityRequirement: String] = [
+        .visionModel: "Requires vision model",
+        .computerUse: "Off in Settings → Computer Use",
+        .gitRepository: "Requires git repo",
+        .workFolder: "Requires work folder",
+        .xcodeScheme: "Requires Xcode scheme",
+        .meetingsEnabled: "Meetings are off in Team Settings → Collaboration",
+        .teammatePartner: "Needs a second teammate in this team",
+        .askSupervisorEnabled: "Ask Supervisor is Off in Team Settings",
+        .bashEnabled: "Bash is Off in Settings → Bash",
+        .humanApprover: "Needs a human to approve — Supervisor mode is Autonomous "
+            + "(or the Autovisor supervises this folder) while the tool's mode asks a human",
+        .mcpServerDisabled: "Its MCP server is switched off — turn it on in Settings → MCP Servers",
+        .mcpServerOffInThisFolder: "Its MCP server is off in this work folder — allow it in Settings → MCP Servers",
+        .mcpServerNotRunning: "Its MCP server is not running — it starts when a work folder opens",
+        .mcpServerNeedsToken: "Its MCP server needs a token — add it in Settings → MCP Servers",
+        .mcpServerDisconnected: "Its MCP server is not connected — check it in Settings → MCP Servers",
+        .mcpToolUnreviewed: "Waiting for review — approve it in Settings → MCP Servers",
+        .mcpToolRefused: "You rejected this tool's text — review it again in Settings → MCP Servers to grant it",
+        .mcpServerToolsRefused: "You rejected the text of every tool this server publishes — review them again "
+            + "in Settings → MCP Servers to grant them",
+        .mcpToolsBeingReread: "Its MCP server's tool list is being re-read — withheld until the read succeeds "
+            + "(see Settings → MCP Servers)",
+        .mcpToolNotOffered: "Its MCP server does not offer this tool — uncheck it here",
+        .mcpToolNotOfferable: "The app cannot offer what its MCP server publishes as this tool — see Settings → MCP Servers",
+        .mcpServerToolsNotOfferable: "The app cannot offer any tool its MCP server publishes — see Settings → MCP Servers",
+        .mcpToolLive: "No configured MCP server offers this — uncheck it here, "
+            + "or add the server in Settings → MCP Servers",
+    ]
+
     /// Wording shown when the precondition is NOT met. Also used as the tooltip
     /// group header in the role-list badge.
     var unmetHint: String {
-        switch self {
-        case .visionModel: return "Requires vision model"
-        case .computerUse: return "Off in Settings → Computer Use"
-        case .gitRepository: return "Requires git repo"
-        case .workFolder: return "Requires work folder"
-        case .xcodeScheme: return "Requires Xcode scheme"
-        case .meetingsEnabled: return "Meetings are off in Team Settings → Collaboration"
-        case .teammatePartner: return "Needs a second teammate in this team"
-        case .askSupervisorEnabled: return "Ask Supervisor is Off in Team Settings"
-        case .bashEnabled: return "Bash is Off in Settings → Bash"
-        case .humanApprover:
-            return "Needs a human to approve — Supervisor mode is Autonomous "
-                + "(or the Autovisor supervises this folder) while the tool's mode asks a human"
-        case .mcpServerDisabled:
-            return "Its MCP server is switched off — turn it on in Settings → MCP Servers"
-        case .mcpServerOffInThisFolder:
-            return "Its MCP server is off in this work folder — allow it in Settings → MCP Servers"
-        case .mcpServerNotRunning:
-            return "Its MCP server is not running — it starts when a work folder opens"
-        case .mcpServerNeedsToken:
-            return "Its MCP server needs a token — add it in Settings → MCP Servers"
-        case .mcpServerDisconnected:
-            return "Its MCP server is not connected — check it in Settings → MCP Servers"
-        case .mcpToolUnreviewed:
-            return "Waiting for review — approve it in Settings → MCP Servers"
-        case .mcpToolRefused:
-            return "You rejected this tool's text — review it again in Settings → MCP Servers to grant it"
-        case .mcpServerToolsRefused:
-            return "You rejected the text of every tool this server publishes — review them again "
-                + "in Settings → MCP Servers to grant them"
-        case .mcpToolsBeingReread:
-            return "Its MCP server's tool list is being re-read — withheld until the read succeeds "
-                + "(see Settings → MCP Servers)"
-        case .mcpToolNotOffered:
-            return "Its MCP server does not offer this tool — uncheck it here"
-        case .mcpToolNotOfferable:
-            return "The app cannot offer what its MCP server publishes as this tool — see Settings → MCP Servers"
-        case .mcpServerToolsNotOfferable:
-            return "The app cannot offer any tool its MCP server publishes — see Settings → MCP Servers"
-        case .mcpToolLive:
-            return "No configured MCP server offers this — uncheck it here, "
-                + "or add the server in Settings → MCP Servers"
-        }
+        Self.unmetHintsByRequirement[self] ?? ""
     }
 
     /// Wording shown when the precondition IS met, where the surface knows. `nil`
@@ -211,6 +199,26 @@ nonisolated enum ToolAvailabilityRequirement: Hashable, Sendable, CaseIterable {
         if MCPToolNaming.isMCPName(toolName) {
             return forMCPGrant(mcpGrants.state(ofGrant: toolName, humanPresent: approval.humanPresent))
         }
+        if let requirement = governingTeamRequirement(
+            toolName,
+            meetings: meetings,
+            hasTeammatePartner: hasTeammatePartner,
+            askSupervisorEnabled: askSupervisorEnabled
+        ) {
+            return requirement
+        }
+        if let requirement = governingApprovalRequirement(toolName, approval: approval) {
+            return requirement
+        }
+        return governingEnvironmentRequirement(toolName, isDefaultStorage: isDefaultStorage)
+    }
+
+    private static func governingTeamRequirement(
+        _ toolName: String,
+        meetings: MeetingAvailability,
+        hasTeammatePartner: Bool,
+        askSupervisorEnabled: Bool
+    ) -> ToolAvailabilityRequirement? {
         if toolName == ToolNames.requestTeamMeeting || toolName == ToolNames.requestChanges {
             switch meetings {
             case .switchedOff: return .meetingsEnabled
@@ -224,22 +232,47 @@ nonisolated enum ToolAvailabilityRequirement: Hashable, Sendable, CaseIterable {
         if !askSupervisorEnabled, ToolNames.supervisorAskTools.contains(toolName) {
             return .askSupervisorEnabled
         }
+        return nil
+    }
+
+    private static func governingApprovalRequirement(
+        _ toolName: String,
+        approval: ToolApprovalAvailability
+    ) -> ToolAvailabilityRequirement? {
         if toolName == ToolNames.analyzeImage { return .visionModel }
         if ToolHandlerRegistry.computerUseTools.contains(toolName) {
-            switch approval.computerUse {
-            case .withheld(.noApprover): return .humanApprover
-            case .readOnlyUnattended:
-                return ToolHandlerRegistry.computerUseMutatingTools.contains(toolName)
-                    ? .humanApprover : .computerUse
-            case .withheld(.switchedOff), .available: return .computerUse
-            }
+            return computerUseRequirement(for: toolName, state: approval.computerUse)
         }
         if ToolHandlerRegistry.shellTools.contains(toolName) {
-            switch approval.bash {
-            case .withheld(.noApprover): return .humanApprover
-            case .withheld(.switchedOff), .readOnlyUnattended, .available: return .bashEnabled
-            }
+            return shellRequirement(for: approval.bash)
         }
+        return nil
+    }
+
+    private static func computerUseRequirement(
+        for toolName: String,
+        state: ApprovalGatedAvailability
+    ) -> ToolAvailabilityRequirement {
+        switch state {
+        case .withheld(.noApprover): return .humanApprover
+        case .readOnlyUnattended:
+            return ToolHandlerRegistry.computerUseMutatingTools.contains(toolName)
+                ? .humanApprover : .computerUse
+        case .withheld(.switchedOff), .available: return .computerUse
+        }
+    }
+
+    private static func shellRequirement(for state: ApprovalGatedAvailability) -> ToolAvailabilityRequirement {
+        switch state {
+        case .withheld(.noApprover): return .humanApprover
+        case .withheld(.switchedOff), .readOnlyUnattended, .available: return .bashEnabled
+        }
+    }
+
+    private static func governingEnvironmentRequirement(
+        _ toolName: String,
+        isDefaultStorage: Bool
+    ) -> ToolAvailabilityRequirement? {
         if isDefaultStorage, ToolHandlerRegistry.defaultStorageBlocked.contains(toolName) {
             return .workFolder
         }
@@ -396,77 +429,25 @@ nonisolated enum RoleToolBadgePolicy {
         let configured = Set(role.toolIDs)
 
         let installed = Set(ToolHandlerRegistry.allSchemas.map(\.name))
-        let blocked = structurallyBlocked
-        let isDefaultStorage = storage == .defaultStorage
-
-        var notInstalled: [String] = []
-        var policyBlocked: [String] = []
-        var unavailable: [ToolAvailabilityRequirement: [String]] = [:]
-
-        for name in configured.subtracting(effectiveNames) {
-            if MCPToolNaming.isMCPName(name) {
-                let state = mcpGrants.state(ofGrant: name, humanPresent: approval.humanPresent)
-                // A whole-server grant never ships under its own name — its tools do, and they
-                // are in `effectiveNames`. Live, it brings whatever of the server this run can
-                // take (nothing, from a server that publishes nothing), and nothing is withheld;
-                // until F46 it was filed under "No configured MCP server offers this — uncheck
-                // it here". One whose server has nothing approved is not live: it waits for review,
-                // or — every text of it refused — says the person rejected them.
-                if MCPToolNaming.isServerGrant(name), state == .live { continue }
-                // A per-tool grant that is live and still not shipped fell to something the
-                // catalogue does not model; the residual group is where it belongs.
-                let group = ToolAvailabilityRequirement.forMCPGrant(state) ?? .mcpToolLive
-                unavailable[group, default: []].append(name)
-            } else if !installed.contains(name) {
-                notInstalled.append(name)
-            } else if blocked.contains(name) {
-                policyBlocked.append(name)
-            } else if let requirement = ToolAvailabilityRequirement.governing(
-                name, isDefaultStorage: isDefaultStorage,
-                approval: approval,
-                meetings: team?.meetingAvailability ?? .available,
-                hasTeammatePartner: team?.hasTeammatePartner ?? true,
-                askSupervisorEnabled: team?.settings.supervisorMode != .off) {
-                unavailable[requirement, default: []].append(name)
-            } else {
-                // No precondition explains it — the Autovisor's `ask_supervisor`
-                // hard gate, or any future structural strip. Reporting it as a
-                // user problem would be a lie, so it joins the quiet class.
-                policyBlocked.append(name)
-            }
-        }
-
-        // The coordinator's meeting-only tool — read from the same list the meeting
-        // runtime appends (`MeetingCoordinator.speakerTools`), not restated here.
+        let classification = classifyUnavailableTools(
+            configured: configured,
+            effectiveNames: effectiveNames,
+            installed: installed,
+            isDefaultStorage: storage == .defaultStorage,
+            team: team,
+            approval: approval,
+            mcpGrants: mcpGrants
+        )
         let isCoordinator = team.map { $0.canHoldMeetings && $0.meetingCoordinatorID == role.id } ?? false
         let meetingOnly = isCoordinator ? MeetingCoordinator.coordinatorOnlyToolNames.sorted() : []
-        // Autovisor tools that ship only on interactive passes (`humanPresent == true`):
-        // `.ask`-only macOS integrations (zero unattended actions) and `ask_supervisor_form`.
-        let isAutovisor = !role.isSupervisor
-            && (team?.templateID == AutovisorConstants.teamTemplateID
-                || role.systemRoleID == AutovisorConstants.managerRoleSystemID)
-        var interactiveOnly: [String] = []
-        if isAutovisor, !approval.humanPresent {
-            if team?.settings.supervisorMode != .off,
-               installed.contains(ToolNames.askSupervisorForm),
-               !effectiveNames.contains(ToolNames.askSupervisorForm) {
-                interactiveOnly.append(ToolNames.askSupervisorForm)
-            }
-            for kind in MacOSIntegrationKind.allCases {
-                let name = kind.toolName
-                guard !effectiveNames.contains(name),
-                      !MacOSPermissionService.allowedActions(
-                          for: kind, policy: macOSPolicy, humanPresent: true
-                      ).isEmpty
-                else { continue }
-                interactiveOnly.append(name)
-            }
-        }
-        // The editor holds no vote, but it is not ignorant: which `(requester, target)` pairs
-        // are legal is a static property of the team GRAPH, and the graph is what it is
-        // editing. So the standing is COMPUTED over every legal pair by the one seat rule,
-        // never guessed and never caveated — R4.4.1 forbids a caveat written instead of a
-        // computation that was available.
+        let interactiveOnly = computeInteractiveOnlyTools(
+            role: role,
+            team: team,
+            approval: approval,
+            installed: installed,
+            effectiveNames: effectiveNames,
+            macOSPolicy: macOSPolicy
+        )
         let chair = team.map { MeetingChairPolicy.voteChairSurvey(in: $0).standing(of: role.id) }
             ?? MeetingChairPolicy.Standing()
 
@@ -475,13 +456,86 @@ nonisolated enum RoleToolBadgePolicy {
             // The runtime never injects an MCP tool: one in the effective set that the role does
             // not name is one its whole-server grant brought, which is the role's own choice.
             autoInjected: effectiveNames.subtracting(configured).filter { !MCPToolNaming.isMCPName($0) }.sorted(),
-            notInstalled: notInstalled.sorted(),
-            policyBlocked: policyBlocked.sorted(),
-            unavailableHere: unavailable.mapValues { $0.sorted() },
+            notInstalled: classification.notInstalled.sorted(),
+            policyBlocked: classification.policyBlocked.sorted(),
+            unavailableHere: classification.unavailable.mapValues { $0.sorted() },
             meetingOnly: meetingOnly,
             interactiveOnly: interactiveOnly.sorted(),
             chair: chair
         )
+    }
+
+    private struct UnavailableClassification {
+        var notInstalled: [String] = []
+        var policyBlocked: [String] = []
+        var unavailable: [ToolAvailabilityRequirement: [String]] = [:]
+    }
+
+    private static func classifyUnavailableTools(
+        configured: Set<String>,
+        effectiveNames: Set<String>,
+        installed: Set<String>,
+        isDefaultStorage: Bool,
+        team: Team?,
+        approval: ToolApprovalAvailability,
+        mcpGrants: MCPGrantCatalogue
+    ) -> UnavailableClassification {
+        let blocked = structurallyBlocked
+        var result = UnavailableClassification()
+        for name in configured.subtracting(effectiveNames) {
+            if MCPToolNaming.isMCPName(name) {
+                let state = mcpGrants.state(ofGrant: name, humanPresent: approval.humanPresent)
+                if MCPToolNaming.isServerGrant(name), state == .live { continue }
+                let group = ToolAvailabilityRequirement.forMCPGrant(state) ?? .mcpToolLive
+                result.unavailable[group, default: []].append(name)
+            } else if !installed.contains(name) {
+                result.notInstalled.append(name)
+            } else if blocked.contains(name) {
+                result.policyBlocked.append(name)
+            } else if let requirement = ToolAvailabilityRequirement.governing(
+                name,
+                isDefaultStorage: isDefaultStorage,
+                approval: approval,
+                meetings: team?.meetingAvailability ?? .available,
+                hasTeammatePartner: team?.hasTeammatePartner ?? true,
+                askSupervisorEnabled: team?.settings.supervisorMode != .off
+            ) {
+                result.unavailable[requirement, default: []].append(name)
+            } else {
+                result.policyBlocked.append(name)
+            }
+        }
+        return result
+    }
+
+    private static func computeInteractiveOnlyTools(
+        role: TeamRoleDefinition,
+        team: Team?,
+        approval: ToolApprovalAvailability,
+        installed: Set<String>,
+        effectiveNames: Set<String>,
+        macOSPolicy: MacOSIntegrationPolicy
+    ) -> [String] {
+        let isAutovisor = !role.isSupervisor
+            && (team?.templateID == AutovisorConstants.teamTemplateID
+                || role.systemRoleID == AutovisorConstants.managerRoleSystemID)
+        guard isAutovisor, !approval.humanPresent else { return [] }
+        var interactiveOnly: [String] = []
+        if team?.settings.supervisorMode != .off,
+           installed.contains(ToolNames.askSupervisorForm),
+           !effectiveNames.contains(ToolNames.askSupervisorForm) {
+            interactiveOnly.append(ToolNames.askSupervisorForm)
+        }
+        for kind in MacOSIntegrationKind.allCases {
+            let name = kind.toolName
+            guard !effectiveNames.contains(name),
+                  !MacOSPermissionService.allowedActions(
+                      for: kind, policy: macOSPolicy, humanPresent: true
+                  ).isEmpty
+            else { continue }
+            interactiveOnly.append(name)
+        }
+        return interactiveOnly
     }
 
     /// Multi-line `.help()` body. Names render raw (`read_file`) because that is
@@ -518,40 +572,26 @@ nonisolated enum RoleToolBadgePolicy {
     /// - Parameter roleNames: definition id → display name, so the tooltip can NAME the role
     ///   the feed will show in the chair. Absent, the sentence falls back to "another role".
     static func tooltip(_ model: Model, roleNames: [String: String] = [:]) -> String {
-        var blocks: [String] = []
-
         let noun = model.count == 1 ? "tool" : "tools"
-        blocks.append("\(model.count) \(noun) ship to the model for step execution.")
-
-        let configured = model.configured
-        if !configured.isEmpty {
-            blocks.append("Selected: " + configured.joined(separator: ", "))
-        }
-        if !model.autoInjected.isEmpty {
-            blocks.append("Auto-injected: " + model.autoInjected.joined(separator: ", "))
-        }
-        if !model.meetingOnly.isEmpty {
-            blocks.append("In meeting turns only (coordinator): " + model.meetingOnly.joined(separator: ", "))
-        }
-        if !model.interactiveOnly.isEmpty {
-            blocks.append("In interactive chats only: " + model.interactiveOnly.joined(separator: ", "))
-        }
+        var blocks: [String] = ["\(model.count) \(noun) ship to the model for step execution."]
+        appendListBlock("Selected", names: model.configured, into: &blocks)
+        appendListBlock("Auto-injected", names: model.autoInjected, into: &blocks)
+        appendListBlock("In meeting turns only (coordinator)", names: model.meetingOnly, into: &blocks)
+        appendListBlock("In interactive chats only", names: model.interactiveOnly, into: &blocks)
         if let chair = chairSentence(model.chair, roleNames: roleNames) {
             blocks.append(chair)
         }
         // Stable order so the tooltip doesn't reshuffle between renders.
         for requirement in ToolAvailabilityRequirement.allCases {
-            guard let names = model.unavailableHere[requirement], !names.isEmpty else { continue }
-            blocks.append("\(requirement.unmetHint): " + names.joined(separator: ", "))
+            appendListBlock(requirement.unmetHint, names: model.unavailableHere[requirement] ?? [], into: &blocks)
         }
-        if !model.notInstalled.isEmpty {
-            blocks.append("Not installed: " + model.notInstalled.joined(separator: ", "))
-        }
-        if !model.policyBlocked.isEmpty {
-            blocks.append("Not usable from the role toolset: "
-                + model.policyBlocked.joined(separator: ", "))
-        }
-
+        appendListBlock("Not installed", names: model.notInstalled, into: &blocks)
+        appendListBlock("Not usable from the role toolset", names: model.policyBlocked, into: &blocks)
         return blocks.joined(separator: "\n\n")
+    }
+
+    private static func appendListBlock(_ label: String, names: [String], into blocks: inout [String]) {
+        guard !names.isEmpty else { return }
+        blocks.append("\(label): " + names.joined(separator: ", "))
     }
 }

@@ -174,14 +174,14 @@ nonisolated private func decodingMessage(_ error: Error) -> String {
     // `describeDecodingError` DOES append the path, and that is the path pinned by
     // `TeamConfigParserTests`. Changing this arm would be insurance against a
     // reachability flip that has not happened.
-    let ctx: DecodingError.Context
+    let context: DecodingError.Context
     switch decoding {
     case .dataCorrupted(let c):
         return c.debugDescription
     case .keyNotFound(_, let c),
          .typeMismatch(_, let c),
          .valueNotFound(_, let c):
-        ctx = c
+        context = c
     @unknown default:
         return ToolErrorHandler.classify(error).message
     }
@@ -191,16 +191,5 @@ nonisolated private func decodingMessage(_ error: Error) -> String {
     // went wrong and never where ("Cannot get value of type String -- found null
     // value instead"), which leaves the model re-emitting a whole team_config to
     // hunt one null.
-    guard !ctx.codingPath.isEmpty else { return ctx.debugDescription }
-    var path = ""
-    for key in ctx.codingPath {
-        if let index = key.intValue {
-            path += "[\(index)]"
-        } else if path.isEmpty {
-            path += key.stringValue
-        } else {
-            path += ".\(key.stringValue)"
-        }
-    }
-    return "\(ctx.debugDescription) (at `\(path)`)"
+    return ToolErrorHandler.formatDecodingContext(context)
 }

@@ -161,10 +161,10 @@ final class ExploratorySearchTrainer: @unchecked Sendable {
 
         let expansionOutcome = await withTimeout(seconds: timeout) {
             let expansion = await expander(kase.query, Array(queryTokens), embeddingConfig)
-            if let err = expansion.errorReason {
+            if let error = expansion.errorReason {
                 return ExpansionOutcome.failure(
                     type: "EmbeddingError",
-                    message: err
+                    message: error
                 )
             }
             if let reason = expansion.unavailableReason {
@@ -382,7 +382,7 @@ final class ExploratorySearchTrainer: @unchecked Sendable {
     private func printCaseSummary(_ r: ExploratorySearchTrainerCaseResult) {
         let hits = r.grep.hitFiles.count
         let terms = r.expansion.terms.count
-        let recallStr: String = {
+        let recallString: String = {
             if let r = r.expansion.recall {
                 return String(format: "recall=%.0f%%", r * 100)
             }
@@ -390,7 +390,7 @@ final class ExploratorySearchTrainer: @unchecked Sendable {
         }()
         switch r.expansion.outcome {
         case .success:
-            print("[TRAINER]   ✓ OK   expanded=\(terms) hit_files=\(hits) \(recallStr) vec_count=\(r.vectorBuild.vectorCount) vec_build=\(String(format: "%.1f", r.vectorBuild.durationSeconds))s elapsed=\(Int(r.elapsedSeconds))s")
+            print("[TRAINER]   ✓ OK   expanded=\(terms) hit_files=\(hits) \(recallString) vec_count=\(r.vectorBuild.vectorCount) vec_build=\(String(format: "%.1f", r.vectorBuild.durationSeconds))s elapsed=\(Int(r.elapsedSeconds))s")
         case .failure(let type, let message):
             let expectedMark = r.expansion.expectsFailure ? " (expected)" : ""
             print("[TRAINER]   ✗ FAIL\(expectedMark) \(type): \(message.prefix(120))")

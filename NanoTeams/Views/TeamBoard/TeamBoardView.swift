@@ -154,7 +154,7 @@ struct TeamBoardView: View {
         let team = store.resolvedTeam(for: task)
         let isHistorical = Self.isHistoricalRun(displayedRunID: run?.id,
                                                 activeRunID: task.runs.last?.id)
-        let ctx = BoardContext(
+        let context = BoardContext(
             run: run,
             team: team,
             isHistorical: isHistorical,
@@ -176,34 +176,34 @@ struct TeamBoardView: View {
         VStack(spacing: 0) {
             TeamBoardTopBar(
                 taskTitle: task.title,
-                teamName: ctx.team.name,
+                teamName: context.team.name,
                 engineState: engineState.taskEngineStates[task.id],
-                isHistoricalRun: ctx.isHistorical,
-                isChatMode: ctx.team.isChatMode,
+                isHistoricalRun: context.isHistorical,
+                isChatMode: context.team.isChatMode,
                 isInitializingRun: engineState.isInitializingRun(task.id),
                 onPause: { Task { await store.pauseRun(taskID: task.id) } },
                 onResume: { Task { await store.resumeRun(taskID: task.id) } },
                 onStart: { Task { await store.startRun(taskID: task.id) } }
             ) {
-                autovisorRunNowButton(ctx: ctx)
-                acceptTaskButton(ctx: ctx)
-                automationButton(ctx: ctx)
-                moreActionsMenu(ctx: ctx)
+                autovisorRunNowButton(context: context)
+                acceptTaskButton(context: context)
+                automationButton(context: context)
+                moreActionsMenu(context: context)
                 rightPanelToggleButton(isRendered: isRightRailRendered)
             }
 
-            historicalRunBanner(isHistorical: ctx.isHistorical)
+            historicalRunBanner(isHistorical: context.isHistorical)
 
             Group {
                 if isRightRailRendered {
                     HSplitView {
-                        chatPanel(for: task, ctx: ctx, isRightRailRendered: true)
+                        chatPanel(for: task, context: context, isRightRailRendered: true)
                             .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
-                        rightRailPanel(for: task, ctx: ctx)
+                        rightRailPanel(for: task, context: context)
                             .frame(minWidth: WindowLayout.teamBoardGraphMinWidth)
                     }
                 } else {
-                    chatPanel(for: task, ctx: ctx, isRightRailRendered: false)
+                    chatPanel(for: task, context: context, isRightRailRendered: false)
                         .frame(minWidth: WindowLayout.teamBoardActivityMinWidth)
                 }
             }
@@ -232,12 +232,12 @@ struct TeamBoardView: View {
             }
             runLogAvailability = store.runLogAvailability(taskID: taskID, runID: runID)
         }
-        .onChange(of: ctx.roleStatuses) { _, newStatuses in
+        .onChange(of: context.roleStatuses) { _, newStatuses in
             autoSelectAttentionRole(statuses: newStatuses)
         }
         .sheet(isPresented: $isShowingRestartSheet) {
             let roleName = restartRoleID.flatMap { rid in
-                ctx.team.roles.first(where: { $0.id == rid })?.name
+                context.team.roles.first(where: { $0.id == rid })?.name
             } ?? "Role"
             RestartRoleSheet(
                 roleName: roleName,
@@ -251,7 +251,7 @@ struct TeamBoardView: View {
         }
         .sheet(isPresented: $isShowingCorrectSheet) {
             let roleName = correctRoleID.flatMap { rid in
-                ctx.team.roles.first(where: { $0.id == rid })?.name
+                context.team.roles.first(where: { $0.id == rid })?.name
             } ?? "Role"
             CorrectRoleSheet(
                 roleName: roleName,
@@ -266,9 +266,9 @@ struct TeamBoardView: View {
         .sheet(isPresented: $isShowingFinalReviewSheet) {
             SupervisorFinalReviewView(
                 task: task,
-                run: ctx.run,
-                roleDefinitions: ctx.team.roles,
-                requiredArtifactNames: ctx.reviewArtifacts,
+                run: context.run,
+                roleDefinitions: context.team.roles,
+                requiredArtifactNames: context.reviewArtifacts,
                 workFolderURL: store.workFolderURL,
                 onAcceptTask: {
                     await store.closeTask(taskID: task.id)
@@ -297,7 +297,7 @@ struct TeamBoardView: View {
     @ViewBuilder
     private func historicalRunBanner(isHistorical: Bool) -> some View {
         if isHistorical {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.warning)
@@ -311,7 +311,7 @@ struct TeamBoardView: View {
                 }
                 .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
             .background(Colors.warningTint)
             .overlay(alignment: .bottom) {
@@ -324,27 +324,27 @@ struct TeamBoardView: View {
 
     // MARK: - Panels
 
-    private func rightRailPanel(for task: NTMSTask, ctx: BoardContext) -> some View {
+    private func rightRailPanel(for task: NTMSTask, context: BoardContext) -> some View {
         VStack(spacing: 0) {
             rightRailHeaderStrip
             Group {
                 if rightRailMode == .graph {
-                    graphPanel(for: task, ctx: ctx)
+                    graphPanel(for: task, context: context)
                 } else {
                     RoleInspectorPanel(
                         taskID: task.id,
-                        run: ctx.run,
-                        roleDefinitions: ctx.team.roles,
+                        run: context.run,
+                        roleDefinitions: context.team.roles,
                         selectedRoleID: $selectedRoleID,
                         isPaused: engineState.taskEngineStates[task.id] == .paused,
                         meetingParticipants: engineState.activeMeetingParticipants[task.id] ?? [],
                         queuedRoles: engineState.queuedRoleIDs[task.id] ?? [],
-                        isReadOnly: ctx.isHistorical,
-                        onRestartRole: ctx.isHistorical ? nil : { roleID in
+                        isReadOnly: context.isHistorical,
+                        onRestartRole: context.isHistorical ? nil : { roleID in
                             restartRoleID = roleID
                             isShowingRestartSheet = true
                         },
-                        onCorrectRole: ctx.isHistorical ? nil : { roleID in
+                        onCorrectRole: context.isHistorical ? nil : { roleID in
                             correctRoleID = roleID
                             isShowingCorrectSheet = true
                         }
@@ -365,7 +365,7 @@ struct TeamBoardView: View {
                 (.inspector, "Inspector")
             ]
         )
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .background(Colors.surfacePrimary)
         .overlay(alignment: .bottom) {
@@ -373,62 +373,62 @@ struct TeamBoardView: View {
         }
     }
 
-    private func graphPanel(for task: NTMSTask, ctx: BoardContext) -> some View {
-        let restartClosure: ((String) -> Void)? = ctx.isHistorical ? nil : { roleID in
+    private func graphPanel(for task: NTMSTask, context: BoardContext) -> some View {
+        let restartClosure: ((String) -> Void)? = context.isHistorical ? nil : { roleID in
             restartRoleID = roleID
             isShowingRestartSheet = true
         }
-        let finishClosure: ((String) -> Void)? = ctx.isHistorical ? nil : { roleID in
+        let finishClosure: ((String) -> Void)? = context.isHistorical ? nil : { roleID in
             store.finishAdvisoryRole(taskID: task.id, roleID: roleID)
         }
-        let correctClosure: ((String) -> Void)? = ctx.isHistorical ? nil : { roleID in
+        let correctClosure: ((String) -> Void)? = context.isHistorical ? nil : { roleID in
             correctRoleID = roleID
             isShowingCorrectSheet = true
         }
-        let retryClosure: (() -> Void)? = ctx.isHistorical ? nil : {
+        let retryClosure: (() -> Void)? = context.isHistorical ? nil : {
             Task { await store.retryTeamGeneration(taskID: task.id) }
         }
         return GraphPanelView(
             task: task,
             workFolder: workFolder,
-            roleStatuses: ctx.roleStatuses,
-            roleDefinitions: ctx.team.roles,
-            producedArtifacts: ctx.producedArtifacts,
+            roleStatuses: context.roleStatuses,
+            roleDefinitions: context.team.roles,
+            producedArtifacts: context.producedArtifacts,
             selectedRoleID: $selectedRoleID,
             onRestartRole: restartClosure,
             onFinishRole: finishClosure,
             onCorrectRole: correctClosure,
             onRetryGeneration: retryClosure,
-            isChatMode: ctx.team.isChatMode,
+            isChatMode: context.team.isChatMode,
             isPaused: engineState.taskEngineStates[task.id] == .paused,
             isEngineRunning: engineState.taskEngineStates[task.id] == .running,
             meetingParticipants: engineState.activeMeetingParticipants[task.id] ?? [],
             queuedRoles: engineState.queuedRoleIDs[task.id] ?? [],
-            isTaskInReview: ctx.isFinalReviewStage
+            isTaskInReview: context.isFinalReviewStage
         )
     }
 
     private func chatPanel(
         for task: NTMSTask,
-        ctx: BoardContext,
+        context: BoardContext,
         isRightRailRendered: Bool
     ) -> some View {
 
-        let restartClosure: ((String, String) -> Void)? = ctx.isHistorical ? nil : { roleID, comment in
+        let restartClosure: ((String, String) -> Void)? = context.isHistorical ? nil : { roleID, comment in
             handleRestartRole(roleID: roleID, comment: comment)
         }
-        let correctClosure: ((String, String) -> Void)? = ctx.isHistorical ? nil : { roleID, comment in
+        let correctClosure: ((String, String) -> Void)? = context.isHistorical ? nil : { roleID, comment in
             handleCorrectRole(roleID: roleID, comment: comment)
         }
         return ActivityPanelView(
-            run: ctx.run,
-            roleDefinitions: ctx.team.roles,
+            run: context.run,
+            roleDefinitions: context.team.roles,
             selectedRoleID: $selectedRoleID,
-            supervisorReviewArtifacts: ctx.reviewArtifacts,
-            producedArtifacts: ctx.producedArtifacts,
-            isFinalReviewStage: ctx.isFinalReviewStage,
-            isChatMode: ctx.team.isChatMode,
-            isReadOnly: ctx.isHistorical,
+            supervisorReviewArtifacts: context.reviewArtifacts,
+            producedArtifacts: context.producedArtifacts,
+            isFinalReviewStage: context.isFinalReviewStage,
+            isChatMode: context.team.isChatMode,
+            isReadOnly: context.isHistorical,
             onReviewTask: { isShowingFinalReviewSheet = true },
             onRequestChanges: handleRevisionRequest,
             onRestartRole: restartClosure,

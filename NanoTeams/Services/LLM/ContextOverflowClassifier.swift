@@ -54,9 +54,22 @@ nonisolated enum ContextOverflowClassifier {
 
     /// Exposed for direct message testing (the SSE/HTTP text arrives here).
     static func matches(_ rawMessage: String) -> Bool {
+        matchesSignature(
+            rawMessage,
+            strongSignature: strongSignature,
+            marker: contextLengthMarker,
+            qualifiers: qualifiers)
+    }
+
+    static func matchesSignature(
+        _ rawMessage: String,
+        strongSignature: String,
+        marker: String,
+        qualifiers: [String]
+    ) -> Bool {
         let message = rawMessage.lowercased()
         if message.contains(strongSignature) { return true }
-        guard message.contains(contextLengthMarker) else { return false }
+        guard message.contains(marker) else { return false }
         return qualifiers.contains { message.contains($0) }
     }
 

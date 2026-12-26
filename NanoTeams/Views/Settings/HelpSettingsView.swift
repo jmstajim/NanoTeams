@@ -5,7 +5,7 @@ import SwiftUI
 struct HelpSettingsView: View {
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 SettingsCard(header: "Keyboard Shortcuts") {
                     KeyboardShortcutsSheetView(embedInSettings: true)
                 }
@@ -37,7 +37,7 @@ struct HelpSettingsView: View {
                     }
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -69,7 +69,7 @@ struct ResourceLinkRow: View {
     }
 
     private var rowContent: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: icon)
                 .foregroundStyle(Colors.textSecondary)
                 .frame(width: 16)

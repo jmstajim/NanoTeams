@@ -193,59 +193,12 @@ extension NTMSOrchestrator {
         if let targetID = taskID,
            var snapshot = self.snapshot,
            let cachedTask = snapshot.loadedTasks[targetID] {
-            if let oldTaskID = activeTaskID, let oldTask = activeTask, oldTaskID != targetID {
-                snapshot.loadedTasks[oldTaskID] = oldTask
-            }
-            snapshot.activeTaskID = targetID
-            snapshot.activeTask = cachedTask
-            snapshot.loadedTasks.removeValue(forKey: targetID)
-            apply(snapshot, settings: .keepInMemory)
-            // Persist the active-task pointer before returning, chained through
-            // `pendingActiveTaskWrite` so two fast-path switches issued in
-            // rapid succession commit their disk writes in MainActor-invocation
-            // order. The new Task captures `previous` by closure — that
-            // capture (not the orchestrator slot) is what extends the chain.
-            // The detached body runs `setActiveTaskID` off MainActor (skips
-            // the `assembleContext` rebuild that `setActiveTask` would do,
-            // since the in-memory snapshot we just `apply`-ed is already
-            // authoritative). `try?` on the predecessor's `.value` so a
-            // previous failure surfaces via its own banner without throwing
-            // through and stopping our own write — but our caller still
-            // blocks on `await write.value` below, so latency compounds
-            // across rapid clicks against a slow disk. Other writers of
-            // `activeTaskID` (slow-path `switchTask`, `createTask`,
-            // `removeTask`) must call `flushPendingActiveTaskWrite()` first,
-            // otherwise their sync write races the chain's detached body.
-            let repo = repository
-            let previous = pendingActiveTaskWrite
-            let write = Task<Void, Error> {
-                _ = try? await previous?.value
-                try await Task.detached(priority: .userInitiated) {
-                    try repo.setActiveTaskID(at: url, taskID: targetID)
-                }.value
-            }
-            pendingActiveTaskWrite = write
-            var pointerError: Error?
-            do {
-                try await write.value
-            } catch {
-                pointerError = error
-            }
-            // The pointer write suspended. Its failure is this folder's to report, and the
-            // delegation history belongs to this folder only.
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-            if let pointerError {
-                self.lastErrorMessage = activeTaskPointerErrorMessage(for: pointerError)
-            }
-            await ensureDelegationDescendantsLoaded(of: targetID)
+            await promoteCachedActiveTask(
+                targetID: targetID, cachedTask: cachedTask,
+                in: &snapshot, at: url, within: lifecycle
+            )
             return
         }
-
-        // Slow path's `setActiveTask` write goes through `writeActiveTaskID`
-        // synchronously, bypassing the chain. Flush any in-flight fast-path
-        // write first so a fast(A)→slow(B) sequence doesn't end with A on
-        // disk because Q_A's detached body landed after the slow-path sync
-        // write.
         guard await flushPendingActiveTaskWrite(within: lifecycle) else {
             lastErrorMessage = Self.switchTaskFolderChangedMessage
             return
@@ -253,9 +206,6 @@ extension NTMSOrchestrator {
         do {
             let snapshot = try taskService.switchTask(at: url, to: taskID)
             apply(snapshot, settings: .keepInMemory)
-            // Restore delegation history: descendants of the new active task
-            // may not yet be in `loadedTasks` (the previous active task only
-            // had its own descendants pulled in).
             await ensureDelegationDescendantsLoaded(of: taskID)
         } catch {
             self.lastErrorMessage = error.localizedDescription
@@ -335,38 +285,80 @@ extension NTMSOrchestrator {
         let removedOrigin = existingTask?.origin ?? existingSummary?.origin
         let removedTitle = existingTask?.title ?? existingSummary?.title
         do {
-            let snapshot = try taskService.removeTask(at: url, taskID: taskID)
-            apply(snapshot, settings: .keepInMemory)
-            evictLoadedTask(taskID)
-            // A deleted task takes the external agent's calls about it along — the calls that
-            // targeted it and the ones whose response named it (an event, a row of a list): their
-            // full bodies (its brief, answers, questions, artifact text) were on disk only because
-            // the task was. A call about it still in flight records no body.
-            externalActivityLog.forgetFullCalls(forTaskID: taskID)
-            let snapshotService = self.taskSnapshotService
-            Task {
-                _ = try? await snapshotService.cleanupTask(workFolder: url, taskID: taskID)
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return .removed }
-            if removedParentTaskID == nil {
-                autovisorEventFeed.recordDeleted(
-                    taskID: taskID,
-                    origin: removedOrigin,
-                    title: removedTitle,
-                    by: actor
-                )
-            }
-            // If the removed task was active, the repository picked a fallback
-            // top-level task as the new active. That fallback may have its own
-            // delegation history on disk that wasn't loaded earlier — restore
-            // it now so the activity feed/graph render correctly without
-            // requiring another switchTask round-trip.
-            await ensureDelegationDescendantsLoaded(of: self.activeTaskID)
+            try await removeTaskFromDiskAndCleanup(
+                taskID: taskID, at: url,
+                removedParentTaskID: removedParentTaskID,
+                removedOrigin: removedOrigin,
+                removedTitle: removedTitle,
+                within: lifecycle, by: actor
+            )
             return .removed
         } catch {
             self.lastErrorMessage = error.localizedDescription
             return .notRemoved
         }
+    }
+
+    private func promoteCachedActiveTask(
+        targetID: Int,
+        cachedTask: NTMSTask,
+        in snapshot: inout WorkFolderContext,
+        at url: URL,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        if let oldTaskID = activeTaskID, let oldTask = activeTask, oldTaskID != targetID {
+            snapshot.loadedTasks[oldTaskID] = oldTask
+        }
+        snapshot.activeTaskID = targetID
+        snapshot.activeTask = cachedTask
+        snapshot.loadedTasks.removeValue(forKey: targetID)
+        apply(snapshot, settings: .keepInMemory)
+        let repo = repository
+        let previous = pendingActiveTaskWrite
+        let write = Task<Void, Error> {
+            _ = try? await previous?.value
+            try await Task.detached(priority: .userInitiated) {
+                try repo.setActiveTaskID(at: url, taskID: targetID)
+            }.value
+        }
+        pendingActiveTaskWrite = write
+        var pointerError: Error?
+        do {
+            try await write.value
+        } catch {
+            pointerError = error
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        if let pointerError {
+            self.lastErrorMessage = activeTaskPointerErrorMessage(for: pointerError)
+        }
+        await ensureDelegationDescendantsLoaded(of: targetID)
+    }
+
+    private func removeTaskFromDiskAndCleanup(
+        taskID: Int,
+        at url: URL,
+        removedParentTaskID: Int?,
+        removedOrigin: TaskOrigin?,
+        removedTitle: String?,
+        within lifecycle: WorkFolderLifecycle,
+        by actor: ControlActor
+    ) async throws {
+        let snapshot = try taskService.removeTask(at: url, taskID: taskID)
+        apply(snapshot, settings: .keepInMemory)
+        evictLoadedTask(taskID)
+        externalActivityLog.forgetFullCalls(forTaskID: taskID)
+        let snapshotService = self.taskSnapshotService
+        Task {
+            _ = try? await snapshotService.cleanupTask(workFolder: url, taskID: taskID)
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        if removedParentTaskID == nil {
+            autovisorEventFeed.recordDeleted(
+                taskID: taskID, origin: removedOrigin, title: removedTitle, by: actor
+            )
+        }
+        await ensureDelegationDescendantsLoaded(of: self.activeTaskID)
     }
 
     func updateTaskTitle(id: Int, title: String) async {
@@ -396,6 +388,27 @@ extension NTMSOrchestrator {
     /// A close `actor` asked for. An external agent's is drawn in the task's feed as a timeline
     /// event signed with its label (§11); the agent that closed it is not told it back as an
     /// event.
+    private nonisolated static func finalizeTaskForClose(_ task: inout NTMSTask, by actor: ControlActor) {
+        let now = MonotonicClock.shared.now()
+        task.closedAt = now
+        task.updatedAt = now
+        RunService.mutateActiveRun(in: &task) { run in
+            for index in run.steps.indices {
+                let status = run.steps[index].status
+                if status == .running || status == .paused || status == .needsSupervisorInput {
+                    run.steps[index].status = .done
+                    run.steps[index].completedAt = now
+                    run.roleStatuses[run.steps[index].effectiveRoleID] = .done
+                }
+            }
+            run.finalizeRoleStatusesForClose()
+            if case .externalAgent = actor {
+                run.supervisorEvents.append(SupervisorTimelineEvent(createdAt: now, kind: .taskClosed, by: actor))
+            }
+            run.updatedAt = now
+        }
+    }
+
     @discardableResult
     func closeTask(taskID: Int, by actor: ControlActor) async -> Bool {
         // The close belongs to the folder described now. Its write suspends, and once a folder
@@ -425,40 +438,9 @@ extension NTMSOrchestrator {
         guard loadedTask(taskID) != nil else { return false }
 
         let success = await mutateTask(taskID: taskID) { task in
-            task.closedAt = MonotonicClock.shared.now()
-            task.updatedAt = MonotonicClock.shared.now()
-
-            // Finalize any non-done steps and their roles.
-            // Critical for chat mode where advisory roles run indefinitely.
-            // No-op for non-chat tasks (all steps already .done at acceptance time).
-            RunService.mutateActiveRun(in: &task) { run in
-                let now = MonotonicClock.shared.now()
-                for i in run.steps.indices {
-                    let status = run.steps[i].status
-                    if status == .running || status == .paused || status == .needsSupervisorInput {
-                        run.steps[i].status = .done
-                        run.steps[i].completedAt = now
-                        run.roleStatuses[run.steps[i].effectiveRoleID] = .done
-                    }
-                }
-                // Finalize every remaining non-terminal role to `.done` — closing is an
-                // implicit acceptance of completed work AND a finalization of roles that
-                // never ran (idle / ready / revisionRequested / needsAcceptance, plus a
-                // .working role whose step is still .pending). `.failed` is preserved.
-                // Supersedes the old needsAcceptance-only pass; without it the team graph
-                // keeps rendering non-terminal pills on the closed task (it reads
-                // `roleStatuses` raw).
-                run.finalizeRoleStatusesForClose()
-                if case .externalAgent = actor {
-                    run.supervisorEvents.append(SupervisorTimelineEvent(createdAt: now, kind: .taskClosed, by: actor))
-                }
-                run.updatedAt = now
-            }
+            Self.finalizeTaskForClose(&task, by: actor)
         }
         guard success else { return false }
-        // A closed task produces no banners (WatchtowerInboxBuilder gates on closedAt),
-        // so its stored dismissals can never match anything again — reclaim them now
-        // instead of waiting for the sampling GC to load the task.
         if let workFolderID {
             configuration.forgetDismissals(workFolderID: workFolderID, taskID: taskID)
         }

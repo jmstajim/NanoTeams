@@ -73,178 +73,38 @@ nonisolated enum SupervisorFormPayload {
         key: "questions", reason: "the questions inside `form` were asked, and these beside it were not")
 
     static func read(args: [String: Any]) throws -> Outcome {
-        // Both argument shapes, exactly as `CreateTeamTool` accepts them. The OBJECT is
-        // the declared one since 2026-09-12; the string is tolerance for a model that
-        // serialises anyway, and it keeps the whole repair ladder below reachable.
-        // `argumentTypeViolations` refuses neither, because it judges only
-        // `boolean`/`integer`/`array` and both `object` and `string` fall to its
-        // `default: continue`.
         let jsonData: Data
-        // The text as the model wrote it, when it sent text: decoded raw first, and only
-        // a SYNTAX failure runs `SupervisorFormTextRepair` over it — a valid form is
-        // never rewritten, a validation failure never reaches it (the text parsed).
-        var formText: String?
-        if let formDict = args["form"] as? [String: Any] {
-            // `isValidJSONObject` FIRST. For a value JSON cannot express (NaN, a non-String
-            // key) `data(withJSONObject:)` raises an ObjC `NSInvalidArgumentException` — it
-            // does not throw, so no Swift catch sees it and the process dies. This guard is
-            // the only defence, which is why no local do/catch sits below it pretending to
-            // be a second one.
-            guard JSONSerialization.isValidJSONObject(formDict) else {
-                return .refused(unrepresentableValue)
-            }
-            jsonData = try JSONSerialization.data(withJSONObject: formDict)
-            // Read straight off `args`, never through `requiredString`: that helper falls back
-            // to `__raw_input__` — the whole unparseable arguments blob — for ANY key, so the
-            // ladder would run three structural repairs over a tool-call envelope and report
-            // its brackets to the model as the form's.
-        } else if let formString = args["form"] as? String,
-                  let data = formString.data(using: .utf8) {
+        let formText: String?
+        switch try extractJSONData(from: args) {
+        case .prepared(let data, let text):
             jsonData = data
-            formText = formString
-        } else if !args.keys.contains("form"), args["questions"] is [Any] {
-            // The form's CONTENT written straight into the arguments — the shape the
-            // description's old example taught, and the one emission of the 2026-09-12
-            // field runs that was syntactically flawless on the first try (task 71 run 4:
-            // five well-formed questions, refused for a missing `form`, rewritten by hand
-            // twice). `headline` rides beside it and is applied below either way, so
-            // handing the whole argument dictionary to the envelope decoder costs nothing
-            // and asks the question the model actually wrote.
-            guard JSONSerialization.isValidJSONObject(args) else {
-                return .refused(unrepresentableValue)
-            }
-            jsonData = try JSONSerialization.data(withJSONObject: args)
-        } else if let present = args["form"] {
-            // Present but neither shape. Reporting "Missing" for an argument the model
-            // just sent it hunting for a phantom omission: a questionnaire arriving as a
-            // bare `questions` ARRAY under `form` is the live shape this catches.
-            throw ToolArgumentError.invalidValue(
-                key: "form",
-                detail: "must be the questionnaire object; received "
-                    + "\(ToolArgumentError.jsonTypeName(of: present)).")
-        } else {
-            throw ToolArgumentError.missingRequired("form")
+            formText = text
+        case .refused(let refusal):
+            return .refused(refusal)
         }
 
         var decoded: SupervisorInquiryEnvelope
         var repairs: [String] = []
-        do {
-            decoded = try decode(jsonData)
-        } catch let rawError {
-            // An error, NOT a park. A step parked on a form nobody can render waits for an
-            // answer to a question that was never asked; an error is a thing the model can
-            // read and fix in one more call.
-            //
-            // Only text the model SENT that failed to PARSE is repaired; a validation
-            // failure, or a form that arrived as an object, is reported as it is.
-            guard let formText, SupervisorFormDecoding.isSyntaxFailure(rawError) else {
-                return .refused(Refusal(
-                    diagnosis: .questionRejected,
-                    message: SupervisorFormDecoding.message(
-                        rawError, in: String(data: jsonData, encoding: .utf8)),
-                    repairs: []))
-            }
-            // A ladder, raw rung first, each rung decoded and the first that succeeds
-            // adopted (the shape of `HarmonyToolCallParsingHelpers.parseAfterRepair`;
-            // playbook REC.5 bounds it and R3.8.7 licenses it):
-            //   1. the text as sent — already tried, that is `rawError`;
-            //   2. its SPELLING repaired: strings the model quoted with « », surplus
-            //      closers after the end (task 52 runs 9–11, 2026-09-11);
-            //   3. one dropped structural closer put back (task 65 run 0, 2026-09-11);
-            //   4. the form's OWN closing bracket put back, when that is the only one
-            //      missing (task 67 run 1, 2026-09-11).
-            // Both closer rungs are a guess about STRUCTURE, so each is adopted only
-            // because the decode then succeeds, never because the scan found a place.
-            let spelling = SupervisorFormTextRepair.repair(formText)
-            var spelledError = rawError
-            var climbed: (envelope: SupervisorInquiryEnvelope, notes: [String])?
+        switch decodeWithRepair(jsonData: jsonData, formText: formText) {
+        case .decoded(let envelope, let notes):
+            decoded = envelope
+            repairs = notes
+        case .refused(let refusal):
+            return .refused(refusal)
+        }
 
-            if spelling.changed {
-                do {
-                    climbed = (try decode(Data(spelling.text.utf8)), spelling.notes)
-                } catch {
-                    spelledError = error
-                }
-            }
-            if climbed == nil,
-               let padded = JSONStructuralCloserRepair.insertingDroppedCloser(
-                   in: spelling.text),
-               let envelope = try? decode(Data(padded.utf8)) {
-                climbed = (envelope,
-                           spelling.notes + [SupervisorFormTextRepair.insertedCloserNote])
-            }
-            if climbed == nil,
-               let closed = JSONStructuralCloserRepair.closingTheTopLevelContainer(
-                   in: spelling.text),
-               let envelope = try? decode(Data(closed.utf8)) {
-                climbed = (envelope,
-                           spelling.notes + [SupervisorFormTextRepair.closedTheFormNote])
-            }
-            guard let climbed else {
-                // The excerpt is cut from the SPELLED text — cut from the raw text it
-                // would point at a `«` that is no longer there. The closer rung leaves no
-                // trace here: it was not adopted, so it is not reported as done.
-                // The state is read off the error that actually fired, not off whether a
-                // repair ran: a text whose « » were read can still be REFUSED by the
-                // decoder, and that is `question_rejected` with a coding path, not a
-                // syntax failure the model should hunt a character for.
-                let syntax = SupervisorFormDecoding.isSyntaxFailure(spelledError)
-                return .refused(Refusal(
-                    diagnosis: syntax
-                        ? (spelling.changed ? .notJSONAfterRepair : .notJSON)
-                        : .questionRejected,
-                    message: SupervisorFormDecoding.message(spelledError, in: spelling.text),
-                    repairs: spelling.notes))
-            }
-            decoded = climbed.envelope
-            repairs = climbed.notes
-        }
-        // Resolved only now, because the two fallbacks both live in the decoded document.
-        // In preference order: the sibling ARGUMENT, which is where the schema puts it;
-        // then a headline the model nested INSIDE the form, which is a spelling of the
-        // same intent and not worth refusing; then one derived from the first question
-        // (`SupervisorInquiryHeadlineFallback`), because the model writes `form` first
-        // and stops when it closes. The dispatcher still never parks on empty text — the
-        // same reason `ask_supervisor` insists on a non-empty question — it is just no
-        // longer the MODEL that has to guarantee it.
-        let headline: String
-        if let authored = try? requiredNonEmptyString(args, "headline") {
-            headline = authored
-        } else if let nested = decoded.authoredHeadline {
-            headline = nested
-            repairs.append(SupervisorInquiryHeadlineFallback.nestedNote)
-        } else if let derived = SupervisorInquiryHeadlineFallback.headline(
-            for: decoded.inquiry.questions)
-        {
-            headline = derived
-            repairs.append(SupervisorInquiryHeadlineFallback.note)
-        } else {
-            throw ToolArgumentError.missingRequired("headline")
-        }
+        let headline = try resolveHeadline(args: args, decoded: decoded, repairs: &repairs)
         decoded.applyHeadline(headline)
         let droppedQuestions = decoded.authoredCount - decoded.inquiry.questions.count
-        // Labels last, on BOTH argument shapes: a `(recommended)` marker or a leading
-        // number in a label is read for the intent it spells and reported alongside.
         let labels = SupervisorInquiryLabelRepair.apply(to: decoded.inquiry)
         repairs += labels.notes
-        // `form` is the declared argument and wins over a stray top-level `questions` (the lift
-        // above reads it only when `form` is absent) — but the stray copy is said to be ignored,
-        // not dropped in silence (2026-11-09; until then the model never learned its second
-        // copy of the questions was not asked).
-        if let form = args["form"], !(form is NSNull), let stray = args["questions"], !(stray is NSNull) {
+        if hasStrayQuestions(in: args) {
             repairs.append(strayQuestionsNote)
         }
-
-        // Syntax is not completeness. A tolerant parse can turn a truncated emission into
-        // a document that decodes — the closer rung closes the object the model abandoned
-        // — and what it decodes into is a choice offering one answer. Refusing that here
-        // is the fail-closed validator of playbook R3.7.6; without it the repair would
-        // launder truncation into a form the human is asked to fill in.
         if let fault = SupervisorInquiryCompleteness.fault(in: labels.inquiry) {
             return .refused(Refusal(
                 diagnosis: .tooFewOptions, message: fault, repairs: repairs))
         }
-
         return .read(Read(
             inquiry: labels.inquiry, droppedQuestions: droppedQuestions, repairs: repairs))
     }
@@ -274,6 +134,133 @@ nonisolated enum SupervisorFormPayload {
 
     private static func decode(_ data: Data) throws -> SupervisorInquiryEnvelope {
         try JSONCoderFactory.makeWireDecoder().decode(SupervisorInquiryEnvelope.self, from: data)
+    }
+
+    private enum RawFormSource {
+        case prepared(data: Data, text: String?)
+        case refused(Refusal)
+    }
+
+    private enum DecodeOutcome {
+        case decoded(SupervisorInquiryEnvelope, repairs: [String])
+        case refused(Refusal)
+    }
+
+    private static func extractJSONData(from args: [String: Any]) throws -> RawFormSource {
+        if let formDict = args["form"] as? [String: Any] {
+            return try serializeDictionary(formDict, text: nil)
+        }
+        if let formString = args["form"] as? String, let data = formString.data(using: .utf8) {
+            return .prepared(data: data, text: formString)
+        }
+        if !args.keys.contains("form"), args["questions"] is [Any] {
+            return try serializeDictionary(args, text: nil)
+        }
+        if let present = args["form"] {
+            throw ToolArgumentError.invalidValue(
+                key: "form",
+                detail: "must be the questionnaire object; received "
+                    + "\(ToolArgumentError.jsonTypeName(of: present)).")
+        }
+        throw ToolArgumentError.missingRequired("form")
+    }
+
+    private static func serializeDictionary(_ dictionary: [String: Any], text: String?) throws -> RawFormSource {
+        guard JSONSerialization.isValidJSONObject(dictionary) else {
+            return .refused(unrepresentableValue)
+        }
+        let data = try JSONSerialization.data(withJSONObject: dictionary)
+        return .prepared(data: data, text: text)
+    }
+
+    private static func decodeWithRepair(jsonData: Data, formText: String?) -> DecodeOutcome {
+        do {
+            return .decoded(try decode(jsonData), repairs: [])
+        } catch let rawError {
+            guard let formText, SupervisorFormDecoding.isSyntaxFailure(rawError) else {
+                return .refused(Refusal(
+                    diagnosis: .questionRejected,
+                    message: SupervisorFormDecoding.message(
+                        rawError, in: String(data: jsonData, encoding: .utf8)),
+                    repairs: []))
+            }
+            return climbRepairLadder(formText: formText, rawError: rawError)
+        }
+    }
+
+    private static func climbRepairLadder(formText: String, rawError: Error) -> DecodeOutcome {
+        let spelling = SupervisorFormTextRepair.repair(formText)
+        var spelledError = rawError
+
+        if spelling.changed {
+            do {
+                return .decoded(try decode(Data(spelling.text.utf8)), repairs: spelling.notes)
+            } catch {
+                spelledError = error
+            }
+        }
+        if let envelope = tryCloserRepair(
+            in: spelling.text,
+            repair: JSONStructuralCloserRepair.insertingDroppedCloser(in:)
+        ) {
+            return .decoded(envelope, repairs: spelling.notes + [SupervisorFormTextRepair.insertedCloserNote])
+        }
+        if let envelope = tryCloserRepair(
+            in: spelling.text,
+            repair: JSONStructuralCloserRepair.closingTheTopLevelContainer(in:)
+        ) {
+            return .decoded(envelope, repairs: spelling.notes + [SupervisorFormTextRepair.closedTheFormNote])
+        }
+        return .refused(makeLadderRefusal(spelledError: spelledError, spelling: spelling))
+    }
+
+    private static func tryCloserRepair(
+        in text: String,
+        repair: (String) -> String?
+    ) -> SupervisorInquiryEnvelope? {
+        guard let candidate = repair(text) else { return nil }
+        return try? decode(Data(candidate.utf8))
+    }
+
+    private static func makeLadderRefusal(
+        spelledError: Error,
+        spelling: SupervisorFormTextRepair.Outcome
+    ) -> Refusal {
+        let diagnosis: Diagnosis
+        if SupervisorFormDecoding.isSyntaxFailure(spelledError) {
+            diagnosis = spelling.changed ? .notJSONAfterRepair : .notJSON
+        } else {
+            diagnosis = .questionRejected
+        }
+        return Refusal(
+            diagnosis: diagnosis,
+            message: SupervisorFormDecoding.message(spelledError, in: spelling.text),
+            repairs: spelling.notes)
+    }
+
+    private static func resolveHeadline(
+        args: [String: Any],
+        decoded: SupervisorInquiryEnvelope,
+        repairs: inout [String]
+    ) throws -> String {
+        if let authored = try? requiredNonEmptyString(args, "headline") {
+            return authored
+        }
+        if let nested = decoded.authoredHeadline {
+            repairs.append(SupervisorInquiryHeadlineFallback.nestedNote)
+            return nested
+        }
+        if let derived = SupervisorInquiryHeadlineFallback.headline(for: decoded.inquiry.questions) {
+            repairs.append(SupervisorInquiryHeadlineFallback.note)
+            return derived
+        }
+        throw ToolArgumentError.missingRequired("headline")
+    }
+
+    private static func hasStrayQuestions(in args: [String: Any]) -> Bool {
+        guard let form = args["form"], !(form is NSNull) else { return false }
+        guard let stray = args["questions"], !(stray is NSNull) else { return false }
+        return true
     }
 }
 // MARK: - Form payload envelope

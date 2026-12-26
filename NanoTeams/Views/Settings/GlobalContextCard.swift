@@ -24,7 +24,7 @@ struct GlobalContextCard: View {
             header: "Global Context",
             info: "Added to every LLM system prompt that has a tool loop (step execution, teammate consultation, team meetings). Use this for cross-cutting instructions you want every role to follow. Edits apply to new sessions — running steps keep the value cached at start.\n\nEmpty by default — a blank field emits no Global guidance section at all. The one-tool-per-response rule ships inside the Tool Calling section of every call that has tools."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 TextEditor(text: $config.globalContext)
                     .font(Typography.termBase)
                     .overlay(alignment: .topLeading) {

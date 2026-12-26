@@ -452,13 +452,13 @@ final class FakeMCPHTTPServer: @unchecked Sendable {
                 write(jsonrpcError: id, code: MCPErrorCode.invalidParams, message: "Prompt not found: \(name)", on: connection)
                 return
             }
-            let msgs = found.messages.map { msg in
+            let messages = found.messages.map { msg in
                 """
                 {"role":\(Self.jsonString(msg.role)),"content":{"type":"text","text":\(Self.jsonString(msg.text))}}
                 """
             }.joined(separator: ",")
             let result = """
-            {"description":\(Self.jsonString(found.description)),"messages":[\(msgs)]}
+            {"description":\(Self.jsonString(found.description)),"messages":[\(messages)]}
             """
             write(jsonrpcResult: id, result: result, on: connection)
         case MCPWire.toolsListMethod:
@@ -466,10 +466,10 @@ final class FakeMCPHTTPServer: @unchecked Sendable {
                 (toolNames, descriptions, annotationsByTool)
             }
             let tools = names.map { name in
-                let desc = customDescriptions[name] ?? "Does \(name)."
+                let description = customDescriptions[name] ?? "Does \(name)."
                 let annClause = customAnnotations[name].map { ",\"annotations\":\($0)" } ?? ""
                 return """
-                {"name":"\(name)","description":"\(desc)",\
+                {"name":"\(name)","description":"\(description)",\
                 "inputSchema":{"type":"object","properties":{"id":{"type":"string","x-mcp-header":"Id"}}}\(annClause)}
                 """
             }.joined(separator: ",")

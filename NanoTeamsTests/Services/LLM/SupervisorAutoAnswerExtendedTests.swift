@@ -284,8 +284,8 @@ final class SupervisorAutoAnswerExtendedTests: XCTestCase {
 
     func testPipelineContextBuilding_readsMultipleArtifacts() {
         var step1 = makeStep(role: .productManager, status: .done)
-        let reqArtifact = Artifact(name: "Product Requirements", relativePath: "req.md")
-        step1.artifacts = [reqArtifact]
+        let requestArtifact = Artifact(name: "Product Requirements", relativePath: "req.md")
+        step1.artifacts = [requestArtifact]
 
         var step2 = makeStep(role: .tpm, status: .done)
         let planArtifact = Artifact(name: "Implementation Plan", relativePath: "plan.md")

@@ -76,11 +76,11 @@ struct TeamGraphView: View {
     nonisolated static func nodeBounds(of positions: [TeamNodePosition]) -> Bounds? {
         guard let first = positions.first else { return nil }
         var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-        for pos in positions.dropFirst() {
-            if pos.x < minX { minX = pos.x }
-            if pos.x > maxX { maxX = pos.x }
-            if pos.y < minY { minY = pos.y }
-            if pos.y > maxY { maxY = pos.y }
+        for position in positions.dropFirst() {
+            if position.x < minX { minX = position.x }
+            if position.x > maxX { maxX = position.x }
+            if position.y < minY { minY = position.y }
+            if position.y > maxY { maxY = position.y }
         }
         return Bounds(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
     }

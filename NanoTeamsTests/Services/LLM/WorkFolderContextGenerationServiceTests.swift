@@ -29,10 +29,10 @@ final class WorkFolderContextGenerationServiceTests: XCTestCase {
         // trim at every context worth testing takes the coincidence out.
         let readme = (0..<4000).map { "readme line \($0)" }.joined(separator: "\n")
         try readme.write(to: tempDir.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        let srcDir = tempDir.appendingPathComponent("src", isDirectory: true)
-        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        let sourceDir = tempDir.appendingPathComponent("src", isDirectory: true)
+        try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
         for i in 0..<200 {
-            try "let x\(i) = \(i)\n".write(to: srcDir.appendingPathComponent("file\(i).swift"),
+            try "let x\(i) = \(i)\n".write(to: sourceDir.appendingPathComponent("file\(i).swift"),
                                            atomically: true, encoding: .utf8)
         }
     }
@@ -56,9 +56,9 @@ final class WorkFolderContextGenerationServiceTests: XCTestCase {
         let small = ScriptedLLMClient(contextLength: 1024, successContent: "ok")
         _ = try await WorkFolderContextService(client: small).generate(workFolderRoot: tempDir, config: makeConfig())
 
-        let bigMsg = try XCTUnwrap(big.capturedUserMessages.first)
-        let smallMsg = try XCTUnwrap(small.capturedUserMessages.first)
-        XCTAssertLessThan(smallMsg.count, bigMsg.count,
+        let bigMessage = try XCTUnwrap(big.capturedUserMessages.first)
+        let smallMessage = try XCTUnwrap(small.capturedUserMessages.first)
+        XCTAssertLessThan(smallMessage.count, bigMessage.count,
                           "A smaller probed context must yield a trimmed (shorter) prompt.")
     }
 

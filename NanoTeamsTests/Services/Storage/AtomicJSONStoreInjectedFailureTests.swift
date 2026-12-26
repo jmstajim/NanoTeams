@@ -67,9 +67,9 @@ final class AtomicJSONStoreInjectedFailureTests: XCTestCase, @unchecked Sendable
                 at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
         }
 
-        override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        override func moveItem(at sourceURL: URL, to destinationURL: URL) throws {
             if failMoveItem { throw Refused() }
-            try super.moveItem(at: srcURL, to: dstURL)
+            try super.moveItem(at: sourceURL, to: destinationURL)
         }
 
         override func removeItem(at URL: URL) throws {

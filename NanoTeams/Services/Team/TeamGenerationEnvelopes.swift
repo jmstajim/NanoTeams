@@ -20,8 +20,8 @@ nonisolated enum TeamGenerationEnvelopes {
     static func makeGenerationArgsJSON(taskDescription: String) -> String {
         let payload: [String: Any] = ["task": taskDescription]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
-           let str = String(data: data, encoding: .utf8) {
-            return str
+           let string = String(data: data, encoding: .utf8) {
+            return string
         }
         return "{}"
     }
@@ -42,8 +42,8 @@ nonisolated enum TeamGenerationEnvelopes {
         }
         let payload: [String: Any] = ["ok": true, "data": data]
         if let blob = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
-           let str = String(data: blob, encoding: .utf8) {
-            return str
+           let string = String(data: blob, encoding: .utf8) {
+            return string
         }
         return #"{"ok":true}"#
     }
@@ -54,8 +54,8 @@ nonisolated enum TeamGenerationEnvelopes {
             "error": ["code": "GENERATION_FAILED", "message": message],
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
-           let str = String(data: data, encoding: .utf8) {
-            return str
+           let string = String(data: data, encoding: .utf8) {
+            return string
         }
         return #"{"ok":false}"#
     }

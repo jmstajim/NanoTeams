@@ -401,11 +401,11 @@ final class TeamEngineScenarioTests: XCTestCase {
         mockStore.teamSettings = settings
 
         let sweStep = StepExecution(id: "swe", role: .softwareEngineer, title: "SWE", status: .done, artifacts: [Artifact(name: "Art SWE")])
-        let reqStep = StepExecution(id: "req", role: .tpm, title: "REQ", status: .running, artifacts: [])
+        let requestStep = StepExecution(id: "req", role: .tpm, title: "REQ", status: .running, artifacts: [])
 
         // SWE just had a change request approved → .revisionRequested. REQ (the downstream
         // requester) is still .working executing its own step (held .running below).
-        let run = Run(id: 0, steps: [sweStep, reqStep], roleStatuses: ["swe": .revisionRequested, "req": .working])
+        let run = Run(id: 0, steps: [sweStep, requestStep], roleStatuses: ["swe": .revisionRequested, "req": .working])
         mockStore.activeTask = NTMSTask(id: 0, title: "T", supervisorTask: "G", runs: [run])
         mockStore.producedArtifactNamesResult = ["Supervisor Task", "Art SWE"]
         mockStore.stepStatusResults["swe"] = .done    // after reset+runStep, the revision completes
@@ -427,9 +427,9 @@ final class TeamEngineScenarioTests: XCTestCase {
         let supervisorRole = makeSupervisorRole()
         let up = makeWorkerRole(id: "up", name: "UP", requiredArtifacts: ["Supervisor Task"], producesArtifacts: ["Art Up"])
         let down = makeWorkerRole(id: "down", name: "DOWN", requiredArtifacts: ["Art Up"], producesArtifacts: ["Art Down"])
-        let indep = makeWorkerRole(id: "indep", name: "INDEP", requiredArtifacts: ["Supervisor Task"], producesArtifacts: ["Art Indep"])
+        let independent = makeWorkerRole(id: "indep", name: "INDEP", requiredArtifacts: ["Supervisor Task"], producesArtifacts: ["Art Indep"])
 
-        let (team, settings) = makeTeamWith(roles: [supervisorRole, up, down, indep])
+        let (team, settings) = makeTeamWith(roles: [supervisorRole, up, down, independent])
         mockStore.activeTeam = team
         mockStore.teamSettings = settings
 
@@ -437,9 +437,9 @@ final class TeamEngineScenarioTests: XCTestCase {
         // down: gated behind up. indep: an unrelated role still working.
         let upStep = StepExecution(id: "up", role: .softwareEngineer, title: "UP", status: .running, artifacts: [Artifact(name: "Art Up")])
         let downStep = StepExecution(id: "down", role: .codeReviewer, title: "DOWN", status: .done, artifacts: [Artifact(name: "Art Down")])
-        let indepStep = StepExecution(id: "indep", role: .tpm, title: "INDEP", status: .running, artifacts: [])
+        let independentStep = StepExecution(id: "indep", role: .tpm, title: "INDEP", status: .running, artifacts: [])
 
-        let run = Run(id: 0, steps: [upStep, downStep, indepStep],
+        let run = Run(id: 0, steps: [upStep, downStep, independentStep],
                       roleStatuses: ["up": .revisionRequested, "down": .revisionRequested, "indep": .working])
         mockStore.activeTask = NTMSTask(id: 0, title: "T", supervisorTask: "G", runs: [run])
         mockStore.producedArtifactNamesResult = ["Supervisor Task", "Art Up", "Art Down", "Art Indep"]

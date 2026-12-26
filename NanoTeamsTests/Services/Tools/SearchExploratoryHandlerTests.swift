@@ -38,7 +38,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
         )
     }
 
-    private func ctx() -> ToolExecutionContext {
+    private func context() -> ToolExecutionContext {
         ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 1, runID: 1, roleID: "tester"
         )
@@ -48,7 +48,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
 
     func testExpandTrue_emitsExploratorySearchSignal() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "scroll", "exploratory": true]
         )
         guard case .exploratorySearch(let payload) = result.signal else {
@@ -61,7 +61,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
 
     func testExploratoryTrue_placeholderEnvelopeMarksExploring() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "scroll", "exploratory": true]
         )
         XCTAssertTrue(result.outputJSON.contains("\"status\""))
@@ -70,7 +70,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
 
     func testExpandTrue_passesThroughParameters() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: [
                 "query": "scroll",
                 "exploratory": true,
@@ -104,7 +104,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
         try "target here\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "exploratory": false]
         )
         XCTAssertNil(result.signal, "Plain search must not emit a signal.")
@@ -117,7 +117,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
         try "target here\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target"]
         )
         XCTAssertNil(result.signal)
@@ -132,7 +132,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
         try "target here\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let result = await makeTool(exploratoryByDefault: true).handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target"]
         )
         guard case .exploratorySearch = result.signal else {
@@ -147,7 +147,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
         try "target here\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let result = await makeTool(exploratoryByDefault: true).handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "exploratory": false]
         )
         XCTAssertNil(result.signal,
@@ -158,7 +158,7 @@ final class SearchExploratoryHandlerTests: XCTestCase {
     /// its absence ensures we don't accidentally re-introduce a silent alias.
     func testLegacyExploratorySearchKey_isIgnored() async {
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "scroll", "exploratory_search": true]
         )
         XCTAssertNil(result.signal,

@@ -64,7 +64,12 @@ actor ChatModelEnsurer {
 
     static let shared = ChatModelEnsurer()
 
-    private var inFlight: [String: Task<EnsureOutcome, Error>] = [:]
+    private struct InFlightEnsure {
+        let token: UUID
+        let task: Task<EnsureOutcome, Error>
+    }
+
+    private var inFlight: [String: InFlightEnsure] = [:]
 
     /// Open chat requests per (base, model). A count, not a flag: parallel
     /// roles (CLAUDE.md #45) legitimately stream against the same model, and a
@@ -120,9 +125,10 @@ actor ChatModelEnsurer {
             _ = try? await pendingUnload.value
         }
         if let existing = inFlight[key] {
-            return try await existing.value
+            return try await existing.task.value
         }
 
+        let token = UUID()
         let task = Task.detached {
             try await Self.performEnsure(
                 model: model,
@@ -130,15 +136,15 @@ actor ChatModelEnsurer {
                 client: client
             )
         }
-        inFlight[key] = task
-        // The entry is cleared by the LOAD's own completion, never by the
-        // awaiting caller: a caller cancelled mid-load (Pause) must not drop
-        // the registration while the detached load is still running, or the
-        // next ensure would start a SECOND concurrent load of the same model
-        // — exactly the duplicate-instance case the coalescing prevents.
+        inFlight[key] = InFlightEnsure(token: token, task: task)
+        // Clear synchronously on the actor before the owner returns or throws
+        // (after `record` below, so the model never drops out of both maps at
+        // once). The background task stays token-guarded so a cancelled owner
+        // still clears its own entry without ever removing a newer load.
+        defer { clearInFlight(key, token: token) }
         Task { [weak self] in
             _ = try? await task.value
-            await self?.clearInFlight(key)
+            await self?.clearInFlight(key, token: token)
         }
 
         // Ownership is recorded on the CALLER's path, not on that hop: we are
@@ -152,7 +158,8 @@ actor ChatModelEnsurer {
         return outcome
     }
 
-    private func clearInFlight(_ key: String) {
+    private func clearInFlight(_ key: String, token: UUID) {
+        guard inFlight[key]?.token == token else { return }
         inFlight[key] = nil
     }
 
@@ -176,9 +183,7 @@ actor ChatModelEnsurer {
     /// ledger, so without this it is invisible to BOTH residency signals and a
     /// concurrent switch would skip it.
     func hasInFlightEnsure(modelName: String, baseURLString: String) -> Bool {
-        let model = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty else { return false }
-        return inFlight[Self.key(model: model, base: baseURLString)] != nil
+        hasEntry(in: inFlight, modelName: modelName, baseURLString: baseURLString)
     }
 
     // MARK: - Reclaim
@@ -420,9 +425,15 @@ actor ChatModelEnsurer {
     /// right now. Consulted by `NTMSOrchestrator.switchChatModel` before an
     /// unload: pulling the instance mid-stream kills the request.
     func hasOpenRequest(modelName: String, baseURLString: String) -> Bool {
+        hasEntry(in: openRequests, modelName: modelName, baseURLString: baseURLString)
+    }
+
+    private func hasEntry<Value>(
+        in entries: [String: Value], modelName: String, baseURLString: String
+    ) -> Bool {
         let model = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { return false }
-        return openRequests[Self.key(model: model, base: baseURLString)] != nil
+        return entries[Self.key(model: model, base: baseURLString)] != nil
     }
 
     // MARK: - Model identity
@@ -431,9 +442,9 @@ actor ChatModelEnsurer {
     /// whitespace-insensitive: LM Studio keys are lowercase by convention, but
     /// a hand-typed per-role override can differ in case, and treating that as
     /// a different model would load a redundant duplicate instance.
-    nonisolated static func sameModel(_ a: String, _ b: String) -> Bool {
-        a.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare(b.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+    nonisolated static func sameModel(_ first: String, _ second: String) -> Bool {
+        first.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(second.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
     }
 
     /// Identity of a loadable model instance. Folds exactly what `sameModel`

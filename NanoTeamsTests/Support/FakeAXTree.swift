@@ -22,14 +22,14 @@ final class FakeAXNode: @unchecked Sendable {
         role: String? = nil,
         title: String? = nil,
         value: String? = nil,
-        desc: String? = nil,
+        description: String? = nil,
         frame: CGRect? = nil,
         children: [FakeAXNode] = []
     ) {
         if let role { strings[kAXRoleAttribute as String] = role }
         if let title { strings[kAXTitleAttribute as String] = title }
         if let value { strings[kAXValueAttribute as String] = value }
-        if let desc { strings[kAXDescriptionAttribute as String] = desc }
+        if let description { strings[kAXDescriptionAttribute as String] = description }
         self.frame = frame
         self.children = children
     }

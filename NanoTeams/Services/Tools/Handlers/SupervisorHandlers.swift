@@ -247,8 +247,8 @@ nonisolated enum SupervisorFormDecoding {
     /// gate on running `SupervisorFormTextRepair`: a repair pass over text that parsed
     /// would rewrite content, not syntax.
     static func isSyntaxFailure(_ error: Error) -> Bool {
-        guard case .dataCorrupted(let ctx)? = error as? DecodingError else { return false }
-        return ctx.codingPath.isEmpty && ctx.underlyingError != nil
+        guard case .dataCorrupted(let context)? = error as? DecodingError else { return false }
+        return context.codingPath.isEmpty && context.underlyingError != nil
     }
 
     /// - Parameter source: the JSON text that failed, when the caller has it. Only a SYNTAX
@@ -258,34 +258,23 @@ nonisolated enum SupervisorFormDecoding {
         guard let decoding = error as? DecodingError else {
             return ToolErrorHandler.classify(error).message
         }
-        let ctx: DecodingError.Context
+        let context: DecodingError.Context
         switch decoding {
         case .dataCorrupted(let c), .keyNotFound(_, let c),
              .typeMismatch(_, let c), .valueNotFound(_, let c):
-            ctx = c
+            context = c
         @unknown default:
             return ToolErrorHandler.classify(error).message
         }
-        if ctx.codingPath.isEmpty, let source,
-           let excerpt = syntaxExcerpt(of: ctx, in: source) {
+        if context.codingPath.isEmpty, let source,
+           let excerpt = syntaxExcerpt(of: context, in: source) {
             // Foundation's own sentence is dropped here: for every syntax failure it is the
             // constant "The given data was not valid JSON.", which the code `INVALID_ARGS`
             // and the caller's "Invalid form:" prefix already say — and leading with it puts
             // two sentences of nothing in front of the one that names the fault (R1.8.1).
             return excerpt
         }
-        guard !ctx.codingPath.isEmpty else { return ctx.debugDescription }
-        var path = ""
-        for key in ctx.codingPath {
-            if let index = key.intValue {
-                path += "[\(index)]"
-            } else if path.isEmpty {
-                path += key.stringValue
-            } else {
-                path += ".\(key.stringValue)"
-            }
-        }
-        return "\(ctx.debugDescription) (at `\(path)`)"
+        return ToolErrorHandler.formatDecodingContext(context)
     }
 
     /// Where the parser stopped, and the text around it.
@@ -309,9 +298,9 @@ nonisolated enum SupervisorFormDecoding {
     /// more quotes — the model has to see where the quotation ends — and not by guillemets,
     /// which are the very characters the live run confused with quotes.
     private static func syntaxExcerpt(
-        of ctx: DecodingError.Context, in source: String
+        of context: DecodingError.Context, in source: String
     ) -> String? {
-        guard let underlying = ctx.underlyingError as NSError? else { return nil }
+        guard let underlying = context.underlyingError as NSError? else { return nil }
         let utf8 = source.utf8
         guard let offset = underlying.userInfo["NSJSONSerializationErrorIndex"] as? Int,
               offset >= 0, offset < utf8.count

@@ -239,246 +239,142 @@ extension NTMSOrchestrator {
     // MARK: - Open / Close
 
     func openWorkFolder(_ url: URL) async {
-        // This open's own lifecycle — the new generation — and not `currentFolderLifecycle`,
-        // which names the folder still described until this open commits.
+        // This open's own lifecycle — the new generation — and not `currentFolderLifecycle`.
         let lifecycle = beginFolderTransition()
-        // The report describes the folder we are leaving; the open below either
-        // replaces it or leaves it nil.
         bundledUpdateReport = nil
         await tearDownSearchIndexCoordinator()
-        // The connections belong to the folder we are leaving: a legacy server holds a session
-        // per client, and the per-folder opt-outs about to be re-read are a different file.
         await tearDownMCPServerManager()
-
-        // The two teardowns above suspend, and a later open waiting on the same teardown may
-        // resume first: that open owns the process and its lock now. Taking this folder's lock
-        // here let go of THAT folder's — it committed holding the wrong one, so a second NanoTeams
-        // could open it (D-M18 R1, 2026-11-12). A superseded open touches no lock.
         guard isCurrentFolderLifecycle(lifecycle) else { return }
         do {
-            // The folder's lock before its first read (`WorkFolderInstanceLock`): a folder another
-            // NanoTeams process holds is refused here and goes to the failure arm below — the URL
-            // committed with nothing loaded, so no scheduler, sleep timer, Autovisor, MCP
-            // connection or write of this process ever reaches it (`HeldWorkFolderRepository`).
             try takeWorkFolderInstanceLock(for: url)
             var snapshot = try await workFolderManagementService.openOrCreateWorkFolder(at: url)
-            // The read above ran off the main actor. If another open started meanwhile, that
-            // open owns the process now: applying this snapshot would pair ITS folder with
-            // this one's contents, and everything below would run twice.
             guard isCurrentFolderLifecycle(lifecycle) else { return }
-            // Committed only now, in the same main-actor turn as the snapshot. Assigned before
-            // the read, the suspension rendered the new URL over the previous folder's snapshot,
-            // and anything writing through `workFolderURL` in that window — a context generation
-            // finishing, a click — wrote the old folder's state into the new folder.
             workFolderURL = url
             committedWorkFolderGeneration = lifecycle.generation
-
-            // Recover stale statuses from a previous session where the app closed
-            // while tasks were running. Steps in .running/.needsSupervisorInput → .paused,
-            // roles whose step is genuinely mid-flight → .idle, and roles whose step
-            // already reached a terminal status → settled (see StatusRecoveryService).
-            //
-            // Runs BEFORE `apply(snapshot)` deliberately: publishing first would flash the
-            // un-recovered "Working" status in the sidebar, and `syncEngineStateFromRun`
-            // below reads `self.activeTask` immediately after `apply` — it must see
-            // recovered values. The team therefore resolves off the raw snapshot, whose
-            // teams `openOrCreateWorkFolder` has already populated.
-            if var activeTask = snapshot.activeTask {
-                let team = TeamResolution.team(for: activeTask, in: snapshot.projection)
-                if StatusRecoveryService.recoverStaleStatuses(in: &activeTask, team: team) {
-                    snapshot.activeTask = activeTask
-                    // NON-FATAL, and the `try` that used to be here was the whole defect: this
-                    // persists a COSMETIC repair (a step left `.running` by a kill becomes
-                    // `.paused`), and sharing the open's do/catch meant one failed write aborted
-                    // the ENTIRE open — no `apply(snapshot)`, no scheduler, no Autovisor, an empty
-                    // app over intact data. Both sibling implementations of this same recovery
-                    // already treat the identical write as non-fatal: the sweep below collects
-                    // into `failedIDs` and keeps going, and `ensureTaskLoaded` banners "may
-                    // diverge from disk" and returns false.
-                    //
-                    // The banner is written inline rather than aggregated with the sweep's: a
-                    // later, more specific failure overwriting it is acceptable (they all mean
-                    // "this volume is refusing writes"), whereas holding it back to the end would
-                    // clobber the sweep's own aggregate. In-memory recovery still stands, so the
-                    // UI is honest; disk re-converges on the next `mutateTask` or the next open,
-                    // both of which redo the identical idempotent repair.
-                    do {
-                        try repository.updateTaskOnly(at: url, task: activeTask)
-                    } catch {
-                        lastErrorMessage = "Couldn't save the recovered status for task "
-                            + "#\(activeTask.id): \(error.localizedDescription). In-memory state "
-                            + "may diverge from disk."
-                    }
-                    // Refresh in-memory index so sidebar shows recovered status
-                    let refreshed = activeTask.toSummary()
-                    if let idx = snapshot.tasksIndex.tasks.firstIndex(where: { $0.id == activeTask.id }) {
-                        snapshot.tasksIndex.tasks[idx] = refreshed
-                    }
-                }
-            }
-
-            let reopenedSameFolder = self.snapshot?.projection.id == snapshot.projection.id
-            apply(snapshot, settings: .adopt)
-            autovisorEventFeed.activateFolder(folderID: snapshot.projection.id)
-            if hasRealWorkFolder {
-                externalActivityLog.activateFolder(
-                    logURL: NTMSPaths(workFolderRoot: url).externalActivityLogJSONL
-                )
-                restoreExternalCreationWindow(workFolderRoot: url)
-            }
-
-            // Discover agent instruction files (CLAUDE.md, AGENTS.md, …) for the
-            // freshly opened folder BEFORE the Autovisor open-time review so the
-            // manager's first step already sees them in its system prompt. Runs
-            // AGAIN outside the do/catch (cheap: TTL memo) so an open failure
-            // can't strand the PREVIOUS folder's snapshot on the new URL.
+            recoverActiveTaskInOpeningSnapshot(&snapshot, at: url)
+            let reopenedSameFolder = activateOpenedWorkFolder(snapshot, at: url)
             await refreshAgentInstructions()
-            // Same reasoning for role-attached skills: the teams (and therefore
-            // the attached ids) only exist once the folder is loaded.
             await refreshAgentSkills()
-
-            guard await folderLifecycleStillCurrent(lifecycle, into: .delegationHistory) else { return }
-            // Pass the whole task so chat-mode awareness in
-            // `derivedStatusFromActiveRun` participates.
-            if let activeTask = self.activeTask {
-                syncEngineStateFromRun(taskID: activeTask.id, task: activeTask)
-            }
-            if reopenedSameFolder, let preservedTasks = self.snapshot?.loadedTasks {
-                for (taskID, task) in preservedTasks where taskID != self.activeTask?.id {
-                    syncEngineStateFromRun(taskID: taskID, task: task)
-                }
-            }
-
-            // Restore delegation history of the active task: pull every
-            // transitive descendant into `loadedTasks` so the parent's
-            // activity feed (`allLoadedTasksIncludingChildren`) and the
-            // graph stack (`GraphPanelView.resolveDelegationLayers`) render
-            // immediately after restart. Without this, child tasks only
-            // appear in memory when a fresh `delegate_to_team` runs.
-            await ensureDelegationDescendantsLoaded(of: self.activeTaskID)
-
-            // Sweep the REST of the index: the block above recovered only the
-            // active task (+ its descendants via the load above), so every
-            // other task that was running when the app quit still shows a
-            // stale "Working" summary in the sidebar. Runs BEFORE the
-            // scheduler and the Autovisor's open-time review — both read
-            // statuses and must see honest values.
-            guard await folderLifecycleStillCurrent(lifecycle, into: .staleStatusSweep) else { return }
-            await recoverStaleStatusesAcrossIndex(folderURL: url, lifecycle: lifecycle)
-            if reopenedSameFolder, isCurrentFolderLifecycle(lifecycle) {
-                messageQueue.tryFlushQueuedMessages()
-            }
-
-            // Start recurring-task scheduling + run-timeout watchdog for this
-            // folder. Runs after descendants are loaded so the scheduler's
-            // eviction never drops a task the active feed/graph still needs.
-            guard await folderLifecycleStillCurrent(lifecycle, into: .automationScheduler) else { return }
-            await startAutomationScheduler(lifecycle: lifecycle)
-
-            guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTeam) else { return }
-            // Autovisor: ensure the team is always present in teams.json (regardless
-            // of the enabled toggle) so it shows as a protected entry in Settings →
-            // Teams. The manager *task/run* below stays gated by `autovisorEnabled`.
-            await ensureAutovisorTeam()
-
-            // Autovisor: ensure the hidden singleton manager task exists (lazily,
-            // only when enabled) and kick off an open-time review pass. The open-time
-            // run is mandatory (dive-deeper finding 11) — tasks left waiting for the
-            // manager after restart would otherwise hang, since the event-wake is
-            // edge-triggered (no transition on load) and missed recurrence slots are
-            // skipped. Runs after the scheduler so the manager's recurrence is live.
-            guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTask) else { return }
-            await ensureAutovisorTask(lifecycle: lifecycle)
-
-            // No suspension from here to the search index's own start: the sleep timer, the
-            // bundled-update report and its banner are this check's too.
-            guard await folderLifecycleStillCurrent(lifecycle, into: .sleepTimer) else { return }
-            // Auto-off sleep timer: the deadline is in-memory by design, so every
-            // launch / folder switch re-arms a fresh countdown from "now" (and
-            // clears it when this folder has the feature off — including default
-            // storage, which `closeProject`/`resetAllData` funnel into).
-            rearmAutovisorAutoDisable()
-
-            // Latch first: the snapshot's copy is wiped by the next
-            // `mutateWorkFolder`, and the Work Folder settings row for the
-            // permanent case has to outlive that.
-            bundledUpdateReport = snapshot.bundledUpdate
-            if let message = snapshot.bundledUpdate?.bannerMessage {
-                // A scan failure blocks every team until the user repairs a file;
-                // a deferral resolves itself next open. Same slot, different
-                // severity — the old code reported both as neutral info.
-                if snapshot.bundledUpdate?.bannerIsError == true {
-                    lastErrorMessage = message
-                } else {
-                    lastInfoMessage = message
-                }
-            }
-            // A volume without advisory locks: the folder is open, and nothing keeps a second
-            // NanoTeams out of it — the person is the only one who can (D-M18 R6). After the
-            // update banner, which would otherwise replace it in the same slot.
-            if workFolderHold.lock(for: url)?.excludesOtherProcesses == false {
-                lastInfoMessage = Self.folderWithoutAdvisoryLocksMessage
-            }
-
-            // Spin up the search index coordinator if exploratory search is enabled.
-            await setUpSearchIndexCoordinatorIfEnabled(lifecycle: lifecycle)
-            guard await folderLifecycleStillCurrent(lifecycle, into: .mcpServers) else { return }
-            // And the MCP connections, which read this folder's opt-outs. After
-            // `apply(snapshot)` so the folder is known; a server that is enabled starts
-            // connecting here rather than on the first tool call.
-            await setUpMCPServerManager()
-
-            guard await folderLifecycleStillCurrent(lifecycle, into: .restoreTarget) else { return }
-
-            // Only a folder that actually opened becomes the launch-time restore target.
-            // This used to live in `SidebarView`'s `.onChange(of: store.workFolderURL)`,
-            // which fires at the assignment above — i.e. BEFORE the outcome is known — so a
-            // folder that failed to open replaced the working one as the thing the next
-            // launch reopens, and re-failed every launch. The outcome is only knowable here.
-            if hasRealWorkFolder {
-                configuration.lastOpenedWorkFolderPath = url.path
-            }
+            guard await runPostOpenRecoveryAndScheduling(
+                reopenedSameFolder: reopenedSameFolder, at: url, within: lifecycle
+            ) else { return }
+            await startOpenedFolderIntegrations(for: snapshot, at: url, within: lifecycle)
         } catch {
-            // A superseded open reports nothing and discards nothing — the newer open owns both.
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-            // A failed open commits its URL as well (`closeProject` / `resetAllData` read it as
-            // their "no project open" signal) — paired with the discard below, never with the
-            // previous folder's snapshot.
-            workFolderURL = url
-            committedWorkFolderGeneration = lifecycle.generation
-            self.lastErrorMessage = error.localizedDescription
-            // Drop everything that
-            // describes the PREVIOUS folder's contents so the process describes exactly one
-            // folder — this one, with nothing loaded — instead of pairing a new URL with an old
-            // snapshot, which is how `mutateWorkFolder` came to write folder A's teams into
-            // folder B's `teams.json`. See `discardWorkFolderState()`.
-            discardWorkFolderState()
+            handleOpenWorkFolderFailure(error, at: url, within: lifecycle)
         }
-        // Keep the instructions/skills snapshots honest on BOTH paths. After a failed open
-        // the snapshot is empty and the URL is the new folder, so this rescans that folder
-        // from scratch (or clears, for default storage) rather than leaving the previous
-        // folder's files rendered against the new URL in Settings and the prompt previews.
-        // On the happy path the TTL memo makes it a no-op.
+        await refreshOpenedFolderServices()
+    }
+
+    private func recoverActiveTaskInOpeningSnapshot(_ snapshot: inout WorkFolderContext, at url: URL) {
+        guard var activeTask = snapshot.activeTask else { return }
+        let team = TeamResolution.team(for: activeTask, in: snapshot.projection)
+        guard StatusRecoveryService.recoverStaleStatuses(in: &activeTask, team: team) else { return }
+        snapshot.activeTask = activeTask
+        do {
+            try repository.updateTaskOnly(at: url, task: activeTask)
+        } catch {
+            lastErrorMessage = "Couldn't save the recovered status for task "
+                + "#\(activeTask.id): \(error.localizedDescription). In-memory state "
+                + "may diverge from disk."
+        }
+        let refreshed = activeTask.toSummary()
+        if let index = snapshot.tasksIndex.tasks.firstIndex(where: { $0.id == activeTask.id }) {
+            snapshot.tasksIndex.tasks[index] = refreshed
+        }
+    }
+
+    private func activateOpenedWorkFolder(_ snapshot: WorkFolderContext, at url: URL) -> Bool {
+        let reopenedSameFolder = self.snapshot?.projection.id == snapshot.projection.id
+        apply(snapshot, settings: .adopt)
+        autovisorEventFeed.activateFolder(folderID: snapshot.projection.id)
+        if hasRealWorkFolder {
+            externalActivityLog.activateFolder(
+                logURL: NTMSPaths(workFolderRoot: url).externalActivityLogJSONL
+            )
+            restoreExternalCreationWindow(workFolderRoot: url)
+        }
+        return reopenedSameFolder
+    }
+
+    private func runPostOpenRecoveryAndScheduling(
+        reopenedSameFolder: Bool,
+        at url: URL,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        guard await folderLifecycleStillCurrent(lifecycle, into: .delegationHistory) else { return false }
+        syncOpenedTaskEngineStates(reopenedSameFolder: reopenedSameFolder)
+        await ensureDelegationDescendantsLoaded(of: self.activeTaskID)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .staleStatusSweep) else { return false }
+        await recoverStaleStatusesAcrossIndex(folderURL: url, lifecycle: lifecycle)
+        if reopenedSameFolder, isCurrentFolderLifecycle(lifecycle) {
+            messageQueue.tryFlushQueuedMessages()
+        }
+        guard await folderLifecycleStillCurrent(lifecycle, into: .automationScheduler) else { return false }
+        await startAutomationScheduler(lifecycle: lifecycle)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTeam) else { return false }
+        await ensureAutovisorTeam()
+        guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTask) else { return false }
+        await ensureAutovisorTask(lifecycle: lifecycle)
+        return true
+    }
+
+    private func syncOpenedTaskEngineStates(reopenedSameFolder: Bool) {
+        if let activeTask = self.activeTask {
+            syncEngineStateFromRun(taskID: activeTask.id, task: activeTask)
+        }
+        guard reopenedSameFolder, let preservedTasks = self.snapshot?.loadedTasks else { return }
+        for (taskID, task) in preservedTasks where taskID != self.activeTask?.id {
+            syncEngineStateFromRun(taskID: taskID, task: task)
+        }
+    }
+
+    private func startOpenedFolderIntegrations(
+        for snapshot: WorkFolderContext,
+        at url: URL,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        guard await folderLifecycleStillCurrent(lifecycle, into: .sleepTimer) else { return }
+        rearmAutovisorAutoDisable()
+        surfaceOpenedFolderBanners(for: snapshot, at: url)
+        await setUpSearchIndexCoordinatorIfEnabled(lifecycle: lifecycle)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .mcpServers) else { return }
+        await setUpMCPServerManager()
+        guard await folderLifecycleStillCurrent(lifecycle, into: .restoreTarget) else { return }
+        if hasRealWorkFolder {
+            configuration.lastOpenedWorkFolderPath = url.path
+        }
+    }
+
+    private func surfaceOpenedFolderBanners(for snapshot: WorkFolderContext, at url: URL) {
+        bundledUpdateReport = snapshot.bundledUpdate
+        if let message = snapshot.bundledUpdate?.bannerMessage {
+            if snapshot.bundledUpdate?.bannerIsError == true {
+                lastErrorMessage = message
+            } else {
+                lastInfoMessage = message
+            }
+        }
+        if workFolderHold.lock(for: url)?.excludesOtherProcesses == false {
+            lastInfoMessage = Self.folderWithoutAdvisoryLocksMessage
+        }
+    }
+
+    private func handleOpenWorkFolderFailure(
+        _ error: Error,
+        at url: URL,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        workFolderURL = url
+        committedWorkFolderGeneration = lifecycle.generation
+        self.lastErrorMessage = error.localizedDescription
+        discardWorkFolderState()
+    }
+
+    private func refreshOpenedFolderServices() async {
         await refreshAgentInstructions()
         await refreshAgentSkills()
-        // Sync the LM Studio embed-model state to whatever the coordinator
-        // ended up at. Lives outside the do/catch so it runs on both happy
-        // and error paths — if openOrCreateWorkFolder threw, the coordinator
-        // is nil and reconcile will unload anything we had loaded for the
-        // prior folder.
         await reconcileEmbeddingLifecycle()
-        // Chat half of the same idea. Re-adopt instances a previous run of the
-        // app left resident (the ownership ledger is in-memory), then reclaim
-        // anything this folder's roster no longer references — per-role
-        // overrides differ per work folder, so opening one can orphan a model.
-        //
-        // No arguments by design: both resolve against THIS orchestrator via
-        // `resolvedChatLifecycleClient` / `resolvedEnsurer`. That seam is what
-        // keeps these two lines off the network in tests — with a real client
-        // and the process-global ensurer they would issue live HTTP to
-        // `AppDefaults.llmBaseURL` from every one of the ~700 test call sites,
-        // and a suite that adopted a real model could then unload it from the
-        // developer's running LM Studio.
         await adoptResidentReferencedModels()
         await reconcileAndReportResidency()
     }
@@ -540,125 +436,133 @@ extension NTMSOrchestrator {
     /// sweep asking the URL went on recovering, loading and evicting through the next open's read
     /// — seeding engine states into a mirror that open had already emptied — and ran to its end
     /// beside a reopen's own sweep. `folderURL` stays the write target.
+    private enum IndexRecoveryOutcome {
+        case recovered(evict: Bool)
+        case failed(evict: Bool)
+        case lifecycleEnded
+    }
+
     func recoverStaleStatusesAcrossIndex(folderURL: URL, lifecycle: WorkFolderLifecycle) async {
-        // `TaskSummary` is a value type, so `filter` already hands back a snapshot —
-        // `mutateTask` re-sorts the live array mid-loop and must not be observed here.
-        // The second clause is the one-time backfill for the MIRRORED SUPERVISOR-WAIT
-        // FACTS: a `.paused` row can hide an unanswered question (recovery parks every
-        // waiting step) and so can `.failed` (it outranks `.needsSupervisorInput` in
-        // `Run.derivedTaskStatus`), while a row predating a field answers nothing at all.
-        // Self-terminating — the convergence write below stamps EVERY field, so the row
-        // drops out of this filter on the next open.
-        //
-        // The predicate is `supervisorWaitFactsPredateAField` rather than one field's
-        // "is known", so a second mirrored fact widens this clause instead of forking it.
-        // `pendingSupervisorQuestionCount` is exactly that second fact: a row can know the
-        // flag and not the count, and the count's whole audience is a task the Supervisor
-        // has NOT opened — the one task no ordinary mutation will converge.
-        let staleEntries = (snapshot?.tasksIndex.tasks ?? [])
-            .filter {
-                $0.status == .running || $0.status == .needsSupervisorInput
-                    || ($0.supervisorWaitFactsPredateAField
-                        && ($0.status == .paused || $0.status == .failed))
-            }
+        let staleEntries = staleStatusIndexEntries()
         guard !staleEntries.isEmpty else { return }
-        // The eviction guard's "active task's delegation subtree stays resident"
-        // set, computed ONCE for the sweep — per-row recomputation was the
-        // O(rows × index) half of this loop's cost on the MainActor.
         let protectedDescendants = activeTaskID.map {
             Set(snapshot?.tasksIndex.descendantIDs(of: $0) ?? [])
         } ?? []
         var failedIDs: [Int] = []
         for entry in staleEntries {
             let taskID = entry.id
-            guard taskID != activeTaskID else { continue }     // recovered earlier in openWorkFolder
-            guard taskEngines[taskID] == nil else { continue } // defensive: never touch a live engine
-            // The lifecycle guard sits SYNCHRONOUSLY before every persist-capable
-            // call — no suspension point between the check and the callee's
-            // folder-URL capture (`mutateTask` / `ensureTaskLoaded` both bind
-            // `workFolderURL` synchronously at entry; the detached disk write
-            // targets that captured URL). Task IDs are per-folder sequential
-            // ints — a stale ID from this folder's index must never resolve against
-            // (and persist into) a different folder. `break`, not `return`: the
-            // banner below asks once more, and reports what this lifecycle collected.
+            guard taskID != activeTaskID, taskEngines[taskID] == nil else { continue }
             guard isCurrentFolderLifecycle(lifecycle) else { break }
-            let bannerBefore = lastErrorMessage
-            if var probe = loadedTask(taskID) {
-                // In-process re-open: `apply` preserved `loadedTasks` (same folder),
-                // so `ensureTaskLoaded` would short-circuit without recovering.
-                // Probe first so chat-mode steady-state `.running` doesn't churn updatedAt.
-                // Resolve the acceptance gate ONCE and hand the same value to both the
-                // probe and the mutation — a second resolve could disagree if the
-                // snapshot moved across the await, and the two passes must decide
-                // identically or `persisted` would report on a different outcome.
-                let team = snapshot.map { TeamResolution.team(for: probe, in: $0.projection) } ?? nil
-                guard StatusRecoveryService.recoverStaleStatuses(in: &probe, team: team) else {
-                    // Nothing to recover, but this row may be here only for the
-                    // `hasPendingSupervisorInput` backfill — converge the index so the
-                    // widened filter above does not re-select it on every open.
-                    if probe.toSummary() != entry {
-                        do {
-                            try repository.updateTaskOnly(at: folderURL, task: probe)
-                            // Disk alone is not convergence: the sidebar reads
-                            // `snapshot.tasksIndex`, and without this the in-memory
-                            // row keeps the stale/unknown summary until the NEXT
-                            // launch — the whole session the backfill was for.
-                            refreshBackgroundTaskInMemory(probe)
-                        }
-                        catch { failedIDs.append(taskID) }
-                    }
-                    continue
-                }
-                let persisted = await mutateTask(taskID: taskID) {
-                    _ = StatusRecoveryService.recoverStaleStatuses(in: &$0, team: team)
-                }
-                // The write suspended: the engine-state seed below reads whatever answers to this
-                // id NOW, and a later open may have committed a folder whose task has it.
-                guard isCurrentFolderLifecycle(lifecycle) else { break }
-                if !persisted {
-                    failedIDs.append(taskID)
-                    lastErrorMessage = bannerBefore            // restore: aggregate banner below
-                }
-                // Parity with the ensureTaskLoaded branch (which seeds via
-                // syncEngineStateFromRun): `stopAllEngines()` at open wiped the
-                // engine entry and `switchTask` never re-seeds — neither its
-                // fast path nor (after the eviction below forces a cold read)
-                // its slow path — so TeamBoard would show Start instead of Resume.
-                if let recovered = loadedTask(taskID) {
-                    syncEngineStateFromRun(taskID: taskID, task: recovered)
-                }
-            } else {
-                let persisted = await ensureTaskLoaded(taskID)
-                guard isCurrentFolderLifecycle(lifecycle) else { break }
-                guard let loaded = loadedTask(taskID) else {   // load failed (missing/corrupt task.json) — collect, keep sweeping
-                    failedIDs.append(taskID)
-                    lastErrorMessage = bannerBefore            // restore: aggregate banner below
-                    continue
-                }
-                // The sweep owns reporting from here: restore any per-task banner
-                // `ensureTaskLoaded` set (e.g. "may diverge from disk" after a
-                // recovery whose persist failed) — the convergence write below
-                // retries that exact write, so the banner is either about to be
-                // healed or re-collected into the aggregate.
-                lastErrorMessage = bannerBefore
-                // Crash-window mismatch: index said .running but the task's steps
-                // were already terminal → recovery was a no-op and nothing was
-                // persisted, so the DISK index would stay stale and re-trigger
-                // this sweep on every open. Converge it with one narrow write
-                // (which doubles as the retry for a failed recovery persist).
-                if !persisted, loaded.toSummary() != entry {
-                    do { try repository.updateTaskOnly(at: folderURL, task: loaded) }
-                    catch { failedIDs.append(taskID) }
-                }
-            }
-            evictIfReclaimable(taskID, protectedDescendants: protectedDescendants, within: lifecycle)
+            let outcome = await recoverSingleStaleIndexEntry(
+                entry, folderURL: folderURL, protectedDescendants: protectedDescendants, within: lifecycle
+            )
+            if case .lifecycleEnded = outcome { break }
+            if case .failed = outcome { failedIDs.append(taskID) }
         }
-        // The banner is this lifecycle's: a sweep the next open overtook reports nothing into the
-        // session that open begins.
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
-        if !failedIDs.isEmpty {
-            lastErrorMessage = "Could not recover status for \(failedIDs.count) task(s): " +
-                failedIDs.map { "#\($0)" }.joined(separator: ", ")
+        guard isCurrentFolderLifecycle(lifecycle), !failedIDs.isEmpty else { return }
+        lastErrorMessage = "Could not recover status for \(failedIDs.count) task(s): " +
+            failedIDs.map { "#\($0)" }.joined(separator: ", ")
+    }
+
+    private func staleStatusIndexEntries() -> [TaskSummary] {
+        (snapshot?.tasksIndex.tasks ?? []).filter {
+            $0.status == .running || $0.status == .needsSupervisorInput
+                || ($0.supervisorWaitFactsPredateAField
+                    && ($0.status == .paused || $0.status == .failed))
+        }
+    }
+
+    private func recoverSingleStaleIndexEntry(
+        _ entry: TaskSummary,
+        folderURL: URL,
+        protectedDescendants: Set<Int>,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> IndexRecoveryOutcome {
+        let bannerBefore = lastErrorMessage
+        let outcome: IndexRecoveryOutcome
+        if let probe = loadedTask(entry.id) {
+            outcome = await recoverLoadedStaleTask(
+                probe, entry: entry, folderURL: folderURL,
+                within: lifecycle, bannerBefore: bannerBefore
+            )
+        } else {
+            outcome = await loadAndConvergeStaleTask(
+                taskID: entry.id, entry: entry, folderURL: folderURL,
+                within: lifecycle, bannerBefore: bannerBefore
+            )
+        }
+        switch outcome {
+        case .lifecycleEnded:
+            return .lifecycleEnded
+        case .recovered(let evict), .failed(let evict):
+            if evict {
+                evictIfReclaimable(entry.id, protectedDescendants: protectedDescendants, within: lifecycle)
+            }
+            return outcome
+        }
+    }
+
+    private func recoverLoadedStaleTask(
+        _ initialProbe: NTMSTask,
+        entry: TaskSummary,
+        folderURL: URL,
+        within lifecycle: WorkFolderLifecycle,
+        bannerBefore: String?
+    ) async -> IndexRecoveryOutcome {
+        var probe = initialProbe
+        let team = snapshot.map { TeamResolution.team(for: probe, in: $0.projection) } ?? nil
+        guard StatusRecoveryService.recoverStaleStatuses(in: &probe, team: team) else {
+            return convergeUnchangedTaskSummary(probe, entry: entry, folderURL: folderURL)
+        }
+        let persisted = await mutateTask(taskID: entry.id) {
+            _ = StatusRecoveryService.recoverStaleStatuses(in: &$0, team: team)
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return .lifecycleEnded }
+        if let recovered = loadedTask(entry.id) {
+            syncEngineStateFromRun(taskID: entry.id, task: recovered)
+        }
+        guard persisted else {
+            lastErrorMessage = bannerBefore
+            return .failed(evict: true)
+        }
+        return .recovered(evict: true)
+    }
+
+    private func convergeUnchangedTaskSummary(
+        _ probe: NTMSTask,
+        entry: TaskSummary,
+        folderURL: URL
+    ) -> IndexRecoveryOutcome {
+        guard probe.toSummary() != entry else { return .recovered(evict: false) }
+        do {
+            try repository.updateTaskOnly(at: folderURL, task: probe)
+            refreshBackgroundTaskInMemory(probe)
+            return .recovered(evict: false)
+        } catch {
+            return .failed(evict: false)
+        }
+    }
+
+    private func loadAndConvergeStaleTask(
+        taskID: Int,
+        entry: TaskSummary,
+        folderURL: URL,
+        within lifecycle: WorkFolderLifecycle,
+        bannerBefore: String?
+    ) async -> IndexRecoveryOutcome {
+        let persisted = await ensureTaskLoaded(taskID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return .lifecycleEnded }
+        guard let loaded = loadedTask(taskID) else {
+            lastErrorMessage = bannerBefore
+            return .failed(evict: false)
+        }
+        lastErrorMessage = bannerBefore
+        guard !persisted, loaded.toSummary() != entry else { return .recovered(evict: true) }
+        do {
+            try repository.updateTaskOnly(at: folderURL, task: loaded)
+            return .recovered(evict: true)
+        } catch {
+            return .failed(evict: true)
         }
     }
 
@@ -1212,41 +1116,47 @@ extension NTMSOrchestrator {
     /// Accepted paths persist to `settings.agentInstructionExtraPaths`.
     func addAgentInstructions(urls: [URL]) async {
         guard hasRealWorkFolder, let root = workFolderURL else { return }
-        let paths = NTMSPaths(workFolderRoot: root)
-        var accepted: [String] = []
-        var rejected: [String] = []
-        for url in urls {
-            let rel = paths.relativePathFromProjectRoot(for: url)
-            var isDir: ObjCBool = false
-            let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDir)
-            if rel.isEmpty || paths.isInternalURL(url) || !exists || isDir.boolValue {
-                rejected.append(url.lastPathComponent)
-            } else {
-                accepted.append(rel)
-            }
-        }
+        let (accepted, rejected) = partitionAgentInstructionURLs(urls, paths: NTMSPaths(workFolderRoot: root))
         var persistFailed = false
         if !accepted.isEmpty {
-            await mutateWorkFolder { projection in
-                var extras = projection.settings.agentInstructionExtraPaths
-                for rel in accepted where !extras.contains(rel) { extras.append(rel) }
-                projection.settings.agentInstructionExtraPaths = extras
-                // Re-attaching a previously excluded file means "inject it again".
-                projection.settings.agentInstructionExcludedPaths.removeAll { accepted.contains($0) }
-            }
-            // Same shape as `setAgentInstructionInjected`: on a failed settings write
-            // `mutateWorkFolder` re-reads memory from disk, so "accepted" only means "passed
-            // validation" — the stored list says what landed. Without this the rejection notice
-            // below overwrites the write-failure banner in the single-shot slot and tells the
-            // user the OTHER files were attached — which is exactly what did not happen.
-            let stored = workFolder?.settings.agentInstructionExtraPaths ?? []
-            persistFailed = !accepted.allSatisfy(stored.contains)
-            if !persistFailed { await refreshAgentInstructions() }
+            persistFailed = !(await persistAcceptedAgentInstructions(accepted))
         }
         if !rejected.isEmpty, !persistFailed {
             lastErrorMessage =
                 "Only files inside the work folder can be attached — skipped: \(rejected.joined(separator: ", "))"
         }
+    }
+
+    private func partitionAgentInstructionURLs(
+        _ urls: [URL],
+        paths: NTMSPaths
+    ) -> (accepted: [String], rejected: [String]) {
+        var accepted: [String] = []
+        var rejected: [String] = []
+        for url in urls {
+            let relative = paths.relativePathFromProjectRoot(for: url)
+            var isDir: ObjCBool = false
+            let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDir)
+            if relative.isEmpty || paths.isInternalURL(url) || !exists || isDir.boolValue {
+                rejected.append(url.lastPathComponent)
+            } else {
+                accepted.append(relative)
+            }
+        }
+        return (accepted, rejected)
+    }
+
+    private func persistAcceptedAgentInstructions(_ accepted: [String]) async -> Bool {
+        await mutateWorkFolder { projection in
+            var extras = projection.settings.agentInstructionExtraPaths
+            for relative in accepted where !extras.contains(relative) { extras.append(relative) }
+            projection.settings.agentInstructionExtraPaths = extras
+            projection.settings.agentInstructionExcludedPaths.removeAll { accepted.contains($0) }
+        }
+        let stored = workFolder?.settings.agentInstructionExtraPaths ?? []
+        let persisted = accepted.allSatisfy(stored.contains)
+        if persisted { await refreshAgentInstructions() }
+        return persisted
     }
 
     /// Remove an instruction from CONTENT injection (Settings grid "×"). A
@@ -1257,8 +1167,8 @@ extension NTMSOrchestrator {
     func removeAgentInstruction(relativePath: String) async {
         await mutateWorkFolder { projection in
             projection.settings.agentInstructionInjectedPaths.removeAll { $0 == relativePath }
-            if let idx = projection.settings.agentInstructionExtraPaths.firstIndex(of: relativePath) {
-                projection.settings.agentInstructionExtraPaths.remove(at: idx)
+            if let index = projection.settings.agentInstructionExtraPaths.firstIndex(of: relativePath) {
+                projection.settings.agentInstructionExtraPaths.remove(at: index)
                 projection.settings.agentInstructionExcludedPaths.removeAll { $0 == relativePath }
             } else if !projection.settings.agentInstructionExcludedPaths.contains(relativePath) {
                 projection.settings.agentInstructionExcludedPaths.append(relativePath)
@@ -1424,36 +1334,32 @@ extension NTMSOrchestrator {
     /// finds its captured generation no longer matches and skips the
     /// flag/task-handle reset — otherwise the new run's state would be clobbered.
     func startGeneratingWorkFolderContext() {
-        guard !isGeneratingWorkFolderContext else { return }
-        guard workFolderURL != nil else { return }
+        guard !isGeneratingWorkFolderContext, workFolderURL != nil else { return }
         isGeneratingWorkFolderContext = true
         workFolderContextGenerationGeneration += 1
         let myGeneration = workFolderContextGenerationGeneration
         workFolderContextGenerationTask = Task { [weak self] in
             guard let self else { return }
             let outcome = await self.generateWorkFolderContext()
-            // Only the lambda for the most recent start is allowed to write back.
             guard self.workFolderContextGenerationGeneration == myGeneration else { return }
             if !Task.isCancelled {
-                switch outcome {
-                case let .success(context):
-                    await self.updateWorkFolderContext(context)
-                case .emptyOutput:
-                    // Reachable ONLY when the model legitimately returned
-                    // empty/whitespace — otherwise the user sees a spinner
-                    // disappear with no insertion and no explanation.
-                    self.lastInfoMessage = "Model returned no usable context. Try a more descriptive prompt or check that your LLM is responding."
-                case let .failure(message):
-                    // Surface the real cause (e.g. a context-window overflow)
-                    // instead of masking it behind the generic info banner.
-                    self.lastErrorMessage = message
-                case .cancelled:
-                    // Silent — cancelWorkFolderContextGeneration already toasted.
-                    break
-                }
+                await self.applyGeneratedContextOutcome(outcome)
             }
             self.isGeneratingWorkFolderContext = false
             self.workFolderContextGenerationTask = nil
+        }
+    }
+
+    private func applyGeneratedContextOutcome(_ outcome: WorkFolderContextGenerationOutcome) async {
+        switch outcome {
+        case let .success(context):
+            await updateWorkFolderContext(context)
+        case .emptyOutput:
+            lastInfoMessage = "Model returned no usable context. Try a more descriptive prompt or check that your LLM is responding."
+        case let .failure(message):
+            lastErrorMessage = message
+        case .cancelled:
+            break
         }
     }
 
@@ -1470,19 +1376,24 @@ extension NTMSOrchestrator {
         lastInfoMessage = "Generation stopped"
     }
 
-    func updateContextPrompt(_ prompt: String) async {
-        await mutateWorkFolder { proj in
-            proj.settings.contextPrompt = prompt
+    private func updateProjectSetting<Value>(
+        _ path: WritableKeyPath<ProjectSettings, Value>,
+        to value: Value
+    ) async {
+        await mutateWorkFolder { projection in
+            projection.settings[keyPath: path] = value
         }
+    }
+
+    func updateContextPrompt(_ prompt: String) async {
+        await updateProjectSetting(\.contextPrompt, to: prompt)
     }
 
     // MARK: - Autovisor settings
 
     func updateAutovisorGoal(_ goal: String) async {
         let lifecycle = currentFolderLifecycle
-        await mutateWorkFolder { proj in
-            proj.settings.autovisorGoal = goal
-        }
+        await updateProjectSetting(\.autovisorGoal, to: goal)
         // The manager's brief (rendered as "## Supervisor Goal") IS its goal —
         // `syncAutovisorGoalToManagerBrief` keeps the task's `supervisorTask` (plus
         // goal clips + attachment paths) in lock-step. It owns the manager-loaded
@@ -1493,9 +1404,7 @@ extension NTMSOrchestrator {
     /// Persists the Autovisor's standing memory. Used by both the Settings
     /// editor and the manager's own `update_scratchpad` write-through.
     func updateAutovisorMemory(_ memory: String) async {
-        await mutateWorkFolder { proj in
-            proj.settings.autovisorMemory = memory
-        }
+        await updateProjectSetting(\.autovisorMemory, to: memory)
     }
 
     /// Persists the Autovisor's event-wake triggers + auto-off timer.
@@ -1561,11 +1470,6 @@ extension NTMSOrchestrator {
         configuration.dismissedFeatureTipIDs = []
         do {
             guard isCurrentFolderLifecycle(lifecycle) else { return }
-            // Only a folder this process holds is reset — the repository refuses any other before
-            // it deletes anything (`HeldWorkFolderRepository`) — and it stays held throughout: the
-            // reset keeps the lock file (`NTMSRepository.removeWorkFolderData`, D-M18 R7). The take
-            // after it keeps that lock; it takes a new one only when `.nanoteams/` had been removed
-            // from under this process before the reset, leaving the lock on a file nobody can open.
             let snapshot = try settingsService.resetWorkFolderSettings(at: url)
             try takeWorkFolderInstanceLock(for: url)
             committedWorkFolderGeneration = lifecycle.generation
@@ -1577,18 +1481,7 @@ extension NTMSOrchestrator {
                 )
                 restoreExternalCreationWindow(workFolderRoot: url)
             }
-            // Reset re-bootstraps the default templates (which exclude Autovisor) —
-            // re-seed the always-present protected singleton so it survives a reset.
-            await ensureAutovisorTeam()
-            guard await folderLifecycleStillCurrent(lifecycle, into: .automationScheduler) else { return }
-            await startAutomationScheduler(lifecycle: lifecycle)
-            guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTask) else { return }
-            await ensureAutovisorTask(lifecycle: lifecycle)
-            guard await folderLifecycleStillCurrent(lifecycle, into: .sleepTimer) else { return }
-            rearmAutovisorAutoDisable()
-            await setUpSearchIndexCoordinatorIfEnabled(lifecycle: lifecycle)
-            guard await folderLifecycleStillCurrent(lifecycle, into: .mcpServers) else { return }
-            await setUpMCPServerManager()
+            await bootstrapAfterWorkFolderReset(within: lifecycle)
         } catch {
             guard isCurrentFolderLifecycle(lifecycle) else { return }
             committedWorkFolderGeneration = lifecycle.generation
@@ -1602,6 +1495,19 @@ extension NTMSOrchestrator {
         await refreshAgentInstructions()
         await refreshAgentSkills()
         await reconcileEmbeddingLifecycle()
+    }
+
+    private func bootstrapAfterWorkFolderReset(within lifecycle: WorkFolderLifecycle) async {
+        await ensureAutovisorTeam()
+        guard await folderLifecycleStillCurrent(lifecycle, into: .automationScheduler) else { return }
+        await startAutomationScheduler(lifecycle: lifecycle)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTask) else { return }
+        await ensureAutovisorTask(lifecycle: lifecycle)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .sleepTimer) else { return }
+        rearmAutovisorAutoDisable()
+        await setUpSearchIndexCoordinatorIfEnabled(lifecycle: lifecycle)
+        guard await folderLifecycleStillCurrent(lifecycle, into: .mcpServers) else { return }
+        await setUpMCPServerManager()
     }
 
     // MARK: - Team Management

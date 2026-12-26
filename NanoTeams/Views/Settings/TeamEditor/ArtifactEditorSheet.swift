@@ -71,18 +71,18 @@ struct ArtifactEditorSheet: View {
                 // than a band of the header.
                 EditorSheetSaveErrorBanner(message: saveError)
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.top, Spacing.s)
+                    .padding(.top, Spacing.small)
                     .frame(maxWidth: .infinity)
                     .background(Colors.surfacePrimary)
             }
 
             ScrollView {
-                VStack(spacing: Spacing.m) {
+                VStack(spacing: Spacing.medium) {
                     basicInfoSection
                     technicalSection
                     usagePreviewSection
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
@@ -99,7 +99,7 @@ struct ArtifactEditorSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             MonoLabel(text: mode.isCreate ? "New Artifact" : "Edit Artifact", rule: true)
 
             Spacer()
@@ -108,29 +108,22 @@ struct ArtifactEditorSheet: View {
                 SavingIndicator()
             }
 
-            Button("Cancel") {
-                requestClose()
-            }
-            .keyboardShortcut(.cancelAction)
-            .buttonStyle(.terminalSecondary)
-            .disabled(isSaving)
-
-            Button("Save") {
-                Task { await save() }
-            }
-            .keyboardShortcut(.defaultAction)
-            .buttonStyle(.terminalPrimary)
-            .disabled(!isValid || isSaving)
+            EditorSheetSaveControls(
+                isSaving: isSaving,
+                isValid: isValid,
+                onCancel: requestClose,
+                onSave: { Task { await save() } }
+            )
         }
         .padding(.horizontal, Spacing.standard)
-        .padding(.vertical, Spacing.m)
+        .padding(.vertical, Spacing.medium)
     }
 
     // MARK: - Sections
 
     private var basicInfoSection: some View {
         SettingsCard(header: "Basic Information") {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 HStack(spacing: 8) {
                     IconPickerButton(selectedIcon: $draft.icon)
 
@@ -253,7 +246,7 @@ struct ArtifactEditorSheet: View {
                         .foregroundStyle(Colors.warning)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.s)
+                .padding(Spacing.small)
                 .background(Colors.warningTint)
             }
         }

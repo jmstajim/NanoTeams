@@ -136,11 +136,11 @@ final class SupervisorContinuationTests: XCTestCase {
         let updated = mockDelegate.taskToMutate!.runs[0].steps[0]
         XCTAssertEqual(updated.llmConversation.count, 2)
 
-        let answerMsg = updated.llmConversation[1]
-        XCTAssertEqual(answerMsg.role, .user)
-        XCTAssertEqual(answerMsg.sourceRole, .supervisor)
-        XCTAssertEqual(answerMsg.sourceContext, .supervisorAnswer)
-        XCTAssertTrue(answerMsg.content.contains("Yes, proceed"))
+        let answerMessage = updated.llmConversation[1]
+        XCTAssertEqual(answerMessage.role, .user)
+        XCTAssertEqual(answerMessage.sourceRole, .supervisor)
+        XCTAssertEqual(answerMessage.sourceContext, .supervisorAnswer)
+        XCTAssertTrue(answerMessage.content.contains("Yes, proceed"))
     }
 
     // MARK: - MessageSourceContext Codable

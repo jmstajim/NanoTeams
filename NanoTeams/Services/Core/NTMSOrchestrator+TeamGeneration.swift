@@ -48,10 +48,64 @@ extension NTMSOrchestrator {
         // 1. Create a Supervisor step with the placeholder tool call.
         let stepID = "\(StepExecution.teamGenerationIDPrefix)\(UUID().uuidString)"
         let toolCallID = UUID()
+        guard await attachTeamGenerationPlaceholder(
+            taskID: taskID, stepID: stepID, toolCallID: toolCallID,
+            taskDescription: taskDescription, within: lifecycle
+        ) else { return false }
+
+        // 2. Call TeamGenerationService in the background.
+        let generationResult = await performTeamGenerationRequest(
+            taskID: taskID, taskDescription: taskDescription, stepID: stepID
+        )
+        guard isCurrentFolderLifecycle(lifecycle) else { return false }
+
+        // 3. Update the tool call + set task.generatedTeam on success.
+        switch generationResult {
+        case .success(let buildResult):
+            return await handleTeamGenerationSuccess(
+                buildResult, taskID: taskID, stepID: stepID, toolCallID: toolCallID, within: lifecycle
+            )
+        case .failure(let error):
+            await handleTeamGenerationFailure(
+                error, taskID: taskID, stepID: stepID, toolCallID: toolCallID, within: lifecycle
+            )
+            return false
+        }
+    }
+
+    private func attachTeamGenerationPlaceholder(
+        taskID: Int,
+        stepID: String,
+        toolCallID: UUID,
+        taskDescription: String,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        let step = makeTeamGenerationPlaceholderStep(
+            stepID: stepID, toolCallID: toolCallID, taskDescription: taskDescription
+        )
+        await mutateTask(taskID: taskID) { task in
+            guard let runIndex = task.runs.indices.last else { return }
+            task.runs[runIndex].steps.append(step)
+            task.runs[runIndex].updatedAt = MonotonicClock.shared.now()
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        guard loadedTask(taskID)?.runs.last?.steps.contains(where: { $0.id == stepID }) == true else {
+            lastErrorMessage =
+                "Cannot generate a team for task \(taskID): the task has no run to attach it to."
+            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
+            return false
+        }
+        return true
+    }
+
+    private func makeTeamGenerationPlaceholderStep(
+        stepID: String,
+        toolCallID: UUID,
+        taskDescription: String
+    ) -> StepExecution {
         let placeholderArgs = TeamGenerationEnvelopes.makeGenerationArgsJSON(taskDescription: taskDescription)
         let placeholderResult = TeamGenerationEnvelopes.makeGeneratingEnvelope()
-
-        let step = StepExecution(
+        return StepExecution(
             id: stepID,
             role: .supervisor,
             title: "Generate Team",
@@ -66,38 +120,26 @@ extension NTMSOrchestrator {
                 )
             ]
         )
+    }
 
-        await mutateTask(taskID: taskID) { task in
-            guard let ri = task.runs.indices.last else { return }
-            task.runs[ri].steps.append(step)
-            task.runs[ri].updatedAt = MonotonicClock.shared.now()
+    private func makeTeamGenerationNetworkLogger(taskID: Int) -> NetworkLogger? {
+        guard loggingEnabled else { return nil }
+        guard let runID = loadedTask(taskID)?.runs.last?.id,
+              let url = networkLogURL(taskID: taskID, runID: runID)
+        else {
+            assertionFailure("runTeamGeneration: latest run missing for task \(taskID); team-gen log will be skipped")
+            lastErrorMessage = "Team generation log skipped — no run available for task \(taskID)"
+            return nil
         }
-        guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        return NetworkLogger.forRun(logURL: url)
+    }
 
-        // `mutateTask` returning true means "persisted", NOT "the closure did
-        // something" (CLAUDE.md §7), so the guard above can drop the step while
-        // reporting success. Verify it landed before spending a multi-second,
-        // billable LLM call whose result would have no card to land on, no
-        // spinner, and no Retry affordance — the user would see a task that
-        // simply did nothing. The logger thirty lines below already treats this
-        // same missing-run condition as an `assertionFailure`; this makes the
-        // more consequential half agree.
-        // Deliberately NOT an `assertionFailure` like the logger's twin below: a
-        // trap makes the branch unreachable from a test, and a guard that cannot
-        // be tested is how this one came to be silent in the first place.
-        guard loadedTask(taskID)?.runs.last?.steps.contains(where: { $0.id == stepID }) == true else {
-            lastErrorMessage =
-                "Cannot generate a team for task \(taskID): the task has no run to attach it to."
-            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
-            return false
-        }
-
-        // 2. Call TeamGenerationService in the background.
-        let generationResult: Result<GeneratedTeamBuilder.BuildResult, Error>
+    private func performTeamGenerationRequest(
+        taskID: Int,
+        taskDescription: String,
+        stepID: String
+    ) async -> Result<GeneratedTeamBuilder.BuildResult, Error> {
         do {
-            // Mode resolved AFTER the override, for the model the override names — the
-            // generator's one tool (`create_team`) reaches the model natively or as prose
-            // depending on what that model was trained for.
             var effectiveConfig = try await resolveServedModel(
                 for: LLMExecutionService.buildEffectiveConfig(
                     globalConfig: globalLLMConfig,
@@ -106,33 +148,7 @@ extension NTMSOrchestrator {
                 client: teamGenerationClient
             )
             effectiveConfig.toolCallingMode = await resolveToolCallingMode(for: effectiveConfig)
-            // Construct a logger pointed at the same per-task `network_log.json`
-            // the role's own LLM calls use, so the team-generation request +
-            // response land in the existing trace next to the surrounding
-            // delegating activity. Without this, an unparseable `create_team`
-            // envelope leaves nothing to diagnose. Keyed off `loggingEnabled`
-            // so the user's privacy toggle still controls capture.
-            //
-            // Invariant: `runTeamGeneration` is always invoked AFTER
-            // `createNewRun(taskID:)` (see `startRun` in
-            // `NTMSOrchestrator+RunControl.swift`), so the latest run exists by
-            // the time we reach here. If it doesn't, something upstream is
-            // out of order — surface it loudly in DEBUG and skip logging
-            // (rather than silently disabling logging on the call we most
-            // wanted to capture).
-            let networkLogger: NetworkLogger? = {
-                guard loggingEnabled else { return nil }
-                guard let runID = loadedTask(taskID)?.runs.last?.id,
-                      let url = networkLogURL(taskID: taskID, runID: runID)
-                else {
-                    assertionFailure("runTeamGeneration: latest run missing for task \(taskID); team-gen log will be skipped")
-                    lastErrorMessage = "Team generation log skipped — no run available for task \(taskID)"
-                    return nil
-                }
-                return NetworkLogger.forRun(logURL: url)
-            }()
-            // Runs on the global model unless a team-gen override is set, so it interleaves
-            // with any role step streaming on that model and can evict its prefix cache.
+            let networkLogger = makeTeamGenerationNetworkLogger(taskID: taskID)
             await llmExecutionService.noteInterleavingCall(
                 label: "team generation", config: effectiveConfig)
             let raw = try await TeamGenerationService.generate(
@@ -148,82 +164,67 @@ extension NTMSOrchestrator {
                 supervisorMode: configuration.teamGenForcedSupervisorMode,
                 acceptanceMode: configuration.teamGenForcedAcceptanceMode
             )
-            generationResult = .success(buildResult)
+            return .success(buildResult)
         } catch {
-            generationResult = .failure(error)
+            return .failure(error)
         }
+    }
 
-        // The call suspended for as long as the model took. Its outcome is this folder's, and
-        // nothing of it — a write, a banner, a wake — may land in the folder opened since.
+    private func handleTeamGenerationSuccess(
+        _ buildResult: GeneratedTeamBuilder.BuildResult,
+        taskID: Int,
+        stepID: String,
+        toolCallID: UUID,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        let applied = await applyGeneratedTeamSuccess(
+            taskID: taskID,
+            team: buildResult.team,
+            stepID: stepID,
+            toolCallID: toolCallID,
+            warnings: buildResult.warnings
+        )
         guard isCurrentFolderLifecycle(lifecycle) else { return false }
-
-        // 3. Update the tool call + set task.generatedTeam on success.
-        switch generationResult {
-        case .success(let buildResult):
-            let applied = await applyGeneratedTeamSuccess(
-                taskID: taskID,
-                team: buildResult.team,
-                stepID: stepID,
-                toolCallID: toolCallID,
-                warnings: buildResult.warnings
-            )
-            guard isCurrentFolderLifecycle(lifecycle) else { return false }
-            // Teardown / task-switch race: the run or generation step vanished
-            // before the success mutation could land, so the team was NOT adopted
-            // or re-pinned. Don't report success — returning `false` keeps the
-            // detached `startRun` Task from starting the engine on a non-adopted
-            // (placeholder-pinned) team.
-            guard applied else {
-                lastErrorMessage = "Team generation finished but could not be applied (the task or its run changed). Try again."
-                completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
-                return false
-            }
-            if !buildResult.warnings.isEmpty {
-                lastInfoMessage = buildResult.warnings.joined(separator: " ")
-            }
-            return true
-
-        case .failure(let error):
-            // Distinguish user-initiated cancellation (pauseRun → cancelTeamGeneration)
-            // from genuine failures. On cancellation: mark the step `.paused` so a
-            // subsequent resume/retry can continue, and skip `lastErrorMessage` so
-            // the user isn't shown an error banner for an action they took themselves.
-            let isCancellation = TeamGenerationService.isCancellation(error)
-            let message = isCancellation
-                ? "Team generation was cancelled"
-                : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            let errorEnvelope = TeamGenerationEnvelopes.makeErrorEnvelope(message: message)
-            await mutateTask(taskID: taskID) { task in
-                guard let ri = task.runs.indices.last,
-                      let si = task.runs[ri].steps.firstIndex(where: { $0.id == stepID })
-                else { return }
-                if let ti = task.runs[ri].steps[si].toolCalls.firstIndex(where: { $0.id == toolCallID }) {
-                    task.runs[ri].steps[si].toolCalls[ti].recordResult(
-                        errorEnvelope,
-                        isError: true,
-                        at: MonotonicClock.shared.now()
-                    )
-                }
-                task.runs[ri].steps[si].status = isCancellation ? .paused : .failed
-                task.runs[ri].steps[si].completedAt = MonotonicClock.shared.now()
-                task.runs[ri].steps[si].updatedAt = MonotonicClock.shared.now()
-                task.runs[ri].updatedAt = MonotonicClock.shared.now()
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return false }
-            if !isCancellation {
-                lastErrorMessage = message
-                completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
-                // The one condition the engine-state seam structurally cannot speak for: a
-                // generation failure flips the task to `.failed` with NO engine in existence
-                // to transition, so `onStateChanged` never fires and the manager's `.failed`
-                // trigger would wait for the ≤60 s poll. Named site rather than a blanket
-                // status-edge hook — every other derived-status move that matters to the
-                // manager rides an engine transition.
-                scheduleAutovisorWake()
-                messageQueue.noteEngineLessStateUpdated(taskID: taskID)
-            }
+        guard applied else {
+            lastErrorMessage = "Team generation finished but could not be applied (the task or its run changed). Try again."
+            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
             return false
         }
+        if !buildResult.warnings.isEmpty {
+            lastInfoMessage = buildResult.warnings.joined(separator: " ")
+        }
+        return true
+    }
+
+    private func handleTeamGenerationFailure(
+        _ error: Error,
+        taskID: Int,
+        stepID: String,
+        toolCallID: UUID,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        let isCancellation = TeamGenerationService.isCancellation(error)
+        let message = isCancellation
+            ? "Team generation was cancelled"
+            : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let errorEnvelope = TeamGenerationEnvelopes.makeErrorEnvelope(message: message)
+        await mutateTask(taskID: taskID) { task in
+            guard let runIndex = Self.finalizeTeamGenerationToolCall(
+                stepID: stepID,
+                toolCallID: toolCallID,
+                envelope: errorEnvelope,
+                isError: true,
+                stepStatus: isCancellation ? .paused : .failed,
+                in: &task
+            ) else { return }
+            task.runs[runIndex].updatedAt = MonotonicClock.shared.now()
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        guard !isCancellation else { return }
+        lastErrorMessage = message
+        completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
+        scheduleAutovisorWake()
+        messageQueue.noteEngineLessStateUpdated(taskID: taskID)
     }
 
     /// Applies a successfully-generated team to the task's latest run: finalizes the
@@ -248,6 +249,30 @@ extension NTMSOrchestrator {
     /// team would NOT be adopted / re-pinned — so the caller must not report
     /// success. Uses a captured flag (the `didPersist` pattern from
     /// `NTMSOrchestrator+QueuedMessages`).
+    private static func finalizeTeamGenerationToolCall(
+        stepID: String,
+        toolCallID: UUID,
+        envelope: String,
+        isError: Bool,
+        stepStatus: StepStatus,
+        in task: inout NTMSTask
+    ) -> Int? {
+        guard let runIndex = task.runs.indices.last,
+              let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
+        else { return nil }
+        if let callIndex = task.runs[runIndex].steps[stepIndex].toolCalls.firstIndex(where: { $0.id == toolCallID }) {
+            task.runs[runIndex].steps[stepIndex].toolCalls[callIndex].recordResult(
+                envelope,
+                isError: isError,
+                at: MonotonicClock.shared.now()
+            )
+        }
+        task.runs[runIndex].steps[stepIndex].status = stepStatus
+        task.runs[runIndex].steps[stepIndex].completedAt = MonotonicClock.shared.now()
+        task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
+        return runIndex
+    }
+
     @discardableResult
     func applyGeneratedTeamSuccess(
         taskID: Int,
@@ -259,19 +284,14 @@ extension NTMSOrchestrator {
         let successEnvelope = TeamGenerationEnvelopes.makeSuccessEnvelope(team: team, warnings: warnings)
         var applied = false
         await mutateTask(taskID: taskID) { task in
-            guard let ri = task.runs.indices.last,
-                  let si = task.runs[ri].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-            if let ti = task.runs[ri].steps[si].toolCalls.firstIndex(where: { $0.id == toolCallID }) {
-                task.runs[ri].steps[si].toolCalls[ti].recordResult(
-                    successEnvelope,
-                    isError: false,
-                    at: MonotonicClock.shared.now()
-                )
-            }
-            task.runs[ri].steps[si].status = .done
-            task.runs[ri].steps[si].completedAt = MonotonicClock.shared.now()
-            task.runs[ri].steps[si].updatedAt = MonotonicClock.shared.now()
+            guard let ri = Self.finalizeTeamGenerationToolCall(
+                stepID: stepID,
+                toolCallID: toolCallID,
+                envelope: successEnvelope,
+                isError: false,
+                stepStatus: .done,
+                in: &task
+            ) else { return }
 
             task.adoptGeneratedTeam(team)
             task.runs[ri].teamID = team.id   // re-pin to the team that actually executes

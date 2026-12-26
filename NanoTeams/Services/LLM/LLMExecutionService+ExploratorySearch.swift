@@ -381,7 +381,7 @@ extension LLMExecutionService {
             let code: ToolErrorCode
             if error is SandboxPathError {
                 code = .invalidArgs
-            } else if let searchErr = error as? SearchExecutorError, case .pathsNotFound = searchErr {
+            } else if let searchError = error as? SearchExecutorError, case .pathsNotFound = searchError {
                 code = .fileNotFound
             } else {
                 code = classified.code
@@ -409,52 +409,10 @@ extension LLMExecutionService {
         tracker: ToolCallTracker? = nil,
         durationMS: Double = 0
     ) async {
-        // The handler's placeholder is replaced here; its warnings are not (`carryingWarnings`).
-        let envelope = Self.appendingRepairNote(
-            result.argumentRepairNote, to: carryingWarnings(from: result.outputJSON, into: envelope))
-        let wireEnvelope = WireToolOutputGuard.clampIfNeeded(
-            toolName: result.toolName, outputJSON: envelope)
-        conversationMessages.append(ChatMessage(
-            role: .tool, content: wireEnvelope, toolCallID: result.providerID
-        ))
-        await appendLLMMessage(stepID: stepID, taskID: taskID, role: .tool, content: """
-        [CALL] \(result.toolName)
-        Arguments: \(result.argumentsJSON)
-        
-        [RESULT]
-        \(envelope)
-        """)
-
-        let finalResult = ToolExecutionResult(
-            providerID: result.providerID,
-            toolName: result.toolName,
-            argumentsJSON: result.argumentsJSON,
-            outputJSON: envelope,
-            isError: isError
-        )
-        await updateToolCallResult(stepID: stepID, taskID: taskID, toolCallID: toolCallID, result: finalResult)
-
-        // Record the FINALIZED envelope in the tool-call tracker. The upstream
-        // `processToolResults` skipped this call for `.exploratorySearch` signals
-        // because it only had the interim `{"status":"exploring"}` placeholder
-        // at that point — without this record, the next iteration's
-        // `recentCalls` snapshot for the loop detector would see the placeholder
-        // instead of the real envelope.
-        tracker?.record(
-            toolName: result.toolName,
-            argumentsJSON: result.argumentsJSON,
-            resultJSON: envelope,
-            isError: isError
-        )
-        logResolvedDeferredToolCall(
-            stepID: stepID,
-            taskID: taskID,
-            toolName: result.toolName,
-            argumentsJSON: result.argumentsJSON,
-            resultJSON: envelope,
-            isError: isError,
-            durationMS: durationMS
-        )
+        await finalizeToolResult(
+            envelope: envelope, isError: isError, result: result, toolCallID: toolCallID,
+            stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+            tracker: tracker, durationMS: durationMS)
     }
 }
 
@@ -509,7 +467,33 @@ enum ExploratorySearchEnvelope {
         if exploratoryDisabled, !warnings.contains(disabledWarning) {
             warnings.append(disabledWarning)
         }
-        let body = Body(
+        let body = makeBody(
+            payload: payload,
+            expanded: expanded,
+            output: output,
+            hitFilesCount: hitFilesCount,
+            filenameMatches: filenameMatches,
+            expansionError: expansionError,
+            searchError: searchError,
+            exploratoryDisabled: exploratoryDisabled
+        )
+        return makeSuccessEnvelope(
+            data: body,
+            meta: ToolResultMeta(truncated: output.truncated, warnings: warnings)
+        )
+    }
+
+    private static func makeBody(
+        payload: ExploratorySearchPayload,
+        expanded: [String],
+        output: SearchExecutorOutput,
+        hitFilesCount: Int,
+        filenameMatches: [FilenameMatch],
+        expansionError: String?,
+        searchError: String?,
+        exploratoryDisabled: Bool
+    ) -> Body {
+        Body(
             query: payload.query,
             expanded_terms: expanded,
             matches: SearchFileGroup.group(output.matches),
@@ -526,10 +510,6 @@ enum ExploratorySearchEnvelope {
             expansion_error: expansionError,
             search_error: searchError,
             exploratory_disabled: exploratoryDisabled ? true : nil
-        )
-        return makeSuccessEnvelope(
-            data: body,
-            meta: ToolResultMeta(truncated: output.truncated, warnings: warnings)
         )
     }
 }

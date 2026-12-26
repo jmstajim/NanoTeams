@@ -125,36 +125,51 @@ nonisolated enum MCPArgumentCoercion {
         var body: [String: JSONValue] = [:]
         let properties = schema.properties ?? [:]
 
-        // Sorted so the warning list — and therefore the tool result the wire carries — is a
-        // function of the arguments alone, not of dictionary iteration order.
         for key in args.keys.sorted() {
             guard let raw = args[key] else { continue }
-            guard let value = JSONValue.fromFoundation(raw) else {
-                // A `Date`, a `URL`, a non-finite number: nothing JSON can hold, so there is
-                // no body to put it in. Dropping it is reported rather than silent.
-                warnings.append("`\(key)` could not be represented as JSON and was not sent.")
-                continue
-            }
-            let (converted, note) = convert(value, to: properties[key], key: key)
-            if converted != .null, let constraint = descriptor.argumentConstraints[key] {
-                try validateEnum(converted, constraint: constraint, argument: key)
-                try validateNumericBounds(converted, constraint: constraint, argument: key)
-            }
+            guard let converted = try coerceArgumentValue(
+                raw: raw, key: key, property: properties[key],
+                constraint: descriptor.argumentConstraints[key], warnings: &warnings
+            ) else { continue }
             body[key] = converted
-            if let note { warnings.append(note) }
         }
-
-        var headers: [String: String] = [:]
-        if era.carriesHeaderParameters {
-            for param in headerParams {
-                guard let value = instanceValue(at: param.argumentPath, in: body), value != .null else { continue }
-                headers[param.headerName] = try headerText(value, argument: param.argumentName)
-            }
-        }
-
+        let headers = try collectHeaderParameters(
+            headerParams: headerParams, body: body, era: era)
         return Coerced(
             arguments: .object(body), headerParameters: headers,
             era: descriptor.callShapeDependsOnEra ? era : nil, warnings: warnings)
+    }
+
+    private static func coerceArgumentValue(
+        raw: Any,
+        key: String,
+        property: JSONSchemaProperty?,
+        constraint: MCPArgumentConstraint?,
+        warnings: inout [String]
+    ) throws(Failure) -> JSONValue? {
+        guard let value = JSONValue.fromFoundation(raw) else {
+            warnings.append("`\(key)` could not be represented as JSON and was not sent.")
+            return nil
+        }
+        let (converted, note) = convert(value, to: property, key: key)
+        if converted != .null, let constraint {
+            try validateEnum(converted, constraint: constraint, argument: key)
+            try validateNumericBounds(converted, constraint: constraint, argument: key)
+        }
+        if let note { warnings.append(note) }
+        return converted
+    }
+
+    private static func collectHeaderParameters(
+        headerParams: [MCPHeaderParam], body: [String: JSONValue], era: MCPProtocolEra
+    ) throws(Failure) -> [String: String] {
+        guard era.carriesHeaderParameters else { return [:] }
+        var headers: [String: String] = [:]
+        for param in headerParams {
+            guard let value = instanceValue(at: param.argumentPath, in: body), value != .null else { continue }
+            headers[param.headerName] = try headerText(value, argument: param.argumentName)
+        }
+        return headers
     }
 
     // MARK: - One value
@@ -169,35 +184,40 @@ nonisolated enum MCPArgumentCoercion {
         guard let property else { return (value, nil) }
         switch property.type {
         case "integer":
-            guard let number = integer(from: value), number != value else { return (value, nil) }
-            return (number, "`\(key)` was read as a number.")
+            return convertedScalar(integer(from: value), original: value, key: key, label: "a number")
         case "number":
-            guard let number = fractional(from: value), number != value else { return (value, nil) }
-            return (number, "`\(key)` was read as a number.")
+            return convertedScalar(fractional(from: value), original: value, key: key, label: "a number")
         case "boolean":
-            guard let flag = boolean(from: value), flag != value else { return (value, nil) }
-            return (flag, "`\(key)` was read as a boolean.")
+            return convertedScalar(boolean(from: value), original: value, key: key, label: "a boolean")
         case "string":
-            guard case .string = value else {
-                guard let text = value.scalarText else { return (value, nil) }
-                return (.string(text), "`\(key)` was read as text.")
-            }
-            return (value, nil)
+            return convertedString(value, key: key)
         case "array":
             return array(from: value, key: key)
         case "object":
-            // The one conversion that earns its keep on its own. `JSONSchema` is capped at
-            // three levels (CLAUDE.md #46), so a deep object reaches the model as a bare
-            // `(object)` with its shape in prose — and a model handed that writes the
-            // document as a STRING about as often as it writes it as an object.
-            if case .string(let text) = value, let parsed = parseDocument(text),
-               parsed.objectValue != nil {
-                return (parsed, "`\(key)` was read as JSON rather than as text.")
-            }
-            return (value, nil)
+            return convertedObject(value, key: key)
         default:
             return (value, nil)
         }
+    }
+
+    private static func convertedScalar(
+        _ coerced: JSONValue?, original value: JSONValue, key: String, label: String
+    ) -> (JSONValue, String?) {
+        guard let coerced, coerced != value else { return (value, nil) }
+        return (coerced, "`\(key)` was read as \(label).")
+    }
+
+    private static func convertedString(_ value: JSONValue, key: String) -> (JSONValue, String?) {
+        if case .string = value { return (value, nil) }
+        guard let text = value.scalarText else { return (value, nil) }
+        return (.string(text), "`\(key)` was read as text.")
+    }
+
+    private static func convertedObject(_ value: JSONValue, key: String) -> (JSONValue, String?) {
+        if case .string(let text) = value, let parsed = parseDocument(text), parsed.objectValue != nil {
+            return (parsed, "`\(key)` was read as JSON rather than as text.")
+        }
+        return (value, nil)
     }
 
     private static func array(from value: JSONValue, key: String) -> (JSONValue, String?) {
@@ -325,29 +345,35 @@ nonisolated enum MCPArgumentCoercion {
         against constraint: MCPValueConstraint,
         argument: String
     ) throws(Failure) {
-        guard constraint.lowerBound != nil || constraint.upperBound != nil else { return }
-        let number: Double
-        let valueText: String
-        switch value {
-        case .int(let int):
-            number = Double(int)
-            valueText = String(int)
-        case .double(let double) where double.isFinite:
-            number = double
-            valueText = formatBound(double)
-        default:
-            return
-        }
-        let belowLower = constraint.lowerBound.map {
-            $0.isExclusive ? !(number > $0.value) : !(number >= $0.value)
-        } ?? false
-        let aboveUpper = constraint.upperBound.map {
-            $0.isExclusive ? !(number < $0.value) : !(number <= $0.value)
-        } ?? false
-        guard belowLower || aboveUpper else { return }
+        guard constraint.lowerBound != nil || constraint.upperBound != nil,
+              let (number, valueText) = finiteNumericComponents(of: value) else { return }
+        if isWithinNumericBounds(number, constraint: constraint) { return }
         let requirement = numericRequirementText(
             lower: constraint.lowerBound, upper: constraint.upperBound)
         throw Failure.valueOutOfRange(argument: argument, value: valueText, requirement: requirement)
+    }
+
+    private static func finiteNumericComponents(of value: JSONValue) -> (Double, String)? {
+        switch value {
+        case .int(let int):
+            return (Double(int), String(int))
+        case .double(let double) where double.isFinite:
+            return (double, formatBound(double))
+        default:
+            return nil
+        }
+    }
+
+    private static func isWithinNumericBounds(
+        _ number: Double, constraint: MCPValueConstraint
+    ) -> Bool {
+        if let lower = constraint.lowerBound {
+            if lower.isExclusive ? !(number > lower.value) : !(number >= lower.value) { return false }
+        }
+        if let upper = constraint.upperBound {
+            if upper.isExclusive ? !(number < upper.value) : !(number <= upper.value) { return false }
+        }
+        return true
     }
 
     private static func numericRequirementText(
@@ -363,14 +389,19 @@ nonisolated enum MCPArgumentCoercion {
         return parts.joined(separator: " and ")
     }
 
-    private static func lowerPhrase(_ bound: MCPNumericBound) -> String {
+    private static func boundPhrase(
+        _ bound: MCPNumericBound, exclusiveWord: String, inclusiveWord: String
+    ) -> String {
         let formatted = formatBound(bound.value)
-        return bound.isExclusive ? "greater than \(formatted)" : "at least \(formatted)"
+        return bound.isExclusive ? "\(exclusiveWord) \(formatted)" : "\(inclusiveWord) \(formatted)"
+    }
+
+    private static func lowerPhrase(_ bound: MCPNumericBound) -> String {
+        boundPhrase(bound, exclusiveWord: "greater than", inclusiveWord: "at least")
     }
 
     private static func upperPhrase(_ bound: MCPNumericBound) -> String {
-        let formatted = formatBound(bound.value)
-        return bound.isExclusive ? "less than \(formatted)" : "at most \(formatted)"
+        boundPhrase(bound, exclusiveWord: "less than", inclusiveWord: "at most")
     }
 
     private static func formatBound(_ value: Double) -> String {

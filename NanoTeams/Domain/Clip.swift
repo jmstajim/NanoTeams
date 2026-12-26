@@ -94,3 +94,94 @@ nonisolated extension Array where Element == Clip {
     /// for callers that genuinely have only text.
     static func minting(_ texts: [String]) -> [Clip] { texts.map { Clip(text: $0) } }
 }
+
+// MARK: - Source Context
+
+/// Metadata about the source location of a clipboard capture from a code editor.
+nonisolated struct SourceContext {
+    let filePath: String
+    let lineStart: Int?
+    let lineEnd: Int?
+
+    /// Derived, not stored — pure string manipulation with no filesystem semantics.
+    var fileName: String { (filePath as NSString).lastPathComponent }
+
+    /// Zero-width space sentinel prevents false positives on user code containing `// Source: `.
+    private static let headerPrefix = "\u{200B}// Source: "
+
+    /// Splits an enriched clip back into its `// Source: path:start-end` label and its body.
+    /// Returns nil if the text doesn't start with the sentinel header, or has no body.
+    static func parse(_ text: String) -> (source: String, body: String)? {
+        guard text.hasPrefix(headerPrefix) else { return nil }
+        guard let newlineIndex = text.firstIndex(where: \.isNewline) else { return nil }
+        let sourceStart = text.utf8.index(text.startIndex, offsetBy: headerPrefix.utf8.count)
+        let source = String(text[sourceStart..<newlineIndex])
+        let body = String(text[text.index(after: newlineIndex)...])
+        guard !body.isEmpty else { return nil }
+        return (source: source, body: body)
+    }
+}
+
+nonisolated extension Clip {
+    /// Renders staged clip strings into prompt sections. Skill clips (`SkillClip`) become
+    /// `## Skill: <name>` sections first, then plain / `SourceContext`-enriched clips become
+    /// `## Clipped Text` sections. Single source of truth shared by `AnswerTextBuilder.build`
+    /// and `NTMSTask.effectiveSupervisorBrief`.
+    static func sections(from clips: [String]) -> [String] {
+        var skillSections: [String] = []
+        var textClips: [(source: String?, body: String)] = []
+        // Both sentinels are a zero-width space, and `.whitespacesAndNewlines` removes U+200B on
+        // macOS 26 — parse on the raw string before trimming only the body.
+        for raw in clips {
+            classifyClip(raw, into: &skillSections, textClips: &textClips)
+        }
+        guard !skillSections.isEmpty || !textClips.isEmpty else { return [] }
+        let clipTextSections = textClips.enumerated().map { index, clip in
+            formatTextClipSection(index: index, total: textClips.count, clip: clip)
+        }
+        return skillSections + clipTextSections
+    }
+
+    private static func classifyClip(
+        _ raw: String,
+        into skillSections: inout [String],
+        textClips: inout [(source: String?, body: String)]
+    ) {
+        if let skill = SkillClip.parse(raw) {
+            let body = skill.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !body.isEmpty else { return }
+            skillSections.append(
+                SkillConstants.promptHeader(name: skill.name) + "\n"
+                    + SkillConstants.nestedBody(body, under: SkillConstants.promptHeaderLevel))
+            return
+        }
+        if let parsed = SourceContext.parse(raw) {
+            let body = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !body.isEmpty else { return }
+            textClips.append((parsed.source, body))
+            return
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        textClips.append((nil, trimmed))
+    }
+
+    private static func formatTextClipSection(
+        index: Int,
+        total: Int,
+        clip: (source: String?, body: String)
+    ) -> String {
+        let header: String
+        if let source = clip.source {
+            header = total == 1
+                ? "## Clipped Text — \(source)"
+                : "## Clipped Text — \(index + 1) of \(total), \(source)"
+        } else {
+            header = total == 1
+                ? "## Clipped Text"
+                : "## Clipped Text — \(index + 1) of \(total)"
+        }
+        return header + "\n"
+            + SkillConstants.nestedBody(clip.body, under: SkillConstants.promptHeaderLevel)
+    }
+}

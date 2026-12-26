@@ -37,16 +37,16 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
             graphLayout: .default
         )
 
-        let msgTimestamp = date(100)
-        let stepMsgID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        let llmMsg1ID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
-        let llmMsg2ID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
-        let llmMsg3ID = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
+        let messageTimestamp = date(100)
+        let stepMessageID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let llmMessage1ID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let llmMessage2ID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+        let llmMessage3ID = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
 
         let baseStepMessages = [
             StepMessage(
-                id: stepMsgID,
-                createdAt: msgTimestamp,
+                id: stepMessageID,
+                createdAt: messageTimestamp,
                 role: .supervisor,
                 content: "Supervisor instructions: Implement feature X."
             )
@@ -54,7 +54,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
 
         let humanConversation: [LLMMessage] = [
             LLMMessage(
-                id: llmMsg1ID,
+                id: llmMessage1ID,
                 createdAt: date(110),
                 role: .user,
                 content: "Supervisor answer: Use actors.",
@@ -63,7 +63,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
                 authorLabel: nil
             ),
             LLMMessage(
-                id: llmMsg2ID,
+                id: llmMessage2ID,
                 createdAt: date(120),
                 role: .user,
                 content: "Supervisor message: Keep diff minimal.",
@@ -72,7 +72,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
                 authorLabel: nil
             ),
             LLMMessage(
-                id: llmMsg3ID,
+                id: llmMessage3ID,
                 createdAt: date(130),
                 role: .user,
                 content: "[SUPERVISOR FEEDBACK — REVISION REQUESTED]\nAdd edge-case test.",
@@ -84,7 +84,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
 
         let agentConversation: [LLMMessage] = [
             LLMMessage(
-                id: llmMsg1ID,
+                id: llmMessage1ID,
                 createdAt: date(110),
                 role: .user,
                 content: "Supervisor answer: Use actors.",
@@ -93,7 +93,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
                 authorLabel: "Claude Code"
             ),
             LLMMessage(
-                id: llmMsg2ID,
+                id: llmMessage2ID,
                 createdAt: date(120),
                 role: .user,
                 content: "Supervisor message: Keep diff minimal.",
@@ -102,7 +102,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
                 authorLabel: "Claude Code"
             ),
             LLMMessage(
-                id: llmMsg3ID,
+                id: llmMessage3ID,
                 createdAt: date(130),
                 role: .user,
                 content: "[SUPERVISOR FEEDBACK — REVISION REQUESTED]\nAdd edge-case test.",
@@ -317,7 +317,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
             resultJSON: #"{"ok":true,"data":{"status":"answered"}}"#,
             isError: false
         )
-        let answerMsg = LLMMessage(
+        let answerMessage = LLMMessage(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!,
             createdAt: date(120),
             role: .user,
@@ -326,7 +326,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
             sourceContext: .supervisorAnswer,
             authorLabel: "Claude Code"
         )
-        let directMsg = LLMMessage(
+        let directMessage = LLMMessage(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!,
             createdAt: date(140),
             role: .user,
@@ -348,7 +348,7 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
             supervisorAnswer: "Use LRU cache.",
             supervisorAnswerWasAuto: false,
             supervisorAnswerAuthor: "Claude Code",
-            llmConversation: [answerMsg, directMsg],
+            llmConversation: [answerMessage, directMessage],
             revisionComment: "Handle empty keys.",
             revisionCommentAuthor: "Claude Code"
         )
@@ -405,8 +405,8 @@ final class ExternalAutovisorFeedTransparencyTests: XCTestCase {
 
         // 3) message_task and pending revisionComment carry sourceContextDisplayLabel == "Claude Code"
         let supervisorBubbles: [(content: String, label: String?)] = items.compactMap {
-            if case let .llmMessage(msg, _, _, _) = $0.item, msg.sourceContext?.rendersAsSupervisorUtterance == true {
-                return (msg.displayContent, msg.sourceContextDisplayLabel)
+            if case let .llmMessage(message, _, _, _) = $0.item, message.sourceContext?.rendersAsSupervisorUtterance == true {
+                return (message.displayContent, message.sourceContextDisplayLabel)
             }
             return nil
         }

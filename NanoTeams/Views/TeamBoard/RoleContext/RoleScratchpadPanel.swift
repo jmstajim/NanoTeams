@@ -25,7 +25,7 @@ struct RoleScratchpadPanel: View {
                         .fill(Colors.yellow)
                         .frame(width: 2)
                 }
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.bottom, Spacing.xs)
         }
     }

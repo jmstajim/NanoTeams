@@ -28,55 +28,40 @@ extension NTMSOrchestrator {
             self.recordIterationLimitPauseCause(taskID: taskID)
         }
         engine.onStateChanged = { [weak self] state in
-            guard let self else { return }
-            self.engineState[taskID] = state
-            // Side-channel: wake any handler awaiting this child's completion or
-            // supervisor-input yield. UI observation via engineState is unaffected.
-            // Map the engine state to the narrow `TerminalOutcome` so the
-            // awaiter type can't carry non-terminal cases (which would
-            // wedge the handler into a tight loop).
-            switch state {
-            case .done:
-                self.completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.done))
-                self.clearAutovisorLoopParkLedger(taskID)
-                self.captureSnapshotForTerminalOutcome(taskID: taskID, phase: .review)
-            case .failed:
-                self.completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
-                self.captureSnapshotForTerminalOutcome(taskID: taskID, phase: .failure)
-            case .needsAcceptance:
-                self.completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.needsAcceptance))
-                self.clearAutovisorLoopParkLedger(taskID)
-                self.captureSnapshotForTerminalOutcome(taskID: taskID, phase: .review)
-            case .needsSupervisorInput:
-                self.completionAwaiter.deliver(taskID: taskID, outcome: .needsSupervisorInput)
-                // A manager pass killed by a reasoning loop reviewed nothing, so the
-                // attention baseline it wrote at pass start is a false claim — roll it
-                // back once so the next poll can re-deliver. This hook (not a SwiftUI
-                // observer) is what makes the recovery work headless too. No-op for
-                // every other task and for the healthy `wait_for_events` idle park.
-                self.noteAutovisorLoopPark(taskID)
-            default:
-                break
-            }
-            // Run-boundary residency sweep: a model de-referenced while this
-            // task's streams were open was deferred by the in-use census, and
-            // without this the sweep waited for an unrelated settings change.
-            self.sweepResidencyAfterEngineTransition(state)
-            // Immediate Autovisor event wake. Every engine transition is a candidate
-            // condition — `.needsSupervisorInput` is the trigger read from the live mirror,
-            // and `.needsAcceptance` / `.done` / `.failed` are what move the derived status a
-            // watched task is judged by. This seam rather than a SwiftUI observer for the
-            // same reason `noteAutovisorLoopPark` above sits here: the Autovisor's whole
-            // purpose is running unattended, and with the main window closed (menu-bar /
-            // Quick Capture, a supported mode) a `.onChange` in `MainLayoutView` does not
-            // exist — leaving a ≤60 s poll as the only path to a manager that is supposed to
-            // react to events. Over-firing is free; see `scheduleAutovisorWake`.
-            self.scheduleAutovisorWake()
-            self.messageQueue.tryFlushQueuedMessages()
-            self.notifyQuickCaptureStateChanged()
+            self?.handleEngineStateChanged(state, for: taskID)
         }
         taskEngines[taskID] = engine
         return engine
+    }
+
+    private func handleEngineStateChanged(_ state: TeamEngineState, for taskID: Int) {
+        engineState[taskID] = state
+        deliverTerminalOrInputOutcome(for: state, taskID: taskID)
+        sweepResidencyAfterEngineTransition(state)
+        scheduleAutovisorWake()
+        messageQueue.tryFlushQueuedMessages()
+        notifyQuickCaptureStateChanged()
+    }
+
+    private func deliverTerminalOrInputOutcome(for state: TeamEngineState, taskID: Int) {
+        switch state {
+        case .done:
+            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.done))
+            clearAutovisorLoopParkLedger(taskID)
+            captureSnapshotForTerminalOutcome(taskID: taskID, phase: .review)
+        case .failed:
+            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.failed))
+            captureSnapshotForTerminalOutcome(taskID: taskID, phase: .failure)
+        case .needsAcceptance:
+            completionAwaiter.deliver(taskID: taskID, outcome: .terminal(.needsAcceptance))
+            clearAutovisorLoopParkLedger(taskID)
+            captureSnapshotForTerminalOutcome(taskID: taskID, phase: .review)
+        case .needsSupervisorInput:
+            completionAwaiter.deliver(taskID: taskID, outcome: .needsSupervisorInput)
+            noteAutovisorLoopPark(taskID)
+        default:
+            break
+        }
     }
 
     /// The end snapshot of an engine outcome — review, failure, stop — in the background; its
@@ -271,50 +256,71 @@ extension NTMSOrchestrator {
     /// while the run carries a failed step.
     func awaitTaskTerminalState(taskID: Int) async -> TaskCompletionAwaiter.WaitOutcome {
         let liveEngineState = engineState.taskEngineStates[taskID]
-        if let s = liveEngineState {
-            switch s {
-            case .done:
-                return .terminal(.done)
-            case .failed:
-                return .terminal(.failed)
-            case .needsAcceptance:
-                return .terminal(.needsAcceptance)
-            case .needsSupervisorInput:
-                return .needsSupervisorInput
-            case .paused:
-                if let limit = taskEngines[taskID]?.pausedIterationLimit {
-                    return .paused(.iterationLimitReached(limit: limit))
-                }
-            default:
-                break
-            }
+        if let liveEngineState,
+           let outcome = immediateEngineWaitOutcome(taskID: taskID, liveEngineState: liveEngineState) {
+            return outcome
         }
-        if let task = loadedTask(taskID) {
-            if task.closedAt != nil {
-                return .terminal(.done)
-            }
-            if !task.answerableSupervisorSteps.isEmpty {
-                return .needsSupervisorInput
-            }
-            if liveEngineState != .running {
-                if let run = task.runs.last,
-                   run.latestPauseIsItsTimeout,
-                   task.derivedStatusFromActiveRun() == .paused {
-                    return .paused(.runTimedOut(seconds: Int(task.runTimeoutSeconds ?? 0)))
-                }
-            }
-            switch task.derivedStatusFromActiveRun() {
-            case .failed:
-                return .terminal(.failed)
-            case .done:
-                return .terminal(.done)
-            case .needsSupervisorAcceptance:
-                return .terminal(.needsAcceptance)
-            default:
-                break
-            }
+        if let task = loadedTask(taskID),
+           let outcome = immediateTaskWaitOutcome(for: task, liveEngineState: liveEngineState) {
+            return outcome
         }
         return await completionAwaiter.register(taskID: taskID)
+    }
+
+    private func immediateEngineWaitOutcome(
+        taskID: Int,
+        liveEngineState: TeamEngineState
+    ) -> TaskCompletionAwaiter.WaitOutcome? {
+        switch liveEngineState {
+        case .done:
+            return .terminal(.done)
+        case .failed:
+            return .terminal(.failed)
+        case .needsAcceptance:
+            return .terminal(.needsAcceptance)
+        case .needsSupervisorInput:
+            return .needsSupervisorInput
+        case .paused:
+            return taskEngines[taskID]?.pausedIterationLimit.map {
+                .paused(.iterationLimitReached(limit: $0))
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func immediateTaskWaitOutcome(
+        for task: NTMSTask,
+        liveEngineState: TeamEngineState?
+    ) -> TaskCompletionAwaiter.WaitOutcome? {
+        if task.closedAt != nil {
+            return .terminal(.done)
+        }
+        if !task.answerableSupervisorSteps.isEmpty {
+            return .needsSupervisorInput
+        }
+        if liveEngineState != .running,
+           let run = task.runs.last,
+           run.latestPauseIsItsTimeout,
+           task.derivedStatusFromActiveRun() == .paused {
+            return .paused(.runTimedOut(seconds: Int(task.runTimeoutSeconds ?? 0)))
+        }
+        return derivedStatusWaitOutcome(for: task.derivedStatusFromActiveRun())
+    }
+
+    private func derivedStatusWaitOutcome(
+        for status: TaskStatus
+    ) -> TaskCompletionAwaiter.WaitOutcome? {
+        switch status {
+        case .failed:
+            return .terminal(.failed)
+        case .done:
+            return .terminal(.done)
+        case .needsSupervisorAcceptance:
+            return .terminal(.needsAcceptance)
+        default:
+            return nil
+        }
     }
 
     /// Reserves an in-flight slot for generated-team creation for the given task.

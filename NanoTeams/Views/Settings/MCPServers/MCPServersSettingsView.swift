@@ -94,7 +94,7 @@ struct MCPServersSettingsView: View {
 
     private var master: some View {
         VStack(spacing: 0) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 SearchFieldView(placeholder: "Filter servers...", text: $searchText)
                 Button {
                     isAddingServer = true
@@ -114,14 +114,14 @@ struct MCPServersSettingsView: View {
                 .help("Add an MCP server")
                 .accessibilityLabel("Add an MCP server")
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
 
             if let error = manager?.lastError {
                 Text(error)
                     .font(Typography.caption)
                     .foregroundStyle(Colors.error)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.bottom, Spacing.xs)
             }
 
@@ -131,7 +131,7 @@ struct MCPServersSettingsView: View {
                         Text("No servers match “\(searchText)”.")
                             .font(Typography.caption)
                             .foregroundStyle(Colors.textSecondary)
-                            .padding(.horizontal, Spacing.s)
+                            .padding(.horizontal, Spacing.small)
                             .padding(.vertical, Spacing.xs)
                     }
                     ForEach(visibleRows) { row in
@@ -141,7 +141,7 @@ struct MCPServersSettingsView: View {
                             onSelect: { selectedServerID = row.id })
                     }
                 }
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
             }
             .scrollContentBackground(.hidden)
@@ -217,7 +217,7 @@ private struct MCPServerListRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Rectangle()
                     .fill(MCPServerStatusStyle.dotColor(for: row))
                     .frame(width: 6, height: 6)
@@ -233,7 +233,7 @@ private struct MCPServerListRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
             .frame(maxWidth: .infinity, minHeight: Spacing.barHeight, alignment: .leading)
             .background(background, ignoresSafeAreaEdges: [])

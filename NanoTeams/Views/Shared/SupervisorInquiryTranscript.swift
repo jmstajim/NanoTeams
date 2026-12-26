@@ -26,7 +26,7 @@ struct SupervisorInquiryTranscript: View {
     var note: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
                 Text(note)
                     .font(Typography.termBase)
@@ -111,7 +111,7 @@ struct SupervisorInquiryTranscript: View {
             "suites": .init(selectedOptionIDs: ["unit"]),
         ]),
         note: "Keep the diff tight, please.")
-        .padding(Spacing.l)
+        .padding(Spacing.large)
         .frame(width: 460)
         .background(Colors.surfaceCard)
         .fontDesign(.monospaced)

@@ -36,13 +36,13 @@ final class MessageBubbleSupervisorAttachmentsTests: XCTestCase {
     /// optional body + optional clip section + optional `## Attached Files`
     /// section. Returns the (cleaned text, paths, clips) the bubble actually receives.
     private func bubbleInputs(forContent content: String, sourceContext: MessageSourceContext = .supervisorMessage) -> (text: String?, paths: [String], clippedTexts: [String]) {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: content,
             sourceRole: .supervisor,
             sourceContext: sourceContext
         )
-        return ActivityFeedBuilder.stripAttachedFiles(from: msg.displayContent)
+        return ActivityFeedBuilder.stripAttachedFiles(from: message.displayContent)
     }
 
     // MARK: - Queued chat: user types text + attaches a non-embedded file
@@ -234,13 +234,13 @@ final class MessageBubbleSupervisorAttachmentsTests: XCTestCase {
     func testAssistantMessage_displayContentReturnsRawContent() {
         let content = "Here are the changes:\n\n## Attached Files\n- (this is just text the LLM emitted)"
 
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .assistant,
             content: content,
             sourceContext: nil
         )
 
-        XCTAssertEqual(msg.displayContent, content, "Non-supervisorMessage contexts return content unchanged — the view's source-context gate is what prevents accidental stripping")
+        XCTAssertEqual(message.displayContent, content, "Non-supervisorMessage contexts return content unchanged — the view's source-context gate is what prevents accidental stripping")
     }
 
     // MARK: - bubbleDisplayInputs (call-site composition pin)
@@ -305,13 +305,13 @@ final class MessageBubbleSupervisorAttachmentsTests: XCTestCase {
         - a.png
         """
 
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: content,
             sourceContext: .supervisorMessage
         )
 
-        let displayed = msg.displayContent
+        let displayed = message.displayContent
         XCTAssertFalse(displayed.hasPrefix("Supervisor:"), "displayContent must drop the leading attribution prefix before any further parsing")
         XCTAssertTrue(displayed.hasPrefix("body"), "Body text must be the first non-empty line after prefix-strip")
 

@@ -220,9 +220,14 @@ final class SupervisorAnswerDraftStoreTests: XCTestCase {
     func testKeys_forTask_listOnlyThatTasksBranches() {
         sut.save(AnswerDraft(text: "a"), for: .role(TaskStepKey(taskID: 1, stepID: "pm")))
         sut.save(AnswerDraft(text: "b"), for: .role(TaskStepKey(taskID: 1, stepID: "tl")))
+        sut.save(AnswerDraft(text: "d"), for: .taskChat(1))
         sut.save(AnswerDraft(text: "c"), for: .taskChat(2))
 
-        XCTAssertEqual(sut.keys(forTask: 1).count, 2)
+        XCTAssertEqual(sut.keys(forTask: 1), [
+            .taskChat(1),
+            .role(TaskStepKey(taskID: 1, stepID: "pm")),
+            .role(TaskStepKey(taskID: 1, stepID: "tl")),
+        ])
         XCTAssertEqual(sut.keys(forTask: 2), [.taskChat(2)])
         XCTAssertEqual(sut.keys(forTask: 3), [])
     }

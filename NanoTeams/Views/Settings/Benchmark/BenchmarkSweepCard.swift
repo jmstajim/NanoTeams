@@ -83,7 +83,7 @@ struct BenchmarkSweepCard: View {
     @ViewBuilder
     private func serverRow(_ server: BenchmarkSweepServer) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Toggle(isOn: Binding(
                     get: { server.isIncluded },
                     set: { onSetIncluded(server.provider, $0) })
@@ -138,7 +138,7 @@ struct BenchmarkSweepCard: View {
                         set: { tokens[server.id] = $0 }),
                     isEnabled: !isMeasuring)
                 if let note = Self.addressNote(for: server) {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                         Text(note)
                             .font(Typography.caption)
                             .foregroundStyle(Colors.textSecondary)
@@ -157,7 +157,7 @@ struct BenchmarkSweepCard: View {
     // MARK: - Status
 
     private var statusRow: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if isScanning || isMeasuring {
                 NTMSLoader(font: Typography.subheadline, color: Colors.accent)
             }
@@ -211,7 +211,7 @@ struct BenchmarkSweepCard: View {
 
     @ViewBuilder
     private func entryRow(_ entry: BenchmarkSweepEntry) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             // The tick and the outcome share a column: before a run it is the choice, during and
             // after it is what happened. One row, one leading glyph, and never both competing for
             // the same eye.
@@ -488,8 +488,8 @@ struct BenchmarkSweepCard: View {
         }
     }
 
-    private static func count(_ n: Int) -> String {
-        n == 1 ? "1 model" : "\(n) models"
+    private static func count(_ modelCount: Int) -> String {
+        modelCount == 1 ? "1 model" : "\(modelCount) models"
     }
 
     static func footer(blockedBy reason: BenchmarkBlockReason?) -> String {

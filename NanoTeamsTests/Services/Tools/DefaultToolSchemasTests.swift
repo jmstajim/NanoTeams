@@ -652,41 +652,41 @@ final class DefaultToolSchemasTests: XCTestCase {
     // MARK: - Descriptions Contain Expected Text
 
     func testAskSupervisorDescriptionMentionsSupervisor() {
-        let desc = tool(named: "ask_supervisor")?.description ?? ""
-        XCTAssertTrue(desc.lowercased().contains("supervisor"), "ask_supervisor description should mention Supervisor")
+        let description = tool(named: "ask_supervisor")?.description ?? ""
+        XCTAssertTrue(description.lowercased().contains("supervisor"), "ask_supervisor description should mention Supervisor")
     }
 
     func testUpdateScratchpadDescriptionMentionsScratchpad() {
         let schema = tool(named: "update_scratchpad")
-        let desc = schema?.description ?? ""
+        let toolDescription = schema?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("persistent memory or working scratchpad"),
-            "update_scratchpad description should mention persistent memory or working scratchpad, got: \(desc)")
-        let contentDesc = schema?.parameters.properties?["content"]?.description ?? ""
-        XCTAssertTrue(contentDesc.contains("replaces the stored note") && contentDesc.contains("merge"),
+            toolDescription.lowercased().contains("persistent memory or working scratchpad"),
+            "update_scratchpad description should mention persistent memory or working scratchpad, got: \(toolDescription)")
+        let contentDescription = schema?.parameters.properties?["content"]?.description ?? ""
+        XCTAssertTrue(contentDescription.contains("replaces the stored note") && contentDescription.contains("merge"),
                       "update_scratchpad.content should document merge-preserving replace semantics")
         XCTAssertNil(schema?.parameters.properties?["scope"],
                      "update_scratchpad must not carry the removed scope parameter")
     }
 
     func testAskTeammateDescriptionMentionsTeammate() {
-        let desc = tool(named: "ask_teammate")?.description ?? ""
+        let description = tool(named: "ask_teammate")?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("teammate"),
+            description.lowercased().contains("teammate"),
             "ask_teammate description should mention teammate")
     }
 
     func testRequestTeamMeetingDescriptionMentionsMeeting() {
-        let desc = tool(named: "request_team_meeting")?.description ?? ""
+        let description = tool(named: "request_team_meeting")?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("meeting"),
+            description.lowercased().contains("meeting"),
             "request_team_meeting description should mention meeting")
     }
 
     func testConcludeMeetingDescriptionNamesTheDecision() {
-        let desc = tool(named: "conclude_meeting")?.description ?? ""
+        let description = tool(named: "conclude_meeting")?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("end the meeting") && desc.contains("decision"),
+            description.lowercased().contains("end the meeting") && description.contains("decision"),
             "conclude_meeting description should say it ends the meeting with the decision")
     }
 
@@ -698,9 +698,9 @@ final class DefaultToolSchemasTests: XCTestCase {
     }
 
     func testRequestChangesDescriptionMentionsChanges() {
-        let desc = tool(named: "request_changes")?.description ?? ""
+        let description = tool(named: "request_changes")?.description ?? ""
         XCTAssertTrue(
-            desc.lowercased().contains("changes"),
+            description.lowercased().contains("changes"),
             "request_changes description should mention changes")
     }
 

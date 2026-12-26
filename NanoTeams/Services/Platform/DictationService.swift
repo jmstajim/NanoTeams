@@ -161,9 +161,14 @@ final class DictationService {
         }
         // After a `.notDetermined → request → deny`, keep the denial semantics
         // (same message + same status) as a fresh `.denied`.
-        let resolved: MicrophoneAuthorization = granted
-            ? .granted
-            : (initial == .restricted ? .restricted : .denied)
+        let resolved: MicrophoneAuthorization
+        if granted {
+            resolved = .granted
+        } else if initial == .restricted {
+            resolved = .restricted
+        } else {
+            resolved = .denied
+        }
         authorization = resolved
         if !granted {
             surfaceError(resolved == .restricted

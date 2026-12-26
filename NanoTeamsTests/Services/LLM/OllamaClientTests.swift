@@ -379,7 +379,7 @@ final class OllamaClientTests: XCTestCase {
     func testParseShowResponse_separatesNumCtxFromArchitectureMax() {
         let body = #"{"parameters":"num_ctx 8192\nstop \"<|end|>\"","model_info":{"llama.context_length":131072}}"#
         let parsed = OllamaClient.parseShowResponse(Data(body.utf8))
-        XCTAssertEqual(parsed.modelfileNumCtx, 8192)
+        XCTAssertEqual(parsed.modelfileContextLength, 8192)
         XCTAssertEqual(parsed.architectureContextLength, 131072)
     }
 
@@ -388,13 +388,13 @@ final class OllamaClientTests: XCTestCase {
         let parsed = OllamaClient.parseShowResponse(Data(body.utf8))
         XCTAssertEqual(parsed.capabilities, ["completion", "thinking"])
         XCTAssertEqual(parsed.architectureContextLength, 40960)
-        XCTAssertNil(parsed.modelfileNumCtx)
+        XCTAssertNil(parsed.modelfileContextLength)
     }
 
     func testParseShowResponse_malformedJSON_allNil() {
         let parsed = OllamaClient.parseShowResponse(Data("not json".utf8))
         XCTAssertNil(parsed.capabilities)
-        XCTAssertNil(parsed.modelfileNumCtx)
+        XCTAssertNil(parsed.modelfileContextLength)
         XCTAssertNil(parsed.architectureContextLength)
     }
 
@@ -539,14 +539,14 @@ final class OllamaClientTests: XCTestCase {
     func testParseShowResponse_malformedNumCtx_ignored() {
         let body = #"{"parameters":"num_ctx abc\nnum_ctx","model_info":{"llama.context_length":8192}}"#
         let parsed = OllamaClient.parseShowResponse(Data(body.utf8))
-        XCTAssertNil(parsed.modelfileNumCtx)
+        XCTAssertNil(parsed.modelfileContextLength)
         XCTAssertEqual(parsed.architectureContextLength, 8192)
     }
 
     func testParseShowResponse_lastNumCtxLineWins() {
         let body = #"{"parameters":"num_ctx 2048\nnum_ctx 8192"}"#
         let parsed = OllamaClient.parseShowResponse(Data(body.utf8))
-        XCTAssertEqual(parsed.modelfileNumCtx, 8192)
+        XCTAssertEqual(parsed.modelfileContextLength, 8192)
     }
 
     func testParseShowResponse_emptyCapabilitiesArray_isProbedNotNil() {
@@ -558,7 +558,7 @@ final class OllamaClientTests: XCTestCase {
     func testParseShowResponse_rootIsArray_allNil() {
         let parsed = OllamaClient.parseShowResponse(Data("[1,2,3]".utf8))
         XCTAssertNil(parsed.capabilities)
-        XCTAssertNil(parsed.modelfileNumCtx)
+        XCTAssertNil(parsed.modelfileContextLength)
         XCTAssertNil(parsed.architectureContextLength)
     }
 
@@ -637,6 +637,12 @@ final class OllamaClientTests: XCTestCase {
             "Context length (num_ctx)", "Max context length", "Parameters",
             "Quantization", "Family", "Format", "Capabilities", "Modelfile parameters",
         ])
+    }
+
+    func testParseShowResponse_readsDoubleContextLength() {
+        let body = #"{"model_info":{"llama.context_length":65536.5}}"#
+        let meta = OllamaClient.parseShowResponse(Data(body.utf8))
+        XCTAssertEqual(meta.architectureContextLength, 65536)
     }
 }
 

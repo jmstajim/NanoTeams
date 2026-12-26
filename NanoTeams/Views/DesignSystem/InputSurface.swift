@@ -51,7 +51,7 @@ nonisolated enum InputSurface {
         var horizontalInset: CGFloat {
             switch self {
             case .editor: Spacing.xs
-            case .field: Spacing.s
+            case .field: Spacing.small
             }
         }
 
@@ -66,7 +66,7 @@ nonisolated enum InputSurface {
         var chromeMinHeight: CGFloat? {
             switch self {
             case .editor: nil
-            case .field: Spacing.l + Spacing.s
+            case .field: Spacing.large + Spacing.small
             }
         }
 
@@ -139,7 +139,7 @@ struct InputSurfaceStyle<Leading: View, Trailing: View>: ViewModifier {
     let trailing: Trailing
 
     func body(content: Content) -> some View {
-        HStack(alignment: density == .field ? .center : .top, spacing: density == .field ? Spacing.s : Spacing.xs) {
+        HStack(alignment: density == .field ? .center : .top, spacing: density == .field ? Spacing.small : Spacing.xs) {
             leading
             content
                 // A `TextEditor` otherwise paints the system list background over the fill. A no-op
@@ -202,7 +202,7 @@ extension View {
 /// RECESSED — the 30 positions whose host is `surfaceCard` or higher. This is the case the
 /// "recessed well" language describes.
 #Preview("Input surface — recessed on surfaceCard") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         TextEditor(text: .constant("A multi-line editor."))
             .font(Typography.termBase)
             .inputSurface(.editor, minHeight: 60)
@@ -222,7 +222,7 @@ extension View {
 /// detail pane). The fill contributes nothing and the hairline carries the input on its own. Seven
 /// of these eight sites had no preview at all, which is part of why the class stayed invisible.
 #Preview("Input surface — flush on surfacePrimary") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         TextEditor(text: .constant("Flush against its host."))
             .font(Typography.termBase)
             .inputSurface(.editor, minHeight: 60)

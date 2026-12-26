@@ -48,24 +48,24 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     @discardableResult
     private func parkedManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
             $0.settings.autovisorActivation = AutovisorActivation(
                 onTaskNeedsSupervisor: true, onTaskFailed: false, onTaskCompleted: false,
                 onTaskCreated: false, onTaskStuck: false)
         }
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "r", role: .softwareEngineer, title: "Mgr",
                 status: .needsSupervisorInput, needsSupervisorInput: true,
                 supervisorQuestion: AutovisorConstants.idleParkQuestion)
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .working])]
         }
-        sut.engineState[mgrID] = .needsSupervisorInput
-        return mgrID
+        sut.engineState[managerID] = .needsSupervisorInput
+        return managerID
     }
 
     private func chatTeamID() -> NTMSID {
@@ -146,7 +146,7 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     // MARK: - The reported repro
 
     func testSecondQuestion_afterTheManagerAnsweredTheFirst_wakesTheManagerAgain() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeAskingChatTask()
 
         // The manager's pass baselines Q1 — this is the key that used to outlive it.
@@ -162,20 +162,20 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         // explicit call below. The property under test is "a second question wakes the
         // manager", not "this particular caller does" — measuring across both keeps the pin
         // on the property and independent of which one gets there first.
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
         await askAgain(chatID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a SECOND question from the same chat role must wake the parked manager — deliver-once is per QUESTION, not per task forever")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testAnsweringAQuestion_retiresTheBaselineKey_withNoWakeInvolved() async {
         // The resolver is the deterministic half: no `wakeAutovisorForEvents` call happens
         // anywhere in this test, so nothing can be sampling the cleared level.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeAskingChatTask()
         sut.seedAutovisorNotifiedKeysForPassStart()
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(nsKey(chatID)), "premise")
@@ -187,13 +187,13 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
                        "the site that RESOLVES a question must retire its key — positive evidence, not sampling")
         XCTAssertFalse(sut.autovisorLoopParkRedelivered.contains(nsKey(chatID)),
                        "a spent rollback entry for a finished question must not deny the next one its one free re-delivery")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testSecondQuestion_afterANonAnswerClear_wakesTheManagerAgain() async {
         // `manage_role restart` / `control_task stop` clear a question without an answer,
         // so the wake's own prune is what has to learn it.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeAskingChatTask()
         sut.autovisorLastPassAttentionKeys = [nsKey(chatID)]
 
@@ -201,13 +201,13 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         await sut.wakeAutovisorForEvents()      // samples the cleared level (carries no items)
 
         await askAgain(chatID)
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a question that re-arises after a non-answer clear is a NEW condition")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - Where the prune has to sit
@@ -215,15 +215,15 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     func testWake_carryingNoItemsAtAll_stillRetiresTheClearedKey() async {
         // The wake that observes a condition CLEAR is usually the one with zero items —
         // pruning below `guard !items.isEmpty` would ship the bug unchanged.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeAskingChatTask()
         sut.autovisorLastPassAttentionKeys = [nsKey(chatID)]
         await clearQuestionByRestart(chatID)
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before, "premise: nothing matched, so no pass started")
+        XCTAssertEqual(runCount(managerID), before, "premise: nothing matched, so no pass started")
         XCTAssertFalse(sut.autovisorLastPassAttentionKeys.contains(nsKey(chatID)),
                        "the empty-items wake is exactly the one that must learn the question went quiet")
     }
@@ -231,19 +231,19 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     func testClearedKey_isRetiredEvenWhenTheMidReviewInjectionBranchReturns() async {
         // Manager `.running` → the wake returns from the injection branch. The prune must
         // already have run.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskFailed = true }
         let chatID = await makeAskingChatTask()
         await clearQuestionByRestart(chatID)
         let failedID = await makeFailedStartupTask()   // supplies an item so we pass `items.isEmpty`
         sut.autovisorLastPassAttentionKeys = [nsKey(chatID)]
-        sut.engineState[mgrID] = .running
+        sut.engineState[managerID] = .running
 
         await sut.wakeAutovisorForEvents()
 
         XCTAssertFalse(sut.autovisorLastPassAttentionKeys.contains(nsKey(chatID)),
                        "the prune must precede the mid-review injection branch's return")
-        XCTAssertFalse(formState.queuedMessages(for: mgrID).isEmpty,
+        XCTAssertFalse(formState.queuedMessages(for: managerID).isEmpty,
                        "premise: this wake really did take the injection branch")
         _ = failedID
     }
@@ -251,9 +251,9 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     func testClearedKey_isRetiredEvenWhenAPendingHumanAnswerDefersTheWake() async {
         // A parked manager carrying an unprocessed human answer defers the supersede. The
         // prune must already have run there too.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskFailed = true }
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.mutateTask(taskID: managerID) { task in
             task.runs[0].steps[0].supervisorAnswer = "keep going"
             task.runs[0].steps[0].supervisorAnswerWasAuto = false
         }
@@ -261,11 +261,11 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         await clearQuestionByRestart(chatID)
         _ = await makeFailedStartupTask()
         sut.autovisorLastPassAttentionKeys = [nsKey(chatID)]
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "premise: the pending human answer deferred the supersede")
         XCTAssertFalse(sut.autovisorLastPassAttentionKeys.contains(nsKey(chatID)),
                        "the prune must precede the pending-human-continuation return")
@@ -301,7 +301,7 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         // `upsertTaskSummary` EDGE by `noteDerivedStatusTransition`, not here; a task that
         // left Review and came back with a revised artifact is a condition the manager has
         // never seen. `AutovisorReviewRetirementTests` owns that half.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskFailed = true }
         let chatID = await makeAskingChatTask()          // a STANDING question keeps the wake quiet
         let failedID = await makeFailedStartupTask()
@@ -313,11 +313,11 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
             task.runs[0].steps[0].status = .running
             task.runs[0].roleStatuses["r"] = .working
         }
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before, "premise: the standing question is not fresh")
+        XCTAssertEqual(runCount(managerID), before, "premise: the standing question is not fresh")
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(failedKey),
                       "a cleared `.failed` key must SURVIVE — pruning it is the restart-loop regression")
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(nsKey(chatID)),
@@ -327,7 +327,7 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
     func testPrune_leavesStuckKeysAlone_onBothWakePaths() async {
         // `.stuck` is time-based and evaluated only on the poll path; its keys are managed by
         // the pass-start recompute, never by this prune.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskStuck = true }
         let chatID = await makeAskingChatTask()
         let stuckKey = NTMSOrchestrator.AutovisorAttentionKey(taskID: 4242, trigger: .stuck)
@@ -343,7 +343,7 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         await sut.wakeAutovisorForEvents(includeStuck: true)      // poll path
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(stuckKey),
                       "the poll path must not touch a `.stuck` key either — that is the pass-start recompute's job")
-        XCTAssertEqual(runCount(mgrID), 1, "premise: neither wake started a pass, so no reseed ran")
+        XCTAssertEqual(runCount(managerID), 1, "premise: neither wake started a pass, so no reseed ran")
     }
 
     // MARK: - Concurrent wakes still serialize
@@ -352,28 +352,28 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         // The synchronous baseline record is the sole serialization between the observer and
         // the poll caller. The prune must not weaken it: it only ever drops keys the freshness
         // gate does not test.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         _ = await makeAskingChatTask()
 
         await sut.wakeAutovisorForEvents()
-        let afterFirst = runCount(mgrID)
+        let afterFirst = runCount(managerID)
         XCTAssertGreaterThan(afterFirst, 1, "premise: the first wake started a pass")
 
         // Model the second concurrent caller arriving with the manager's engine guard gone.
-        sut.stopEngineForTask(mgrID)
-        sut.engineState[mgrID] = nil
+        sut.stopEngineForTask(managerID)
+        sut.engineState[managerID] = nil
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), afterFirst,
+        XCTAssertEqual(runCount(managerID), afterFirst,
                        "a concurrent wake for the SAME standing question must still bail — no second createNewRun")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - The durable fact, not the engine mirror (CLAUDE.md #91)
 
     func testRecoveredPausedQuestion_wakesTheParkedManager() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeRecoveredParkedTask()
 
         XCTAssertEqual(indexRow(chatID)?.status, .paused,
@@ -382,13 +382,13 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
                        "premise: the durable wait-fact survives recovery")
         XCTAssertNotEqual(sut.taskEngineStates[chatID], .needsSupervisorInput,
                           "premise: the engine mirror cannot carry this wake")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a question that survived a relaunch must still wake the manager")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testRecoveredPausedQuestion_isAnswerable_evenWhenNotResident() async {
@@ -413,7 +413,7 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
         // `hasActiveSupervisorInput` flips true when the ask CALL is appended, sub-second
         // before the park is written. `answer_task_question` matches the STORED flag, so a
         // wake here buys a pass that cannot answer anything.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await sut.createTask(title: "Chat", supervisorTask: "help me",
                                           preferredTeamID: chatTeamID(), makeActive: false)!
         await sut.ensureTaskLoaded(chatID)
@@ -429,27 +429,27 @@ final class AutovisorReAskWakeTests: NTMSOrchestratorTestBase, @unchecked Sendab
                        "premise: the durable fact is already true from the ask CALL alone")
         XCTAssertEqual(indexRow(chatID)?.status, .running,
                        "premise: the step has not parked yet")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "a still-running step with an unparked ask call is not answerable — no wake")
     }
 
     func testClosedTaskWithParkedStep_neverWakes() async {
         // The widening must not revive the class where a settled task loops the manager
         // forever: closing is the Supervisor's explicit "done".
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let chatID = await makeRecoveredParkedTask()
         await sut.mutateTask(taskID: chatID) { $0.closedAt = MonotonicClock.shared.now() }
 
         XCTAssertEqual(indexRow(chatID)?.hasPendingSupervisorInput, false,
                        "premise: a closed task is not waiting, whatever its last run holds")
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before, "a closed task must never wake the manager")
+        XCTAssertEqual(runCount(managerID), before, "a closed task must never wake the manager")
     }
 }

@@ -120,30 +120,35 @@ nonisolated struct BundledUpdateReport: Hashable {
                 + "so no team was updated. Repair or delete that task."
         }
         guard !deferred.isEmpty else { return nil }
-
         let tail = "Applies next time you open this folder."
-
         if deferred.count == 1, let team = deferred.first {
-            let who = team.roleNames.first ?? "a role"
-            // Several blocking tasks replace the task number rather than
-            // appending to it: naming one would imply resolving it is enough,
-            // and the appended form overflows the two-line banner.
-            let blockingTaskCount = team.otherBlockingTaskCount + 1
-            let where_ = blockingTaskCount == 1
-                ? "task #\(team.taskID)"
-                : "\(blockingTaskCount) tasks"
-            switch team.reason {
-            case .busy:
-                return "\(team.teamName) kept its old prompts — \(who) is mid-run in \(where_). \(tail)"
-            case .retiredRoleInUnclosedTask:
-                // The user must ACT: a busy task ends on its own, an unclosed task holding
-                // a retired role does not.
-                let holds = blockingTaskCount == 1 ? "still holds" : "still hold"
-                return "\(team.teamName) kept its old roster — \(where_) \(holds) \(who), a role this "
-                    + "version retires. Close \(blockingTaskCount == 1 ? "that task" : "those tasks"), then reopen this folder."
-            }
+            return singleDeferredBanner(for: team, tail: tail)
         }
+        return multipleDeferredBanner(tail: tail)
+    }
 
+    private func singleDeferredBanner(for team: DeferredTeam, tail: String) -> String {
+        let who = team.roleNames.first ?? "a role"
+        // Several blocking tasks replace the task number rather than
+        // appending to it: naming one would imply resolving it is enough,
+        // and the appended form overflows the two-line banner.
+        let blockingTaskCount = team.otherBlockingTaskCount + 1
+        let where_ = blockingTaskCount == 1
+            ? "task #\(team.taskID)"
+            : "\(blockingTaskCount) tasks"
+        switch team.reason {
+        case .busy:
+            return "\(team.teamName) kept its old prompts — \(who) is mid-run in \(where_). \(tail)"
+        case .retiredRoleInUnclosedTask:
+            // The user must ACT: a busy task ends on its own, an unclosed task holding
+            // a retired role does not.
+            let holds = blockingTaskCount == 1 ? "still holds" : "still hold"
+            return "\(team.teamName) kept its old roster — \(where_) \(holds) \(who), a role this "
+                + "version retires. Close \(blockingTaskCount == 1 ? "that task" : "those tasks"), then reopen this folder."
+        }
+    }
+
+    private func multipleDeferredBanner(tail: String) -> String {
         let names = deferred.map(\.teamName)
         let shown = names.prefix(Self.inlineTeamNameLimit).joined(separator: ", ")
         // The overflow is stated, never silently dropped.

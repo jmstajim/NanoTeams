@@ -215,7 +215,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
                 return HostedMCPStdioHTTPResponse(statusCode: 503, headers: [:], body: Data(), wasStreamedSSE: false)
             }
 
-            let httpReq = HostedMCPHTTPRequest(
+            let httpRequest = HostedMCPHTTPRequest(
                 head: HostedMCPHTTPRequestHead(
                     method: "POST",
                     rawTarget: "/mcp",
@@ -228,7 +228,7 @@ final class HostedMCPStdioRelayTests: XCTestCase {
             let sseParserBox = LockedSSEParser()
             let outcome = await withTaskCancellationHandler {
                 await dispatcher.dispatch(
-                    request: httpReq,
+                    request: httpRequest,
                     agent: agent,
                     onSSEHead: { _ in },
                     onSSEChunk: { chunk in
@@ -249,15 +249,15 @@ final class HostedMCPStdioRelayTests: XCTestCase {
             }
 
             switch outcome {
-            case .httpResponse(let resp):
-                var respHeaders: [String: String] = [:]
-                for (k, v) in resp.headers {
-                    respHeaders[k.lowercased()] = v
+            case .httpResponse(let response):
+                var responseHeaders: [String: String] = [:]
+                for (k, v) in response.headers {
+                    responseHeaders[k.lowercased()] = v
                 }
                 return HostedMCPStdioHTTPResponse(
-                    statusCode: resp.statusCode,
-                    headers: respHeaders,
-                    body: resp.body,
+                    statusCode: response.statusCode,
+                    headers: responseHeaders,
+                    body: response.body,
                     wasStreamedSSE: false
                 )
             case .sse:
@@ -1125,9 +1125,9 @@ final class HostedMCPStdioRelayTests: XCTestCase {
         )
 
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
-        let req1 = #"{"jsonrpc":"2.0","id":101,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        let req2 = #"{"jsonrpc":"2.0","id":102,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        continuation.yield(Data((req1 + "\n" + req2 + "\n").utf8))
+        let request1 = #"{"jsonrpc":"2.0","id":101,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let request2 = #"{"jsonrpc":"2.0","id":102,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        continuation.yield(Data((request1 + "\n" + request2 + "\n").utf8))
         continuation.finish()
 
         await relay.run(stdinChunks: stream)
@@ -1168,8 +1168,8 @@ final class HostedMCPStdioRelayTests: XCTestCase {
         )
 
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
-        let callReq = #"{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"create_managed_task","arguments":{"title":"t","brief":"b"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        continuation.yield(Data((callReq + "\n").utf8))
+        let callRequest = #"{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"create_managed_task","arguments":{"title":"t","brief":"b"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        continuation.yield(Data((callRequest + "\n").utf8))
         continuation.finish()
 
         await relay.run(stdinChunks: stream)
@@ -1307,9 +1307,9 @@ final class HostedMCPStdioRelayTests: XCTestCase {
         )
 
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
-        let discoverReq = #"{"jsonrpc":"2.0","id":10,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        let callReq = #"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"folder_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":"p1"}}}"#
-        continuation.yield(Data((discoverReq + "\n" + callReq + "\n").utf8))
+        let discoverRequest = #"{"jsonrpc":"2.0","id":10,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let callRequest = #"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"folder_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":"p1"}}}"#
+        continuation.yield(Data((discoverRequest + "\n" + callRequest + "\n").utf8))
         continuation.finish()
 
         await relay.run(stdinChunks: stream)
@@ -2166,6 +2166,16 @@ final class HostedMCPStdioRelayTests: XCTestCase {
         XCTAssertEqual(httpClient.recordedPosts.count, 1, "the modern era never forwards notifications/cancelled as a POST")
         XCTAssertEqual(collector.stdoutLines(), [], "a cancelled request is answered by nothing")
         XCTAssertEqual(opener.recordedActivatesFlags, [false])
+    }
+
+    func testAnotherRunningNanoTeams_returnsConsistentOptional() {
+        let found = NSWorkspaceHostedMCPAppOpener.anotherRunningNanoTeams()
+        XCTAssertNotEqual(found?.launchedAt, .distantFuture)
+    }
+
+    func testDefaultWriteClosures_acceptEmptyPayloadsCleanly() {
+        HostedMCPStdioRelay.defaultWriteStdout(Data())
+        HostedMCPStdioRelay.defaultWriteStderr("")
     }
 }
 

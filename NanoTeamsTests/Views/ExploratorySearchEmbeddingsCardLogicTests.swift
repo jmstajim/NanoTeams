@@ -74,4 +74,48 @@ final class ExploratorySearchEmbeddingsCardLogicTests: XCTestCase {
             baseURLString: "http://127.0.0.1:2010", modelName: "nomic")
         XCTAssertEqual(ExploratorySearchEmbeddingsCard.appearFetchURL(for: configuration), "http://127.0.0.1:2010")
     }
+
+    // MARK: - OverrideFields.build
+
+    func testOverrideFieldsBuild_emptyOrNilReturnsNil() {
+        var fields = ExploratorySearchEmbeddingsCard.OverrideFields(from: nil)
+        XCTAssertNil(fields.build())
+
+        fields.baseURLString = ""
+        fields.modelName = ""
+        XCTAssertNil(fields.build())
+    }
+
+    func testOverrideFieldsBuild_partialFieldsFillDefaults() {
+        let defaults = EmbeddingConfig.defaultNomicLMStudio
+
+        var urlOnly = ExploratorySearchEmbeddingsCard.OverrideFields(from: nil)
+        urlOnly.baseURLString = "http://127.0.0.1:2010"
+        let builtFromURL = urlOnly.build()
+        XCTAssertEqual(builtFromURL?.baseURLString, "http://127.0.0.1:2010")
+        XCTAssertEqual(builtFromURL?.modelName, defaults.modelName)
+        XCTAssertEqual(builtFromURL?.batchSize, defaults.batchSize)
+        XCTAssertEqual(builtFromURL?.requestTimeout, defaults.requestTimeout)
+
+        var modelOnly = ExploratorySearchEmbeddingsCard.OverrideFields(from: nil)
+        modelOnly.modelName = "custom-embed"
+        let builtFromModel = modelOnly.build()
+        XCTAssertEqual(builtFromModel?.baseURLString, defaults.baseURLString)
+        XCTAssertEqual(builtFromModel?.modelName, "custom-embed")
+    }
+
+    func testOverrideFieldsBuild_preservesExistingConfigAndBothCustomValues() {
+        let existing = EmbeddingConfig(
+            baseURLString: "http://127.0.0.1:2020",
+            modelName: "initial-model"
+        )
+        var fields = ExploratorySearchEmbeddingsCard.OverrideFields(from: existing)
+        XCTAssertEqual(fields.build()?.baseURLString, "http://127.0.0.1:2020")
+        XCTAssertEqual(fields.build()?.modelName, "initial-model")
+
+        fields.baseURLString = "http://127.0.0.1:2030"
+        fields.modelName = "updated-model"
+        XCTAssertEqual(fields.build()?.baseURLString, "http://127.0.0.1:2030")
+        XCTAssertEqual(fields.build()?.modelName, "updated-model")
+    }
 }

@@ -391,10 +391,10 @@ final class StepLifecycleTerminalArmTests: XCTestCase {
 
     func testAutovisorVisionProbeFlip_refreshesToolsAndSnapshot() async throws {
         var team = TeamTemplateFactory.autovisor()
-        if let idx = team.roles.firstIndex(where: { $0.id == "autovisor" }),
-           !team.roles[idx].toolIDs.contains(ToolNames.analyzeImage)
+        if let index = team.roles.firstIndex(where: { $0.id == "autovisor" }),
+           !team.roles[index].toolIDs.contains(ToolNames.analyzeImage)
         {
-            team.roles[idx].toolIDs.append(ToolNames.analyzeImage)
+            team.roles[index].toolIDs.append(ToolNames.analyzeImage)
         }
         let managerStep = StepExecution(
             id: "autovisor", role: .autovisor, title: "Manager",

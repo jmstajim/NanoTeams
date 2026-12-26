@@ -380,13 +380,13 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
 
     func testDormancy_allEntryPointsRefuseBuiltInManagerWhenExternalDriver() async throws {
         await sut.openWorkFolder(tempDir)
-        let rawMgrID = await sut.createTask(
+        let rawManagerID = await sut.createTask(
             title: "Autovisor", supervisorTask: "Goal", makeActive: false
         )
-        let mgrID = try XCTUnwrap(rawMgrID)
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = try XCTUnwrap(rawManagerID)
+        await sut.ensureTaskLoaded(managerID)
         let pastDue = Date(timeIntervalSinceNow: -120)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.mutateTask(taskID: managerID) { task in
             task.recurrence = TaskRecurrence(
                 rule: .interval(seconds: 600),
                 isEnabled: true,
@@ -408,7 +408,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
             )]
         }
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
             $0.settings.autovisorDriver = .externalAgent
         }
@@ -417,31 +417,31 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
 
         // 1) `ensureAutovisorTask` is a no-op under `.externalAgent`
         await sut.ensureAutovisorTask(lifecycle: lifecycle)
-        XCTAssertNil(sut.taskEngines[mgrID], "ensureAutovisorTask must not start an engine when driver is .externalAgent")
+        XCTAssertNil(sut.taskEngines[managerID], "ensureAutovisorTask must not start an engine when driver is .externalAgent")
 
         // 2) `startAutovisorPass` (both non-force and force) refuses under `.externalAgent`
-        await sut.startAutovisorPass(taskID: mgrID, force: false)
-        XCTAssertNil(sut.taskEngines[mgrID])
-        await sut.startAutovisorPass(taskID: mgrID, force: true)
-        XCTAssertNil(sut.taskEngines[mgrID])
+        await sut.startAutovisorPass(taskID: managerID, force: false)
+        XCTAssertNil(sut.taskEngines[managerID])
+        await sut.startAutovisorPass(taskID: managerID, force: true)
+        XCTAssertNil(sut.taskEngines[managerID])
 
         // 3) `engineForTask`, `wakeEngine`, `restartRole`, `holdDownstreamForRevision`, `startRun`, `resumeRun`
-        _ = sut.engineForTask(mgrID)
-        XCTAssertNil(sut.taskEngines[mgrID], "engineForTask must not register an engine for dormant manager")
-        XCTAssertFalse(sut.wakeEngine(taskID: mgrID))
-        await sut.restartRole(taskID: mgrID, roleID: AutovisorConstants.managerRoleSystemID, comment: "retry")
-        XCTAssertNil(sut.taskEngines[mgrID])
+        _ = sut.engineForTask(managerID)
+        XCTAssertNil(sut.taskEngines[managerID], "engineForTask must not register an engine for dormant manager")
+        XCTAssertFalse(sut.wakeEngine(taskID: managerID))
+        await sut.restartRole(taskID: managerID, roleID: AutovisorConstants.managerRoleSystemID, comment: "retry")
+        XCTAssertNil(sut.taskEngines[managerID])
         await sut.holdDownstreamForRevision(
-            taskID: mgrID,
+            taskID: managerID,
             runningRoleIDs: [AutovisorConstants.managerRoleSystemID],
             requesterRoleID: "other",
             within: lifecycle
         )
-        XCTAssertNil(sut.taskEngines[mgrID])
-        await sut.startRun(taskID: mgrID)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.runs.count, 1, "startRun must not create a new run on dormant manager")
-        await sut.resumeRun(taskID: mgrID)
-        XCTAssertNil(sut.taskEngines[mgrID])
+        XCTAssertNil(sut.taskEngines[managerID])
+        await sut.startRun(taskID: managerID)
+        XCTAssertEqual(sut.loadedTask(managerID)?.runs.count, 1, "startRun must not create a new run on dormant manager")
+        await sut.resumeRun(taskID: managerID)
+        XCTAssertNil(sut.taskEngines[managerID])
 
         // 4) `wakeAutovisorForEvents` and `seedAutovisorNotifiedKeysForPassStart`
         let rawWorkerID = await sut.createTask(
@@ -460,13 +460,13 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         XCTAssertTrue(sut.autovisorNotifiedAttentionKeys.isEmpty)
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.isEmpty)
         await sut.wakeAutovisorForEvents(includeStuck: true, within: lifecycle)
-        XCTAssertNil(sut.taskEngines[mgrID])
+        XCTAssertNil(sut.taskEngines[managerID])
 
         // 5) `fireRecurrence` via `evaluateDueRecurrences` disables manager recurrence without firing
         await sut.evaluateDueRecurrences(now: Date(), within: lifecycle)
-        await sut.ensureTaskLoaded(mgrID)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, false)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.runs.count, 1)
+        await sut.ensureTaskLoaded(managerID)
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, false)
+        XCTAssertEqual(sut.loadedTask(managerID)?.runs.count, 1)
 
         // 6) `sendMessageToAutovisor` refuses while dormant
         XCTAssertFalse(sut.sendMessageToAutovisor("Hello dormant manager"))
@@ -474,19 +474,19 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         // 7) Pre-queued message on manager task is skipped by `tryFlushQueuedMessages`, and
         // `answerSupervisorQuestion` refuses delivery to dormant manager so messages remain queued.
         let formState = try XCTUnwrap(sut.messageQueue.activeFormState)
-        let msg = try XCTUnwrap(QuickCaptureFormState.QueuedChatMessage(
+        let message = try XCTUnwrap(QuickCaptureFormState.QueuedChatMessage(
             text: "Keep me queued", attachments: [], clippedTexts: [],
             targetRoleID: AutovisorConstants.managerRoleSystemID
         ))
-        formState.appendQueuedMessage(msg, for: mgrID)
-        sut.engineState[mgrID] = .needsSupervisorInput
+        formState.appendQueuedMessage(message, for: managerID)
+        sut.engineState[managerID] = .needsSupervisorInput
         sut.messageQueue.tryFlushQueuedMessages(formState: formState)
         await sut.messageQueue._testAwaitPendingFlushes()
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).map(\.text), ["Keep me queued"])
+        XCTAssertEqual(formState.queuedMessages(for: managerID).map(\.text), ["Keep me queued"])
 
         let delivered = await sut.answerSupervisorQuestion(
             stepID: AutovisorConstants.managerRoleSystemID,
-            taskID: mgrID,
+            taskID: managerID,
             answer: "Direct answer",
             within: lifecycle
         )
@@ -501,12 +501,12 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
     /// task created — and it reads the same whatever its target, the manager's own task included.
     func testDormantManagerAction_isRefusedBeforeItsTargetIsLoaded_withOneRegisteredText() async throws {
         await sut.openWorkFolder(tempDir)
-        let rawMgrID = await sut.createTask(title: "Autovisor", supervisorTask: "Goal", makeActive: false)
-        let mgrID = try XCTUnwrap(rawMgrID)
+        let rawManagerID = await sut.createTask(title: "Autovisor", supervisorTask: "Goal", makeActive: false)
+        let managerID = try XCTUnwrap(rawManagerID)
         let rawTargetID = await sut.createTask(title: "Target", supervisorTask: "Work", makeActive: false)
         let targetID = try XCTUnwrap(rawTargetID)
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorDriver = .externalAgent
         }
         // On disk only from here on, so a load would show.
@@ -519,7 +519,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         let onTarget = await sut.performAutovisorAction(
             .controlTask(taskID: targetID, verb: .rename(title: "Blocked")), as: .builtInManager, within: lifecycle)
         let onOwnTask = await sut.performAutovisorAction(
-            .controlTask(taskID: mgrID, verb: .pause), as: .builtInManager, within: lifecycle)
+            .controlTask(taskID: managerID, verb: .pause), as: .builtInManager, within: lifecycle)
         let onMissingTask = await sut.performAutovisorAction(
             .controlTask(taskID: 9_999, verb: .pause), as: .builtInManager, within: lifecycle)
         let folderLevel = await sut.performAutovisorAction(
@@ -531,7 +531,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         }
         XCTAssertEqual(onTarget.message, AutovisorReply.drivenByExternalAgent.text)
         XCTAssertNotEqual(
-            onOwnTask.message, AutovisorReply.ownTask(taskID: mgrID).text,
+            onOwnTask.message, AutovisorReply.ownTask(taskID: managerID).text,
             "the driver gate comes before the self-guard")
         XCTAssertNil(sut.loadedTask(targetID), "a refused action must not read its target from disk")
         XCTAssertEqual(sut.errorSurfaceCount, errorsBefore, "a refused action must raise no banner")
@@ -548,12 +548,12 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
 
     func testSetAutovisorDriver_switchesCleanlyMidPass_blocksBuiltInActions_andRestoresBuiltIn() async throws {
         await sut.openWorkFolder(tempDir)
-        let rawMgrID = await sut.createTask(
+        let rawManagerID = await sut.createTask(
             title: "Autovisor", supervisorTask: "Real folder goal", makeActive: false
         )
-        let mgrID = try XCTUnwrap(rawMgrID)
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        let managerID = try XCTUnwrap(rawManagerID)
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             task.recurrence = TaskRecurrence(rule: .interval(seconds: 600), isEnabled: true)
             task.runs = [Run(
                 id: 0,
@@ -569,12 +569,12 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
             )]
         }
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorGoal = "Real folder goal"
             $0.settings.autovisorEnabled = true
             $0.settings.autovisorDriver = .builtInModel
         }
-        sut.engineState[mgrID] = .running
+        sut.engineState[managerID] = .running
 
         let rawTargetID = await sut.createTask(
             title: "Target", supervisorTask: "Work", makeActive: false
@@ -588,10 +588,10 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         await sut.setAutovisorDriver(.externalAgent)
 
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorDriver, .externalAgent)
-        XCTAssertNil(sut.taskEngines[mgrID])
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, false)
+        XCTAssertNil(sut.taskEngines[managerID])
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, false)
         XCTAssertEqual(
-            sut.loadedTask(mgrID)?.runs.last?.steps.first?.status,
+            sut.loadedTask(managerID)?.runs.last?.steps.first?.status,
             .paused,
             "Switching driver to .externalAgent must await pauseRun so the running manager step settles to .paused"
         )
@@ -608,7 +608,7 @@ final class AutovisorDriverAndSupervisionTests: NTMSOrchestratorTestBase, @unche
         // Switch back to `.builtInModel`: recurrence is re-enabled and built-in actions work again.
         await sut.setAutovisorDriver(.builtInModel)
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorDriver, .builtInModel)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, true)
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, true)
 
         let builtInActionAfterRestore = await sut.performAutovisorAction(
             .controlTask(taskID: targetID, verb: .rename(title: "Allowed Again")),

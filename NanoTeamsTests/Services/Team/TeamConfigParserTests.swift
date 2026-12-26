@@ -24,49 +24,49 @@ final class TeamConfigParserTests: XCTestCase {
     // MARK: - describeDecodingError
 
     func testDescribeDecodingError_typeMismatch_namesTypePathAndDebugDescription() {
-        let ctx = DecodingError.Context(
+        let context = DecodingError.Context(
             codingPath: [TestKey(stringValue: "roles")!],
             debugDescription: "expected an array"
         )
-        let msg = TeamConfigParser.describeDecodingError(DecodingError.typeMismatch([String].self, ctx))
-        XCTAssertTrue(msg.contains("Type mismatch"), msg)
-        XCTAssertTrue(msg.contains("roles"), "must name the coding path: \(msg)")
-        XCTAssertTrue(msg.contains("expected an array"), "must carry debugDescription: \(msg)")
+        let message = TeamConfigParser.describeDecodingError(DecodingError.typeMismatch([String].self, context))
+        XCTAssertTrue(message.contains("Type mismatch"), message)
+        XCTAssertTrue(message.contains("roles"), "must name the coding path: \(message)")
+        XCTAssertTrue(message.contains("expected an array"), "must carry debugDescription: \(message)")
     }
 
     func testDescribeDecodingError_keyNotFound_namesMissingKey() {
-        let ctx = DecodingError.Context(codingPath: [], debugDescription: "no value associated")
-        let msg = TeamConfigParser.describeDecodingError(
-            DecodingError.keyNotFound(TestKey(stringValue: "name")!, ctx))
-        XCTAssertTrue(msg.contains("Key not found: name"), msg)
+        let context = DecodingError.Context(codingPath: [], debugDescription: "no value associated")
+        let message = TeamConfigParser.describeDecodingError(
+            DecodingError.keyNotFound(TestKey(stringValue: "name")!, context))
+        XCTAssertTrue(message.contains("Key not found: name"), message)
     }
 
     func testDescribeDecodingError_valueNotFound_namesTypeAndPath() {
-        let ctx = DecodingError.Context(
+        let context = DecodingError.Context(
             codingPath: [TestKey(stringValue: "supervisor_requires")!],
             debugDescription: "null where String expected"
         )
-        let msg = TeamConfigParser.describeDecodingError(DecodingError.valueNotFound(String.self, ctx))
-        XCTAssertTrue(msg.contains("Value not found"), msg)
-        XCTAssertTrue(msg.contains("supervisor_requires"), msg)
+        let message = TeamConfigParser.describeDecodingError(DecodingError.valueNotFound(String.self, context))
+        XCTAssertTrue(message.contains("Value not found"), message)
+        XCTAssertTrue(message.contains("supervisor_requires"), message)
     }
 
     func testDescribeDecodingError_dataCorrupted_emptyPath_omitsPathSegment() {
-        let ctx = DecodingError.Context(codingPath: [], debugDescription: "bad enum value")
-        let msg = TeamConfigParser.describeDecodingError(DecodingError.dataCorrupted(ctx))
-        XCTAssertTrue(msg.contains("Data corrupted"), msg)
-        XCTAssertTrue(msg.contains("bad enum value"), msg)
-        XCTAssertFalse(msg.contains(" at `"),
-                       "empty codingPath must omit the ` at path` segment: \(msg)")
+        let context = DecodingError.Context(codingPath: [], debugDescription: "bad enum value")
+        let message = TeamConfigParser.describeDecodingError(DecodingError.dataCorrupted(context))
+        XCTAssertTrue(message.contains("Data corrupted"), message)
+        XCTAssertTrue(message.contains("bad enum value"), message)
+        XCTAssertFalse(message.contains(" at `"),
+                       "empty codingPath must omit the ` at path` segment: \(message)")
     }
 
     func testDescribeDecodingError_nestedPath_joinsSegmentsWithDots() {
-        let ctx = DecodingError.Context(
+        let context = DecodingError.Context(
             codingPath: [TestKey(stringValue: "roles")!, TestKey(stringValue: "tools")!],
             debugDescription: "x"
         )
-        let msg = TeamConfigParser.describeDecodingError(DecodingError.dataCorrupted(ctx))
-        XCTAssertTrue(msg.contains("roles.tools"), "nested path must join with dots: \(msg)")
+        let message = TeamConfigParser.describeDecodingError(DecodingError.dataCorrupted(context))
+        XCTAssertTrue(message.contains("roles.tools"), "nested path must join with dots: \(message)")
     }
 
     func testDescribeDecodingError_nonDecodingError_fallsBackToLocalizedDescription() {

@@ -124,10 +124,17 @@ final class StreamingPreviewManager {
 
         /// Nothing recorded: every field at its default. A key in this state is not live.
         var isVacant: Bool {
+            hasNoPreviewIdentity && hasNoActivityState
+        }
+
+        private var hasNoPreviewIdentity: Bool {
             preview == nil && streamingMessageID == nil && thinking.isEmpty
-                && processingStatus == nil && !hasStreamActivity && !streamingToolCall
-                && !compacting && lastStreamActivityAt == nil && heldTrailingWhitespace.isEmpty
-                && stream.raw.isEmpty
+                && processingStatus == nil && heldTrailingWhitespace.isEmpty
+        }
+
+        private var hasNoActivityState: Bool {
+            !hasStreamActivity && !streamingToolCall && !compacting
+                && lastStreamActivityAt == nil && stream.raw.isEmpty
         }
     }
 
@@ -391,8 +398,8 @@ final class StreamingPreviewManager {
     /// applies it: a cut inside a grapheme is legal there (`"\u{600} "` is one Character —
     /// Prepend + space; `"\r\n"` is one Character), and slicing the scalar view keeps the bytes
     /// exact where the Character view would round.
-    nonisolated private static func trailingWhitespaceStart(_ s: String) -> String.Index {
-        let scalars = s.unicodeScalars
+    nonisolated private static func trailingWhitespaceStart(_ text: String) -> String.Index {
+        let scalars = text.unicodeScalars
         var cut = scalars.endIndex
         while cut > scalars.startIndex {
             let previous = scalars.index(before: cut)
@@ -570,7 +577,7 @@ final class StreamingPreviewManager {
     func commit(stepID: String, taskID: Int) {
         let key = TaskStepKey(taskID: taskID, stepID: stepID)
         let hadPreview = states[key]?.preview != nil
-        if let msgID = states[key]?.streamingMessageID { activeMessageIDs.remove(msgID) }
+        if let messageID = states[key]?.streamingMessageID { activeMessageIDs.remove(messageID) }
         toolWaitCaption[key] = nil
         states[key] = nil
         if hadPreview { structuralVersion &+= 1 }
@@ -580,7 +587,7 @@ final class StreamingPreviewManager {
     func clear(stepID: String, taskID: Int) {
         let key = TaskStepKey(taskID: taskID, stepID: stepID)
         guard states[key] != nil || toolWaitCaption[key] != nil else { return }
-        if let msgID = states[key]?.streamingMessageID { activeMessageIDs.remove(msgID) }
+        if let messageID = states[key]?.streamingMessageID { activeMessageIDs.remove(messageID) }
         toolWaitCaption[key] = nil
         states[key] = nil
         structuralVersion &+= 1

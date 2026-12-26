@@ -143,7 +143,7 @@ private struct TeamSelectorTriggerLabel: View {
     let isPresented: Bool
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: "person.3")
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.accent)
@@ -169,10 +169,10 @@ private struct TeamSelectorTriggerLabel: View {
                 .fixedSize()
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         // 28pt height matches sibling `.navbarIconCell()` (`⋯`) in `TeamEditorTopBar`.
-        .frame(minHeight: Spacing.l + Spacing.s)
+        .frame(minHeight: Spacing.large + Spacing.small)
         .background(
             RoundedRectangle.squircle(CornerRadius.small)
                 .fill(isHovered ? Colors.surfaceHover : Colors.surfaceElevated)
@@ -218,11 +218,11 @@ private struct TeamSelectorPopoverContent: View {
             )
 
             if hasTeams {
-                popoverDivider
+                TerminalDivider(verticalPadding: Spacing.xs)
                 teamsSection(regular: partitioned.regular, singletons: partitioned.singletons)
             }
 
-            popoverDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
 
             // Management actions
             TeamSelectorActionRow(
@@ -242,7 +242,7 @@ private struct TeamSelectorPopoverContent: View {
             }
 
             if canDelete {
-                popoverDivider
+                TerminalDivider(verticalPadding: Spacing.xs)
 
                 TeamSelectorActionRow(
                     title: "Delete Team...",
@@ -255,11 +255,6 @@ private struct TeamSelectorPopoverContent: View {
         .padding(.vertical, Spacing.xs)
         .frame(width: Self.popoverWidth)
         .fontDesign(.monospaced)
-    }
-
-    private var popoverDivider: some View {
-        TerminalDivider()
-            .padding(.vertical, Spacing.xs)
     }
 
     @ViewBuilder
@@ -288,7 +283,7 @@ private struct TeamSelectorPopoverContent: View {
 
             if !singletons.isEmpty {
                 if !regular.isEmpty {
-                    popoverDivider
+                    TerminalDivider(verticalPadding: Spacing.xs)
                 }
                 ForEach(singletons) { team in
                     TeamSelectorTeamRow(
@@ -313,7 +308,7 @@ private struct TeamSelectorTeamRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Group {
                     if isSelected {
                         Image(systemName: "checkmark")
@@ -332,7 +327,7 @@ private struct TeamSelectorTeamRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
 
                 Text(TeamSelectorLogic.memberCountLabel(for: team.memberCount))
                     .font(Typography.termXs)
@@ -341,13 +336,11 @@ private struct TeamSelectorTeamRow: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xsPlus)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isSelected
-                    ? Colors.accentTint
-                    : (isHovered ? Colors.surfaceHover : Color.clear),
+                InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered),
                 ignoresSafeAreaEdges: []
             )
             .overlay(alignment: .leading) {
@@ -377,7 +370,7 @@ private struct TeamSelectorActionRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Image(systemName: systemImage)
                     .font(Typography.termXs)
                     .foregroundStyle(iconColor)
@@ -392,7 +385,7 @@ private struct TeamSelectorActionRow: View {
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xsPlus)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground, ignoresSafeAreaEdges: [])
@@ -438,7 +431,7 @@ private struct TeamSelectorPreviewGallery: View {
         let teams = Self.sampleTeams()
         let active = teams[0]
 
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.large) {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 MonoLabel(text: "Top bar — closed trigger", size: .xs)
                 TeamEditorTopBar(issues: []) {
@@ -489,7 +482,7 @@ private struct TeamSelectorPreviewGallery: View {
                 }
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.large)
         .frame(width: 560, alignment: .leading)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

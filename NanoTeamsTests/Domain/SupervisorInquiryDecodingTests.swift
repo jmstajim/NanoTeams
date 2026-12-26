@@ -341,4 +341,13 @@ final class SupervisorInquiryDecodingTests: XCTestCase {
         let back = try JSONCoderFactory.makeWireDecoder().decode(SupervisorInquiry.self, from: data)
         XCTAssertEqual(back, original)
     }
+
+    func testMissingHeadlineQuestionsKindAndLabel_surfaceCorruptedErrors() {
+        XCTAssertTrue(message(#"{"questions":[{"prompt":"P","kind":"free_text"}]}"#).contains("headline"))
+        XCTAssertTrue(message(#"{"headline":"H"}"#).contains("question"))
+        XCTAssertTrue(questionMessage(#"{"prompt":"P"}"#).contains("Unknown kind"))
+        XCTAssertTrue(
+            questionMessage(#"{"prompt":"P","kind":"single_choice","options":[{}]}"#)
+                .contains("at least one option"))
+    }
 }

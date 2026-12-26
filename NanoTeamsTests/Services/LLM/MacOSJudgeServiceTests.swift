@@ -111,7 +111,7 @@ final class MacOSJudgeServiceTests: XCTestCase {
     }
 
     func testJudge_requestInit_nilContextFallback_bareAllow_truncation_andCancellation() async {
-        let req = MacOSApprovalRequest(
+        let request = MacOSApprovalRequest(
             taskID: 1,
             stepID: "manager",
             callKey: LLMExecutionService.macOSCallKey(toolName: ToolNames.macOSContacts, argumentsJSON: "{}"),
@@ -124,15 +124,15 @@ final class MacOSJudgeServiceTests: XCTestCase {
             reason: "Contacts read requires Supervisor approval.",
             createdAt: Date(timeIntervalSince1970: 1_777_674_600)
         )
-        let fromReq = MacOSJudgeCall(request: req, allowlistSummary: "All contacts (read-only)")
-        XCTAssertEqual(fromReq.toolName, ToolNames.macOSContacts)
-        XCTAssertNil(fromReq.targetContainer)
-        XCTAssertFalse(MacOSJudgeService.fencedCall(fromReq).contains("Target "))
+        let fromRequest = MacOSJudgeCall(request: request, allowlistSummary: "All contacts (read-only)")
+        XCTAssertEqual(fromRequest.toolName, ToolNames.macOSContacts)
+        XCTAssertNil(fromRequest.targetContainer)
+        XCTAssertFalse(MacOSJudgeService.fencedCall(fromRequest).contains("Target "))
 
         // nil contextLength falls back to defaultContextWindow; bare OK gets default reason.
         let bareAllowClient = StubMacOSJudgeClient(contextLength: nil, reply: #"{"decision":"OK"}"#)
         let ruling = await MacOSJudgeService.judge(
-            call: fromReq,
+            call: fromRequest,
             restrictionLevel: .permissive,
             config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m"),
             client: bareAllowClient
@@ -149,7 +149,7 @@ final class MacOSJudgeServiceTests: XCTestCase {
         // Pre-cancelled task returns .cancelled without hitting the client.
         let cancelledTask = Task { () -> JudgeRuling in
             await MacOSJudgeService.judge(
-                call: fromReq,
+                call: fromRequest,
                 restrictionLevel: .standard,
                 config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m"),
                 client: bareAllowClient

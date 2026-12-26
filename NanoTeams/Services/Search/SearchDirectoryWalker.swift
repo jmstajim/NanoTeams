@@ -217,14 +217,24 @@ nonisolated struct SearchDirectoryWalker {
     private var shouldStop: Bool { listMode && rosterTruncated }
 
     private mutating func advance() {
-        if shouldStop { finished = true; return }
-        if Task.isCancelled { wasCancelled = true; finished = true; return }
+        if shouldStop {
+            finished = true
+            return
+        }
+        if Task.isCancelled {
+            wasCancelled = true
+            finished = true
+            return
+        }
 
         if var frame = stack.popLast() {
             advance(frame: &frame)
             return
         }
-        guard rootCursor < roots.count else { finished = true; return }
+        guard rootCursor < roots.count else {
+            finished = true
+            return
+        }
         let root = roots[rootCursor]
         rootCursor += 1
         switch root {
@@ -241,56 +251,50 @@ nonisolated struct SearchDirectoryWalker {
         let parentRelativePath = frame.relativePath
         stack.append(frame)
 
-        guard !WalkSkipRules.shouldSkip(name: entry.name) else { return }
+        guard let itemPath = permittedRelativePath(
+            for: entry, parentRelativePath: parentRelativePath) else { return }
+        if entry.isDir {
+            advanceDirectoryEntry(entry, itemPath: itemPath)
+            return
+        }
+        admitCandidateIfMatching(entry, itemPath: itemPath)
+    }
 
-        // Unscoped searches over a real work folder skip top-level `.nanoteams/` bookkeeping
-        // (tasks, run logs, attachments) so code searches don't surface workspace noise; explicit
-        // `paths: [".nanoteams/..."]` and default-storage mode set this flag to `false`.
+    private func permittedRelativePath(
+        for entry: (name: String, url: URL, isDir: Bool), parentRelativePath: String
+    ) -> String? {
+        guard !WalkSkipRules.shouldSkip(name: entry.name) else { return nil }
         if skipTopLevelNanoteams, parentRelativePath.isEmpty, entry.isDir,
            entry.name == NTMSPaths.nanoteamsDirName {
-            return
+            return nil
         }
-
-        let itemPath = parentRelativePath.isEmpty
-            ? entry.name
-            : "\(parentRelativePath)/\(entry.name)"
-        // Relative-path prefix compare instead of `SandboxPathResolver.isWithin`, which ran
-        // `standardizedFileURL` + two `pathComponents` allocations PER ENTRY — 10 ms of the
-        // walk's 25.6 ms. Equivalent because `itemPath` is built purely from names enumerated
-        // under the root.
+        let itemPath = parentRelativePath.isEmpty ? entry.name : "\(parentRelativePath)/\(entry.name)"
         if let prefix = internalRelPrefix,
            itemPath == prefix || itemPath.hasPrefix(prefix + "/") {
-            return
+            return nil
         }
+        return itemPath
+    }
 
-        // RTFD is a file-bundle directory — treat as a single document, subject to `file_glob`.
-        if entry.isDir && (entry.name as NSString).pathExtension.lowercased() == "rtfd" {
-            guard compiledGlob?.matches(entry.name) ?? true else { return }
-            if admitToRoster(itemPath), !listMode {
-                enqueue(.candidate(url: entry.url, relativePath: itemPath))
-            }
+    private mutating func advanceDirectoryEntry(
+        _ entry: (name: String, url: URL, isDir: Bool), itemPath: String
+    ) {
+        if (entry.name as NSString).pathExtension.lowercased() == "rtfd" {
+            admitCandidateIfMatching(entry, itemPath: itemPath)
             return
         }
+        enterDirectory(at: entry.url, relativePath: itemPath)
+    }
 
-        if entry.isDir {
-            enterDirectory(at: entry.url, relativePath: itemPath)
-            return
-        }
+    private mutating func admitCandidateIfMatching(
+        _ entry: (name: String, url: URL, isDir: Bool), itemPath: String
+    ) {
         guard compiledGlob?.matches(entry.name) ?? true else { return }
-        guard admitToRoster(itemPath) else { return }
-        if !listMode { enqueue(.candidate(url: entry.url, relativePath: itemPath)) }
+        guard admitToRoster(itemPath), !listMode else { return }
+        enqueue(.candidate(url: entry.url, relativePath: itemPath))
     }
 
     private mutating func enterDirectory(at url: URL, relativePath: String) {
-        // Cycle detection. `.isDirectoryKey` FOLLOWS symlinks, so `a/loop -> a` recurses until
-        // the stack overflows — and on a zero-match query nothing else bounds it. One
-        // `resolvingSymlinksInPath()` per DIRECTORY (not per entry) is a few hundred calls on a
-        // real tree, far below the read costs this walk already pays.
-        //
-        // It is reported, not swallowed: silence here is indistinguishable from an empty
-        // subtree, which is exactly the confusion `skipped` exists to prevent. The same guard
-        // also collapses a plain ALIAS (`alias -> real`, no cycle) to one visit, so the reason
-        // names both shapes.
         let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
         guard visitedDirs.insert(canonical).inserted else {
             enqueue(.skip(SkippedFile(
@@ -299,99 +303,55 @@ nonisolated struct SearchDirectoryWalker {
             )))
             return
         }
-
-        // Prefetch `.isDirectoryKey` so the type comes back with the single readdir the kernel
-        // already performed. The old shape called `contentsOfDirectory(atPath:)` (names only,
-        // discarding `d_type`) and then paid a SEPARATE `fileExists` stat per entry.
         guard let urls = try? fileManager.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            // Deliberately NOT `.skipsHiddenFiles`: `.gitignore` and `.nanoteams` are hidden
-            // entries the walk must still see.
-            options: []
+            at: url, includingPropertiesForKeys: [.isDirectoryKey], options: []
         ) else { return }
         dirsEnumerated += 1
 
         var entries: [(name: String, url: URL, isDir: Bool)] = []
         entries.reserveCapacity(urls.count)
-        // This directory's REAL path, for judging its entries by where they actually are. Not
-        // `canonical` above: that comes from `resolvingSymlinksInPath()`, which also drops a
-        // leading `/private`, so it cannot be compared against the hidden locations — those are
-        // `realpath` output, and a temporary work folder lives under `/private/var`.
         let realDir = SandboxPathResolver.canonicalPath(url.path)
         for itemURL in urls {
-            // A nil `isDirectory` means the entry vanished or is unreadable.
-            guard let rv = try? itemURL.resourceValues(
-                      forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                let isDir = rv.isDirectory
-            else { continue }
-
-            // Where this entry really is: one string join, no syscall — `realDir` is already
-            // link-free, and a name cannot introduce one. For a symlink this is the LINK's own
-            // location; its target is judged separately below.
-            guard hidden.permits(
-                realPath: (realDir as NSString).appendingPathComponent(itemURL.lastPathComponent))
-            else { continue }
-
-            var isDirValue = isDir
-            // What the walk descends into / reads. For a symlink this is the RESOLVED target:
-            // `contentsOfDirectory(at:)` returns ZERO entries for a symlink URL (it is not a
-            // directory-path URL), so descending into the link itself silently yields an empty
-            // subtree — measured, and pinned below.
-            var traverseURL = itemURL
-            if rv.isSymbolicLink == true {
-                // `.isDirectoryKey` describes the LINK, not its target: it reports `false` for a
-                // symlink to a directory. The pre-rewrite walk asked `fileExists(atPath:
-                // isDirectory:)`, which DOES follow, so a symlinked source tree was searched.
-                var targetIsDir: ObjCBool = false
-                // A dangling link fails here, which is what `fileExists` did before.
-                guard fileManager.fileExists(atPath: itemURL.path, isDirectory: &targetIsDir)
-                else { continue }
-                // Following a link OUT of the work folder would read files this tool is
-                // sandboxed away from — the walk is the one path that never consults
-                // `SandboxPathResolver` per entry, so restoring "follow symlinks" without this
-                // check would re-open an escape (`outside -> /etc` resolves and reads).
-                // One `realpath` of the LINK, then text compares — see `canonicalRootReal`.
-                let realTarget = SandboxPathResolver.canonicalPath(itemURL.path)
-                let target = URL(fileURLWithPath: realTarget)
-                let name = itemURL.lastPathComponent
-                // `.nanoteams/internal` is excluded by RELATIVE path prefix, and that exclusion
-                // rests on an assumption following symlinks breaks: `itemPath` is built from
-                // enumerated NAMES, so `peek -> .nanoteams/internal` has relative path `peek`,
-                // matches no prefix, and its target is legitimately inside the work folder.
-                //
-                // Silent, matching `SandboxPathResolver.restrictedPath` (which reports internal
-                // paths as "not found"): a notice here would tell the model the internal
-                // directory exists and is worth probing.
-                if let internalCanonicalReal,
-                   SandboxPathResolver.isWithin(
-                       realPath: realTarget, realContainer: internalCanonicalReal) {
-                    continue
-                }
-                // A hidden location reached through a link: silent, like the internal directory.
-                if hidden.hides(realPath: realTarget) { continue }
-                guard SandboxPathResolver.isWithin(
-                    realPath: realTarget, realContainer: canonicalRootReal)
-                else {
-                    enqueue(.skip(SkippedFile(
-                        path: relativePath.isEmpty ? name : "\(relativePath)/\(name)",
-                        reason: "symlink points outside the work folder"
-                    )))
-                    continue
-                }
-                isDirValue = targetIsDir.boolValue
-                // Keep the LOGICAL name/path (the link's) for reporting — a match under
-                // `alias/a.swift` is a path `read_file` can open — but traverse the target.
-                traverseURL = target
+            if let entry = resolveDirectoryEntry(itemURL, realDir: realDir, relativePath: relativePath) {
+                entries.append(entry)
             }
-            entries.append((itemURL.lastPathComponent, traverseURL, isDirValue))
         }
-        // Sort by NAME with Swift's `String <`, reproducing the old `contents.sorted()` over the
-        // name array exactly. NOT `localizedStandardCompare` — that is `list_files`'s ordering
-        // and would reorder non-ASCII filenames here.
         entries.sort { $0.name < $1.name }
-
         stack.append(Frame(relativePath: relativePath, entries: entries))
+    }
+
+    private mutating func resolveDirectoryEntry(
+        _ itemURL: URL, realDir: String, relativePath: String
+    ) -> (name: String, url: URL, isDir: Bool)? {
+        guard let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              let isDir = values.isDirectory else { return nil }
+        let name = itemURL.lastPathComponent
+        guard hidden.permits(realPath: (realDir as NSString).appendingPathComponent(name)) else { return nil }
+        guard values.isSymbolicLink == true else {
+            return (name, itemURL, isDir)
+        }
+        return resolveSymlinkEntry(itemURL, name: name, relativePath: relativePath)
+    }
+
+    private mutating func resolveSymlinkEntry(
+        _ itemURL: URL, name: String, relativePath: String
+    ) -> (name: String, url: URL, isDir: Bool)? {
+        var targetIsDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: itemURL.path, isDirectory: &targetIsDir) else { return nil }
+        let realTarget = SandboxPathResolver.canonicalPath(itemURL.path)
+        if let internalCanonicalReal,
+           SandboxPathResolver.isWithin(realPath: realTarget, realContainer: internalCanonicalReal) {
+            return nil
+        }
+        if hidden.hides(realPath: realTarget) { return nil }
+        guard SandboxPathResolver.isWithin(realPath: realTarget, realContainer: canonicalRootReal) else {
+            enqueue(.skip(SkippedFile(
+                path: relativePath.isEmpty ? name : "\(relativePath)/\(name)",
+                reason: "symlink points outside the work folder"
+            )))
+            return nil
+        }
+        return (name, URL(fileURLWithPath: realTarget), targetIsDir.boolValue)
     }
 
     private mutating func admitRootEntry(_ dir: URL) {

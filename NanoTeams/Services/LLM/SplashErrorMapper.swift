@@ -84,24 +84,20 @@ nonisolated enum SplashErrorMapper {
             return .permanent
         }
         guard let status else {
-            // A frame. `server_error` is the 5xx class and transient; `invalid_request_error`
-            // is the request itself. A frame with no type gets the benefit of the doubt, as an
-            // untyped provider error always has (`LLMRetryPolicy`).
             return type == OpenAIChatWire.ErrorType.invalidRequest ? .permanent : .retry(afterSeconds: nil)
         }
+        return statusDisposition(status: status, retryAfterSeconds: retryAfterSeconds)
+    }
+
+    private static func statusDisposition(
+        status: Int, retryAfterSeconds: Double?
+    ) -> LLMServerRefusal.Disposition {
         switch status {
         case 408:
-            // The UPLOAD stalled — transport, not the request.
             return .retry(afterSeconds: nil)
         case 503, 529:
-            // Overload, a memory wait, an engine restarting, the server stopping: each one
-            // carries the wait the server wants (1…59 s).
             return .retry(afterSeconds: retryAfterSeconds)
         case 400..<500:
-            // The request itself: an invalid field, a tool schema, a refused Host, a body too
-            // large, a quarantined request. Deterministic — and there is no poisoned response
-            // chain to recover from here, which is the only reason another provider's bare 400
-            // is retried.
             return .permanent
         default:
             return .retry(afterSeconds: nil)

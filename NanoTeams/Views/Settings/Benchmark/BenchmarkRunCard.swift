@@ -73,7 +73,7 @@ struct BenchmarkRunCard: View {
     // MARK: - Rows
 
     private var providerRow: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("Provider")
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)
@@ -137,7 +137,7 @@ struct BenchmarkRunCard: View {
     }
 
     private var statusRow: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if Self.showsSpinner(for: phase) {
                 NTMSLoader(font: Typography.subheadline, color: Colors.accent)
             }

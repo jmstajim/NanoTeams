@@ -137,112 +137,94 @@ nonisolated struct SearchIndexWalker {
         visited: inout Set<String>,
         into candidates: inout [SearchIndexPlanner.IndexCandidate]
     ) -> Bool {
-        // Cancellation check at each directory entry: if the enclosing Task was cancelled (e.g.
-        // `coordinator.stop()` fired because the user toggled exploratory search OFF), abandon
-        // the walk instead of finishing it synchronously on the actor.
         if Task.isCancelled { return false }
-
-        // Work-folder-relative, like `SearchDirectoryWalker`'s skips: a warning that can be
-        // joined against the roster it is about, and no machine directory layout in a string the
-        // settings card surfaces.
         let here = relativePath.isEmpty ? "." : relativePath
-
         let canonical = dir.resolvingSymlinksInPath().standardizedFileURL.path
-        // This directory's REAL path, for judging its entries by where they actually are.
-        // Deliberately NOT `canonical`: `resolvingSymlinksInPath()` also drops a leading
-        // `/private`, and the hidden locations are `realpath` output (#376).
         let realDir = SandboxPathResolver.canonicalPath(dir.path)
-        guard !visited.contains(canonical) else {
-            // "or alias", because the guard fires far more often for a plain second route to the
-            // same directory than for a true cycle — the grep walk already says so. Which route
-            // WINS is decided by sort order, so the roster can name a file under the path the
-            // user thinks of as secondary; that is the price of reading it once.
+        guard visited.insert(canonical).inserted else {
             warnings.append("symlink cycle or alias skipped at \(here)")
             return true
         }
-        visited.insert(canonical)
-
-        let contents: [URL]
-        do {
-            // Enumerate the RESOLVED directory, not `dir`. `contentsOfDirectory(at:)` returns
-            // ZERO entries for a symlink URL — it is not a directory-path URL — where the
-            // path-based call this replaces followed the link implicitly. A `mirror -> real/`
-            // link would otherwise yield an empty subtree AND poison the cycle guard with
-            // `real`'s canonical path, so the real directory would be skipped too.
-            contents = try fileManager.contentsOfDirectory(
-                at: URL(fileURLWithPath: canonical, isDirectory: true),
-                includingPropertiesForKeys: Self.walkResourceKeys, options: [])
-        } catch {
-            // Unreadable subdir (EACCES, EIO, broken symlink). Record and move on — one bad
-            // subtree must not silently truncate the whole index.
-            warnings.append("walk error at \(here): \(error.localizedDescription)")
+        guard let entries = sortedDirectoryEntries(at: canonical, here: here, warnings: &warnings) else {
             return true
         }
-        // Sorted only so warnings reach the settings card in a stable order. Candidate ORDER
-        // carries no meaning any more: the positional file IDs that postings indexed into are
-        // gone, and the diff is keyed by path.
-        let entries = contents.sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-        var completed = true
         for enumerated in entries {
-            let name = enumerated.lastPathComponent
-            guard !WalkSkipRules.shouldSkip(name: name) else { continue }
-            // Bookkeeping files that live directly in `.nanoteams/` (e.g. `.gitignore`). The
-            // test is on the PHYSICAL `dir`, not on the reported path: `.gitignore` there is the
-            // marker `NTMSRepository.ensureLayout` writes into the real `.nanoteams/`, and it is
-            // still that marker when reached through a link with another name.
-            // User-facing content under `.nanoteams/` — attachments, artifacts — still
-            // traverses.
-            if dir.lastPathComponent == ".nanoteams",
-               WalkSkipRules.skippedInsideNanoteamsDir.contains(name) { continue }
-            // The path to REPORT: this directory's, plus one enumerated name. Two string
-            // operations, no URL normalisation and no prefix scan — and, unlike a derived path,
-            // nothing here can fall back to something shorter without anyone noticing.
-            let relative = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
-            // Sound precisely because `relative` is a name chain: `internalRelPrefix` is also
-            // one (`internalDir`'s components minus the root's, both from the same unresolved
-            // root), so two chains anchored at the same node compare correctly.
-            if let prefix = internalRelPrefix,
-               relative == prefix || relative.hasPrefix(prefix + "/") { continue }
-            // Judged by where the entry really is, not by the route that named it: below a
-            // crossed link every descendant gets a fresh name chain, and the relative-path rule
-            // this replaces matched none of them (#376).
-            guard hidden.permits(
-                realPath: (realDir as NSString).appendingPathComponent(name)) else { continue }
-            // The LOGICAL url, built on `dir`. Below a crossed symlink `dir` is the resolved
-            // target, so this is the url that OPENS the file; the route that named it travels
-            // beside it in `relative`.
-            let itemURL = dir.appendingPathComponent(name)
-
-            // Resource values come from the ENUMERATED url, where the directory read already
-            // prefetched them; asking `itemURL` would re-stat through the link.
-            //
-            // ONE gate, and it warns. The shape this replaces had two — "cannot tell what it
-            // is" (silent) and "know what it is, cannot read its attributes" (warned) — and the
-            // second was unreachable once mTime and size came from the same prefetch that
-            // reported the type.
-            guard let entry = entryAttributes(
-                of: enumerated, logicalURL: itemURL, name: name, relative: relative,
-                warnings: &warnings) else { continue }
-            guard case .fileLike(let mTime, let size) = entry.kind else {
-                if !walkRecursive(entry.traverseURL, relativePath: relative, warnings: &warnings,
-                                  visited: &visited, into: &candidates) {
-                    completed = false
-                    // A cancelled subtree means the candidate list is truncated; there is
-                    // nothing useful left to enumerate, so stop rather than pay for siblings
-                    // whose results cannot be trusted either.
-                    return false
-                }
-                continue
+            guard walkSingleEntry(
+                enumerated, in: dir, realDir: realDir, relativePath: relativePath,
+                warnings: &warnings, visited: &visited, into: &candidates
+            ) else {
+                return false
             }
-            candidates.append(SearchIndexPlanner.IndexCandidate(
-                url: itemURL,
-                relativePath: relative,
-                isRTFDBundle: name.hasSuffix(".rtfd"),
-                mTime: Self.normalizedMTime(mTime),
-                size: size))
         }
-        return completed
+        return true
+    }
+
+    private func sortedDirectoryEntries(
+        at canonical: String, here: String, warnings: inout [String]
+    ) -> [URL]? {
+        do {
+            let contents = try fileManager.contentsOfDirectory(
+                at: URL(fileURLWithPath: canonical, isDirectory: true),
+                includingPropertiesForKeys: Self.walkResourceKeys, options: [])
+            return contents.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch {
+            warnings.append("walk error at \(here): \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func permittedIndexRelativePath(
+        name: String, in dir: URL, realDir: String, relativePath: String
+    ) -> String? {
+        guard !WalkSkipRules.shouldSkip(name: name) else { return nil }
+        if dir.lastPathComponent == ".nanoteams",
+           WalkSkipRules.skippedInsideNanoteamsDir.contains(name) {
+            return nil
+        }
+        let relative = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
+        if let prefix = internalRelPrefix,
+           relative == prefix || relative.hasPrefix(prefix + "/") {
+            return nil
+        }
+        guard hidden.permits(realPath: (realDir as NSString).appendingPathComponent(name)) else {
+            return nil
+        }
+        return relative
+    }
+
+    private func walkSingleEntry(
+        _ enumerated: URL,
+        in dir: URL,
+        realDir: String,
+        relativePath: String,
+        warnings: inout [String],
+        visited: inout Set<String>,
+        into candidates: inout [SearchIndexPlanner.IndexCandidate]
+    ) -> Bool {
+        let name = enumerated.lastPathComponent
+        guard let relative = permittedIndexRelativePath(
+            name: name, in: dir, realDir: realDir, relativePath: relativePath
+        ) else {
+            return true
+        }
+        let itemURL = dir.appendingPathComponent(name)
+        guard let entry = entryAttributes(
+            of: enumerated, logicalURL: itemURL, name: name, relative: relative,
+            warnings: &warnings
+        ) else {
+            return true
+        }
+        guard case .fileLike(let mTime, let size) = entry.kind else {
+            return walkRecursive(entry.traverseURL, relativePath: relative, warnings: &warnings,
+                                 visited: &visited, into: &candidates)
+        }
+        candidates.append(SearchIndexPlanner.IndexCandidate(
+            url: itemURL,
+            relativePath: relative,
+            isRTFDBundle: name.hasSuffix(".rtfd"),
+            mTime: Self.normalizedMTime(mTime),
+            size: size))
+        return true
     }
 
     /// What one directory entry turned out to be.

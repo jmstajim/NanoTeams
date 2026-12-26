@@ -22,7 +22,7 @@ struct NTMSSectionHeader: View {
     var actionLabel: String?
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 if let systemImage {
                     Image(systemName: systemImage)
@@ -69,7 +69,7 @@ struct NTMSEmptyState: View {
     var actionLabel: String?
 
     var body: some View {
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             Image(systemName: systemImage)
                 .font(Typography.term2xl.weight(.light))
                 .foregroundStyle(Colors.textTertiary)
@@ -93,7 +93,7 @@ struct NTMSEmptyState: View {
                     .padding(.top, Spacing.xs)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
@@ -229,7 +229,7 @@ struct InfoTip: View {
                 .textSelection(.enabled)
                 .frame(idealWidth: 260, maxWidth: 300, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
         }
     }
 
@@ -326,7 +326,7 @@ private struct InfoTipPreviewGallery: View {
         "Caps `read_file` responses to keep **prompt context** lean.\n\nSet to `0` for unlimited reads."
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             HStack(spacing: Spacing.xs) {
                 Text("Resting row (hidden)")
                     .font(Typography.termSm)
@@ -334,7 +334,7 @@ private struct InfoTipPreviewGallery: View {
                 InfoTip(Self.sampleCopy)
                 Spacer()
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.surfaceCard)
             .environment(\.infoTipContainerHovered, false)
 
@@ -345,7 +345,7 @@ private struct InfoTipPreviewGallery: View {
                 InfoTip(Self.sampleCopy)
                 Spacer()
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.surfaceHover)
             .environment(\.infoTipContainerHovered, true)
 
@@ -361,7 +361,7 @@ private struct InfoTipPreviewGallery: View {
                 )
                 Spacer()
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.surfaceCard)
 
             HStack(spacing: Spacing.xs) {
@@ -371,11 +371,11 @@ private struct InfoTipPreviewGallery: View {
                 InfoTip(Self.sampleCopy, initialPresented: true)
                 Spacer()
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .background(Colors.surfaceCard)
             .environment(\.infoTipContainerHovered, true)
         }
-        .padding(Spacing.l)
+        .padding(Spacing.large)
         .frame(width: 360, height: 280, alignment: .topLeading)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)
@@ -413,7 +413,7 @@ struct SettingsCard<Content: View>: View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             TerminalPane(
                 title: header,
-                contentPadding: Spacing.s,
+                contentPadding: Spacing.small,
                 horizontalContentPadding: Spacing.standard,
                 headerTrailing: headerTrailing,
                 info: info
@@ -450,6 +450,11 @@ struct SettingsPillButton: View {
 
     private var effectiveHovered: Bool { isEnabled && isHovered }
 
+    private var labelColor: Color {
+        guard isEnabled else { return Colors.textSecondary }
+        return isDestructive ? Colors.error : Colors.textPrimary
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: Spacing.xs) {
@@ -462,12 +467,8 @@ struct SettingsPillButton: View {
                     .lineLimit(1)
             }
             .font(Typography.captionSemibold)
-            .foregroundStyle(
-                isEnabled
-                    ? (isDestructive ? Colors.error : Colors.textPrimary)
-                    : Colors.textSecondary
-            )
-            .padding(.horizontal, Spacing.s)
+            .foregroundStyle(labelColor)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
             .background(
                 RoundedRectangle.squircle(CornerRadius.small)
@@ -572,7 +573,7 @@ struct SettingsStepperRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: icon)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
@@ -607,7 +608,7 @@ struct SettingsItemHeader: View {
     let subtitle: String
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: icon)
                 .font(Typography.subheadline)
                 .foregroundStyle(Colors.textSecondary)
@@ -717,7 +718,7 @@ struct SheetHeader: View {
     var info: String? = nil
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: systemImage)
                 .font(Typography.termXl)
                 .foregroundStyle(tintColor)
@@ -742,7 +743,7 @@ struct SheetHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, Spacing.s)
+        .padding(.vertical, Spacing.small)
         .infoTipHoverScope()
     }
 }
@@ -814,6 +815,499 @@ struct TerminalFlowLayout: Layout {
         closeLine(upTo: subviews.count)
         arrangement.size = CGSize(width: widest, height: subviews.isEmpty ? 0 : lineTop - lineSpacing)
         return arrangement
+    }
+}
+
+// MARK: - Shared Settings & Row Helpers
+
+nonisolated enum InteractiveRowColors {
+    static func background(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected { return Colors.accentTint }
+        if isHovered { return Colors.surfaceHover }
+        return Color.clear
+    }
+
+    static func selectionColor(
+        isSelected: Bool,
+        isHovered: Bool,
+        selected: Color,
+        hovered: Color,
+        idle: Color
+    ) -> Color {
+        if isSelected { return selected }
+        if isHovered { return hovered }
+        return idle
+    }
+}
+
+struct SettingsIntroHeader: View {
+    let title: String
+    let info: String
+    let accessibilityLabel: String
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Text(title)
+                .font(Typography.subheadlineSemibold)
+                .foregroundStyle(Colors.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            InfoTip(info, accessibilityLabel: accessibilityLabel)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Spacing.xs)
+        .padding(.bottom, Spacing.xs)
+        .infoTipHoverScope()
+    }
+}
+
+struct SettingsCaptionText: View {
+    let text: String
+    var color: Color = Colors.textSecondary
+    var font: Font = Typography.caption
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Scroll view for popovers that measures its content height once laid out and
+/// clamps the frame between `minHeight` and `maxHeight`, seeding with
+/// `estimatedHeight` so the popover opens without a zero-height jump.
+struct AutoSizingPopoverScrollView<Content: View>: View {
+    let estimatedHeight: CGFloat
+    let minHeight: CGFloat
+    let maxHeight: CGFloat
+    var spacing: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    @State private var contentHeight: CGFloat? = nil
+
+    var body: some View {
+        let targetHeight = contentHeight ?? estimatedHeight
+        ScrollView {
+            VStack(alignment: .leading, spacing: spacing) {
+                content()
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                guard newHeight.isFinite, newHeight > 0 else { return }
+                if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(max(targetHeight, minHeight), maxHeight))
+    }
+}
+
+struct SettingsLabelledField<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            Text(title)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+            content
+        }
+    }
+}
+
+struct SettingsStatusBanner: View {
+    let text: String
+    let glyph: String
+    let tint: Color
+    let ink: Color
+    var textFont: Font = Typography.caption
+    var textColor: Color = Colors.textSecondary
+    var borderOpacity: Double = DynamicTintOpacity.stroke
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+            StatusGlyph(glyph: glyph, color: ink)
+            Text(text)
+                .font(textFont)
+                .foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(Spacing.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint)
+        .overlay(
+            Rectangle()
+                .strokeBorder(ink.opacity(borderOpacity), lineWidth: Spacing.hairline)
+        )
+    }
+}
+
+struct SettingsJudgeStrictnessSection<Level: Hashable>: View {
+    @Binding var selection: Level
+    let description: String
+    let options: [(Level, String)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.xs) {
+                Text("Judge strictness")
+                    .font(Typography.caption.weight(.medium))
+                    .foregroundStyle(Colors.textSecondary)
+                InfoTip(description, accessibilityLabel: "About judge strictness")
+                Spacer(minLength: 0)
+            }
+            .infoTipHoverScope()
+            TerminalSegmentedPicker(selection: $selection, options: options)
+        }
+    }
+}
+
+struct PromptPreviewSheetHeader<TrailingBadge: View>: View {
+    let title: String
+    let copyLabel: String
+    let copyIcon: String
+    let onCopy: () -> Void
+    let onDone: () -> Void
+    let badge: TrailingBadge
+
+    init(
+        title: String,
+        copyLabel: String = "Copy",
+        copyIcon: String = "doc.on.doc",
+        onCopy: @escaping () -> Void,
+        onDone: @escaping () -> Void,
+        @ViewBuilder badge: () -> TrailingBadge = { EmptyView() }
+    ) {
+        self.title = title
+        self.copyLabel = copyLabel
+        self.copyIcon = copyIcon
+        self.onCopy = onCopy
+        self.onDone = onDone
+        self.badge = badge()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                MonoLabel(text: title, rule: true)
+                badge
+                Spacer()
+                Button(action: onCopy) {
+                    Label(copyLabel, systemImage: copyIcon)
+                        .font(Typography.caption)
+                }
+                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+
+                Button("Done", action: onDone)
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+            }
+            .padding(.horizontal, Spacing.standard)
+            .padding(.vertical, Spacing.medium)
+
+            TerminalDivider()
+        }
+    }
+}
+
+struct SelectableListRowChrome: ViewModifier {
+    let isSelected: Bool
+    let isHovered: Bool
+    let onHover: (Bool) -> Void
+    let onSelect: () -> Void
+    let onEdit: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, Spacing.small)
+            .frame(minHeight: Spacing.barHeight)
+            .background(InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered), ignoresSafeAreaEdges: [])
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isSelected ? Colors.accent : .clear)
+                    .frame(width: 2)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Colors.borderSubtle.opacity(0.55))
+                    .frame(height: Spacing.hairline)
+            }
+            .contentShape(Rectangle())
+            .onHover(perform: onHover)
+            // Higher-count gesture first so SwiftUI gives double-tap priority.
+            .onTapGesture(count: 2, perform: onEdit)
+            .onTapGesture(perform: onSelect)
+    }
+}
+
+struct EditorSheetSaveControls: View {
+    let isSaving: Bool
+    let isValid: Bool
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    var body: some View {
+        Button("Cancel", action: onCancel)
+            .keyboardShortcut(.cancelAction)
+            .buttonStyle(.terminalSecondary)
+            .disabled(isSaving)
+
+        Button("Save", action: onSave)
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.terminalPrimary)
+            .disabled(!isValid || isSaving)
+    }
+}
+
+struct SettingsPageScrollContainer<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: Spacing.small) {
+                content
+            }
+            .padding(Spacing.medium)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Colors.surfacePrimary)
+    }
+}
+
+struct SettingsExecutionModeCard<Mode: Hashable & CaseIterable>: View {
+    let header: String
+    let info: String
+    @Binding var selection: Mode
+    let title: (Mode) -> String
+
+    var body: some View {
+        SettingsCard(header: header, info: info) {
+            TerminalSegmentedPicker(
+                selection: $selection,
+                options: Mode.allCases.map { ($0, title($0)) }
+            )
+        }
+    }
+}
+
+struct SettingsKeyValueRow: View {
+    let label: String
+    let value: String
+    let labelWidth: CGFloat
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Spacing.small) {
+            Text(label)
+                .font(Typography.caption)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: labelWidth, alignment: .leading)
+            Text(value)
+                .font(Typography.termXs)
+                .foregroundStyle(Colors.textPrimary)
+                .monospacedDigit()
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct RemovalConfirmationDialogModifier<Item>: ViewModifier {
+    let dialogTitle: String
+    @Binding var item: Item?
+    let actionTitle: (Item) -> String
+    let messageText: (Item) -> String
+    let onConfirm: (Item) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            dialogTitle,
+            isPresented: Binding(
+                get: { item != nil },
+                set: { if !$0 { item = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: item
+        ) { target in
+            Button(actionTitle(target), role: .destructive) {
+                item = nil
+                onConfirm(target)
+            }
+            Button("Cancel", role: .cancel) {
+                item = nil
+            }
+        } message: { target in
+            Text(messageText(target))
+        }
+    }
+}
+
+extension View {
+    func removalConfirmationDialog<Item>(
+        title: String,
+        item: Binding<Item?>,
+        actionTitle: @escaping (Item) -> String,
+        message: @escaping (Item) -> String,
+        onConfirm: @escaping (Item) -> Void
+    ) -> some View {
+        modifier(RemovalConfirmationDialogModifier(
+            dialogTitle: title,
+            item: item,
+            actionTitle: actionTitle,
+            messageText: message,
+            onConfirm: onConfirm
+        ))
+    }
+}
+
+struct BashSecurityWarningsList<Icon: View>: View {
+    let warnings: [BashSecurityWarning]
+    let titleFont: Font
+    var showsDividers: Bool = false
+    let icon: Icon
+
+    init(
+        warnings: [BashSecurityWarning],
+        titleFont: Font,
+        showsDividers: Bool = false,
+        @ViewBuilder icon: () -> Icon
+    ) {
+        self.warnings = warnings
+        self.titleFont = titleFont
+        self.showsDividers = showsDividers
+        self.icon = icon()
+    }
+
+    var body: some View {
+        ForEach(warnings, id: \.self) { warning in
+            if showsDividers, warning != warnings.first {
+                TerminalDivider()
+            }
+            HStack(alignment: .top, spacing: Spacing.small) {
+                icon
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text(warning.title)
+                        .font(titleFont)
+                        .foregroundStyle(Colors.textPrimary)
+                    Text(warning.message)
+                        .font(Typography.caption)
+                        .foregroundStyle(Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Spacing.small)
+            .background(Colors.warningTint)
+        }
+    }
+}
+
+struct PromptPreviewOutputPane: View {
+    let text: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TerminalDivider()
+            ScrollView {
+                Text(text)
+                    .font(Typography.monoCaption)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(Spacing.small)
+            }
+        }
+    }
+}
+
+extension View {
+    func promptPreviewSheetFrame() -> some View {
+        frame(minWidth: 640, minHeight: 480)
+            .background(Colors.surfacePrimary)
+            .fontDesign(.monospaced)
+    }
+}
+
+struct TerminalMenuTriggerLabel: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Image(systemName: "plus")
+                .font(Typography.caption)
+            Text(title)
+                .font(Typography.caption)
+            Image(systemName: "chevron.down")
+                .font(Typography.term2xs)
+                .foregroundStyle(Colors.textSecondary)
+        }
+        .foregroundStyle(Colors.textPrimary)
+        .padding(.horizontal, Spacing.small)
+        .padding(.vertical, Spacing.xxs)
+        .background(Colors.surfaceElevated)
+        .overlay(
+            Rectangle()
+                .strokeBorder(Colors.borderSubtle, lineWidth: 1)
+        )
+    }
+}
+
+struct BannerDismissButton: View {
+    let accessibilityLabel: String
+    var helpText: String? = nil
+    var animatesHover: Bool = false
+    let onDismiss: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let button = Button {
+            onDismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(Typography.term2xs.weight(.semibold))
+                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
+                .frame(width: 22, height: 22)
+                .background(isHovered ? Colors.surfaceHover : Color.clear)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .accessibilityLabel(accessibilityLabel)
+        .trackHover($isHovered)
+
+        let withAnimationModifier = button
+            .animation(animatesHover && !reduceMotion ? Animations.quick : nil, value: isHovered)
+
+        if let helpText {
+            withAnimationModifier.help(helpText)
+        } else {
+            withAnimationModifier
+        }
+    }
+}
+
+struct TerminalGlyphSeparator: View {
+    let glyph: String
+    let font: Font
+    let color: Color
+
+    var body: some View {
+        Text(glyph)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 }
 

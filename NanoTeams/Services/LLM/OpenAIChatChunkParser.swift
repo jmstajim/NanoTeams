@@ -80,42 +80,64 @@ nonisolated struct OpenAIChatChunkParser {
 
         var events: [ParsedEvent] = []
         for choice in chunk.choices {
-            if let delta = choice.delta {
-                if let reasoning = delta.reasoningDelta, !reasoning.isEmpty {
-                    events.append(.thinkingDelta(reasoning))
-                }
-                if let content = delta.content, !content.isEmpty {
-                    events.append(contentsOf: route(splitter.feed(content)))
-                }
-                if let calls = delta.toolCalls, !calls.isEmpty {
-                    var deltas: [StreamEvent.ToolCallDelta] = []
-                    deltas.reserveCapacity(calls.count)
-                    for call in calls {
-                        let resolvedIndex: Int
-                        if let idx = call.index {
-                            resolvedIndex = idx
-                            nextToolCallIndex = max(nextToolCallIndex, idx + 1)
-                        } else if !(call.id ?? "").isEmpty || !(call.function?.name ?? "").isEmpty {
-                            resolvedIndex = nextToolCallIndex
-                            nextToolCallIndex += 1
-                        } else {
-                            resolvedIndex = max(0, nextToolCallIndex - 1)
-                        }
-                        deltas.append(StreamEvent.ToolCallDelta(
-                            index: resolvedIndex,
-                            id: call.id,
-                            name: call.function?.name,
-                            argumentsDelta: call.function?.arguments))
-                    }
-                    events.append(.toolCallDeltas(deltas))
-                }
-            }
-            if let reason = choice.finishReason, !reason.isEmpty {
-                // Drain a held-back tag prefix before the turn is declared over.
-                events.append(contentsOf: route(splitter.flush()))
-                events.append(.finish(reason: reason))
-            }
+            events.append(contentsOf: eventsForChoice(choice))
         }
+        events.append(contentsOf: metadataEvents(for: chunk))
+        return events
+    }
+
+    private mutating func eventsForChoice(
+        _ choice: OpenAIChatWire.ChatCompletionChunk.Choice
+    ) -> [ParsedEvent] {
+        var events: [ParsedEvent] = []
+        if let delta = choice.delta {
+            events.append(contentsOf: eventsForDelta(delta))
+        }
+        if let reason = choice.finishReason, !reason.isEmpty {
+            events.append(contentsOf: route(splitter.flush()))
+            events.append(.finish(reason: reason))
+        }
+        return events
+    }
+
+    private mutating func eventsForDelta(
+        _ delta: OpenAIChatWire.ChatCompletionChunk.Delta
+    ) -> [ParsedEvent] {
+        var events: [ParsedEvent] = []
+        if let reasoning = delta.reasoningDelta, !reasoning.isEmpty {
+            events.append(.thinkingDelta(reasoning))
+        }
+        if let content = delta.content, !content.isEmpty {
+            events.append(contentsOf: route(splitter.feed(content)))
+        }
+        if let calls = delta.toolCalls, !calls.isEmpty {
+            events.append(.toolCallDeltas(calls.map { resolveToolCallDelta($0) }))
+        }
+        return events
+    }
+
+    private mutating func resolveToolCallDelta(
+        _ call: OpenAIChatWire.ChatCompletionChunk.ToolCallDelta
+    ) -> StreamEvent.ToolCallDelta {
+        let resolvedIndex: Int
+        if let index = call.index {
+            resolvedIndex = index
+            nextToolCallIndex = max(nextToolCallIndex, index + 1)
+        } else if !(call.id ?? "").isEmpty || !(call.function?.name ?? "").isEmpty {
+            resolvedIndex = nextToolCallIndex
+            nextToolCallIndex += 1
+        } else {
+            resolvedIndex = max(0, nextToolCallIndex - 1)
+        }
+        return StreamEvent.ToolCallDelta(
+            index: resolvedIndex,
+            id: call.id,
+            name: call.function?.name,
+            argumentsDelta: call.function?.arguments)
+    }
+
+    private func metadataEvents(for chunk: OpenAIChatWire.ChatCompletionChunk) -> [ParsedEvent] {
+        var events: [ParsedEvent] = []
         if let usage = chunk.usage,
            usage.promptTokens != nil || usage.completionTokens != nil
         {
@@ -143,9 +165,6 @@ nonisolated struct OpenAIChatChunkParser {
     }
 
     private func route(_ split: ThinkTagSplitter.Output) -> [ParsedEvent] {
-        var events: [ParsedEvent] = []
-        if !split.thinking.isEmpty { events.append(.thinkingDelta(split.thinking)) }
-        if !split.content.isEmpty { events.append(.contentDelta(split.content)) }
-        return events
+        split.routeEvents(thinking: ParsedEvent.thinkingDelta, content: ParsedEvent.contentDelta)
     }
 }

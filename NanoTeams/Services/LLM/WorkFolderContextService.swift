@@ -151,8 +151,8 @@ nonisolated enum WorkFolderContextError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case let .contextWindowTooSmall(modelName, contextTokens, provider):
-            let ctx = contextTokens.map { " (\($0) tokens)" } ?? ""
-            return "The model’s context window\(ctx) is too small to summarize this folder, even after trimming. "
+            let contextSuffix = contextTokens.map { " (\($0) tokens)" } ?? ""
+            return "The model’s context window\(contextSuffix) is too small to summarize this folder, even after trimming. "
                 + "\(ContextBudgetPolicy.remedy(for: provider)), or use a larger-context model. "
                 + "Model: \(modelName)."
         case let .serverMemoryTooSmall(modelName, serverMessage):

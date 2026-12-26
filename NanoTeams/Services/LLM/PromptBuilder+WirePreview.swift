@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// LLM call site whose system prompt the preview reproduces.
@@ -154,93 +153,6 @@ nonisolated extension PromptBuilder {
         return ChatWireProjection.systemPrompt(text: body, tools: tools, mode: inputs.toolCallingMode)
     }
 
-    /// Same payload as `buildWirePromptPreview`, but rendered as an
-    /// `NSAttributedString` with category-colored runs for resolved placeholders.
-    /// The trailing global-context separator and Harmony tool-schema block are
-    /// emitted as plain monospaced runs.
-    ///
-    /// No `PlaceholderAttachment` chips materialize — every placeholder is
-    /// resolved (synthetic preview values for runtime-only slots like
-    /// `meetingTopic`), so the body matches the plain string verbatim.
-    static func buildWirePromptPreviewAttributed(
-        kind: WirePromptKind,
-        inputs: WirePreviewInputs
-    ) throws(WirePreviewError) -> NSAttributedString {
-        try guardRenderable(team: inputs.team)
-
-        let tools = resolveWirePreviewTools(kind: kind, inputs: inputs)
-        let (template, definitions) = wirePreviewTemplateAndDefs(kind: kind, team: inputs.team)
-        let values = wirePreviewValues(kind: kind, inputs: inputs)
-
-        let body = PlaceholderParser.attributedString(
-            from: template,
-            placeholders: definitions,
-            resolvedValues: values
-        )
-        let result = NSMutableAttributedString(attributedString: body)
-        // Mirror plain-path `TemplateResolver.resolveSystemPrompt` ordering:
-        // strip orphan `Team purpose:` labels BEFORE collapsing blank lines so
-        // the removed line's neighbouring newlines collapse correctly.
-        stripOrphanInlineLabelsInAttributed(result)
-        collapseAttributedBlankLines(result)
-        // Mirror plain-path orphan-header strip so the attributed and plain
-        // renderers stay byte-equivalent when chips resolve to empty values.
-        stripOrphanHeadersInAttributed(result)
-        trimAttributedLeadingTrailingWhitespace(result)
-
-        let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let plainAttrs: [NSAttributedString.Key: Any] = [
-            .font: monoFont,
-            .foregroundColor: Colors.nsTextPrimary,
-        ]
-
-        // The chip-less fallback sections (`## Skills`, `## Global guidance`) — the runtime's
-        // own list and block (`TemplateResolver.chipLessFallbackSections` / `sectionsBlock`),
-        // spliced where the runtime splices them: before a trailing `## Final reminder`. This
-        // path appended global guidance AFTER the reminder and never emitted the skills
-        // fallback at all until 2026-11-30, so a chip-less custom team's preview showed a
-        // prompt the wire does not send. Suppressed for an empty body, as at runtime.
-        let bodyTrimmed = result.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !bodyTrimmed.isEmpty,
-           let sections = TemplateResolver.sectionsBlock(TemplateResolver.chipLessFallbackSections(
-               template: template, globalContext: inputs.globalContext,
-               roleSkills: values["roleSkills"] ?? ""))
-        {
-            splicing(
-                NSAttributedString(string: sections, attributes: plainAttrs),
-                into: result, separatorAttributes: plainAttrs)
-        }
-
-        // Harmony `## Tool Calling` block is the resolved tools surface — same
-        // semantic category as the inline `{toolList}` placeholder ("tools"
-        // → orange). Coloring the whole block matches the chip palette in the
-        // template editor so users see one consistent visual language for
-        // tools across all surfaces.
-        //
-        // Self-detection: anchor on the resolved Harmony body marker in the
-        // already-resolved attributed body, mirroring `ChatWireProjection.systemPrompt`
-        // (which the plain path calls). This is more robust than checking the
-        // source-template substring (which would miss legacy `{toolCallingBlock}`
-        // resolutions and could be fooled by commented-out chip text). Spliced
-        // where the wire splices it — before a trailing `## Final reminder`.
-        let templateHasToolCallingChip = result.string.contains(
-            NativeLMStudioClient.toolBlockMarker)
-        if !tools.isEmpty && !templateHasToolCallingChip {
-            let toolsAttrs: [NSAttributedString.Key: Any] = [
-                .font: monoFont,
-                .foregroundColor: PlaceholderAttachment.color(for: "tools"),
-            ]
-            splicing(
-                NSAttributedString(
-                    string: NativeLMStudioClient.buildToolSchemaSection(
-                        tools: tools, mode: inputs.toolCallingMode),
-                    attributes: toolsAttrs),
-                into: result, separatorAttributes: toolsAttrs)
-        }
-
-        return result
-    }
-
     // MARK: - Internal (test-visible) helpers
 
     /// Per-kind template + placeholder definitions. Internal visibility for
@@ -305,7 +217,7 @@ nonisolated extension PromptBuilder {
 
     // MARK: - Private
 
-    private static func guardRenderable(team: Team?) throws(WirePreviewError) {
+    static func guardRenderable(team: Team?) throws(WirePreviewError) {
         if team?.isGeneratedPlaceholder == true {
             throw .generatedTeamNotRenderable
         }
@@ -328,37 +240,6 @@ nonisolated extension PromptBuilder {
             // the consultation / meeting kinds, so only step execution can append.
             roleSkills: values["roleSkills"] ?? ""
         )
-    }
-
-    /// Splices `block` into `result` exactly where `TemplateResolver` splices a block into the
-    /// plain string: before a trailing `## Final reminder` (with the head's surrounding
-    /// whitespace trimmed, as `trimmingCharacters` would), else appended after a blank line —
-    /// and alone when `result` is empty, as `appendingToolCallingSection` returns the section
-    /// alone. The cut is `TemplateResolver.finalReminderSplit`, so the attributed preview and
-    /// the wire cannot disagree on where a block lands.
-    private static func splicing(
-        _ block: NSAttributedString,
-        into result: NSMutableAttributedString,
-        separatorAttributes: [NSAttributedString.Key: Any]
-    ) {
-        let text = result.string
-        guard !text.isEmpty else {
-            result.append(block)
-            return
-        }
-        let blankLine = NSAttributedString(string: "\n\n", attributes: separatorAttributes)
-        guard let split = TemplateResolver.finalReminderSplit(in: text) else {
-            result.append(blankLine)
-            result.append(block)
-            return
-        }
-        let insertion = NSMutableAttributedString(attributedString: blankLine)
-        insertion.append(block)
-        insertion.append(blankLine)
-        // The gap first: it lies AFTER the leading whitespace, so deleting that afterwards
-        // leaves the gap's replacement where it was put.
-        result.replaceCharacters(in: NSRange(split.head.upperBound..<split.tailStart, in: text), with: insertion)
-        result.deleteCharacters(in: NSRange(text.startIndex..<split.head.lowerBound, in: text))
     }
 
     /// Step-execution placeholder dictionary — same keys, same string
@@ -441,7 +322,10 @@ nonisolated extension PromptBuilder {
             "requestingRoleName": "a teammate",
             // Consultation's role-guidance resolution returns roleDef.prompt
             // as-is (no trim+fallback for empty strings). Match it.
-            "roleGuidance": wirePreviewCollaborationRoleGuidance(role: role, team: team),
+            "roleGuidance": wirePreviewRoleGuidance(
+                role: role, team: team,
+                roleGuidance: \.prompt,
+                templateGuidance: \.prompt),
             "teamDescription": team?.description ?? "",
             "globalContext": PromptBuilder.formatGlobalContext(inputs.globalContext),
             // Role skills are step-execution-only by design. Mapped to "" rather
@@ -462,7 +346,12 @@ nonisolated extension PromptBuilder {
         let tools = resolveWirePreviewTools(kind: .meeting, inputs: inputs)
         return [
             "speakerName": role.name,
-            "roleGuidance": wirePreviewMeetingRoleGuidance(role: role, team: team),
+            // Meeting role guidance mirrors `MeetingStreamingService.buildSpeakerSystemPrompt`:
+            // the role's meeting body when authored, else its step prompt.
+            "roleGuidance": wirePreviewRoleGuidance(
+                role: role, team: team,
+                roleGuidance: \.resolvedMeetingGuidance,
+                templateGuidance: \.resolvedMeetingGuidance),
             "meetingTopic": "(example: meeting topic)",
             // Both RETIRED (2026-07) and resolved to "" by the runtime for EVERY speaker —
             // they were derived from `meeting.turnCount`, so they changed segment 0 on every
@@ -497,33 +386,20 @@ nonisolated extension PromptBuilder {
         return SystemTemplates.roles[builtIn.baseID]?.prompt ?? ""
     }
 
-    /// Meeting role guidance — mirrors `MeetingStreamingService.buildSpeakerSystemPrompt`:
-    /// the role's MEETING body when authored, else its step prompt; the same
-    /// team-membership rule as the consultation guidance below.
-    private static func wirePreviewMeetingRoleGuidance(
+    /// Collaboration/meeting role guidance — fall back to `SystemTemplates`
+    /// only when the role isn't in the team. Empty `role.prompt` returns `""`
+    /// (unlike step execution's trim+fallback), matching both runtime builders.
+    private static func wirePreviewRoleGuidance(
         role: TeamRoleDefinition,
-        team: Team?
+        team: Team?,
+        roleGuidance: (TeamRoleDefinition) -> String,
+        templateGuidance: (SystemRoleTemplate) -> String
     ) -> String {
         if team?.findRole(byIdentifier: role.id) != nil {
-            return role.resolvedMeetingGuidance
+            return roleGuidance(role)
         }
         let builtIn = Role.fromDefinition(role)
-        return SystemTemplates.roles[builtIn.baseID]?.resolvedMeetingGuidance ?? ""
-    }
-
-    /// Consultation role guidance — fall back to `SystemTemplates`
-    /// ONLY when the role isn't in the team. Empty `role.prompt` returns "".
-    /// Different from step execution's aggressive trim+fallback — both runtime
-    /// builders match this contract.
-    private static func wirePreviewCollaborationRoleGuidance(
-        role: TeamRoleDefinition,
-        team: Team?
-    ) -> String {
-        if team?.findRole(byIdentifier: role.id) != nil {
-            return role.prompt
-        }
-        let builtIn = Role.fromDefinition(role)
-        return SystemTemplates.roles[builtIn.baseID]?.prompt ?? ""
+        return SystemTemplates.roles[builtIn.baseID].map(templateGuidance) ?? ""
     }
 
     /// Production tool-resolution pipeline, composed once in `EffectiveToolset`
@@ -546,95 +422,5 @@ nonisolated extension PromptBuilder {
             mcpTools: inputs.mcpTools,
             macOSPolicy: inputs.macOSPolicy
         )
-    }
-
-    /// Mirror of `TemplateResolver.stripOrphanHeaders` for `NSMutableAttributedString`.
-    /// Fixed-point regex pass over the underlying string, deleting any `^## …\n`
-    /// header line whose body is empty (only whitespace until the next `^##` or
-    /// end-of-string). Chip attachments don't sit inside header lines so they're
-    /// untouched.
-    private static func stripOrphanHeadersInAttributed(_ mas: NSMutableAttributedString) {
-        let pattern = #"(?m)^##[ \t]+[^\n]*\n[\s]*(?=^##[ \t]|\z)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return
-        }
-        for _ in 0..<8 {
-            let nsRange = NSRange(location: 0, length: (mas.string as NSString).length)
-            let matches = regex.matches(in: mas.string, range: nsRange).reversed()
-            guard !matches.isEmpty else { break }
-            for match in matches {
-                mas.replaceCharacters(in: match.range, with: "")
-            }
-        }
-        // Trailing-header case (header line with no body till EOS).
-        let trailingPattern = #"(?m)^##[ \t]+[^\n]*[\s]*\z"#
-        if let trailingRegex = try? NSRegularExpression(pattern: trailingPattern, options: []) {
-            let nsRange = NSRange(location: 0, length: (mas.string as NSString).length)
-            let matches = trailingRegex.matches(in: mas.string, range: nsRange).reversed()
-            for match in matches {
-                mas.replaceCharacters(in: match.range, with: "")
-            }
-        }
-    }
-
-    /// Mirror of `TemplateResolver.stripOrphanInlineLabels` for
-    /// `NSMutableAttributedString`. Strips `^Team purpose:[ \t]*$\n?` orphans
-    /// left when `{teamDescription}` resolves to an empty string. The `$`
-    /// end-of-line anchor ensures non-empty values are never stripped. Chip
-    /// attachments don't sit inside this line shape (the label is plain
-    /// template text), so they're untouched.
-    private static func stripOrphanInlineLabelsInAttributed(_ mas: NSMutableAttributedString) {
-        let pattern = #"(?m)^Team purpose:[ \t]*$\n?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return
-        }
-        let nsRange = NSRange(location: 0, length: (mas.string as NSString).length)
-        let matches = regex.matches(in: mas.string, range: nsRange).reversed()
-        for match in matches {
-            mas.replaceCharacters(in: match.range, with: "")
-        }
-    }
-
-    /// In-place trim of leading/trailing whitespace + newlines. Mirrors
-    /// `String.trimmingCharacters(in: .whitespacesAndNewlines)` so attributed
-    /// and plain renderers produce equivalent strings byte-for-byte after
-    /// placeholder collapse leaves dangling padding around the body.
-    private static func trimAttributedLeadingTrailingWhitespace(_ mas: NSMutableAttributedString) {
-        let trimSet = CharacterSet.whitespacesAndNewlines
-        let ns = mas.string as NSString
-        var leading = 0
-        while leading < ns.length,
-              let scalar = (ns.substring(with: NSRange(location: leading, length: 1)).unicodeScalars.first),
-              trimSet.contains(scalar) {
-            leading += 1
-        }
-        var trailing = ns.length
-        while trailing > leading,
-              let scalar = (ns.substring(with: NSRange(location: trailing - 1, length: 1)).unicodeScalars.first),
-              trimSet.contains(scalar) {
-            trailing -= 1
-        }
-        // Trailing first so the leading range stays valid.
-        if trailing < ns.length {
-            mas.replaceCharacters(in: NSRange(location: trailing, length: ns.length - trailing), with: "")
-        }
-        if leading > 0 {
-            mas.replaceCharacters(in: NSRange(location: 0, length: leading), with: "")
-        }
-    }
-
-    /// In-place collapse of `\n{3,}` → `\n\n` on the attributed body.
-    /// Reverse-walks matches so earlier ranges stay valid as the string shrinks.
-    private static func collapseAttributedBlankLines(_ mas: NSMutableAttributedString) {
-        // `try!` not `try?` — the pattern is a compile-time literal that
-        // cannot fail to compile. Silent-skip-on-regex-failure would let an
-        // unmaintained future change to the pattern silently desync the
-        // attributed preview from the plain preview's blank-line collapse.
-        let regex = try! NSRegularExpression(pattern: "\n{3,}")
-        let fullRange = NSRange(location: 0, length: (mas.string as NSString).length)
-        let matches = regex.matches(in: mas.string, range: fullRange).reversed()
-        for match in matches {
-            mas.replaceCharacters(in: match.range, with: "\n\n")
-        }
     }
 }

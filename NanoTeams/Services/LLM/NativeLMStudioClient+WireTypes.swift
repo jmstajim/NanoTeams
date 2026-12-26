@@ -165,25 +165,11 @@ nonisolated extension NativeLMStudioClient {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 // Both spellings: the docs say tokens_in/tokens_out, the server sends
                 // input_tokens/total_output_tokens.
-                inputTokens = Self.int(c, .inputTokens) ?? Self.int(c, .tokensIn)
-                outputTokens = Self.int(c, .totalOutputTokens) ?? Self.int(c, .tokensOut)
-                reasoningOutputTokens = Self.int(c, .reasoningOutputTokens)
-                modelLoadTimeSeconds = Self.double(c, .modelLoadTimeSeconds)
-                tokensPerSecond = Self.double(c, .tokensPerSecond)
-            }
-
-            /// `try?` over a `T?` expression yields `T??`; the trailing `?? nil` flattens it.
-            /// Both halves are load-bearing — dropping either turns a mismatch back into a throw.
-            private static func int(
-                _ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
-            ) -> Int? {
-                (try? c.decodeIfPresent(Int.self, forKey: key)) ?? nil
-            }
-
-            private static func double(
-                _ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
-            ) -> Double? {
-                (try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil
+                inputTokens = c.decodeOptional(Int.self, forKey: .inputTokens) ?? c.decodeOptional(Int.self, forKey: .tokensIn)
+                outputTokens = c.decodeOptional(Int.self, forKey: .totalOutputTokens) ?? c.decodeOptional(Int.self, forKey: .tokensOut)
+                reasoningOutputTokens = c.decodeOptional(Int.self, forKey: .reasoningOutputTokens)
+                modelLoadTimeSeconds = c.decodeOptional(Double.self, forKey: .modelLoadTimeSeconds)
+                tokensPerSecond = c.decodeOptional(Double.self, forKey: .tokensPerSecond)
             }
 
             enum CodingKeys: String, CodingKey {
@@ -249,9 +235,8 @@ nonisolated extension NativeLMStudioClient {
                 type = try container.decodeIfPresent(String.self, forKey: .type)
                 capabilities = try container.decodeIfPresent(
                     ModelCapabilities.self, forKey: .capabilities)
-                format = (try? container.decodeIfPresent(String.self, forKey: .format)) ?? nil
-                quantization =
-                    (try? container.decodeIfPresent(Quantization.self, forKey: .quantization)) ?? nil
+                format = container.decodeOptional(String.self, forKey: .format)
+                quantization = container.decodeOptional(Quantization.self, forKey: .quantization)
             }
         }
 

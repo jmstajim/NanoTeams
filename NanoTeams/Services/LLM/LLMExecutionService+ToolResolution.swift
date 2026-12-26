@@ -649,92 +649,128 @@ extension LLMExecutionService {
         exploratorySearchEnabled: Bool
     ) -> [ToolSchema] {
 
-        // 3. Build the candidate set from the LIVE handler registry — the
-        // authoritative list of tools that actually have runnable handlers —
-        // overlaid with any persisted user customizations (edited descriptions
-        // in tools.json). Sourcing availability from the persisted snapshot
-        // alone is unsafe: tools.json lags the bundled set until a version-bump
-        // reconcile or explicit save runs, so a freshly added tool (e.g. the
-        // Autovisor management tools) is absent from the snapshot and would
-        // be silently dropped here — the model calls it and hits
-        // `tool_not_authorized` even though its handler is registered and
-        // runnable. The same gap silently drops the `ask_supervisor` /
-        // delegation auto-injections below (all sourced from `allTools`). Then
-        // strip control-flow tools that have a dedicated invocation path.
+        var candidates = buildToolCandidateSet(allowedIDs: allowedIDs)
+        let isAutovisor = team?.templateID == AutovisorConstants.teamTemplateID || isAutovisorManagerRole
+        let askSupervisorAllowed = team?.settings.supervisorMode != .off
+
+        stripScopeGatedTools(
+            &candidates.allowedTools,
+            isAutovisorManagerRole: isAutovisorManagerRole,
+            team: team
+        )
+        stripEnvironmentGatedTools(
+            &candidates.allowedTools,
+            selectedScheme: selectedScheme,
+            isVisionConfigured: isVisionConfigured,
+            approval: approval
+        )
+        customizeDynamicToolSchemas(
+            &candidates.allowedTools,
+            allTeams: allTeams,
+            autovisorTeamPolicy: autovisorTeamPolicy,
+            exploratorySearchEnabled: exploratorySearchEnabled
+        )
+        autoInjectAskSupervisor(
+            &candidates.allowedTools,
+            allTools: candidates.allTools,
+            roleDefinition: roleDefinition,
+            team: team,
+            askSupervisorAllowed: askSupervisorAllowed
+        )
+        pairAskSupervisorTools(
+            &candidates.allowedTools,
+            allTools: candidates.allTools,
+            askSupervisorAllowed: askSupervisorAllowed
+        )
+        injectCreateArtifactSchema(&candidates.allowedTools, roleDefinition: roleDefinition)
+        injectDelegationPack(
+            &candidates.allowedTools,
+            allTools: candidates.allTools,
+            roleDefinition: roleDefinition,
+            team: team,
+            allTeams: allTeams
+        )
+        applyAutovisorAndModeGates(
+            &candidates.allowedTools,
+            allTools: candidates.allTools,
+            isAutovisor: isAutovisor,
+            askSupervisorAllowed: askSupervisorAllowed,
+            humanPresent: approval.humanPresent,
+            macOSPolicy: macOSPolicy
+        )
+        // 9. External MCP tools, appended after every built-in one to keep segment-0 prefix stable.
+        return candidates.allowedTools + mcpToolSchemas(allowedIDs: allowedIDs, mcpTools: mcpTools)
+    }
+
+    private struct ToolCandidateSet {
+        let allTools: [ToolSchema]
+        var allowedTools: [ToolSchema]
+    }
+
+    private nonisolated static func buildToolCandidateSet(allowedIDs: Set<String>) -> ToolCandidateSet {
+        // 3. Build the candidate set from the LIVE handler registry overlaid with persisted overrides.
         let persistedByName = Dictionary(
             ToolDefinitionRegistry.shared.allToolSchemas().map { ($0.name, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         let allTools = ToolHandlerRegistry.allSchemas.map { persistedByName[$0.name] ?? $0 }
         let unavailable = ToolHandlerRegistry.unavailableToRoles
-        var allowedTools = allTools.filter { toolDef in
+        let allowedTools = allTools.filter { toolDef in
             allowedIDs.contains(toolDef.name) && !unavailable.contains(toolDef.name)
         }
+        return ToolCandidateSet(allTools: allTools, allowedTools: allowedTools)
+    }
 
-        let tn = ToolNames.self
-
-        // 3.0 Delegation tools (`delegate_to_team` + the 3 companions) NEVER come
-        // from `toolIDs` — they auto-inject in step 7 from delegation settings.
-        // Filter them out here defensively so any legacy `toolIDs` carrying them
-        // (pre-migration boot, hand-edited JSON, mid-rewire test fixtures) doesn't
-        // bypass the `delegationEnabled` gate. Legacy literal `"list_teams"` is
-        // also stripped — the tool was removed (catalog now embeds inline in
-        // `delegate_to_team`'s description), but stale `teams.json` may still
-        // carry it.
+    private nonisolated static func stripScopeGatedTools(
+        _ allowedTools: inout [ToolSchema],
+        isAutovisorManagerRole: Bool,
+        team: Team?
+    ) {
+        // 3.0 Delegation tools and 3.0d macOS integration tools always come from auto-injection.
         allowedTools.removeAll { ToolHandlerRegistry.delegationToolsExcludedFromToolIDs.contains($0.name) }
+        allowedTools.removeAll { ToolNames.macOSIntegrationTools.contains($0.name) }
 
-        // 3.0b The ten management tools DEFINE the Autovisor manager and mean nothing on any
-        // other role: their `ToolSignal`s are interpreted only by the manager's step loop, and
-        // `set_work_folder_context` rewrites the context every role reads on a team whose prompt carries it. A
-        // generated or hand-edited `toolIDs` could carry them until 2026-09-06 (the generator
-        // validated against the whole registry), so this is the structural backstop —
-        // the mirror of step 8, which strips `ask_supervisor` from the manager. Not
-        // `availableToRoles = false`: step 3 above would then strip them from the manager too.
+        // 3.0b Management tools belong exclusively to the Autovisor manager role/team.
         if !isAutovisorManagerRole, team?.templateID != AutovisorConstants.teamTemplateID {
             let managerOnly = Set(AutovisorConstants.managerMandatoryToolIDs)
             allowedTools.removeAll { managerOnly.contains($0.name) }
         }
+        stripCollaborationToolsWithoutPartners(&allowedTools, team: team)
+    }
 
-        // 3.0c A team that cannot hold a meeting holds none of the tools that convene
-        // one: `request_team_meeting`, and `request_changes`, whose vote IS a meeting.
-        // Structural, like 3.0b — the dispatcher refuses the call too, but the model
-        // should never be offered a tool the team has turned off (`TeamSettings.meetingsEnabled`)
-        // or has nobody to use with (`Team.meetingAvailability == .noPartner` — a
-        // single-role team, whose only possible reply was "No valid participants").
-        if let team, !team.canHoldMeetings {
-            allowedTools.removeAll { $0.name == tn.requestTeamMeeting || $0.name == tn.requestChanges }
+    private nonisolated static func stripCollaborationToolsWithoutPartners(
+        _ allowedTools: inout [ToolSchema],
+        team: Team?
+    ) {
+        guard let team else { return }
+        // 3.0c Withhold meeting/change-request tools when meetings are off or lack a partner.
+        if !team.canHoldMeetings {
+            allowedTools.removeAll {
+                $0.name == ToolNames.requestTeamMeeting || $0.name == ToolNames.requestChanges
+            }
         }
-        // `ask_teammate` under the same partner rule (`Team.hasTeammatePartner`), but not
-        // under the meetings switch: switching meetings off leaves consultations alone.
-        // The Supervisor is never a consultable teammate, so a single-role team has no
-        // addressee at all — until 2026-09-07 its "partner" was an LLM answering AS the
-        // Supervisor through the `supervisorCanBeInvited` seat.
-        if let team, !team.hasTeammatePartner {
-            allowedTools.removeAll { $0.name == tn.askTeammate }
+        if !team.hasTeammatePartner {
+            allowedTools.removeAll { $0.name == ToolNames.askTeammate }
         }
+    }
 
-        // 3.0d Native macOS integration tools (`macos_calendar`, `macos_reminders`, `macos_contacts`)
-        // NEVER come from stored `toolIDs` — they are auto-injected in step 8c exclusively for
-        // Autovisor, driven live by `MacOSIntegrationPolicy` (no double toggle in Role Editor).
-        allowedTools.removeAll { ToolNames.macOSIntegrationTools.contains($0.name) }
-
-        // 3.1 Dynamic filtering based on project settings
+    private nonisolated static func stripEnvironmentGatedTools(
+        _ allowedTools: inout [ToolSchema],
+        selectedScheme: String?,
+        isVisionConfigured: Bool,
+        approval: ToolApprovalAvailability
+    ) {
+        // 3.1 Xcode build/test tools require a configured scheme.
         if selectedScheme == nil {
-            allowedTools.removeAll { $0.name == tn.runXcodebuild || $0.name == tn.runXcodetests }
+            allowedTools.removeAll {
+                $0.name == ToolNames.runXcodebuild || $0.name == ToolNames.runXcodetests
+            }
         }
-
-        // 3.2 Remove analyze_image if no vision model is configured
+        // 3.2 Vision tool requires a configured vision model.
         if !isVisionConfigured {
-            allowedTools.removeAll { $0.name == tn.analyzeImage }
+            allowedTools.removeAll { $0.name == ToolNames.analyzeImage }
         }
-
-        // 3.2-bis Withhold the computer-use tools no call of which could run in THIS run
-        // (`ApprovalGatedAvailability.forComputerUse`): all five when the feature is Off or
-        // when Manual has nobody to confirm the first capture; the mutating trio when
-        // Semi-automatic has nobody to approve a click / type / key. The permission gate
-        // refuses every such action at runtime anyway, but an advertised schema is a model
-        // turn spent on the refusal, every iteration (KNOWN_ISSUES B3). No default for
-        // `approval`: an implicit "feature off" once hid a preview↔wire divergence.
+        // 3.2-bis Withhold computer-use tools that cannot run under the current approval state.
         switch approval.computerUse {
         case .withheld:
             let computerUse: Set<String> = ToolHandlerRegistry.computerUseTools
@@ -745,231 +781,154 @@ extension LLMExecutionService {
         case .available:
             break
         }
-
-        // 3.2-ter Withhold `bash` + `bash_output` when no command could run
-        // (`ApprovalGatedAvailability.forBash`): mode Off, or Manual with nobody to approve
-        // — Manual asks ABOVE the read-only bypass, so even `ls` waits for a human there.
-        // Semi-automatic keeps the tool with no human: its read-only commands run, and the
-        // gate refuses the rest per command, which a per-tool strip cannot express.
+        // 3.2-ter Withhold `bash` + `bash_output` when no command could run.
         if approval.bash.isWithheld {
             let shell: Set<String> = ToolHandlerRegistry.shellTools
             allowedTools.removeAll { shell.contains($0.name) }
         }
+    }
 
-        // 3.3 Autovisor: embed the team catalog inline in create_managed_task's
-        // description (per-build, same pattern as delegate_to_team) so the manager knows
-        // valid team_ids. Only the hidden Manager role carries create_managed_task.
-        if let idx = allowedTools.firstIndex(where: { $0.name == tn.createManagedTask }) {
-            allowedTools[idx] = CreateManagedTaskTool.buildSchema(
+    private nonisolated static func customizeDynamicToolSchemas(
+        _ allowedTools: inout [ToolSchema],
+        allTeams: [Team],
+        autovisorTeamPolicy: AutovisorTeamPolicy,
+        exploratorySearchEnabled: Bool
+    ) {
+        // 3.3 Embed team catalog inline in `create_managed_task`.
+        if let index = allowedTools.firstIndex(where: { $0.name == ToolNames.createManagedTask }) {
+            allowedTools[index] = CreateManagedTaskTool.buildSchema(
                 allTeams: allTeams, policy: autovisorTeamPolicy)
         }
-
-        // 3.3b Omit `exploratory` from `search`'s schema when exploratory search is disabled so
-        // segment 0 does not advertise an off-by-settings parameter (T7 / KF5 / R4.1.1).
+        // 3.3b Omit `exploratory` from `search` when exploratory search is disabled.
         if !exploratorySearchEnabled,
-           let idx = allowedTools.firstIndex(where: { $0.name == tn.search }) {
-            allowedTools[idx] = SearchTool.buildSchema(exploratoryEnabled: false)
+           let index = allowedTools.firstIndex(where: { $0.name == ToolNames.search }) {
+            allowedTools[index] = SearchTool.buildSchema(exploratoryEnabled: false)
         }
+    }
 
-        // 4. Auto-inject ask_supervisor for non-producing, non-observer roles —
-        // EXCEPT the Autovisor. The manager IS the top Supervisor (no one to
-        // escalate to); under autonomous mode its own ask_supervisor would just be
-        // auto-answered in a self-loop. The human steers it by messaging it instead.
-        // And EXCEPT a team whose Ask Supervisor mode is Off: no role asks (the
-        // explicit-`toolIDs` half of that rule is the strip beside step 8).
-        //
-        // The PLAIN ask alone here; the questionnaire arrives beside it from step 4-bis,
-        // which pairs the two in both directions. One injection site rather than two
-        // (2026-09-10): a role whose toolset NAMES `ask_supervisor` — a generated, imported
-        // or hand-edited PRODUCING role — never reaches this branch at all, so a pair minted
-        // here would have covered only the roles that list nothing.
-        let askSupervisorAllowed = team?.settings.supervisorMode != .off
-        if let roleDefinition, roleDefinition.shouldAutoInjectAskSupervisor,
-           askSupervisorAllowed,
-           team?.templateID != AutovisorConstants.teamTemplateID {
-            if let supervisorTool = allTools.first(where: { $0.name == tn.askSupervisor }) {
-                if !allowedTools.contains(where: { $0.name == tn.askSupervisor }) {
-                    allowedTools.append(supervisorTool)
-                }
-            }
+    private nonisolated static func autoInjectAskSupervisor(
+        _ allowedTools: inout [ToolSchema],
+        allTools: [ToolSchema],
+        roleDefinition: TeamRoleDefinition?,
+        team: Team?,
+        askSupervisorAllowed: Bool
+    ) {
+        // 4. Auto-inject plain `ask_supervisor` for non-producing, non-observer roles except Autovisor.
+        guard let roleDefinition,
+              roleDefinition.shouldAutoInjectAskSupervisor,
+              askSupervisorAllowed,
+              team?.templateID != AutovisorConstants.teamTemplateID,
+              !allowedTools.contains(where: { $0.name == ToolNames.askSupervisor }),
+              let supervisorTool = allTools.first(where: { $0.name == ToolNames.askSupervisor }) else {
+            return
         }
+        allowedTools.append(supervisorTool)
+    }
 
-        // 4-bis. The two supervisor-ask tools travel as a PAIR, in both directions: a schema
-        // carrying either one gets the other beside it.
-        //
-        // form ⇒ plain ask, because three texts read the plain name and only it —
-        // `SystemTemplates.stepEnding` (via `canAskSupervisor`),
-        // `LoopRecoveryPolicy.escalationChannel`, and the consultation note — so a role
-        // holding the form alone would be told it has no way to ask while its schema offers a
-        // tool that parks the step. Pairing here makes the invariant structural and leaves
-        // those three reading one name; `TeamValidationService.validateSupervisorAskTools`
-        // tells the user their stored toolset is the shape that needed healing.
-        //
-        // plain ask ⇒ form (2026-09-10), because a role that may interrupt the human may
-        // interrupt them with several decisions at once, and the questionnaire is the cheaper
-        // interruption of the two — one park carrying every open question, each with the
-        // answers the role already thinks likely. The bundled templates hand out the pair, but
-        // a toolset the app did not author does not: `TeamGenerationService` teaches the model
-        // one escalation name, an imported team carries whatever its file said, and a role
-        // hand-edited in the Tools tab carries whatever was ticked. Every one of those holds
-        // `ask_supervisor` and would otherwise never see a form, and the ones that hold it
-        // most are PRODUCING roles — which step 4 above skips by construction.
-        //
-        // Placed with the injections rather than after the strips — measured (mutation `s4`,
-        // 2026-09-10) as a readability choice and not an invariant: the strips remove BOTH
-        // names, so a pairing placed below them would find nothing to pair. Keeping it here
-        // leaves those two strips the last word on what ships, which is what their own
-        // comments claim. Order is deterministic (each name appends at most once, in this
-        // fixed sequence): `toolIDs` order reaches segment-0 prompt bytes, and a per-launch
-        // shuffle there would re-prefill the KV cache on every launch.
-        if askSupervisorAllowed {
-            let hasPlainAsk = allowedTools.contains { $0.name == tn.askSupervisor }
-            let hasForm = allowedTools.contains { $0.name == tn.askSupervisorForm }
-            if hasForm, !hasPlainAsk,
-               let plainAsk = allTools.first(where: { $0.name == tn.askSupervisor }) {
-                allowedTools.append(plainAsk)
-            }
-            if hasPlainAsk, !hasForm,
-               let form = allTools.first(where: { $0.name == tn.askSupervisorForm }) {
-                allowedTools.append(form)
-            }
+    private nonisolated static func pairAskSupervisorTools(
+        _ allowedTools: inout [ToolSchema],
+        allTools: [ToolSchema],
+        askSupervisorAllowed: Bool
+    ) {
+        // 4-bis. Keep `ask_supervisor` and `ask_supervisor_form` paired in deterministic order.
+        guard askSupervisorAllowed else { return }
+        let hasPlainAsk = allowedTools.contains { $0.name == ToolNames.askSupervisor }
+        let hasForm = allowedTools.contains { $0.name == ToolNames.askSupervisorForm }
+        if hasForm, !hasPlainAsk,
+           let plainAsk = allTools.first(where: { $0.name == ToolNames.askSupervisor }) {
+            allowedTools.append(plainAsk)
         }
-
-        // 5. Inject create_artifact for roles that produce artifacts, built per-role
-        // (`CreateArtifactTool.buildSchema`) so the deliverable names are constrained on
-        // the `name` parameter as a JSON-schema enum — the same at-the-decision-point
-        // pattern as `delegate_to_team` (step 7); `## Deliverables` and the closing user
-        // turn carry the names in prose, so the description does not repeat them (R3.4.2).
-        // REPLACE in place when the role's stored `toolIDs` already carries the static
-        // schema (a generated or hand-edited toolset), as step 3.3 does for
-        // `create_managed_task`: until 2026-09-06 that case kept the static schema, whose
-        // `name` has no enum and whose description promised the names were "appended here".
-        if let roleDefinition,
-           !roleDefinition.dependencies.producesArtifacts.isEmpty,
-           !roleDefinition.isSupervisor {
-            let built = CreateArtifactTool.buildSchema(role: roleDefinition)
-            if let idx = allowedTools.firstIndex(where: { $0.name == tn.createArtifact }) {
-                allowedTools[idx] = built
-            } else {
-                allowedTools.append(built)
-            }
+        if hasPlainAsk, !hasForm,
+           let form = allTools.first(where: { $0.name == ToolNames.askSupervisorForm }) {
+            allowedTools.append(form)
         }
+    }
 
-        // 6. (retired 2026-09-06) `conclude_meeting` is no longer injected into a STEP
-        // schema: it is `availableToRoles == false` and reaches only the meeting
-        // coordinator's MEETING turns through `MeetingCoordinator.speakerTools`.
-
-        // 7. Auto-inject the full 4-tool delegation pack when the role's
-        // delegation is enabled — peer-level with Supervisor AND has at least
-        // one configured target (whitelisted team OR generated permission).
-        // Settings are the single source of truth — `toolIDs` no longer carries
-        // `delegate_to_team`; the tool is delivered to the LLM only when usable.
-        //
-        // `delegate_to_team`'s schema is built per-role via
-        // `DelegateToTeamTool.buildSchema(role:allTeams:)` so the team catalog
-        // (filtered by `allowedDelegationTeamIDs`, with the `"generated"`
-        // sentinel appended iff allowed) is embedded inline in the description.
-        // This replaces the old `list_teams` discovery round-trip.
-        //
-        // The pack is mandatory as a unit:
-        //   - `delegate_to_team` — the entry point (catalog inline in description)
-        //   - `cancel_delegation` / `resume_delegation` / `forward_to_team` —
-        //     pause-and-decide control plane needed when `delegate_to_team`
-        //     returns with `status: "paused_by_supervisor"`. Without these
-        //     companions the role can't react to a Supervisor interrupt
-        //     during an in-flight delegation.
-        if let roleDefinition, let team, team.delegationEnabled(for: roleDefinition) {
-            // `delegationEnabled` only checks `hasDelegationConfigured` (i.e.
-            // whitelist non-empty OR generated permission). It does NOT check
-            // that whitelisted teams still EXIST in the catalog or are
-            // delegatable (chat-mode teams are filtered). If every whitelisted
-            // team has been deleted AND generated permission is off, injecting
-            // the pack would give the LLM a tool it can never call successfully
-            // — every invocation would hit `delegationDenied` at the handler
-            // and the LLM has no signal that its catalog is empty. Skip the
-            // entire pack in that case (companions are nonsensical without an
-            // active delegation entry point). `TeamValidationService.noDelegationTargets`
-            // already surfaces this configuration mistake at validation time;
-            // this guard is the runtime defense.
-            let allowedSet = Set(roleDefinition.allowedDelegationTeamIDs)
-            let hasUsableTeam = allTeams.contains { allowedSet.contains($0.id) && !$0.isChatMode }
-            let hasUsableTarget = hasUsableTeam || roleDefinition.allowDelegationToGeneratedTeams
-            if hasUsableTarget {
-                if !allowedTools.contains(where: { $0.name == tn.delegateToTeam }) {
-                    allowedTools.append(DelegateToTeamTool.buildSchema(role: roleDefinition, allTeams: allTeams))
-                }
-                let companionPack = [
-                    tn.cancelDelegation,
-                    tn.resumeDelegation,
-                    tn.forwardToTeam,
-                ]
-                for toolName in companionPack {
-                    guard !allowedTools.contains(where: { $0.name == toolName }) else { continue }
-                    guard let schema = allTools.first(where: { $0.name == toolName }) else { continue }
-                    allowedTools.append(schema)
-                }
-            }
+    private nonisolated static func injectCreateArtifactSchema(
+        _ allowedTools: inout [ToolSchema],
+        roleDefinition: TeamRoleDefinition?
+    ) {
+        // 5. Build `create_artifact` per role so deliverable names are constrained as an enum.
+        guard let roleDefinition,
+              !roleDefinition.dependencies.producesArtifacts.isEmpty,
+              !roleDefinition.isSupervisor else {
+            return
         }
+        let built = CreateArtifactTool.buildSchema(role: roleDefinition)
+        if let index = allowedTools.firstIndex(where: { $0.name == ToolNames.createArtifact }) {
+            allowedTools[index] = built
+        } else {
+            allowedTools.append(built)
+        }
+    }
 
-        // 8. Autovisor hard gate: the manager IS the top Supervisor — no tool that parks on
-        // a Supervisor (`ToolNames.supervisorAskTools`, the questionnaire included: it parks
-        // the step exactly as the plain question does, and the manager is the one role with
-        // nobody above it to clear a park) may EVER ship in its schema, regardless of origin
-        // (planted stored toolIDs, the roleDefinition-miss fallback, or any future
-        // auto-inject step — step 4-bis included). The step-4 gate only refuses to ADD the
-        // tool; this strip is the structural guarantee, mirroring the step-3.0 delegation
-        // strip. Keyed on BOTH the team
-        // templateID and the role's builtin id so a stored team that lost its
-        // templateID still strips (the builtin `.autovisor` survives via
-        // `Role.fromDefinition`'s systemRoleID resolution), and `team == nil` is
-        // covered by the role arm. Runtime rejection follows for free:
-        // `allowedToolNames` in +ToolIteration derives from this schema set, so a
-        // hallucinated call gets `tool_not_authorized` with NO signal — the
-        // supervisorQuestion machinery (self-answer loop / un-wakeable park) can't
-        // fire. Residual: team == nil AND a `.custom` role identity would still take
-        // the generic custom fallback, but the manager's runtime step role is always
-        // the builtin `.autovisor`, and with no team the step fails at the engine.
-        let isAutovisor = team?.templateID == AutovisorConstants.teamTemplateID || isAutovisorManagerRole
+    private nonisolated static func injectDelegationPack(
+        _ allowedTools: inout [ToolSchema],
+        allTools: [ToolSchema],
+        roleDefinition: TeamRoleDefinition?,
+        team: Team?,
+        allTeams: [Team]
+    ) {
+        // 7. Auto-inject the 4-tool delegation pack when enabled and at least one target is usable.
+        guard let roleDefinition,
+              let team,
+              team.delegationEnabled(for: roleDefinition),
+              hasUsableDelegationTarget(for: roleDefinition, allTeams: allTeams) else {
+            return
+        }
+        if !allowedTools.contains(where: { $0.name == ToolNames.delegateToTeam }) {
+            allowedTools.append(DelegateToTeamTool.buildSchema(role: roleDefinition, allTeams: allTeams))
+        }
+        let companionPack = [
+            ToolNames.cancelDelegation,
+            ToolNames.resumeDelegation,
+            ToolNames.forwardToTeam,
+        ]
+        for toolName in companionPack {
+            guard !allowedTools.contains(where: { $0.name == toolName }),
+                  let schema = allTools.first(where: { $0.name == toolName }) else { continue }
+            allowedTools.append(schema)
+        }
+    }
+
+    private nonisolated static func hasUsableDelegationTarget(
+        for roleDefinition: TeamRoleDefinition,
+        allTeams: [Team]
+    ) -> Bool {
+        if roleDefinition.allowDelegationToGeneratedTeams { return true }
+        let allowedSet = Set(roleDefinition.allowedDelegationTeamIDs)
+        return allTeams.contains { allowedSet.contains($0.id) && !$0.isChatMode }
+    }
+
+    private nonisolated static func applyAutovisorAndModeGates(
+        _ allowedTools: inout [ToolSchema],
+        allTools: [ToolSchema],
+        isAutovisor: Bool,
+        askSupervisorAllowed: Bool,
+        humanPresent: Bool,
+        macOSPolicy: MacOSIntegrationPolicy
+    ) {
+        // 8. Autovisor hard gate: strip supervisor-ask tools; on interactive passes offer only the form.
         if isAutovisor {
             allowedTools.removeAll { ToolNames.supervisorAskTools.contains($0.name) }
-            // On interactive passes initiated by a Supervisor message (`humanPresent == true`),
-            // dynamically inject ONLY `ask_supervisor_form` (step 4-bis already ran above, so
-            // plain `ask_supervisor` is never auto-paired). Background/scheduled passes keep
-            // both tools stripped so unattended runs can never park on an absent Supervisor.
-            if approval.humanPresent,
-               let formTool = allTools.first(where: { $0.name == tn.askSupervisorForm }) {
+            if humanPresent,
+               let formTool = allTools.first(where: { $0.name == ToolNames.askSupervisorForm }) {
                 allowedTools.append(formTool)
             }
         }
-
-        // 8b. Ask Supervisor mode Off — the explicit-`toolIDs` half of step 4's rule: a
-        // role that lists a parking tool itself loses it too, the questionnaire included
-        // (Off means nobody is there to answer, whichever shape the question takes; this is
-        // also what undoes step 4-bis's pairing). Only the tools move;
-        // every escalation the APP owns (loop caps, approval cards) still waits for the
-        // human, exactly as under `.manual` — see the `SupervisorMode` contract.
+        // 8b. Ask Supervisor mode Off strips both parking tools regardless of explicit `toolIDs`.
         if !askSupervisorAllowed {
             allowedTools.removeAll { ToolNames.supervisorAskTools.contains($0.name) }
         }
-
-        // 8c. Native macOS integrations (Autovisor only), appended at the tail before MCP tools
-        // in deterministic order so turning an integration on/off does not shift prior built-ins.
+        // 8c. Native macOS integrations (Autovisor only), appended deterministically before MCP tools.
         if isAutovisor {
             let macOSSchemas = [
-                MacOSCalendarTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
-                MacOSRemindersTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
-                MacOSContactsTool.buildSchema(policy: macOSPolicy, humanPresent: approval.humanPresent),
+                MacOSCalendarTool.buildSchema(policy: macOSPolicy, humanPresent: humanPresent),
+                MacOSRemindersTool.buildSchema(policy: macOSPolicy, humanPresent: humanPresent),
+                MacOSContactsTool.buildSchema(policy: macOSPolicy, humanPresent: humanPresent),
             ].compactMap { $0 }
             allowedTools.append(contentsOf: macOSSchemas)
         }
-
-        // 9. External MCP tools, appended after every built-in one.
-        //
-        // The steps above never see them: an MCP tool is not a `ToolHandler`, so it is in
-        // none of the sets `ToolHandlerRegistry.allTypes` feeds and none of the strips can
-        // name it. What the role's `toolIDs` carries is a GRANT — one tool's model-facing
-        // name, or `mcp__<slug>` for a whole server — and `mcpToolSchemas` is what expands it.
-        return allowedTools + mcpToolSchemas(allowedIDs: allowedIDs, mcpTools: mcpTools)
     }
 
     /// The MCP tools a role's grants reach, as schemas, in the snapshot's own (slug, name)

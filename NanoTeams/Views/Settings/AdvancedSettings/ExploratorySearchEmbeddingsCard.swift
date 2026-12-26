@@ -62,8 +62,18 @@ struct ExploratorySearchEmbeddingsCard: View {
             info: "Embeddings let Exploratory Search surface translations, synonyms, and related terms — computed once after index build, reused on every query."
         ) {
             LLMEndpointEditor(
-                baseURL: baseURLBinding,
-                modelName: modelNameBinding,
+                baseURL: overrideStringBinding(
+                    storedPath: \.baseURLString,
+                    field: \.baseURLString,
+                    canonicalDefault: Self.canonicalDefaultURL,
+                    trimSet: .whitespaces
+                ),
+                modelName: overrideStringBinding(
+                    storedPath: \.modelName,
+                    field: \.modelName,
+                    canonicalDefault: Self.canonicalDefaultModel,
+                    trimSet: .whitespacesAndNewlines
+                ),
                 apiToken: $apiToken,
                 urlPrompt: Self.urlPlaceholder,
                 emptyModelLabel: emptyModelLabel,
@@ -226,32 +236,21 @@ struct ExploratorySearchEmbeddingsCard: View {
     private static let canonicalDefaultModel: String =
         EmbeddingConfig.defaultNomicLMStudio.modelName
 
-    private var baseURLBinding: Binding<String> {
+    private func overrideStringBinding(
+        storedPath: KeyPath<EmbeddingConfig, String>,
+        field: WritableKeyPath<OverrideFields, String?>,
+        canonicalDefault: String,
+        trimSet: CharacterSet
+    ) -> Binding<String> {
         Binding(
             get: {
-                let stored = config.exploratorySearchEmbeddingConfig?.baseURLString ?? ""
-                return stored == Self.canonicalDefaultURL ? "" : stored
+                let stored = config.exploratorySearchEmbeddingConfig?[keyPath: storedPath] ?? ""
+                return stored == canonicalDefault ? "" : stored
             },
             set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespaces)
-                let normalized: String? = (trimmed.isEmpty
-                    || trimmed == Self.canonicalDefaultURL) ? nil : trimmed
-                updateConfig(\.baseURLString, normalized)
-            }
-        )
-    }
-
-    private var modelNameBinding: Binding<String> {
-        Binding(
-            get: {
-                let stored = config.exploratorySearchEmbeddingConfig?.modelName ?? ""
-                return stored == Self.canonicalDefaultModel ? "" : stored
-            },
-            set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalized: String? = (trimmed.isEmpty
-                    || trimmed == Self.canonicalDefaultModel) ? nil : trimmed
-                updateConfig(\.modelName, normalized)
+                let trimmed = newValue.trimmingCharacters(in: trimSet)
+                let normalized: String? = (trimmed.isEmpty || trimmed == canonicalDefault) ? nil : trimmed
+                updateConfig(field, normalized)
             }
         )
     }
@@ -274,7 +273,7 @@ struct ExploratorySearchEmbeddingsCard: View {
     /// without writing out both fields every time. Starts from the current
     /// persisted override (or empty if none); rebuilds an `EmbeddingConfig`
     /// when both fields are set, or returns `nil` when the user cleared them.
-    private struct OverrideFields {
+    struct OverrideFields {
         var baseURLString: String?
         var modelName: String?
 

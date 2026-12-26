@@ -40,6 +40,21 @@ final class HostedMCPClientTokenFileTests: XCTestCase {
         XCTAssertFalse(HostedMCPClientTokenFile.folderRelativePath.hasPrefix(".nanoteams"))
     }
 
+    func testWrite_whenFolderPathIsRegularFile_throwsFolderNotWritable() throws {
+        let configDir = home.appendingPathComponent(".config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let blocker = configDir.appendingPathComponent("nanoteams")
+        try Data("not a directory".utf8).write(to: blocker)
+
+        XCTAssertThrowsError(
+            try HostedMCPClientTokenFile(home: home).write(token: token, shortID: "a4c36525")
+        ) { error in
+            guard case HostedMCPClientTokenFileError.folderNotWritable = error else {
+                return XCTFail("expected folderNotWritable, got \(error)")
+            }
+        }
+    }
+
     /// The id becomes a path component: anything but the store's eight ASCII hex digits names no
     /// file — a traversal, a separator, the fullwidth digits `Character.isHexDigit` accepts.
     func testLocation_refusesAnIdThatIsNotEightHexDigits() {

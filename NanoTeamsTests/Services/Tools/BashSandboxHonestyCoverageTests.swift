@@ -77,10 +77,10 @@ final class BashSandboxHonestyCoverageTests: XCTestCase {
 
     private func successData(_ json: String) -> [String: Any]? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["ok"] as? Bool == true
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["ok"] as? Bool == true
         else { return nil }
-        return obj["data"] as? [String: Any]
+        return object["data"] as? [String: Any]
     }
 
     // MARK: - The discriminator

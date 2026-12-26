@@ -16,7 +16,7 @@ struct BashAccessRulesTable: View {
     }
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: Spacing.l, verticalSpacing: Spacing.s) {
+        Grid(alignment: .leading, horizontalSpacing: Spacing.large, verticalSpacing: Spacing.small) {
             GridRow {
                 Text("Folder")
                     .font(Typography.caption)
@@ -31,25 +31,25 @@ struct BashAccessRulesTable: View {
                     .gridColumnAlignment(.center)
             }
 
-            row("Work folder", "Your project files",
+            row(name: "Work folder", subtitle: "Your project files",
                 read: .editable($permissions.workFolderRead),
                 write: .editable($permissions.workFolderWrite))
-            row("Temp directories", "TMPDIR, /private/tmp",
+            row(name: "Temp directories", subtitle: "TMPDIR, /private/tmp",
                 read: .editable($permissions.tempRead),
                 write: .editable($permissions.tempWrite))
-            row("Credential stores", "~/.ssh, ~/.aws, Keychain, .netrc, agent configs",
+            row(name: "Credential stores", subtitle: "~/.ssh, ~/.aws, Keychain, .netrc, agent configs",
                 read: .editable($permissions.credentialRead),
                 write: .blocked)
-            row("Home folder", "Your user folder (~), outside the project",
+            row(name: "Home folder", subtitle: "Your user folder (~), outside the project",
                 read: .editable($permissions.homeRead),
                 write: .editable($permissions.homeWrite))
-            row("Everything else", "System paths outside home + the project",
+            row(name: "Everything else", subtitle: "System paths outside home + the project",
                 read: .editable($permissions.everythingElseRead),
                 write: .editable($permissions.everythingElseWrite))
         }
     }
 
-    private func row(_ name: String, _ subtitle: String, read: Cell, write: Cell) -> some View {
+    private func row(name: String, subtitle: String, read: Cell, write: Cell) -> some View {
         GridRow {
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(Typography.subheadline)

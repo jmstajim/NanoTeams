@@ -33,18 +33,26 @@ extension RoleExecutionStatus {
     ]
     var color: Color { Colors.themed(Self.colorMap[self] ?? \.neutral) }
 
+    func resolveContextual<Value>(
+        isInMeeting: Bool,
+        isPaused: Bool,
+        meeting: Value,
+        paused: Value,
+        fallback: Value
+    ) -> Value {
+        if isInMeeting { return meeting }
+        if isPaused && self == .working { return paused }
+        return fallback
+    }
+
     /// Contextual display name with meeting/paused overrides.
     func displayName(isInMeeting: Bool, isPaused: Bool) -> String {
-        if isInMeeting { return "In Meeting" }
-        if isPaused && self == .working { return "Paused" }
-        return displayName
+        resolveContextual(isInMeeting: isInMeeting, isPaused: isPaused, meeting: "In Meeting", paused: "Paused", fallback: displayName)
     }
 
     /// Contextual display color with meeting/paused overrides.
     func displayColor(isInMeeting: Bool, isPaused: Bool) -> Color {
-        if isInMeeting { return Colors.purple }
-        if isPaused && self == .working { return Colors.warning }
-        return color
+        resolveContextual(isInMeeting: isInMeeting, isPaused: isPaused, meeting: Colors.purple, paused: Colors.warning, fallback: color)
     }
 
     var nodeStyle: RoleNodeStyle {

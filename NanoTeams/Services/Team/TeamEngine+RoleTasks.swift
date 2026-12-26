@@ -227,45 +227,59 @@ extension TeamEngine {
     ///   answers, and treating the second as the first is a 10 Hz spin with no `.done` and
     ///   no `.failed` at the end of it.
     @discardableResult
-    func startRoles(roleIDs: [String]) async -> [String] {
+    private func launchRoles(
+        roleIDs: [String],
+        beforePrepare: (@MainActor (String, any TeamEngineStore) async -> Void)? = nil,
+        stepNotFoundMessage: (@Sendable (String) -> String)? = nil
+    ) async -> [String] {
         guard let store else { return [] }
-
         var started: [String] = []
         for roleID in roleIDs {
             guard !Task.isCancelled else { break }
-            // Skip if already executing. `hasLiveRoleTask` is believable because
-            // `launchRoleTask` evicts a finished record; the older `roleTasks[roleID] != nil`
-            // form skipped a role whose previous execution had merely RETURNED, which under a
-            // cap meant the same role won the only slot on every pass and never used it.
             if hasLiveRoleTask(roleID) { continue }
-
-            // Update status to working
             await store.updateRoleStatus(roleID: roleID, status: .working)
             guard !Task.isCancelled else { break }
             onRoleStatusChanged?(roleID, .working)
             started.append(roleID)
-
-            // Create step if needed and start execution
-            launchRoleTask(roleID: roleID) { engine, store in
-                guard !Task.isCancelled else { return }
-                guard let stepID = await store.findOrCreateStep(roleID: roleID) else {
-                    guard !Task.isCancelled else { return }
-                    await store.updateRoleStatus(roleID: roleID, status: .failed)
-                    engine.onRoleStatusChanged?(roleID, .failed)
-                    return
-                }
-
-                guard !Task.isCancelled else { return }
-                await store.prepareStepForExecution(stepID: stepID)
-                guard !Task.isCancelled else { return }
-                await store.runStep(stepID: stepID)
-
-                // Wait for step to complete
-                guard !Task.isCancelled else { return }
-                await engine.waitForStepCompletion(stepID: stepID, roleID: roleID)
+            launchRoleTask(roleID: roleID) { engine, taskStore in
+                await engine.runLaunchedRole(
+                    roleID: roleID, store: taskStore,
+                    beforePrepare: beforePrepare, stepNotFoundMessage: stepNotFoundMessage
+                )
             }
         }
         return started
+    }
+
+    private func runLaunchedRole(
+        roleID: String,
+        store: any TeamEngineStore,
+        beforePrepare: (@MainActor (String, any TeamEngineStore) async -> Void)?,
+        stepNotFoundMessage: (@Sendable (String) -> String)?
+    ) async {
+        guard !Task.isCancelled else { return }
+        guard let stepID = await store.findOrCreateStep(roleID: roleID) else {
+            guard !Task.isCancelled else { return }
+            await store.updateRoleStatus(roleID: roleID, status: .failed)
+            if let message = stepNotFoundMessage?(roleID) {
+                store.setLastErrorMessageForUI(message)
+            }
+            onRoleStatusChanged?(roleID, .failed)
+            return
+        }
+        guard !Task.isCancelled else { return }
+        await beforePrepare?(stepID, store)
+        guard !Task.isCancelled else { return }
+        await store.prepareStepForExecution(stepID: stepID)
+        guard !Task.isCancelled else { return }
+        await store.runStep(stepID: stepID)
+        guard !Task.isCancelled else { return }
+        await waitForStepCompletion(stepID: stepID, roleID: roleID)
+    }
+
+    @discardableResult
+    func startRoles(roleIDs: [String]) async -> [String] {
+        await launchRoles(roleIDs: roleIDs)
     }
 
     /// From the roles currently in `.revisionRequested`, returns those whose upstream
@@ -316,48 +330,17 @@ extension TeamEngine {
     ///   its task if its step can't be created — the loop catches that next iteration.)
     @discardableResult
     func startRevisionRoles(roleIDs: [String]) async -> [String] {
-        guard let store else { return [] }
-
-        var started: [String] = []
-        for roleID in roleIDs {
-            guard !Task.isCancelled else { break }
-            // The change REQUESTER is flagged `.revisionRequested` while its own step keeps
-            // running (`holdDownstreamForRevision`), and `resetStepForRevision` no-ops on a
-            // `.running` step — so without this guard a startable requester got a SECOND
-            // concurrent execution driven into one step. Named as the hazard by
-            // `EngineWakeTests.testCharacterization_holdDownstreamForRevision_leavesAPendingEngineUnstarted`.
-            if hasLiveRoleTask(roleID) { continue }
-
-            await store.updateRoleStatus(roleID: roleID, status: .working)
-            guard !Task.isCancelled else { break }
-            onRoleStatusChanged?(roleID, .working)
-            started.append(roleID)
-
-            launchRoleTask(roleID: roleID) { engine, store in
-                guard !Task.isCancelled else { return }
-                guard let stepID = await store.findOrCreateStep(roleID: roleID) else {
-                    guard !Task.isCancelled else { return }
-                    await store.updateRoleStatus(roleID: roleID, status: .failed)
-                    store.setLastErrorMessageForUI("Revision failed for '\(roleID)': step not found.")
-                    engine.onRoleStatusChanged?(roleID, .failed)
-                    return
-                }
-
+        await launchRoles(
+            roleIDs: roleIDs,
+            beforePrepare: { stepID, store in
                 // Reset the step from .done/.failed to .pending for re-execution.
                 // This also clears completedAt so it reflects the revision completion time.
-                guard !Task.isCancelled else { return }
                 await store.resetStepForRevision(stepID: stepID)
-
-                guard !Task.isCancelled else { return }
-                await store.prepareStepForExecution(stepID: stepID)
-                guard !Task.isCancelled else { return }
-                await store.runStep(stepID: stepID)
-                guard !Task.isCancelled else { return }
-                await engine.waitForStepCompletion(stepID: stepID, roleID: roleID)
+            },
+            stepNotFoundMessage: { roleID in
+                "Revision failed for '\(roleID)': step not found."
             }
-        }
-
-        return started
+        )
     }
 
     // MARK: - Step Completion

@@ -108,23 +108,39 @@ nonisolated enum MeetingChairPolicy {
         }
         var unchairable = false
         for pair in legalVotePairs(in: team) {
-            switch chair(in: team, disqualified: [pair.requesterID, pair.targetID]) {
-            case .chair(let seated):
-                byRole[seated.id, default: Standing()].canChairSomeVote = true
-                if let coordinatorID, seated.id != coordinatorID {
-                    byRole[coordinatorID, default: Standing()].displacedOnSomeVote = true
-                    byRole[coordinatorID, default: Standing()].standInIDs.insert(seated.id)
-                }
-            case .noImpartialChair:
+            if !recordPairChair(pair, in: team, coordinatorID: coordinatorID, into: &byRole) {
                 unchairable = true
             }
         }
         if unchairable {
-            for key in byRole.keys { byRole[key]?.teamHasUnchairableVotes = true }
-            for role in team.roles where !role.isSupervisor {
-                byRole[role.id, default: Standing()].teamHasUnchairableVotes = true
-            }
+            markUnchairableVotes(in: team, into: &byRole)
         }
         return Survey(byRole: byRole)
+    }
+
+    private static func recordPairChair(
+        _ pair: (requesterID: String, targetID: String),
+        in team: Team,
+        coordinatorID: String?,
+        into byRole: inout [String: Standing]
+    ) -> Bool {
+        switch chair(in: team, disqualified: [pair.requesterID, pair.targetID]) {
+        case .chair(let seated):
+            byRole[seated.id, default: Standing()].canChairSomeVote = true
+            if let coordinatorID, seated.id != coordinatorID {
+                byRole[coordinatorID]?.displacedOnSomeVote = true
+                byRole[coordinatorID]?.standInIDs.insert(seated.id)
+            }
+            return true
+        case .noImpartialChair:
+            return false
+        }
+    }
+
+    private static func markUnchairableVotes(in team: Team, into byRole: inout [String: Standing]) {
+        for key in byRole.keys { byRole[key]?.teamHasUnchairableVotes = true }
+        for role in team.roles where !role.isSupervisor {
+            byRole[role.id, default: Standing()].teamHasUnchairableVotes = true
+        }
     }
 }

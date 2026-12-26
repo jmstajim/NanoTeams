@@ -87,36 +87,44 @@ nonisolated struct GenerationSampleRecorder {
     /// `outputTokens`, so a window that excluded them would divide a whole numerator by a partial
     /// denominator.
     mutating func note(_ event: StreamEvent, at instant: ContinuousClock.Instant) {
-        if !event.contentDelta.isEmpty || !event.thinkingDelta.isEmpty {
-            if firstDeltaAt == nil { firstDeltaAt = instant }
-            lastDeltaAt = instant
-            deltaCount += 1
-        }
+        noteDelta(event, at: instant)
+        notePrefillProgress(event, at: instant)
+        notePrefillAndResidency(event)
+        noteCompletionMetrics(event)
+    }
 
-        // The server narrating its prefill. Only meaningful BEFORE the first token: a late frame
-        // would otherwise stretch a window that has already closed.
-        if let progress = event.processingProgress, firstDeltaAt == nil {
-            if progress <= 0, promptProcessingStartedAt == nil {
-                promptProcessingStartedAt = instant
-            }
-            if progress >= 1 { promptProcessingEndedAt = instant }
-        }
+    private mutating func noteDelta(_ event: StreamEvent, at instant: ContinuousClock.Instant) {
+        guard !event.contentDelta.isEmpty || !event.thinkingDelta.isEmpty else { return }
+        if firstDeltaAt == nil { firstDeltaAt = instant }
+        lastDeltaAt = instant
+        deltaCount += 1
+    }
 
+    private mutating func notePrefillProgress(_ event: StreamEvent, at instant: ContinuousClock.Instant) {
+        guard let progress = event.processingProgress, firstDeltaAt == nil else { return }
+        if progress <= 0, promptProcessingStartedAt == nil {
+            promptProcessingStartedAt = instant
+        }
+        if progress >= 1 { promptProcessingEndedAt = instant }
+    }
+
+    private mutating func notePrefillAndResidency(_ event: StreamEvent) {
         if let tokenUsage = event.tokenUsage { usage = tokenUsage }
         if let prefill = event.serverPrefill {
-            if let ns = prefill.prefillNs { serverPrefillNs = ns }
+            if let nanoseconds = prefill.prefillNs { serverPrefillNs = nanoseconds }
             if let load = prefill.modelLoadMs { modelLoadMs = load }
         }
-        if let ns = event.serverGenerationNs { serverGenerationNs = ns }
+        if let load = event.clientResidency?.appModelLoadMs { appModelLoadMs = load }
+    }
+
+    private mutating func noteCompletionMetrics(_ event: StreamEvent) {
+        if let nanoseconds = event.serverGenerationNs { serverGenerationNs = nanoseconds }
         if let rate = event.serverGenerationTokensPerSecond {
             serverGenerationTokensPerSecond = rate
         }
         if let reasoning = event.serverReasoningOutputTokens { reasoningOutputTokens = reasoning }
-        if let ns = event.serverTotalNs { serverTotalNs = ns }
+        if let nanoseconds = event.serverTotalNs { serverTotalNs = nanoseconds }
         if let reason = event.serverDoneReason { doneReason = reason }
-        if let residency = event.clientResidency {
-            if let load = residency.appModelLoadMs { appModelLoadMs = load }
-        }
     }
 
     /// The finished measurement.
@@ -221,27 +229,27 @@ nonisolated enum BenchmarkVoidClassifier {
     static func classify(_ error: Error) -> (reason: BenchmarkVoidReason, detail: String?) {
         if error is CancellationError { return (.cancelled, nil) }
         if let clientError = error as? LLMClientError {
-            switch clientError {
-            case .badHTTPStatus(let code, _):
-                return (.httpError, "HTTP \(code)")
-            case .rateLimited:
-                return (.httpError, "HTTP 429")
-            case .serverRefused(let refusal):
-                // A refusal with a status is an HTTP error and says which; one that arrived as
-                // a frame on an open 200 has no status to name, and is what the stream died of.
-                guard let status = refusal.status else {
-                    return (.transportError, clientError.errorDescription)
-                }
-                return (.httpError, ["HTTP \(status)", refusal.code].compactMap { $0 }.joined(separator: " "))
-            case .modelNotServed(let mismatch):
-                // A named model the server refused is an HTTP refusal; a blank name was never
-                // sent, so no status exists to report.
-                return (mismatch.requestedIsBlank ? .transportError : .httpError, clientError.errorDescription)
-            default:
-                return (.transportError, clientError.errorDescription)
-            }
+            return classifyClientError(clientError)
         }
         if (error as NSError).code == NSURLErrorCancelled { return (.cancelled, nil) }
         return (.transportError, error.localizedDescription)
+    }
+
+    private static func classifyClientError(_ clientError: LLMClientError) -> (reason: BenchmarkVoidReason, detail: String?) {
+        switch clientError {
+        case .badHTTPStatus(let code, _):
+            return (.httpError, "HTTP \(code)")
+        case .rateLimited:
+            return (.httpError, "HTTP 429")
+        case .serverRefused(let refusal):
+            guard let status = refusal.status else {
+                return (.transportError, clientError.errorDescription)
+            }
+            return (.httpError, ["HTTP \(status)", refusal.code].compactMap { $0 }.joined(separator: " "))
+        case .modelNotServed(let mismatch):
+            return (mismatch.requestedIsBlank ? .transportError : .httpError, clientError.errorDescription)
+        default:
+            return (.transportError, clientError.errorDescription)
+        }
     }
 }

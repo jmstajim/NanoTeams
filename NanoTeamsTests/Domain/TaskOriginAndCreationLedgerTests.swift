@@ -41,6 +41,8 @@ final class TaskOriginAndCreationLedgerTests: XCTestCase {
         XCTAssertEqual(decodedExternalTask.origin?.externalAgentIdentity, agent)
         XCTAssertTrue(decodedExternalTask.origin?.isExternalAgent == true)
         XCTAssertTrue(decodedExternalTask.origin?.matchesExternalAgent(agent.id) == true)
+        XCTAssertFalse(decodedExternalTask.origin?.matchesExternalAgent(UUID()) == true)
+        XCTAssertFalse(TaskOrigin.builtInAutovisor.matchesExternalAgent(agent.id))
 
         let builtInTask = NTMSTask(
             id: 3,

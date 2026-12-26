@@ -139,43 +139,106 @@ nonisolated enum MCPToolSectionBuilder {
         let query = searchText.lowercased()
         let heldBySlug = heldToolGrantsBySlug(selected)
         return catalogue.servers.compactMap { server in
-            let serverMatches = query.isEmpty
-                || server.slug.rawValue.lowercased().contains(query)
-                || server.displayName.lowercased().contains(query)
-            let covered = selected.contains(server.grantName)
-            func row(_ name: String, title: String, description: String) -> MCPToolRow {
-                MCPToolRow(
-                    name: name, title: title, description: description,
-                    requirement: ToolAvailabilityRequirement
-                        .forMCPGrant(catalogue.state(ofGrant: name, humanPresent: approval.humanPresent)),
-                    coveredByServerGrant: covered)
-            }
+            buildSection(
+                for: server,
+                catalogue: catalogue,
+                selected: selected,
+                heldNames: heldBySlug[server.slug.rawValue] ?? [],
+                query: query,
+                humanPresent: approval.humanPresent
+            )
+        }
+    }
 
-            // One pass, filtering as it builds rather than building rows to throw away —
-            // and no `filter` nested in the server walk, which reads as a multiplicative
-            // scan to the complexity ratchet while each server's tools are its own.
-            var rows: [MCPToolRow] = []
-            var published = Set<String>()
-            for tool in server.tools {
-                let name: String = tool.modelFacingName
-                published.insert(name)
-                guard serverMatches || name.lowercased().contains(query) else { continue }
-                rows.append(row(name, title: tool.descriptor.displayTitle, description: tool.descriptor.summaryLine))
-            }
-            for name in heldBySlug[server.slug.rawValue] ?? [] where !published.contains(name) {
-                guard serverMatches || name.lowercased().contains(query) else { continue }
-                rows.append(row(name, title: name, description: ""))
-            }
-            guard serverMatches || !rows.isEmpty else { return nil }
+    private static func buildSection(
+        for server: MCPGrantCatalogue.Server,
+        catalogue: MCPGrantCatalogue,
+        selected: Set<String>,
+        heldNames: [String],
+        query: String,
+        humanPresent: Bool
+    ) -> MCPToolSection? {
+        let serverMatches = query.isEmpty
+            || server.slug.rawValue.lowercased().contains(query)
+            || server.displayName.lowercased().contains(query)
+        let covered = selected.contains(server.grantName)
+        var rows: [MCPToolRow] = []
+        var published = Set<String>()
+        appendPublishedRows(
+            server: server,
+            catalogue: catalogue,
+            covered: covered,
+            serverMatches: serverMatches,
+            query: query,
+            humanPresent: humanPresent,
+            published: &published,
+            into: &rows
+        )
+        appendHeldRows(
+            heldNames: heldNames,
+            published: published,
+            catalogue: catalogue,
+            covered: covered,
+            serverMatches: serverMatches,
+            query: query,
+            humanPresent: humanPresent,
+            into: &rows
+        )
+        guard serverMatches || !rows.isEmpty else { return nil }
+        return MCPToolSection(
+            slug: server.slug.rawValue,
+            displayName: server.displayName,
+            grantName: server.grantName,
+            standing: server.standing,
+            rows: rows,
+            publishesNoTools: server.tools.isEmpty,
+            nothingItPublishesCanBeOffered: server.nothingItPublishesCanBeOffered
+        )
+    }
 
-            return MCPToolSection(
-                slug: server.slug.rawValue,
-                displayName: server.displayName,
-                grantName: server.grantName,
-                standing: server.standing,
-                rows: rows,
-                publishesNoTools: server.tools.isEmpty,
-                nothingItPublishesCanBeOffered: server.nothingItPublishesCanBeOffered)
+    private static func appendPublishedRows(
+        server: MCPGrantCatalogue.Server,
+        catalogue: MCPGrantCatalogue,
+        covered: Bool,
+        serverMatches: Bool,
+        query: String,
+        humanPresent: Bool,
+        published: inout Set<String>,
+        into rows: inout [MCPToolRow]
+    ) {
+        for tool in server.tools {
+            let name = tool.modelFacingName
+            published.insert(name)
+            guard serverMatches || name.lowercased().contains(query) else { continue }
+            rows.append(MCPToolRow(
+                name: name,
+                title: tool.descriptor.displayTitle,
+                description: tool.descriptor.summaryLine,
+                requirement: ToolAvailabilityRequirement.forMCPGrant(catalogue.state(ofGrant: name, humanPresent: humanPresent)),
+                coveredByServerGrant: covered
+            ))
+        }
+    }
+
+    private static func appendHeldRows(
+        heldNames: [String],
+        published: Set<String>,
+        catalogue: MCPGrantCatalogue,
+        covered: Bool,
+        serverMatches: Bool,
+        query: String,
+        humanPresent: Bool,
+        into rows: inout [MCPToolRow]
+    ) {
+        for name in heldNames where !published.contains(name) {
+            guard serverMatches || name.lowercased().contains(query) else { continue }
+            rows.append(MCPToolRow(
+                name: name,
+                title: name,
+                description: "",
+                requirement: ToolAvailabilityRequirement.forMCPGrant(catalogue.state(ofGrant: name, humanPresent: humanPresent)),
+                coveredByServerGrant: covered
+            ))
         }
     }
 
@@ -248,7 +311,7 @@ struct MCPToolSectionView: View {
                     .font(Typography.term2xs)
                     .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.vertical, 5)
             }
             ForEach(section.rows) { row in
@@ -258,7 +321,7 @@ struct MCPToolSectionView: View {
                     description: showDescriptions ? row.description : nil)
             }
         }
-        .padding(.top, Spacing.m)
+        .padding(.top, Spacing.medium)
     }
 
     private var header: some View {
@@ -300,7 +363,7 @@ struct MCPToolSectionView: View {
             .foregroundStyle(Colors.accent)
             .help("Grants every approved tool of this server, including ones approved later")
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
     }
 }
@@ -323,38 +386,12 @@ private struct MCPToolRowView: View {
         Button {
             isSelected.toggle()
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-                Image(systemName: isOn ? "checkmark.square" : "square")
-                    .font(Typography.termBase)
-                    .foregroundStyle(isOn ? Colors.accent : Colors.textTertiary)
-                    .frame(width: 16, alignment: .center)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name)
-                        .font(Typography.termBase)
-                        .foregroundStyle(isOn ? Colors.textPrimary : Colors.textSecondary)
-
-                    if let description, !description.isEmpty {
-                        Text(description)
-                            .font(Typography.term2xs)
-                            .foregroundStyle(Colors.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                if let trailingNote = row.trailingNote {
-                    Text(trailingNote)
-                        .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
+            ToolSelectionRowContent(
+                name: row.name,
+                isOn: isOn,
+                description: (description?.isEmpty == false) ? description : nil,
+                trailingText: row.trailingNote
+            )
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
@@ -383,7 +420,7 @@ struct MCPUnplaceableGrantsSection: View {
                 MonoLabel(text: "No such server")
                 Spacer()
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
 
             ForEach(names, id: \.self) { name in
@@ -397,6 +434,6 @@ struct MCPUnplaceableGrantsSection: View {
                     description: nil)
             }
         }
-        .padding(.top, Spacing.m)
+        .padding(.top, Spacing.medium)
     }
 }

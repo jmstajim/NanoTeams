@@ -192,13 +192,13 @@ final class NTMSRepositoryTests: XCTestCase {
         let root = try makeProjectRoot()
         _ = try sut.openOrCreateWorkFolder(at: root)
 
-        let (ctx1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
-        let (ctx2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
-        let taskA = ctx1.activeTask!
-        let taskB = ctx2.activeTask!
+        let (context1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
+        let (context2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
+        let taskA = context1.activeTask!
+        let taskB = context2.activeTask!
 
         // Active should be task B now
-        XCTAssertEqual(ctx2.activeTaskID, taskB.id)
+        XCTAssertEqual(context2.activeTaskID, taskB.id)
 
         // Switch to task A
         let switched = try sut.setActiveTask(at: root, taskID: taskA.id)
@@ -250,9 +250,9 @@ final class NTMSRepositoryTests: XCTestCase {
         let root = try makeProjectRoot()
         _ = try sut.openOrCreateWorkFolder(at: root)
 
-        let (ctx1, _) = try sut.createTask(at: root, title: "A", supervisorTask: "1")
+        let (context1, _) = try sut.createTask(at: root, title: "A", supervisorTask: "1")
         let (_,    _) = try sut.createTask(at: root, title: "B", supervisorTask: "2")
-        let aID = ctx1.activeTask!.id
+        let aID = context1.activeTask!.id
 
         try sut.setActiveTaskID(at: root, taskID: aID)
 
@@ -330,11 +330,11 @@ final class NTMSRepositoryTests: XCTestCase {
         let root = try makeProjectRoot()
         _ = try sut.openOrCreateWorkFolder(at: root)
 
-        let (ctx1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
-        let taskA = ctx1.activeTask!
+        let (context1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
+        let taskA = context1.activeTask!
 
-        let (ctx2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
-        let taskB = ctx2.activeTask!
+        let (context2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
+        let taskB = context2.activeTask!
 
         // Delete the active task (Task B)
         let afterDelete = try sut.deleteTask(at: root, taskID: taskB.id)
@@ -680,9 +680,9 @@ final class NTMSRepositoryTests: XCTestCase {
 
         _ = try sut.createTask(at: root, title: "Task 1", supervisorTask: "G1")
         _ = try sut.createTask(at: root, title: "Task 2", supervisorTask: "G2")
-        let (ctx3, _) = try sut.createTask(at: root, title: "Task 3", supervisorTask: "G3")
+        let (context3, _) = try sut.createTask(at: root, title: "Task 3", supervisorTask: "G3")
 
-        XCTAssertEqual(ctx3.tasksIndex.tasks.count, 3,
+        XCTAssertEqual(context3.tasksIndex.tasks.count, 3,
                        "All three tasks should be in the index")
     }
 
@@ -761,11 +761,11 @@ final class NTMSRepositoryTests: XCTestCase {
         let root = try makeProjectRoot()
         _ = try sut.openOrCreateWorkFolder(at: root)
 
-        let (ctx1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
-        let taskA = ctx1.activeTask!
+        let (context1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
+        let taskA = context1.activeTask!
 
-        let (ctx2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
-        let taskB = ctx2.activeTask!
+        let (context2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
+        let taskB = context2.activeTask!
 
         // Active is Task B, delete Task A (non-active)
         let afterDelete = try sut.deleteTask(at: root, taskID: taskA.id)
@@ -802,10 +802,10 @@ final class NTMSRepositoryTests: XCTestCase {
         let root = try makeProjectRoot()
         _ = try sut.openOrCreateWorkFolder(at: root)
 
-        let (ctx1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
-        let taskA = ctx1.activeTask!
+        let (context1, _) = try sut.createTask(at: root, title: "Task A", supervisorTask: "A")
+        let taskA = context1.activeTask!
 
-        let (ctx2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
+        let (context2, _) = try sut.createTask(at: root, title: "Task B", supervisorTask: "B")
         // Active is now Task B
 
         // Update Task A via hot path — should not affect active task
@@ -815,7 +815,7 @@ final class NTMSRepositoryTests: XCTestCase {
 
         // Re-read context — active should still be Task B
         let reloaded = try sut.openOrCreateWorkFolder(at: root)
-        XCTAssertEqual(reloaded.activeTaskID, ctx2.activeTask!.id)
+        XCTAssertEqual(reloaded.activeTaskID, context2.activeTask!.id)
     }
 
     // MARK: - openOrCreateWorkFolder merges missing bootstrap teams
@@ -848,18 +848,18 @@ final class NTMSRepositoryTests: XCTestCase {
 
         // Find Quest Party and its EncounterArchitect — remove "NPC Compendium" from required
         var wf = initial.workFolder
-        guard let teamIdx = wf.teams.firstIndex(where: { $0.templateID == "questParty" }) else {
+        guard let teamIndex = wf.teams.firstIndex(where: { $0.templateID == "questParty" }) else {
             XCTFail("Quest Party team should exist")
             return
         }
-        guard let roleIdx = wf.teams[teamIdx].roles.firstIndex(where: {
+        guard let roleIndex = wf.teams[teamIndex].roles.firstIndex(where: {
             $0.systemRoleID == "encounterArchitect"
         }) else {
             XCTFail("EncounterArchitect should exist")
             return
         }
 
-        wf.teams[teamIdx].roles[roleIdx].dependencies.requiredArtifacts = ["World Compendium"]
+        wf.teams[teamIndex].roles[roleIndex].dependencies.requiredArtifacts = ["World Compendium"]
         _ = try sut.updateTeams(at: root, activeTask: nil) { $0 = wf.teams }
 
         // Re-open — sync should add "NPC Compendium" back (producer exists in team)
@@ -893,14 +893,14 @@ final class NTMSRepositoryTests: XCTestCase {
 
         // Tamper: remove an artifact from a role's producesArtifacts
         var teamsFile = try AtomicJSONStore().read(TeamsFile.self, from: paths(for: root).teamsJSON)
-        guard let teamIdx = teamsFile.teams.firstIndex(where: { $0.templateID == "questParty" }),
-              let roleIdx = teamsFile.teams[teamIdx].roles.firstIndex(where: {
+        guard let teamIndex = teamsFile.teams.firstIndex(where: { $0.templateID == "questParty" }),
+              let roleIndex = teamsFile.teams[teamIndex].roles.firstIndex(where: {
                   $0.systemRoleID == "loreMaster"
               }) else {
             XCTFail("Quest Party LoreMaster should exist")
             return
         }
-        teamsFile.teams[teamIdx].roles[roleIdx].dependencies.producesArtifacts = []
+        teamsFile.teams[teamIndex].roles[roleIndex].dependencies.producesArtifacts = []
         try AtomicJSONStore().write(teamsFile, to: paths(for: root).teamsJSON)
 
         // Re-open — producesArtifacts should be restored
@@ -958,7 +958,7 @@ final class NTMSRepositoryTests: XCTestCase {
 
         // Add a custom role to Quest Party with arbitrary dependencies
         var teamsFile = try AtomicJSONStore().read(TeamsFile.self, from: paths(for: root).teamsJSON)
-        guard let teamIdx = teamsFile.teams.firstIndex(where: { $0.templateID == "questParty" }) else {
+        guard let teamIndex = teamsFile.teams.firstIndex(where: { $0.templateID == "questParty" }) else {
             XCTFail("Quest Party should exist")
             return
         }
@@ -972,7 +972,7 @@ final class NTMSRepositoryTests: XCTestCase {
             isSystemRole: false,
             systemRoleID: nil
         )
-        teamsFile.teams[teamIdx].roles.append(customRole)
+        teamsFile.teams[teamIndex].roles.append(customRole)
         try AtomicJSONStore().write(teamsFile, to: paths(for: root).teamsJSON)
 
         // Re-open — custom role should not be modified

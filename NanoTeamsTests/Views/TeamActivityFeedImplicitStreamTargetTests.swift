@@ -20,8 +20,10 @@ private func implicitTargetOracle(_ step: StepExecution) -> UUID? {
 /// The production seam: the set `buildTimeline` derives for these steps.
 private func implicitTargets(of steps: [StepExecution]) -> Set<UUID> {
     ActivityFeedBuilder.buildTimeline(
-        steps: steps, run: nil,
-        stepArtifactContentCache: [:], debugModeEnabled: false,
+        input: ActivityFeedBuilder.TimelineInput(
+            steps: steps, run: nil,
+            stepArtifactContentCache: [:], debugModeEnabled: false
+        ),
         isStreaming: { _ in false }
     ).implicitStreamTargetIDs
 }
@@ -63,7 +65,7 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
         )
     }
 
-    private func makeMsg(content: String, createdAt: Date) -> LLMMessage {
+    private func makeMessage(content: String, createdAt: Date) -> LLMMessage {
         LLMMessage(
             id: UUID(),
             createdAt: createdAt,
@@ -88,16 +90,16 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
 
     /// Latest message in a running step, not the preview target → true.
     func testReturnsTrue_whenLatestMessageInRunningStepAndNotPreviewTarget() {
-        let msg = makeMsg(content: "Создам простой веб-калькулятор…", createdAt: MonotonicClock.shared.now())
-        let step = makeRunningStep(messages: [msg])
-        XCTAssertTrue(targets(of: step).contains(msg.id))
+        let message = makeMessage(content: "Создам простой веб-калькулятор…", createdAt: MonotonicClock.shared.now())
+        let step = makeRunningStep(messages: [message])
+        XCTAssertTrue(targets(of: step).contains(message.id))
     }
 
     /// Multiple committed messages — only the latest by `createdAt` is the
     /// implicit target. Older messages in the same running step stay quiet.
     func testReturnsTrue_onlyForLatestMessage_whenSeveralExist() {
-        let older  = makeMsg(content: "first", createdAt: MonotonicClock.shared.now())
-        let newer  = makeMsg(content: "second", createdAt: MonotonicClock.shared.now())
+        let older  = makeMessage(content: "first", createdAt: MonotonicClock.shared.now())
+        let newer  = makeMessage(content: "second", createdAt: MonotonicClock.shared.now())
         let step   = makeRunningStep(messages: [older, newer])
         let set = targets(of: step)
         XCTAssertTrue(set.contains(newer.id), "Latest by createdAt picks up the implicit target")
@@ -120,7 +122,7 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
         let code = RatchetSourceScan.strippingLineComments(
             try String(contentsOf: RatchetSourceScan.repoRoot.appendingPathComponent(
                 "NanoTeams/Views/TeamBoard/TeamActivityFeedView.swift"), encoding: .utf8))
-        XCTAssertTrue(code.contains("viewModel.implicitStreamTargetIDs.contains(msg.id)"), """
+        XCTAssertTrue(code.contains("viewModel.implicitStreamTargetIDs.contains(message.id)"), """
         anti-vacuum: the implicit-target membership test is gone from \
         `TeamActivityFeedView` — this pin is asserting nothing. Re-aim it at whatever \
         now decides the pill, do not delete it.
@@ -132,7 +134,7 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
         let flat = code.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         XCTAssertTrue(flat.contains(
             "let isImplicitStreamTarget = !isStreaming "
-                + "&& viewModel.implicitStreamTargetIDs.contains(msg.id)"), """
+                + "&& viewModel.implicitStreamTargetIDs.contains(message.id)"), """
         The `!isStreaming` short-circuit is gone from the implicit-target term. \
         When the streaming preview manager is actively targeting this bubble the regular \
         `isStreaming` path owns indicator priority; without the guard both fire and the \
@@ -141,10 +143,10 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     }
 
     func testReturnsFalse_whenStepNotRunning() {
-        let msg = makeMsg(content: "final answer", createdAt: MonotonicClock.shared.now())
-        var step = makeRunningStep(messages: [msg])
+        let message = makeMessage(content: "final answer", createdAt: MonotonicClock.shared.now())
+        var step = makeRunningStep(messages: [message])
         step.status = .done
-        XCTAssertFalse(targets(of: step).contains(msg.id),
+        XCTAssertFalse(targets(of: step).contains(message.id),
                        "Done steps have no LLM work in flight — pill stays hidden")
     }
 
@@ -153,8 +155,8 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     /// membership miss rather than a lookup failure: only steps walked at rebuild
     /// contribute ids, so an orphan's id is never named by any of them.
     func testReturnsFalse_whenStepNotFound() {
-        let orphan = makeMsg(content: "orphan", createdAt: MonotonicClock.shared.now())
-        let survivor = makeMsg(content: "still here", createdAt: MonotonicClock.shared.now())
+        let orphan = makeMessage(content: "orphan", createdAt: MonotonicClock.shared.now())
+        let survivor = makeMessage(content: "still here", createdAt: MonotonicClock.shared.now())
         let step = makeRunningStep(messages: [survivor])
         let set = targets(of: step)
         XCTAssertFalse(set.contains(orphan.id))
@@ -168,9 +170,9 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     /// Defends against a future change to the dispatcher that might call
     /// the resolver for every bubble in the step regardless of position.
     func testReturnsFalse_whenMessageIDDoesNotMatchLatest() {
-        let msg     = makeMsg(content: "real", createdAt: MonotonicClock.shared.now())
+        let message     = makeMessage(content: "real", createdAt: MonotonicClock.shared.now())
         let stranger = UUID()
-        let step = makeRunningStep(messages: [msg])
+        let step = makeRunningStep(messages: [message])
         XCTAssertFalse(targets(of: step).contains(stranger))
     }
 
@@ -179,7 +181,7 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     /// call lands. The fold mirrors the dispatcher's filter so the user-
     /// facing "latest message" matches what's actually rendered.
     func testReturnsTrue_whenLatestVisibleMessage_evenIfToolTurnHasLaterTimestamp() {
-        let visible = makeMsg(content: "i'll write the file", createdAt: MonotonicClock.shared.now())
+        let visible = makeMessage(content: "i'll write the file", createdAt: MonotonicClock.shared.now())
         let toolTurn = LLMMessage(
             id: UUID(),
             createdAt: MonotonicClock.shared.now(),
@@ -210,8 +212,8 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     /// RED: replace the strict-`>` running max in the fold with "the last visible
     /// message wins" → the set names `early`.
     func testLatestByCreatedAt_notByArrayPosition() {
-        let late = makeMsg(content: "committed later", createdAt: Date(timeIntervalSinceReferenceDate: 100))
-        let early = makeMsg(content: "created earlier", createdAt: Date(timeIntervalSinceReferenceDate: 50))
+        let late = makeMessage(content: "committed later", createdAt: Date(timeIntervalSinceReferenceDate: 100))
+        let early = makeMessage(content: "created earlier", createdAt: Date(timeIntervalSinceReferenceDate: 50))
         let step = makeRunningStep(messages: [late, early])
         XCTAssertEqual(targets(of: step), [late.id])
     }
@@ -222,8 +224,8 @@ final class TeamActivityFeedImplicitStreamTargetTests: XCTestCase {
     /// RED: change `>` to `>=` in the fold → the second turn wins and parity fails.
     func testEqualTimestamps_firstMaximumWins() {
         let same = Date(timeIntervalSinceReferenceDate: 100)
-        let first = makeMsg(content: "first", createdAt: same)
-        let second = makeMsg(content: "second", createdAt: same)
+        let first = makeMessage(content: "first", createdAt: same)
+        let second = makeMessage(content: "second", createdAt: same)
         let step = makeRunningStep(messages: [first, second])
         XCTAssertEqual(targets(of: step), [first.id])
     }
@@ -315,9 +317,9 @@ final class ImplicitStreamTargetHoistTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(vm.implicitStreamTargetIDs.isEmpty,
                        "anti-vacuum: an always-empty set would satisfy every negative case")
         let target = implicitTargetOracle(s)
-        for msg in s.llmConversation {
-            XCTAssertEqual(vm.implicitStreamTargetIDs.contains(msg.id), target == msg.id,
-                           "hoisted set disagrees with the per-step oracle for \(msg.content)")
+        for message in s.llmConversation {
+            XCTAssertEqual(vm.implicitStreamTargetIDs.contains(message.id), target == message.id,
+                           "hoisted set disagrees with the per-step oracle for \(message.content)")
         }
     }
 
@@ -341,7 +343,7 @@ final class ImplicitStreamTargetHoistTests: XCTestCase, @unchecked Sendable {
 
         ImplicitStreamTargetProbe._testResetExamined()
         var hits = 0
-        for msg in s.llmConversation where vm.implicitStreamTargetIDs.contains(msg.id) { hits += 1 }
+        for message in s.llmConversation where vm.implicitStreamTargetIDs.contains(message.id) { hits += 1 }
         let examinedWhileRendering = ImplicitStreamTargetProbe._testExamined()
 
         XCTAssertEqual(hits, 1, "exactly one bubble is the implicit target")

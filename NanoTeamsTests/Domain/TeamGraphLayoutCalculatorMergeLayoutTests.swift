@@ -77,15 +77,15 @@ final class TeamGraphLayoutCalculatorMergeLayoutTests: XCTestCase {
 
         XCTAssertEqual(merged.nodePositions.count, 3)
 
-        let r1Pos = merged.nodePositions.first { $0.roleID == "r1" }
-        let r2Pos = merged.nodePositions.first { $0.roleID == "r2" }
-        let newPos = merged.nodePositions.first { $0.roleID == "new_role" }
+        let r1Position = merged.nodePositions.first { $0.roleID == "r1" }
+        let r2Position = merged.nodePositions.first { $0.roleID == "r2" }
+        let newPosition = merged.nodePositions.first { $0.roleID == "new_role" }
 
-        XCTAssertEqual(r1Pos?.x, 500, "User-dragged r1 position must be preserved bit-for-bit")
-        XCTAssertEqual(r1Pos?.y, 50)
-        XCTAssertEqual(r2Pos?.x, 500)
-        XCTAssertEqual(r2Pos?.y, 200)
-        XCTAssertNotNil(newPos, "New role must be assigned a position")
+        XCTAssertEqual(r1Position?.x, 500, "User-dragged r1 position must be preserved bit-for-bit")
+        XCTAssertEqual(r1Position?.y, 50)
+        XCTAssertEqual(r2Position?.x, 500)
+        XCTAssertEqual(r2Position?.y, 200)
+        XCTAssertNotNil(newPosition, "New role must be assigned a position")
     }
 
     // MARK: - Stale roles (dropped)
@@ -122,9 +122,9 @@ final class TeamGraphLayoutCalculatorMergeLayoutTests: XCTestCase {
         XCTAssertEqual(ids, Set(["kept", "added"]),
                        "Only roles in `roles` survive — stale dropped, missing added")
 
-        let keptPos = merged.nodePositions.first { $0.roleID == "kept" }
-        XCTAssertEqual(keptPos?.x, 300, "User-dragged kept position preserved")
-        XCTAssertEqual(keptPos?.y, 40)
+        let keptPosition = merged.nodePositions.first { $0.roleID == "kept" }
+        XCTAssertEqual(keptPosition?.x, 300, "User-dragged kept position preserved")
+        XCTAssertEqual(keptPosition?.y, 40)
     }
 
     // MARK: - Empty inputs

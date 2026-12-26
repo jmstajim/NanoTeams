@@ -415,8 +415,8 @@ final class DomainModelTests: XCTestCase {
         layout.setPosition(for: "newRole", x: 100, y: 200)
 
         XCTAssertEqual(layout.nodePositions.count, 1)
-        let pos = layout.position(for: "newRole")
-        XCTAssertEqual(pos, CGPoint(x: 100, y: 200))
+        let position = layout.position(for: "newRole")
+        XCTAssertEqual(position, CGPoint(x: 100, y: 200))
     }
 
     func testGraphLayout_setPosition_existingRole_updates() {
@@ -427,8 +427,8 @@ final class DomainModelTests: XCTestCase {
         layout.setPosition(for: "role1", x: 200, y: 300)
 
         XCTAssertEqual(layout.nodePositions.count, 1)
-        let pos = layout.position(for: "role1")
-        XCTAssertEqual(pos, CGPoint(x: 200, y: 300))
+        let position = layout.position(for: "role1")
+        XCTAssertEqual(position, CGPoint(x: 200, y: 300))
     }
 
     func testGraphLayout_hideRole_removesPositionAndAddsToHidden() {

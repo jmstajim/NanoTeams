@@ -45,8 +45,7 @@ struct WatchtowerTimeline: View {
     nonisolated static let compactHeaderBreakpoint: CGFloat = 360
 
     nonisolated static func isCompactHeader(forWidth width: CGFloat?) -> Bool {
-        guard let width, width.isFinite else { return false }
-        return width < compactHeaderBreakpoint
+        WatchtowerLayout.isWidthBelow(width, breakpoint: compactHeaderBreakpoint)
     }
 
     var body: some View {
@@ -75,7 +74,7 @@ struct WatchtowerTimeline: View {
 
     private var headerBar: some View {
         let compact = Self.isCompactHeader(forWidth: headerWidth)
-        return HStack(spacing: compact ? Spacing.xs : Spacing.s) {
+        return HStack(spacing: compact ? Spacing.xs : Spacing.small) {
             Text("RECENT ACTIVITY")
                 .font(Typography.termXs.weight(.semibold))
                 .tracking(Typography.labelTracking)
@@ -106,7 +105,12 @@ struct WatchtowerTimeline: View {
                     isExpanded.toggle()
                 }
             } label: {
-                Text(compact ? (isExpanded ? "▴" : "▾") : (isExpanded ? "Hide ▴" : "Show ▾"))
+                let toggleLabel: String = if compact {
+                    isExpanded ? "▴" : "▾"
+                } else {
+                    isExpanded ? "Hide ▴" : "Show ▾"
+                }
+                Text(toggleLabel)
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
@@ -118,7 +122,7 @@ struct WatchtowerTimeline: View {
             .help(isExpanded ? "Hide recent activity" : "Show recent activity")
             .accessibilityLabel(isExpanded ? "Hide recent activity" : "Show recent activity")
         }
-        .padding(.horizontal, compact ? Spacing.s : Spacing.m)
+        .padding(.horizontal, compact ? Spacing.small : Spacing.medium)
         .frame(height: Spacing.paneHeaderHeight)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
@@ -189,14 +193,14 @@ struct WatchtowerTimeline: View {
     }
 
     private var emptyState: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("No recent activity")
                 .font(Typography.termSm)
                 .foregroundStyle(Colors.textSecondary)
             Spacer()
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

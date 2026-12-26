@@ -437,143 +437,92 @@ extension NTMSOrchestrator {
         taskID: Int, visited: Set<Int>, lifecycle: WorkFolderLifecycle, cause: Run.PauseCause,
         requestedBy requester: ControlActor?, stopsTheTree: Bool
     ) async {
-        if visited.contains(taskID) { return }
-        var nextVisited = visited
-        nextVisited.insert(taskID)
-
-        // A Pause that stops something is the later click for every Resume still under way on
-        // this task: each one asks `pauseEpochs` after its suspensions and restarts nothing past
-        // a Pause that landed meanwhile (`resumeIsStillWanted`). Bumped before the first await,
-        // so a Resume that wakes in the middle of this cascade already sees it. A Pause that
-        // stops nothing — the run stands paused — leaves the Resume to go on, as it leaves the
-        // standing pause's cause. The engine's own iteration-limit pause yields to it as well:
-        // that pause leaves the steps it started running, `TeamEngine.pause()` is a no-op on an
-        // engine already `.paused`, and the live flag outranks every recorded cause, so until
-        // 2026-11-13 the person's Pause there read `iteration_limit` and the gate let the agent
-        // resume it (D-M18).
+        guard !visited.contains(taskID) else { return }
+        let nextVisited = visited.union([taskID])
         let stopsSomething = interruptsAResume(taskID: taskID) || pauseWouldStopSomething(taskID: taskID)
         let supersedesResumes = stopsTheTree || stopsSomething
-        if supersedesResumes { pauseEpochs[taskID, default: 0] += 1 }
-        if stopsSomething { taskEngines[taskID]?.pausedIterationLimit = nil }
-
-        // The cause FIRST: a reader that finds this run's steps paused takes the reason from it,
-        // so by then it must name this pause — a `.runTimedOut` left by an earlier timeout would
-        // otherwise turn a person's Pause into the timeout's (`Run.latestPauseIsItsTimeout`).
-        // Only for a Pause that pauses something: on a run that already stands paused it stops
-        // nothing, and the pause that stands keeps its cause. Writing it anyway turned a timed-out
-        // run's second Pause into the person's — Watchtower lost "timed out" and the agent got a
-        // second `paused` event, `by_person`, for the timeout's pause.
-        // A requested Pause records who asked, with the cause and as a timeline event — every one
-        // that stops something, so `task_log` tells each Pause, not only the first of a cause.
-        // Pre-checked: `mutateTask` returning true means "persisted", not "changed" (CLAUDE.md §7).
-        //
-        // An automated requester never replaces the person's: while the person's requested Pause
-        // stands or is still stopping the run (its cancellations await their handlers for
-        // seconds, and the run still has work to stop), an agent's Pause that lands in that window
-        // pauses nothing more, and recording it would turn the person's Pause into the agent's —
-        // one its next message lifts. A Resume records `.resumed`, so `.requested` here means a
-        // Pause that has not been lifted.
-        let requester = cause == .requested ? requester : nil
-        if stopsSomething,
-           let run = loadedTask(taskID)?.runs.last,
-           !Self.keepsThePersonsPause(of: run, against: requester),
-           run.pauseCause != cause || run.pauseRequestedBy != requester || requester != nil {
-            await mutateTask(taskID: taskID) { task in
-                guard let last = task.runs.indices.last else { return }
-                task.runs[last].pauseCause = cause
-                task.runs[last].pauseRequestedBy = requester
-                if let requester {
-                    task.runs[last].supervisorEvents.append(SupervisorTimelineEvent(kind: .runPaused, by: requester))
-                }
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-        }
-
-        // Cancel any in-flight generated-team creation first. The detached Task's
-        // `defer` releases the reserve flag as it unwinds, and the cancellation
-        // check inside the Task prevents `engine.start()` from firing after pause.
+        let effectiveRequester = cause == .requested ? requester : nil
+        guard await preparePauseStop(
+            taskID: taskID, cause: cause, requester: effectiveRequester,
+            stopsSomething: stopsSomething, supersedesResumes: supersedesResumes, within: lifecycle
+        ) else { return }
         cancelTeamGeneration(taskID: taskID)
-
-        // ...and any in-flight run START, for the same reason at the phase before it:
-        // a launch parked in the agent-instruction / skill rescan would wake up and
-        // call `engine.start()` after this verb has returned. Same address as the line
-        // above because it answers the same question one step earlier — "nothing this
-        // task had in flight survives a Pause".
         abortRunStart(taskID: taskID)
-
-        // Cascade pause to delegated child tasks recursively. Children pause
-        // BEFORE the parent so when this method returns the entire delegation
-        // subtree is in a consistent paused state.
-        for childID in childTaskIDs(of: taskID) {
-            // A cascade pauses each child on the parent's behalf — none of them started it, so
-            // a timed-out parent's child did not time out; whoever asked for the parent's Pause
-            // asked for theirs.
-            await pauseRun(
-                taskID: childID, visited: nextVisited, lifecycle: lifecycle, cause: .requested, requestedBy: requester,
-                stopsTheTree: supersedesResumes)
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-        }
-
-        // Cancel LLM execution per-step, NOT bulk-by-task: a step with a SUSPENDED
-        // `delegate_to_team` handler must not be cancelled — the handler is parked
-        // non-cancellably inside `TaskCompletionAwaiter.register`, and cancelling
-        // its runningTask would orphan that continuation.
-        //
-        // The predicate is `hasWaiters`, NOT the marker, and that distinction is the
-        // whole fix (2026-08-25). `activeChildID` answers "which child is this step
-        // bound to" — a DURABLE question whose lifetime is the disk's. Pause asks a
-        // PROCESS-lifetime question: "is a handler suspended right now". They come
-        // apart in two reachable ways. After a restart the marker survives and the
-        // handler does not (recovery now clears it, but the predicate must not depend
-        // on that). And `awaitDelegationCompletion`'s `.parentMessageQueued` arm
-        // RETURNS while deliberately leaving the marker set, so during pause-and-decide
-        // the step is `.running` with a live tool loop — no crash involved. Skipping it
-        // there meant Pause silently stopped nothing while a bash- and file-editing
-        // agent kept calling the LLM.
-        //
-        // `notifyDelegationInterrupt` already asked the right question
-        // (`marker != nil && hasWaiters`), which is what makes this CLAUDE.md #51/#52:
-        // the guard existed at one of several sites, and the unguarded ones were the
-        // common path.
-        // Every OTHER step (parallel ready roles per CLAUDE.md #45 — engine
-        // can have multiple `.running` steps simultaneously) MUST be cancelled,
-        // otherwise their LLM retry loops keep firing while the engine is
-        // "paused", which is the bug the user observed: child team's
-        // Software Engineer kept retrying LLM calls after the parent paused
-        // because the child also had a delegating sibling step (depth-2 chain).
-        // Pre-fix, the all-or-nothing `isMidDelegation` flag treated the whole
-        // task as untouchable when ANY step was mid-delegation.
-        if let runTask = loadedTask(taskID), let run = runTask.runs.last {
-            for step in run.steps {
-                if let childID = step.activeDelegationChildID,
-                   completionAwaiter.hasWaiters(for: childID) { continue }
-                await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
-                guard isCurrentFolderLifecycle(lifecycle) else { return }
-                if step.status == .running || step.status == .needsSupervisorInput {
-                    await pauseStep(stepID: step.id, taskID: taskID)
-                    guard isCurrentFolderLifecycle(lifecycle) else { return }
-                }
-            }
-        } else {
-            // Defensive: task not in memory (shouldn't happen for an active
-            // engine, but pause may race with task lifecycle). Bulk-cancel any
-            // executions tagged with this taskID — there can be no
-            // mid-delegation step to preserve since we don't know about them.
-            llmExecutionService.cancelExecutions(forTaskID: taskID)
-        }
+        guard await pauseDelegatedChildren(
+            of: taskID, visited: nextVisited, lifecycle: lifecycle,
+            requester: effectiveRequester, stopsTheTree: supersedesResumes
+        ) else { return }
+        guard await pauseActiveSteps(taskID: taskID, within: lifecycle) else { return }
         taskEngines[taskID]?.pause()
-
-        // Re-derive the engine mirror from what is now on the task. Without this the two homes
-        // of "is this task running" disagree on an engineless task: `pauseStep` above parks the
-        // steps so the DERIVED status becomes `.paused`, while `taskEngineStates[taskID]` — what
-        // `manage_role correct` and the board's Play button read — stays nil (#91).
-        //
-        // No new rule: `syncEngineStateFromRun` already owns "derive the mirror from durable
-        // state", and its own guard makes this a no-op whenever an engine exists, since there
-        // the engine owns the mirror.
         if let task = loadedTask(taskID) {
             syncEngineStateFromRun(taskID: taskID, task: task)
         }
+    }
+
+    private func preparePauseStop(
+        taskID: Int,
+        cause: Run.PauseCause,
+        requester: ControlActor?,
+        stopsSomething: Bool,
+        supersedesResumes: Bool,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        if supersedesResumes { pauseEpochs[taskID, default: 0] += 1 }
+        if stopsSomething {
+            taskEngines[taskID]?.pausedIterationLimit = nil
+            await recordPauseCauseIfNeeded(
+                taskID: taskID, cause: cause, requester: requester
+            )
+            guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        }
+        return true
+    }
+
+    private func recordPauseCauseIfNeeded(
+        taskID: Int, cause: Run.PauseCause, requester: ControlActor?
+    ) async {
+        guard let run = loadedTask(taskID)?.runs.last,
+              !Self.keepsThePersonsPause(of: run, against: requester),
+              run.pauseCause != cause || run.pauseRequestedBy != requester || requester != nil else { return }
+        await mutateTask(taskID: taskID) { task in
+            guard let last = task.runs.indices.last else { return }
+            task.runs[last].pauseCause = cause
+            task.runs[last].pauseRequestedBy = requester
+            if let requester {
+                task.runs[last].supervisorEvents.append(SupervisorTimelineEvent(kind: .runPaused, by: requester))
+            }
+        }
+    }
+
+    private func pauseDelegatedChildren(
+        of taskID: Int, visited: Set<Int>, lifecycle: WorkFolderLifecycle,
+        requester: ControlActor?, stopsTheTree: Bool
+    ) async -> Bool {
+        for childID in childTaskIDs(of: taskID) {
+            await pauseRun(
+                taskID: childID, visited: visited, lifecycle: lifecycle,
+                cause: .requested, requestedBy: requester, stopsTheTree: stopsTheTree
+            )
+            guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        }
+        return true
+    }
+
+    private func pauseActiveSteps(taskID: Int, within lifecycle: WorkFolderLifecycle) async -> Bool {
+        guard let run = loadedTask(taskID)?.runs.last else {
+            llmExecutionService.cancelExecutions(forTaskID: taskID)
+            return true
+        }
+        for step in run.steps {
+            if let childID = step.activeDelegationChildID, completionAwaiter.hasWaiters(for: childID) { continue }
+            await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
+            guard isCurrentFolderLifecycle(lifecycle) else { return false }
+            if step.status == .running || step.status == .needsSupervisorInput {
+                await pauseStep(stepID: step.id, taskID: taskID)
+                guard isCurrentFolderLifecycle(lifecycle) else { return false }
+            }
+        }
+        return true
     }
 
     /// Whether `run`'s standing requested Pause is the person's and `requester` is automated — a
@@ -651,301 +600,260 @@ extension NTMSOrchestrator {
     /// Internal recursive variant with a visited-set cycle guard, mirroring
     /// `pauseRun(taskID:visited:lifecycle:)`.
     private func resumeRun(taskID: Int, visited: Set<Int>, lifecycle: WorkFolderLifecycle, by actor: ControlActor) async {
-        if visited.contains(taskID) { return }
-        guard isCurrentFolderLifecycle(lifecycle),
-              !isDormantAutovisorManagerTask(taskID)
-        else { return }
+        guard !visited.contains(taskID),
+              isCurrentFolderLifecycle(lifecycle),
+              !isDormantAutovisorManagerTask(taskID) else { return }
         var nextVisited = visited
         nextVisited.insert(taskID)
         let pauseEpoch = pauseEpochs[taskID, default: 0]
-
         await ensureTaskLoaded(taskID)
         guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch),
-              !isDormantAutovisorManagerTask(taskID)
-        else { return }
+              !isDormantAutovisorManagerTask(taskID),
+              let task = loadedTask(taskID), let run = task.runs.last, task.closedAt == nil else { return }
 
-        guard let task = loadedTask(taskID), let run = task.runs.last else { return }
-
-        // A closed task is terminal — never revive/restart it. Defends against the race
-        // where `closeTask`/`removeTask` lands AFTER `wakeRunForQueuedMessages` dispatched
-        // its `Task { resumeRun }` (that path's `closedAt` check is pre-dispatch only). All
-        // legitimate resumers (Play→startRun, answerSupervisorQuestion, correctRole) target
-        // open tasks; restartRole clears `closedAt` before re-running, so it's unaffected.
-        guard task.closedAt == nil else { return }
-
-        // The three branches below re-enter steps DIRECTLY, before any engine exists to apply
-        // `RoleAdmissionControl` — which is why the concurrency cap has to be honoured here
-        // too. Without it a Pause on a four-role pass and a Resume under "One at a time"
-        // restarts all four, permanently, on the single most common path the setting has.
-        //
-        // A role whose start is declined keeps its `.working` status next to its `.paused`
-        // step: that is exactly the shape `TeamEngine.parkedRoleIDs` picks up, so the run
-        // loop restarts it as soon as a slot frees. Nothing is dropped, only deferred.
-        var remainingDirectStarts = configuration.roleConcurrencyMode.maxConcurrentRoles
-            .map { max(1, $0) }
-        func claimDirectStart() -> Bool {
-            guard let remaining = remainingDirectStarts else { return true }
-            guard remaining > 0 else { return false }
-            remainingDirectStarts = remaining - 1
-            return true
-        }
-
-        // Resuming is a transition back to live, so drop the recovery pause latch —
-        // otherwise every all-`.pending` moment of the resumed run renders "Paused".
-        // Pre-checked rather than called unconditionally: `mutateTask` returning true
-        // means "persisted", not "mutated" (CLAUDE.md §7), so an unguarded call would
-        // burn a disk write on every `answerSupervisorQuestion → resumeRun`.
-        //
-        // The same write records the Resume when it lifts a pause the task stands in — the pause
-        // the feed told as `paused`, whatever its reason: an iteration-limit pause is the engine's
-        // alone, its steps unparked, so the derived status reads `.running` through it, and until
-        // 2026-11-09 a Resume of one recorded nothing and the agent told `paused(iteration_limit)`
-        // never heard it lifted. Read before `engine.resume()` clears the engine's flag. The
-        // lifted pause's cause becomes `.resumed`, and its requester goes: a later pause that
-        // records no cause of its own — the recovery latch armed over interrupted work — is not
-        // read as the one lifted here.
+        var remainingDirectStarts = configuration.roleConcurrencyMode.maxConcurrentRoles.map { max(1, $0) }
         let liftsAPause = autovisorPauseReason(of: task) != nil
-        // From here until it returns, this Resume is what a Pause stops (`resumesLiftingAPause`).
         if liftsAPause { resumesLiftingAPause[taskID, default: 0] += 1 }
-        defer {
-            if liftsAPause {
-                let left = resumesLiftingAPause[taskID, default: 1] - 1
-                resumesLiftingAPause[taskID] = left > 0 ? left : nil
-            }
-        }
-        if task.status == .paused || liftsAPause {
-            await mutateTask(taskID: taskID) { task in
-                task.clearRecoveryPauseLatch()
-                guard liftsAPause, let last = task.runs.indices.last else { return }
-                task.runs[last].supervisorEvents.append(SupervisorTimelineEvent(kind: .runResumed, by: actor))
-                task.runs[last].pauseCause = .resumed
-                task.runs[last].pauseRequestedBy = nil
-            }
-            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-            if liftsAPause, task.parentTaskID == nil {
-                autovisorEventFeed.recordResumed(taskID: taskID, by: actor)
-            }
-        }
+        defer { finishResumeLiftingPause(taskID: taskID, liftsAPause: liftsAPause) }
 
-        // Cascade resume to delegated children FIRST so when this method returns
-        // the parent's `delegate_to_team` handler — if its runStep was preserved
-        // through the pause — sees its child engine actively making progress.
-        //
-        // Filtered on `hasWaiters`, and the ASYMMETRY with pauseRun's cascade (which is
-        // unconditional) is deliberate: pausing is never wrong, resuming can be. Three
-        // cases the filter gets right and an unconditional resume would not — an orphan
-        // child left by a restart (nothing awaits it, so reviving it burns LLM cycles for
-        // no one), a child paused by `.parentMessageQueued` while the deciding role has not
-        // yet released it (restarting it goes behind that role's back), and a child whose
-        // parent handler IS suspended, which is the case this cascade exists for.
-        // Do not "tidy" the two cascades into symmetry.
-        for childID in childTaskIDs(of: taskID) where completionAwaiter.hasWaiters(for: childID) {
-            await resumeRun(taskID: childID, visited: nextVisited, lifecycle: lifecycle, by: actor)
-            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-        }
-
-        // Team generation never completed, so this run is still pinned to the "Generated
-        // Team" placeholder (roleIDs: []). Everything below would eventually hand its
-        // synthetic `team_generation_*` step — which belongs to no roster — to `runStep`,
-        // and `engine.start()` at the bottom would find `Run.activeWorkRoleIDs` trivially
-        // empty and retire the run `.done` with no team ever generated and no toolbar
-        // control left. Re-enter generation instead: the same operation the graph pane's
-        // Retry performs, so `[ resume ]` and Retry now mean the same thing.
-        //
-        // Spawned rather than awaited: `answerSupervisorQuestion` and `correctRole` await
-        // `resumeRun` and would freeze the composer mid-submit for the length of an LLM
-        // call. `spawnTeamGeneration` reserves synchronously, so a second resume in the
-        // same tick is refused; on refusal we still return, because the generation already
-        // in flight owns the engine start.
+        guard await clearResumePauseLatchIfNeeded(
+            task: task, taskID: taskID, liftsAPause: liftsAPause, by: actor,
+            lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return }
+        guard await resumeDelegatedChildren(
+            of: taskID, visited: nextVisited, by: actor, lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return }
         if needsTeamGeneration(taskID: taskID) {
             spawnTeamGeneration(taskID: taskID, clearingPriorSteps: true)
             return
         }
+        guard await restartStepsForResume(
+            taskID: taskID, run: run, remainingDirectStarts: &remainingDirectStarts,
+            lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return }
+        startOrResumeTaskEngine(taskID)
+    }
 
-        // Revive failed steps (transient LLM/stall failure) so sending a message RETRIES
-        // the task instead of leaving it dead. Runs BEFORE the mid-delegation short-circuit
-        // below so a clean failed *sibling* is revived even when another step is
-        // mid-`delegate_to_team` — otherwise the short-circuit would skip it and the run
-        // loop would re-fail immediately on the lingering `.failed` role. Skips any failed
-        // step that still carries `activeDelegationChildID`: its transcript has an
-        // unresolved `delegate_to_team` tool call, so a blind re-run would replay a
-        // question nothing answers (that step needs `cancel_delegation`, not a retry).
-        // Flip step .failed→.paused AND role .failed→.working in ONE closure, preserving
-        // llmConversation/artifacts/toolCalls/wireTranscript — a retry, NOT a reset();
-        // markStepRunning then promotes the
-        // .paused step to .running on runStep. Disjoint from branches 1/1.5/3 (which handle
-        // .paused/.pending steps): branches 1/1.5 read the pre-revival `run` snapshot, where
-        // a revived step is still `.failed` and so matches neither their `.paused` nor
-        // `.pending` filter; branch 3 re-reads after revival and sees the step as `.running`,
-        // which also doesn't match its `.paused` filter. No double-processing either way.
-        if let failedRun = loadedTask(taskID)?.runs.last {
-            for step in failedRun.steps
-                where step.status == .failed && step.activeDelegationChildID == nil {
-                let roleID = step.effectiveRoleID
-                let stepID = step.id
-                // Only revive a genuinely in-play role: a .failed step's role is normally
-                // .failed (reconciled) or transiently .working (pre-reconcile). Never flip a
-                // settled role (.done/.accepted/.skipped/…) to .working — that would
-                // resurrect finished work and corrupt the role↔step contract (mirrors the
-                // defensive role guard in branch 1.5).
-                let roleStatus = failedRun.roleStatuses[roleID]
-                guard roleStatus == .failed || roleStatus == .working else { continue }
-                await mutateTask(taskID: taskID) { task in
-                    guard let ri = task.runs.indices.last,
-                          let si = task.runs[ri].steps.firstIndex(
-                              where: { $0.id == stepID && $0.status == .failed }
-                          )
-                    else { return }
-                    task.runs[ri].steps[si].status = .paused
-                    task.runs[ri].steps[si].completedAt = nil
-                    task.runs[ri].roleStatuses[roleID] = .working
-                    task.runs[ri].updatedAt = MonotonicClock.shared.now()
-                }
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-                // mutateTask returning true means "persisted", not "did something"
-                // (CLAUDE.md §7) — verify the flip landed before restarting, else a
-                // still-.failed role would trip the run loop's immediate re-fail guard.
-                let post = loadedTask(taskID)?.runs.last
-                guard post?.steps.first(where: { $0.id == stepID })?.status == .paused,
-                      post?.roleStatuses[roleID] == .working
-                else {
-                    lastErrorMessage = "Couldn't revive failed step after retry: task state changed concurrently"
-                    continue
-                }
-                // The failure this banner reported is being retried — a stored
-                // dismissal must not survive into the retry's outcome.
-                retireRoleBannerDismissals(taskID: taskID, roleIDs: [roleID])
-                guard claimDirectStart() else { continue }
-                await runStep(stepID: stepID, taskID: taskID, within: lifecycle)
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-            }
-        }
-
-        // Mid-delegation: parent's runStep Task was NOT cancelled on pause. The
-        // handler's `awaitTaskTerminalState` continuation is still suspended; the
-        // child engine resume above will wake it. We must not run the normal
-        // `runStep` restart loop here — that would spawn a SECOND runStep for
-        // the same step on top of the already-suspended one.
+    private func restartStepsForResume(
+        taskID: Int,
+        run: Run,
+        remainingDirectStarts: inout Int?,
+        lifecycle: WorkFolderLifecycle,
+        pauseEpoch: Int
+    ) async -> Bool {
+        guard await reviveFailedStepsForResume(
+            taskID: taskID, remainingDirectStarts: &remainingDirectStarts,
+            lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return false }
         if stepHasSuspendedDelegationHandler(taskID: taskID) {
-            // Same total shape as the tail of this method, NOT `wakeEngine` — that would be
-            // correct about the engine and wrong about the step, and this branch exists
-            // precisely to keep a second `runStep` off an already-suspended one.
-            //
-            // The raw `taskEngines[taskID]?.resume()` this replaced was the worst member of the
-            // silent-wake class because it has a BUTTON: the branch is taken while `taskEngines`
-            // can be empty, so Resume on the parent did nothing at all and the early `return`
-            // skipped the total `engineForTask` at the end of this method.
-            //
-            // Reachable as: a PAUSE of a live delegation. `pauseRun` deliberately leaves such a
-            // step uncancelled, so its handler is still suspended and the engine is gone — the
-            // shape this branch is for. It is NOT the restart path any more: after a restart no
-            // handler exists, `hasWaiters` is false, and `StatusRecoveryService` has cleared the
-            // marker and closed the tool call, so the step takes the ordinary restart route
-            // below. That is deliberate — a restarted step must be restarted, not treated as
-            // though something were still awaiting it.
-            let engine = engineForTask(taskID)
-            if engine.state == .pending { engine.start() } else { engine.resume() }
-            return
+            return true
         }
+        guard await restorePendingSupervisorQuestions(
+            taskID: taskID, run: run, lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return false }
+        guard await restartAnsweredStepsForResume(
+            taskID: taskID, run: run, remainingDirectStarts: &remainingDirectStarts,
+            lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        ) else { return false }
+        guard let updatedRun = loadedTask(taskID)?.runs.last else { return false }
+        return await restartInterruptedStepsForResume(
+            taskID: taskID, updatedRun: updatedRun, remainingDirectStarts: &remainingDirectStarts,
+            lifecycle: lifecycle, pauseEpoch: pauseEpoch
+        )
+    }
 
-        // 1. Restore Supervisor questions: .paused + needsSupervisorInput=true + no answer → .needsSupervisorInput
-        for step in run.steps where step.status == .paused {
-            if step.needsSupervisorInput && step.effectiveSupervisorAnswer == nil {
-                let roleID = step.effectiveRoleID
-                await mutateTask(taskID: taskID) { task in
-                    guard let loc = task.locateStepInLatestRun(stepID: step.id) else { return }
-                    task.runs[loc.runIndex].steps[loc.stepIndex].status = .needsSupervisorInput
-                    task.runs[loc.runIndex].steps[loc.stepIndex].updatedAt = MonotonicClock.shared.now()
-                }
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-                if run.roleStatuses[roleID] != .working {
-                    await mutateTask(taskID: taskID) { task in
-                        guard let ri = task.runs.indices.last else { return }
-                        task.runs[ri].roleStatuses[roleID] = .working
-                    }
-                    guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-                }
-            }
-        }
+    private func finishResumeLiftingPause(taskID: Int, liftsAPause: Bool) {
+        guard liftsAPause else { return }
+        let remaining = resumesLiftingAPause[taskID, default: 1] - 1
+        resumesLiftingAPause[taskID] = remaining > 0 ? remaining : nil
+    }
 
-        // 1.5 Supervisor answered while the step was suspended (an ask_supervisor
-        // question, the Autovisor idle park, or any pause that landed on one).
-        // `engine.start()` after restart skips `reconcileAfterPause()`, and branch 3
-        // below depends on `step.messages`/`llmConversation` being non-empty — both
-        // gaps cause the answered chat to never resume. Restart explicitly whenever
-        // an answer is present; `startStepExecution` then replays the step's
-        // `wireTranscript` and appends the answer turn.
-        for step in run.steps where step.status == .paused || step.status == .pending {
-            guard step.effectiveSupervisorAnswer != nil else { continue }
-            let roleID = step.effectiveRoleID
-            let roleStatus = run.roleStatuses[roleID]
-            // Guard: only restart for live role states. Done / failed / skipped /
-            // needsAcceptance / accepted / revisionRequested have their own flows.
-            guard roleStatus == .idle || roleStatus == .working || roleStatus == .ready else { continue }
-            if roleStatus != .working {
-                await mutateTask(taskID: taskID) { task in
-                    guard let ri = task.runs.indices.last else { return }
-                    task.runs[ri].roleStatuses[roleID] = .working
-                    task.runs[ri].updatedAt = MonotonicClock.shared.now()
-                }
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-                // The closure can short-circuit (no runs in `task` due to a
-                // concurrent mutation), and `mutateTask` returning true means
-                // "persisted" not "did something" (CLAUDE.md §7). Re-read the
-                // post-mutate state and skip `runStep` if the flip didn't land
-                // — otherwise the engine starts a step with the role in a state
-                // that violates its "step runs only when role is .working" invariant.
-                let postStatus = loadedTask(taskID)?.runs.last?.roleStatuses[roleID]
-                guard postStatus == .working else {
-                    lastErrorMessage = "Couldn't restart role after restart: task state changed concurrently"
-                    continue
-                }
-            }
-            guard claimDirectStart() else { continue }
-            await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
-            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-        }
+    private static func claimDirectStartSlot(_ remainingDirectStarts: inout Int?) -> Bool {
+        guard let remaining = remainingDirectStarts else { return true }
+        guard remaining > 0 else { return false }
+        remainingDirectStarts = remaining - 1
+        return true
+    }
 
-        // 2. Re-read task after mutations
-        guard let updatedTask = loadedTask(taskID), let updatedRun = updatedTask.runs.last else { return }
-
-        // 3. Restart interrupted steps (idle role + paused step with messages = was running before pause/restart)
-        //
-        // `AutovisorStatus.isResumable` mirrors this branch to tell the Autovisor
-        // whether a resume will land — keep the two in lock-step, or `task_status`
-        // advertises a `resumable: true` this loop then silently skips.
-        for step in updatedRun.steps where step.status == .paused {
-            let roleID = step.effectiveRoleID
-            let roleStatus = updatedRun.roleStatuses[roleID]
-
-            if roleStatus == .working {
-                // Normal pause: role still working, restart step
-                guard claimDirectStart() else { continue }
-                await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-            } else if roleStatus == .idle && (!step.messages.isEmpty || !step.llmConversation.isEmpty) {
-                // Recovery: role was reset to idle (app restart), but step was interrupted.
-                // The `.working` flip happens even when the start is declined — it is what
-                // makes the role visible to the run loop's parked-role pass.
-                await mutateTask(taskID: taskID) { task in
-                    guard let ri = task.runs.indices.last else { return }
-                    task.runs[ri].roleStatuses[roleID] = .working
-                    task.runs[ri].updatedAt = MonotonicClock.shared.now()
-                }
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-                guard claimDirectStart() else { continue }
-                await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
-                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return }
-            }
-        }
-
-        // 4. Create engine if needed (after app restart, engine doesn't exist)
+    private func startOrResumeTaskEngine(_ taskID: Int) {
         let engine = engineForTask(taskID)
         if engine.state == .pending {
-            // Engine was just created (after app restart) — start instead of resume
             engine.start()
         } else {
             engine.resume()
+        }
+    }
+
+    private func clearResumePauseLatchIfNeeded(
+        task: NTMSTask, taskID: Int, liftsAPause: Bool, by actor: ControlActor,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        guard task.status == .paused || liftsAPause else { return true }
+        await mutateTask(taskID: taskID) { task in
+            task.clearRecoveryPauseLatch()
+            guard liftsAPause, let last = task.runs.indices.last else { return }
+            task.runs[last].supervisorEvents.append(SupervisorTimelineEvent(kind: .runResumed, by: actor))
+            task.runs[last].pauseCause = .resumed
+            task.runs[last].pauseRequestedBy = nil
+        }
+        guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        if liftsAPause, task.parentTaskID == nil {
+            autovisorEventFeed.recordResumed(taskID: taskID, by: actor)
+        }
+        return true
+    }
+
+    private func resumeDelegatedChildren(
+        of taskID: Int, visited: Set<Int>, by actor: ControlActor,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        for childID in childTaskIDs(of: taskID) where completionAwaiter.hasWaiters(for: childID) {
+            await resumeRun(taskID: childID, visited: visited, lifecycle: lifecycle, by: actor)
+            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        }
+        return true
+    }
+
+    private func reviveFailedStepsForResume(
+        taskID: Int, remainingDirectStarts: inout Int?,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        guard let failedRun = loadedTask(taskID)?.runs.last else { return true }
+        for step in failedRun.steps where step.status == .failed && step.activeDelegationChildID == nil {
+            let roleID = step.effectiveRoleID
+            let roleStatus = failedRun.roleStatuses[roleID]
+            guard roleStatus == .failed || roleStatus == .working else { continue }
+            guard await reviveSingleFailedStep(
+                taskID: taskID, stepID: step.id, roleID: roleID,
+                lifecycle: lifecycle, pauseEpoch: pauseEpoch
+            ) else { return false }
+            guard loadedTask(taskID)?.runs.last?.roleStatuses[roleID] == .working,
+                  Self.claimDirectStartSlot(&remainingDirectStarts) else { continue }
+            await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
+            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        }
+        return true
+    }
+
+    private func reviveSingleFailedStep(
+        taskID: Int, stepID: String, roleID: String,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        await mutateTask(taskID: taskID) { task in
+            guard let ri = task.runs.indices.last,
+                  let si = task.runs[ri].steps.firstIndex(
+                      where: { $0.id == stepID && $0.status == .failed }
+                  )
+            else { return }
+            task.runs[ri].steps[si].status = .paused
+            task.runs[ri].steps[si].completedAt = nil
+            task.runs[ri].roleStatuses[roleID] = .working
+            task.runs[ri].updatedAt = MonotonicClock.shared.now()
+        }
+        guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        let post = loadedTask(taskID)?.runs.last
+        guard post?.steps.first(where: { $0.id == stepID })?.status == .paused,
+              post?.roleStatuses[roleID] == .working else {
+            lastErrorMessage = "Couldn't revive failed step after retry: task state changed concurrently"
+            return true
+        }
+        retireRoleBannerDismissals(taskID: taskID, roleIDs: [roleID])
+        return true
+    }
+
+    private func restorePendingSupervisorQuestions(
+        taskID: Int, run: Run, lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        for step in run.steps where step.status == .paused && step.needsSupervisorInput && step.effectiveSupervisorAnswer == nil {
+            let roleID = step.effectiveRoleID
+            await mutateTask(taskID: taskID) { task in
+                guard let location = task.locateStepInLatestRun(stepID: step.id) else { return }
+                task.runs[location.runIndex].steps[location.stepIndex].status = .needsSupervisorInput
+                task.runs[location.runIndex].steps[location.stepIndex].updatedAt = MonotonicClock.shared.now()
+            }
+            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+            if run.roleStatuses[roleID] != .working {
+                await setLatestRunRoleWorking(taskID: taskID, roleID: roleID)
+                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+            }
+        }
+        return true
+    }
+
+    private func restartAnsweredStepsForResume(
+        taskID: Int, run: Run, remainingDirectStarts: inout Int?,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        for step in run.steps where Self.isAnsweredResumableStep(step) {
+            let roleID = step.effectiveRoleID
+            guard let proceed = await ensureAnsweredRoleWorking(
+                taskID: taskID, roleID: roleID, roleStatus: run.roleStatuses[roleID],
+                lifecycle: lifecycle, pauseEpoch: pauseEpoch
+            ) else { return false }
+            guard proceed, Self.claimDirectStartSlot(&remainingDirectStarts) else { continue }
+            await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
+            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        }
+        return true
+    }
+
+    private static func isAnsweredResumableStep(_ step: StepExecution) -> Bool {
+        (step.status == .paused || step.status == .pending) && step.effectiveSupervisorAnswer != nil
+    }
+
+    private func ensureAnsweredRoleWorking(
+        taskID: Int,
+        roleID: String,
+        roleStatus: RoleExecutionStatus?,
+        lifecycle: WorkFolderLifecycle,
+        pauseEpoch: Int
+    ) async -> Bool? {
+        guard roleStatus == .idle || roleStatus == .working || roleStatus == .ready else { return false }
+        guard roleStatus != .working else { return true }
+        await setLatestRunRoleWorking(taskID: taskID, roleID: roleID)
+        guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return nil }
+        guard loadedTask(taskID)?.runs.last?.roleStatuses[roleID] == .working else {
+            lastErrorMessage = "Couldn't restart role after restart: task state changed concurrently"
+            return false
+        }
+        return true
+    }
+
+    private func restartInterruptedStepsForResume(
+        taskID: Int, updatedRun: Run, remainingDirectStarts: inout Int?,
+        lifecycle: WorkFolderLifecycle, pauseEpoch: Int
+    ) async -> Bool {
+        for step in updatedRun.steps where step.status == .paused {
+            let roleID = step.effectiveRoleID
+            let roleStatus = updatedRun.roleStatuses[roleID]
+            guard let needsWorkingWrite = Self.interruptedStepWorkingTransition(step, roleStatus: roleStatus) else {
+                continue
+            }
+            if needsWorkingWrite {
+                await setLatestRunRoleWorking(taskID: taskID, roleID: roleID)
+                guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+            }
+            guard Self.claimDirectStartSlot(&remainingDirectStarts) else { continue }
+            await runStep(stepID: step.id, taskID: taskID, within: lifecycle)
+            guard resumeIsStillWanted(taskID: taskID, lifecycle: lifecycle, pauseEpoch: pauseEpoch) else { return false }
+        }
+        return true
+    }
+
+    private static func interruptedStepWorkingTransition(
+        _ step: StepExecution,
+        roleStatus: RoleExecutionStatus?
+    ) -> Bool? {
+        if roleStatus == .working { return false }
+        if roleStatus == .idle, (!step.messages.isEmpty || !step.llmConversation.isEmpty) { return true }
+        return nil
+    }
+
+    private func setLatestRunRoleWorking(taskID: Int, roleID: String) async {
+        await mutateTask(taskID: taskID) { task in
+            guard let ri = task.runs.indices.last else { return }
+            task.runs[ri].roleStatuses[roleID] = .working
+            task.runs[ri].updatedAt = MonotonicClock.shared.now()
         }
     }
 

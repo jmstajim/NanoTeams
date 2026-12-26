@@ -11,12 +11,12 @@ extension TaskSnapshotService {
         }
 
         let prefix = "refs/nanoteams/\(taskID)/"
-        let res = try await runPrivateGit(
+        let result = try await runPrivateGit(
             ["--git-dir=\(gitDir.path)", "for-each-ref", "--format=%(refname)", prefix],
             in: workFolder,
             gitDir: gitDir
         )
-        return res.stdout
+        return result.stdout
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -81,15 +81,15 @@ extension TaskSnapshotService {
     }
 
     func taskRefIndex(gitDir: URL, taskID: Int, workFolder: URL) async throws -> TaskRefIndex {
-        let res = try await runPrivateGit(
+        let result = try await runPrivateGit(
             ["--git-dir=\(gitDir.path)", "for-each-ref", "--format=%(refname)", "refs/nanoteams/\(taskID)/"],
             in: workFolder,
             gitDir: gitDir
         )
-        if res.exitCode != 0 {
-            throw ExternalAutovisorError("Snapshot ref listing failed: \(res.stderr)", code: .commandFailed)
+        if result.exitCode != 0 {
+            throw ExternalAutovisorError("Snapshot ref listing failed: \(result.stderr)", code: .commandFailed)
         }
-        return TaskRefIndex(refs: res.stdout.split(separator: "\n").map(String.init), taskID: taskID)
+        return TaskRefIndex(refs: result.stdout.split(separator: "\n").map(String.init), taskID: taskID)
     }
 
     /// The end of a round that has ended: of the end snapshots recorded for it, the one taken

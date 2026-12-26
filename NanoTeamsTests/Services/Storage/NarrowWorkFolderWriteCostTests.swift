@@ -107,9 +107,9 @@ final class NarrowWorkFolderWriteCostTests: XCTestCase {
         impostor.id = task.id + 999
 
         TaskStreamStore._testResetHydrateCounters()
-        let ctx = try repository.updateSettings(at: root, activeTask: impostor) { $0.context = "y" }
+        let context = try repository.updateSettings(at: root, activeTask: impostor) { $0.context = "y" }
 
-        XCTAssertEqual(ctx.activeTask?.id, task.id,
+        XCTAssertEqual(context.activeTask?.id, task.id,
                        "a task whose id is not the active one must not be bound as active")
         XCTAssertGreaterThan(TaskStreamStore._testHydrateReads(), 0,
                              "the id guard must fall back to the disk read, not to nil")
@@ -126,10 +126,10 @@ final class NarrowWorkFolderWriteCostTests: XCTestCase {
         task.runs[0].steps[0].llmConversation.append(
             LLMMessage(role: .assistant, content: unflushed))
 
-        let ctx = try repository.updateSettings(at: root, activeTask: task) { $0.context = "z" }
+        let context = try repository.updateSettings(at: root, activeTask: task) { $0.context = "z" }
 
         XCTAssertEqual(
-            ctx.activeTask?.runs.first?.steps.first?.llmConversation.last?.content, unflushed,
+            context.activeTask?.runs.first?.steps.first?.llmConversation.last?.content, unflushed,
             "the narrow write returned the older DISK copy; apply(_:) would write it onto "
                 + "activeTask and silently revert the newest in-memory mutation")
     }
@@ -139,9 +139,9 @@ final class NarrowWorkFolderWriteCostTests: XCTestCase {
         _ = try repository.openOrCreateWorkFolder(at: root)
 
         TaskStreamStore._testResetHydrateCounters()
-        let ctx = try repository.updateSettings(at: root, activeTask: nil) { $0.context = "w" }
+        let context = try repository.updateSettings(at: root, activeTask: nil) { $0.context = "w" }
 
-        XCTAssertNil(ctx.activeTask)
+        XCTAssertNil(context.activeTask)
         XCTAssertEqual(TaskStreamStore._testHydrateReads(), 0)
     }
 

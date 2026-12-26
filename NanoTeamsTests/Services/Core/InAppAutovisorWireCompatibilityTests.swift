@@ -15,9 +15,9 @@ final class InAppAutovisorWireCompatibilityTests: NTMSOrchestratorTestBase, @unc
 
     func testAllTenBuiltInAutovisorTools_produceExactGoldenWireEnvelopes() async throws {
         await sut.openWorkFolder(tempDir)
-        let rawMgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)
-        let mgrID = try XCTUnwrap(rawMgrID)
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
+        let rawManagerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)
+        let managerID = try XCTUnwrap(rawManagerID)
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
         let startupTeam = try XCTUnwrap(
             sut.snapshot?.workFolder.teams.first(where: { $0.templateID == "startup" })
         )
@@ -67,8 +67,8 @@ final class InAppAutovisorWireCompatibilityTests: NTMSOrchestratorTestBase, @unc
         }
         // Mirror fixed updatedAt into the tasksIndex summary row.
         if var snap = sut.snapshot,
-           let idx = snap.tasksIndex.tasks.firstIndex(where: { $0.id == taskID }) {
-            snap.tasksIndex.tasks[idx].updatedAt = fixedBaseDate
+           let index = snap.tasksIndex.tasks.firstIndex(where: { $0.id == taskID }) {
+            snap.tasksIndex.tasks[index].updatedAt = fixedBaseDate
             sut.apply(snap, settings: .adopt)
         }
 
@@ -169,10 +169,10 @@ final class InAppAutovisorWireCompatibilityTests: NTMSOrchestratorTestBase, @unc
         )
 
         // 8. control_task (own-task error + rename + close + already-closed error)
-        let ownTaskEnvelope = await service.handleControlTask(taskID: mgrID, verb: .pause)
+        let ownTaskEnvelope = await service.handleControlTask(taskID: managerID, verb: .pause)
         XCTAssertEqual(
             ownTaskEnvelope,
-            #"{"error":{"code":"COMMAND_FAILED","message":"Refused: the manager cannot act on its own task (#\#(mgrID))."},"meta":{"truncated":false,"warnings":[]},"ok":false}"#
+            #"{"error":{"code":"COMMAND_FAILED","message":"Refused: the manager cannot act on its own task (#\#(managerID))."},"meta":{"truncated":false,"warnings":[]},"ok":false}"#
         )
         let renameEnvelope = await service.handleControlTask(
             taskID: taskID,
@@ -218,16 +218,16 @@ final class InAppAutovisorWireCompatibilityTests: NTMSOrchestratorTestBase, @unc
         )
 
         // 10. wait_for_events (not-running error + live execution success)
-        let waitNotRunningEnvelope = await service.handleWaitForEvents(stepID: "mgr-step", taskID: mgrID)
+        let waitNotRunningEnvelope = await service.handleWaitForEvents(stepID: "mgr-step", taskID: managerID)
         XCTAssertEqual(
             waitNotRunningEnvelope,
             #"{"error":{"code":"COMMAND_FAILED","message":"Step is no longer running."},"meta":{"truncated":false,"warnings":[]},"ok":false}"#
         )
 
-        let stepKey = TaskStepKey(taskID: mgrID, stepID: "mgr-step")
+        let stepKey = TaskStepKey(taskID: managerID, stepID: "mgr-step")
         service.executionStates[stepKey] = LLMExecutionService.StepExecutionState()
         defer { service.executionStates.removeValue(forKey: stepKey) }
-        let waitSuccessEnvelope = await service.handleWaitForEvents(stepID: "mgr-step", taskID: mgrID)
+        let waitSuccessEnvelope = await service.handleWaitForEvents(stepID: "mgr-step", taskID: managerID)
         XCTAssertEqual(
             waitSuccessEnvelope,
             #"{"data":{"status":"idle — will resume on supervisor message or events"},"meta":{"truncated":false,"warnings":[]},"ok":true}"#

@@ -211,62 +211,76 @@ nonisolated enum BenchmarkLeaderboard {
             // A run with no usable sample contributes no rate; it must not silently count as one.
             let priced = summaries.filter { !$0.isFailed }
             guard !priced.isEmpty else {
-                // Measured, and still no figure. Which of the two reasons decides what the user
-                // should do about it, so the answer is carried out rather than re-guessed by the
-                // view from a run count it can see but cannot interpret.
-                // All-or-nothing on each: a MIXTURE of causes is not a story about either
-                // bound, and saying it is would send the user to change the wrong setting.
-                let cut = summaries.count { $0.everySampleHitCeiling }
-                let windowed = summaries.count { $0.everySampleHitTheContextWindow }
-                let reason: Unranked.Reason =
-                    cut == summaries.count ? .everyRunHitTheCeiling
-                        : windowed == summaries.count ? .everyRunHitTheContextWindow
-                        : .noUsableSample
-                unranked.append(Unranked(
+                unranked.append(makeUnrankedEntry(
                     modelName: contributing[0].modelName,
-                    runCount: contributing.count,
-                    reason: reason))
+                    summaries: summaries))
                 continue
             }
-
-            let generationRates = priced.map(\.generationTokensPerSecond)
-            // Every usable sample of every contributing run, so `best` is a real generation
-            // somebody could reproduce rather than the better of two medians.
-            let sampleRates = contributing
-                .flatMap { BenchmarkMetricsPolicy.usableSamples(samplesByRun[$0.id] ?? []) }
-                .compactMap { BenchmarkMetricsPolicy.generationRate(for: $0)?.rate }
-            let sources = Set(priced.compactMap(\.prefillSource))
-            let rateSources = Set(priced.compactMap(\.generationRateSource))
-            let newest = contributing.max { $0.startedAt < $1.startedAt }
-
-            rows.append(Row(
-                id: key,
-                provider: contributing[0].provider,
-                modelName: contributing[0].modelName,
-                baseURLString: contributing[0].baseURLString.normalizedBaseURL,
-                providerVersion: newest?.providerVersion,
-                modelFormat: newest?.modelFormat,
-                quantization: newest?.quantization,
-                generationTokensPerSecond: BenchmarkMetricsPolicy.median(generationRates),
-                generationRateSource: rateSources.count == 1 ? rateSources.first : nil,
-                bestGenerationTokensPerSecond: sampleRates.max(),
-                bestSampleCount: sampleRates.count,
-                timeToFirstTokenMs: BenchmarkMetricsPolicy.median(priced.map(\.timeToFirstTokenMs)),
-                prefillTokensPerSecond: BenchmarkMetricsPolicy.median(
-                    priced.map(\.prefillTokensPerSecond)),
-                prefillSource: sources.count == 1 ? sources.first : nil,
-                runCount: priced.count,
-                failedRunCount: summaries.count - priced.count,
-                ceilingRunCount: summaries.count { $0.isFailed && $0.everySampleHitCeiling },
-                // `contributing` is guarded non-empty three statements above, so `newest` cannot
-                // be nil and this fallback cannot fire. It reads `contributing[0]` rather than
-                // 1 Jan 1970 because the field is drawn now: an unreachable branch that would
-                // print a plausible-looking date from the Unix epoch is the kind of thing that
-                // only becomes visible once someone changes the guard above it.
-                lastMeasuredAt: newest?.startedAt ?? contributing[0].startedAt,
-                isThrottled: contributing.allSatisfy(\.wasThrottled)))
+            appendRow(
+                to: &rows,
+                key: key,
+                contributing: contributing,
+                summaries: summaries,
+                priced: priced,
+                samplesByRun: samplesByRun)
         }
         return Table(rows: rows, unranked: unranked.sorted { $0.modelName < $1.modelName })
+    }
+
+    private static func makeUnrankedEntry(
+        modelName: String,
+        summaries: [BenchmarkMetricsPolicy.RunSummary]
+    ) -> Unranked {
+        let cut = summaries.count { $0.everySampleHitCeiling }
+        let windowed = summaries.count { $0.everySampleHitTheContextWindow }
+        let reason: Unranked.Reason
+        if cut == summaries.count {
+            reason = .everyRunHitTheCeiling
+        } else if windowed == summaries.count {
+            reason = .everyRunHitTheContextWindow
+        } else {
+            reason = .noUsableSample
+        }
+        return Unranked(modelName: modelName, runCount: summaries.count, reason: reason)
+    }
+
+    private static func appendRow(
+        to rows: inout [Row],
+        key: String,
+        contributing: [GenerationBenchmarkRun],
+        summaries: [BenchmarkMetricsPolicy.RunSummary],
+        priced: [BenchmarkMetricsPolicy.RunSummary],
+        samplesByRun: [UUID: [GenerationBenchmarkSample]]
+    ) {
+        let generationRates = priced.map(\.generationTokensPerSecond)
+        let sampleRates = contributing
+            .flatMap { BenchmarkMetricsPolicy.usableSamples(samplesByRun[$0.id] ?? []) }
+            .compactMap { BenchmarkMetricsPolicy.generationRate(for: $0)?.rate }
+        let sources = Set(priced.compactMap(\.prefillSource))
+        let rateSources = Set(priced.compactMap(\.generationRateSource))
+        let newest = contributing.max { $0.startedAt < $1.startedAt }
+
+        rows.append(Row(
+            id: key,
+            provider: contributing[0].provider,
+            modelName: contributing[0].modelName,
+            baseURLString: contributing[0].baseURLString.normalizedBaseURL,
+            providerVersion: newest?.providerVersion,
+            modelFormat: newest?.modelFormat,
+            quantization: newest?.quantization,
+            generationTokensPerSecond: BenchmarkMetricsPolicy.median(generationRates),
+            generationRateSource: rateSources.count == 1 ? rateSources.first : nil,
+            bestGenerationTokensPerSecond: sampleRates.max(),
+            bestSampleCount: sampleRates.count,
+            timeToFirstTokenMs: BenchmarkMetricsPolicy.median(priced.map(\.timeToFirstTokenMs)),
+            prefillTokensPerSecond: BenchmarkMetricsPolicy.median(
+                priced.map(\.prefillTokensPerSecond)),
+            prefillSource: sources.count == 1 ? sources.first : nil,
+            runCount: priced.count,
+            failedRunCount: summaries.count - priced.count,
+            ceilingRunCount: summaries.count { $0.isFailed && $0.everySampleHitCeiling },
+            lastMeasuredAt: newest?.startedAt ?? contributing[0].startedAt,
+            isThrottled: contributing.allSatisfy(\.wasThrottled)))
     }
 
     /// Every run behind a row, by that row's id.
@@ -312,20 +326,35 @@ nonisolated enum BenchmarkLeaderboard {
     private static func compare(
         _ lhs: Row, _ rhs: Row, by column: SortColumn, descending: Bool
     ) -> Bool? {
+        if let textOrder = compareTextColumn(lhs, rhs, by: column, descending: descending) {
+            return textOrder
+        }
+        return compareNumericColumn(lhs, rhs, by: column, descending: descending)
+    }
+
+    private static func compareTextColumn(
+        _ lhs: Row, _ rhs: Row, by column: SortColumn, descending: Bool
+    ) -> Bool?? {
         switch column {
         case .model:
-            return text(lhs.modelName, rhs.modelName, descending: descending)
+            return .some(text(lhs.modelName, rhs.modelName, descending: descending))
         case .provider:
-            return text(lhs.provider.displayName, rhs.provider.displayName, descending: descending)
+            return .some(text(lhs.provider.displayName, rhs.provider.displayName, descending: descending))
         case .providerVersion:
-            return optionalText(lhs.providerVersion, rhs.providerVersion, descending: descending)
-        // The RAW value, not the uppercased one the column prints: `text` compares
-        // case-insensitively, so the two orderings are identical — and sorting what is stored keeps
-        // this enum independent of how a view decided to spell it.
+            return .some(optionalText(lhs.providerVersion, rhs.providerVersion, descending: descending))
         case .format:
-            return optionalText(lhs.modelFormat, rhs.modelFormat, descending: descending)
+            return .some(optionalText(lhs.modelFormat, rhs.modelFormat, descending: descending))
         case .quantization:
-            return optionalText(lhs.quantization, rhs.quantization, descending: descending)
+            return .some(optionalText(lhs.quantization, rhs.quantization, descending: descending))
+        default:
+            return nil
+        }
+    }
+
+    private static func compareNumericColumn(
+        _ lhs: Row, _ rhs: Row, by column: SortColumn, descending: Bool
+    ) -> Bool? {
+        switch column {
         case .generation:
             return number(
                 lhs.generationTokensPerSecond, rhs.generationTokensPerSecond, descending: descending)
@@ -344,6 +373,8 @@ nonisolated enum BenchmarkLeaderboard {
             return number(
                 lhs.lastMeasuredAt.timeIntervalSince1970, rhs.lastMeasuredAt.timeIntervalSince1970,
                 descending: descending)
+        default:
+            return nil
         }
     }
 

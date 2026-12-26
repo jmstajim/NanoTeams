@@ -79,10 +79,10 @@ nonisolated extension MemoryTagStore {
 
     func parseJSON(_ json: String) -> [String: Any]? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        return obj
+        return object
     }
 
     /// JSON-escape a string for embedding in JSON output.
@@ -96,8 +96,8 @@ nonisolated extension MemoryTagStore {
     /// `\/`→`/` post-process would corrupt.
     func jsonEscape(_ string: String) -> String {
         if let data = try? JSONCoderFactory.makeWireEncoder().encode(string),
-           let str = String(data: data, encoding: .utf8) {
-            return str
+           let encoded = String(data: data, encoding: .utf8) {
+            return encoded
         }
         return "\"\(string)\""
     }

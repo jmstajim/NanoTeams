@@ -12,7 +12,7 @@ struct StarOnGitHubBanner: View {
     @Environment(NTMSOrchestrator.self) private var store
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text("Enjoying NanoTeams? Give it a star")
                     .font(Typography.subheadlineSemibold)
@@ -41,7 +41,7 @@ struct StarOnGitHubBanner: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, bordered ? Spacing.standard : 0)
-        .padding(.vertical, bordered ? Spacing.m : Spacing.xs)
+        .padding(.vertical, bordered ? Spacing.medium : Spacing.xs)
         .background(bordered ? Colors.surfaceCard : Color.clear, ignoresSafeAreaEdges: [])
         .overlay {
             if bordered {
@@ -56,7 +56,7 @@ struct StarOnGitHubBanner: View {
 
 #Preview("Star on GitHub Banner") {
     @Previewable @State var store = PreviewStore.make()
-    VStack(spacing: Spacing.m) {
+    VStack(spacing: Spacing.medium) {
         StarOnGitHubBanner()
         StarOnGitHubBanner(bordered: false)
     }

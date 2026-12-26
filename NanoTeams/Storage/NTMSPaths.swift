@@ -212,16 +212,21 @@ nonisolated struct NTMSPaths: Hashable {
             .appendingPathComponent(safe, isDirectory: true)
     }
 
-    func conversationLogURL(taskID: Int, runID: Int, ancestors: [Int] = []) -> URL {
+    private func internalRunFile(
+        _ fileName: String, taskID: Int, runID: Int, ancestors: [Int]
+    ) -> URL {
         internalRunDir(taskID: taskID, runID: runID, ancestors: ancestors)
-            .appendingPathComponent("conversation_log.md", isDirectory: false)
+            .appendingPathComponent(fileName, isDirectory: false)
+    }
+
+    func conversationLogURL(taskID: Int, runID: Int, ancestors: [Int] = []) -> URL {
+        internalRunFile("conversation_log.md", taskID: taskID, runID: runID, ancestors: ancestors)
     }
 
     /// The wire log — JSONL since 2026-08-21 (one record per line, O(1) appends,
     /// per-file serialization in `JSONLFileLog`).
     func networkLogJSONL(taskID: Int, runID: Int, ancestors: [Int] = []) -> URL {
-        internalRunDir(taskID: taskID, runID: runID, ancestors: ancestors)
-            .appendingPathComponent("network_log.jsonl", isDirectory: false)
+        internalRunFile("network_log.jsonl", taskID: taskID, runID: runID, ancestors: ancestors)
     }
 
     /// Pre-2026-08-21 runs wrote a JSON ARRAY under this name. Log artifacts die
@@ -229,13 +234,11 @@ nonisolated struct NTMSPaths: Hashable {
     /// `train_first_prompt.sh --from-logs` and its Swift mirror) fall back to
     /// this when the `.jsonl` is absent.
     func legacyNetworkLogJSON(taskID: Int, runID: Int, ancestors: [Int] = []) -> URL {
-        internalRunDir(taskID: taskID, runID: runID, ancestors: ancestors)
-            .appendingPathComponent("network_log.json", isDirectory: false)
+        internalRunFile("network_log.json", taskID: taskID, runID: runID, ancestors: ancestors)
     }
 
     func toolCallsJSONL(taskID: Int, runID: Int, ancestors: [Int] = []) -> URL {
-        internalRunDir(taskID: taskID, runID: runID, ancestors: ancestors)
-            .appendingPathComponent("tool_calls.jsonl", isDirectory: false)
+        internalRunFile("tool_calls.jsonl", taskID: taskID, runID: runID, ancestors: ancestors)
     }
 
     /// Per-STEP append log of the four stream collections (`llmConversation`,
@@ -354,9 +357,18 @@ nonisolated struct NTMSPaths: Hashable {
         return urlComponents.dropFirst(baseComponents.count).joined(separator: "/")
     }
 
+    /// Checks whether `candidate` is equal to or contained within `container` using path components.
+    /// Robust against partial directory name matches (e.g., `/foo/internal-backup` does NOT match `/foo/internal`).
+    static func isWithin(candidate: URL, container: URL) -> Bool {
+        let containerComponents = container.standardizedFileURL.pathComponents
+        let candidateComponents = candidate.standardizedFileURL.pathComponents
+        guard candidateComponents.count >= containerComponents.count else { return false }
+        return Array(candidateComponents.prefix(containerComponents.count)) == containerComponents
+    }
+
     /// Checks whether a URL points inside the internal directory.
     func isInternalURL(_ url: URL) -> Bool {
-        SandboxPathResolver.isWithin(candidate: url, container: internalDir)
+        Self.isWithin(candidate: url, container: internalDir)
     }
 
     init(workFolderRoot: URL) {

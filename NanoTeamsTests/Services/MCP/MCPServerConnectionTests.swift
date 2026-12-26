@@ -3013,20 +3013,20 @@ final class MCPServerConnectionTests: XCTestCase {
         XCTAssertEqual(connection.pinState(of: "prompt:code_review"), .new)
         XCTAssertTrue(connection.approvedHashes.isEmpty)
 
-        let resourceDesc = try live("resource:file:///docs/readme.md", in: connection)
-        let templateDesc = try live("resource_template:repo://notes/{topic}", in: connection)
-        let promptDesc = try XCTUnwrap(connection.promptDescriptors.first { $0.promptName == "code_review" })
+        let resourceDescription = try live("resource:file:///docs/readme.md", in: connection)
+        let templateDescription = try live("resource_template:repo://notes/{topic}", in: connection)
+        let promptDescription = try XCTUnwrap(connection.promptDescriptors.first { $0.promptName == "code_review" })
 
-        try connection.approve(reviewed: resourceDesc)
-        try connection.approve(reviewed: templateDesc)
-        try connection.approvePrompt(reviewed: promptDesc)
+        try connection.approve(reviewed: resourceDescription)
+        try connection.approve(reviewed: templateDescription)
+        try connection.approvePrompt(reviewed: promptDescription)
 
         XCTAssertEqual(connection.pinState(of: "resource:file:///docs/readme.md"), .approved)
         XCTAssertEqual(connection.pinState(of: "resource_template:repo://notes/{topic}"), .approved)
         XCTAssertEqual(connection.pinState(of: "prompt:code_review"), .approved)
-        XCTAssertEqual(connection.approvedHashes["resource:file:///docs/readme.md"], resourceDesc.pinHash)
-        XCTAssertEqual(connection.approvedHashes["resource_template:repo://notes/{topic}"], templateDesc.pinHash)
-        XCTAssertEqual(connection.approvedHashes["prompt:code_review"], promptDesc.pinHash)
+        XCTAssertEqual(connection.approvedHashes["resource:file:///docs/readme.md"], resourceDescription.pinHash)
+        XCTAssertEqual(connection.approvedHashes["resource_template:repo://notes/{topic}"], templateDescription.pinHash)
+        XCTAssertEqual(connection.approvedHashes["prompt:code_review"], promptDescription.pinHash)
 
         // When the server rewrites the resource description and prompt description and notifies
         // `notifications/resources/list_changed`, both move to `.changed` and leave the route.
@@ -3069,7 +3069,7 @@ final class MCPServerConnectionTests: XCTestCase {
         }
         XCTAssertNil(connection.approvedHashes["resource:file:///docs/readme.md"])
         XCTAssertNil(connection.approvedHashes["prompt:code_review"])
-        XCTAssertEqual(connection.approvedHashes["resource_template:repo://notes/{topic}"], templateDesc.pinHash)
+        XCTAssertEqual(connection.approvedHashes["resource_template:repo://notes/{topic}"], templateDescription.pinHash)
         await connection.stop(budget: 0)
     }
 }

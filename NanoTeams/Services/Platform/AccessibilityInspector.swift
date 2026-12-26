@@ -17,14 +17,18 @@ nonisolated struct AXElementInfo: Sendable, Codable, Hashable {
     let label: String
     let x: Int
     let y: Int
-    let w: Int
-    let h: Int
+    let width: Int
+    let height: Int
     let cx: Int
     let cy: Int
     /// The element lives inside an `AXWebArea` subtree — page content rendered by a browser,
     /// as opposed to the browser's own chrome (toolbar, favorites bar). Lets the model prefer
     /// page targets over look-alike chrome controls, and drives cap-overflow retention.
     let web: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case role, label, x, y, width = "w", height = "h", cx, cy, web
+    }
 
     /// Wire shape is intentionally narrower than the stored struct: the model is told to
     /// click `cx`/`cy` and judge size by `w`/`h` — also shipping the `x`/`y` top-left corner
@@ -36,8 +40,8 @@ nonisolated struct AXElementInfo: Sendable, Codable, Hashable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(role, forKey: .role)
         try c.encode(label, forKey: .label)
-        try c.encode(w, forKey: .w)
-        try c.encode(h, forKey: .h)
+        try c.encode(width, forKey: .width)
+        try c.encode(height, forKey: .height)
         try c.encode(cx, forKey: .cx)
         try c.encode(cy, forKey: .cy)
         if web { try c.encode(true, forKey: .web) }
@@ -332,19 +336,22 @@ nonisolated enum AccessibilityInspector {
     /// capture edge can have a negative `x` (or overflow the far edge) — its geometric center
     /// may lie outside the image, where `imagePixelToGlobalPoint` would reject the click.
     static func clampedCenter(
-        x: Int, y: Int, w: Int, h: Int,
+        x: Int, y: Int, width: Int, height: Int,
         pixelWidth: Int, pixelHeight: Int
     ) -> (cx: Int, cy: Int) {
-        func axis(_ lo: Int, _ len: Int, _ bound: Int) -> Int {
-            let visLo = max(lo, 0)
-            let visHi = min(lo + len, bound)
+        func axis(origin: Int, length: Int, bound: Int) -> Int {
+            let visLo = max(origin, 0)
+            let visHi = min(origin + length, bound)
             // Non-empty overlap is guaranteed by mapFrame's clip; the max() guards rounding.
             // center ≥ visLo ≥ 0 always; only the UPPER edge is reachable (mapFrame bounds-
             // checks pre-rounding, so a rounded corner can equal `bound`).
             let center = visLo + max(visHi - visLo, 1) / 2
             return min(center, bound - 1)
         }
-        return (axis(x, w, pixelWidth), axis(y, h, pixelHeight))
+        return (
+            axis(origin: x, length: width, bound: pixelWidth),
+            axis(origin: y, length: height, bound: pixelHeight)
+        )
     }
 
     // MARK: - Nested-duplicate dedup
@@ -368,21 +375,21 @@ nonisolated enum AccessibilityInspector {
     /// the first-seen entry (area-sort is stable by original index).
     static func dedupNested(_ elements: [AXElementInfo]) -> [AXElementInfo] {
         guard elements.count > 1 else { return elements }
-        let byAreaDesc = elements.indices.sorted {
-            let a = elements[$0].w * elements[$0].h
-            let b = elements[$1].w * elements[$1].h
+        let byAreaDescending = elements.indices.sorted {
+            let a = elements[$0].width * elements[$0].height
+            let b = elements[$1].width * elements[$1].height
             return a != b ? a > b : $0 < $1
         }
         var dropped = Set<Int>()
-        for (rank, i) in byAreaDesc.enumerated() where !dropped.contains(i) {
+        for (rank, i) in byAreaDescending.enumerated() where !dropped.contains(i) {
             let a = elements[i]
-            for j in byAreaDesc.dropFirst(rank + 1) where !dropped.contains(j) {
+            for j in byAreaDescending.dropFirst(rank + 1) where !dropped.contains(j) {
                 let b = elements[j]   // b.area ≤ a.area by construction
-                guard a.role == b.role, a.label == b.label, !a.label.isEmpty, b.w * b.h > 0 else { continue }
-                let overlapW = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
-                let overlapH = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
+                guard a.role == b.role, a.label == b.label, !a.label.isEmpty, b.width * b.height > 0 else { continue }
+                let overlapW = min(a.x + a.width, b.x + b.width) - max(a.x, b.x)
+                let overlapH = min(a.y + a.height, b.y + b.height) - max(a.y, b.y)
                 guard overlapW > 0, overlapH > 0,
-                      Double(overlapW * overlapH) >= dedupCoverageThreshold * Double(b.w * b.h)
+                      Double(overlapW * overlapH) >= dedupCoverageThreshold * Double(b.width * b.height)
                 else { continue }
                 dropped.insert(j)
             }
@@ -401,8 +408,8 @@ nonisolated enum AccessibilityInspector {
     /// each of which would turn successful clicks into false "you missed" signals.
     static func elementContaining(imageX: Int, imageY: Int, in elements: [AXElementInfo]) -> AXElementInfo? {
         elements
-            .filter { imageX >= $0.x && imageX < $0.x + $0.w && imageY >= $0.y && imageY < $0.y + $0.h }
-            .min { $0.w * $0.h < $1.w * $1.h }
+            .filter { imageX >= $0.x && imageX < $0.x + $0.width && imageY >= $0.y && imageY < $0.y + $0.height }
+            .min { $0.width * $0.height < $1.width * $1.height }
     }
 
     /// Pure warning decision for the click echo: fires only when the advertised element list
@@ -502,52 +509,16 @@ nonisolated enum AccessibilityInspector {
         deadline: ContinuousClock.Instant, cancelled: WalkCancellationFlag,
         outcome: inout AXWalkOutcome, geom: Geometry
     ) {
-        // Cancellation (Pause / teardown) → bail without a warning; the result is thrown away.
-        if cancelled.isCancelled { return }
-        // Depth cut drops a subtree — must surface, or a &gt;maxDepth-nested page control reads as
-        // "not on screen" (the exact no-silent-caps failure the warnings exist to prevent).
-        guard depth <= AccessibilityWalkPolicy.maxDepth else {
-            outcome.hitDepthCap = true
-            return
-        }
-        // Defense in depth, and currently unreachable by construction: the child loop below refuses
-        // to recurse once the budget is spent, and the only other entry is `runWalk` with a fresh
-        // outcome. It is kept — rather than deleted as dead — because it makes "no entry to `walk`
-        // may exceed the node budget" a property of `walk` itself instead of an obligation on every
-        // caller, and a third call site would otherwise inherit the obligation silently.
-        guard outcome.visitedNodes < AccessibilityWalkPolicy.maxVisitedNodes else {
-            outcome.hitNodeCap = true
-            return
-        }
-        guard ContinuousClock.now < deadline else {
-            outcome.hitDeadline = true
-            return
-        }
+        guard canEnterNode(
+            depth: depth, deadline: deadline, cancelled: cancelled, outcome: &outcome
+        ) else { return }
         outcome.visitedNodes += 1
-
         let role = reader.string(kAXRoleAttribute as String, of: element)
         let inWebArea = insideWebArea || role == "AXWebArea"
         if role == "AXWebArea" { outcome.sawWebArea = true }
-
-        if let role,
-           actionableRoles.contains(role),
-           let frame = reader.frame(of: element),
-           let mapped = geom.mapFrame(frame) {
-            let center = clampedCenter(
-                x: mapped.x, y: mapped.y, w: mapped.w, h: mapped.h,
-                pixelWidth: geom.pixelWidth, pixelHeight: geom.pixelHeight)
-            outcome.elements.append(AXElementInfo(
-                role: role,
-                label: label(of: element, reader: reader),
-                x: mapped.x, y: mapped.y, w: mapped.w, h: mapped.h,
-                cx: center.cx, cy: center.cy,
-                web: inWebArea
-            ))
-        }
-
+        appendElementIfActionable(
+            element, role: role, reader: reader, inWebArea: inWebArea, outcome: &outcome, geom: geom)
         for child in reader.children(of: element) {
-            // Set the flag on the way out so the cap/deadline cut isn't silent — the child's own
-            // entry guard would set it, but breaking here avoids O(children) no-op recursions.
             if outcome.hitDeadline || cancelled.isCancelled { break }
             if outcome.visitedNodes >= AccessibilityWalkPolicy.maxVisitedNodes {
                 outcome.hitNodeCap = true
@@ -556,6 +527,52 @@ nonisolated enum AccessibilityInspector {
             walk(child, reader: reader, depth: depth + 1, insideWebArea: inWebArea,
                  deadline: deadline, cancelled: cancelled, outcome: &outcome, geom: geom)
         }
+    }
+
+    private static func canEnterNode(
+        depth: Int,
+        deadline: ContinuousClock.Instant,
+        cancelled: WalkCancellationFlag,
+        outcome: inout AXWalkOutcome
+    ) -> Bool {
+        if cancelled.isCancelled { return false }
+        guard depth <= AccessibilityWalkPolicy.maxDepth else {
+            outcome.hitDepthCap = true
+            return false
+        }
+        guard outcome.visitedNodes < AccessibilityWalkPolicy.maxVisitedNodes else {
+            outcome.hitNodeCap = true
+            return false
+        }
+        guard ContinuousClock.now < deadline else {
+            outcome.hitDeadline = true
+            return false
+        }
+        return true
+    }
+
+    private static func appendElementIfActionable<R: AXNodeReading>(
+        _ element: R.Node,
+        role: String?,
+        reader: R,
+        inWebArea: Bool,
+        outcome: inout AXWalkOutcome,
+        geom: Geometry
+    ) {
+        guard let role,
+              actionableRoles.contains(role),
+              let frame = reader.frame(of: element),
+              let mapped = geom.mapFrame(frame) else { return }
+        let center = clampedCenter(
+            x: mapped.x, y: mapped.y, width: mapped.w, height: mapped.h,
+            pixelWidth: geom.pixelWidth, pixelHeight: geom.pixelHeight)
+        outcome.elements.append(AXElementInfo(
+            role: role,
+            label: label(of: element, reader: reader),
+            x: mapped.x, y: mapped.y, width: mapped.w, height: mapped.h,
+            cx: center.cx, cy: center.cy,
+            web: inWebArea
+        ))
     }
 
     // MARK: - AX attribute helpers
@@ -611,14 +628,14 @@ nonisolated struct SystemAXNodeReader: AXNodeReading {
     }
 
     func frame(of node: AXUIElement) -> CGRect? {
-        var posVal: AnyObject?
-        var sizeVal: AnyObject?
-        guard AXUIElementCopyAttributeValue(node, kAXPositionAttribute as CFString, &posVal) == .success,
-              AXUIElementCopyAttributeValue(node, kAXSizeAttribute as CFString, &sizeVal) == .success,
-              let posRef = posVal, let sizeRef = sizeVal else { return nil }
+        var positionValue: AnyObject?
+        var sizeValue: AnyObject?
+        guard AXUIElementCopyAttributeValue(node, kAXPositionAttribute as CFString, &positionValue) == .success,
+              AXUIElementCopyAttributeValue(node, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let positionRef = positionValue, let sizeRef = sizeValue else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard AXValueGetValue(posRef as! AXValue, .cgPoint, &point),
+        guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &point),
               AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) else { return nil }
         return CGRect(origin: point, size: size)
     }

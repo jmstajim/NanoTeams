@@ -125,6 +125,28 @@ private enum QuickCapturePanelPreview {
         let height: CGFloat
     }
 
+    static func makeChatPayload(
+        stepID: String,
+        messageContent: String,
+        thinking: String
+    ) -> SupervisorAnswerPayload {
+        SupervisorAnswerPayload(
+            stepID: stepID,
+            taskID: Int(),
+            role: .custom(id: "assistant"),
+            roleDefinition: TeamRoleDefinition(
+                id: "assistant", name: "Assistant", icon: "bubble.left.and.bubble.right",
+                prompt: "", toolIDs: [], usePlanningPhase: false, dependencies: RoleDependencies(),
+                iconBackground: RoleColorDefaults.defaultHex
+            ),
+            question: "What should I focus on next?",
+            askCallID: UUID(),
+            messageContent: messageContent,
+            thinking: thinking,
+            isChatMode: true
+        )
+    }
+
     /// Every state surfaced in the per-state previews, in the same order so
     /// the Showcase reads like a visual table of contents.
     static func makeShowcaseSamples() -> [Sample] {
@@ -139,20 +161,10 @@ private enum QuickCapturePanelPreview {
             thinking: "Codebase currently mixes both patterns.",
             isChatMode: false
         )
-        let chatPayload = SupervisorAnswerPayload(
+        let chatPayload = makeChatPayload(
             stepID: "showcase-chat",
-            taskID: Int(),
-            role: .custom(id: "assistant"),
-            roleDefinition: TeamRoleDefinition(
-                id: "assistant", name: "Assistant", icon: "bubble.left.and.bubble.right",
-                prompt: "", toolIDs: [], usePlanningPhase: false, dependencies: RoleDependencies(),
-                iconBackground: RoleColorDefaults.defaultHex
-            ),
-            question: "What should I focus on next?",
-            askCallID: UUID(),
             messageContent: "Hi! I'm ready to help. What do you need?",
-            thinking: "User just started a chat session.",
-            isChatMode: true
+            thinking: "User just started a chat session."
         )
         return [
             Sample(
@@ -277,7 +289,7 @@ extension View {
             .frame(width: QuickCapturePanelPreview.panelWidth, height: height)
             .clipShape(RoundedRectangle.squircle(CornerRadius.large))
             .shadow(.elevated)
-            .padding(Spacing.l)
+            .padding(Spacing.large)
             .background(Colors.surfaceBackground)
     }
 }
@@ -415,20 +427,10 @@ extension View {
     @Previewable @State var store = QuickCapturePanelPreview.makeStore()
     @Previewable @State var formState = QuickCapturePanelPreview.makeFormState()
 
-    let payload = SupervisorAnswerPayload(
+    let payload = QuickCapturePanelPreview.makeChatPayload(
         stepID: "preview",
-        taskID: Int(),
-        role: .custom(id: "assistant"),
-        roleDefinition: TeamRoleDefinition(
-            id: "assistant", name: "Assistant", icon: "bubble.left.and.bubble.right",
-            prompt: "", toolIDs: [], usePlanningPhase: false, dependencies: RoleDependencies(),
-            iconBackground: RoleColorDefaults.defaultHex
-        ),
-        question: "What should I focus on next?",
-        askCallID: UUID(),
         messageContent: "Hi! I'm ready to help. What do you need?\n\nOptions:\n1. Describe a specific task\n2. Upload files to work with\n3. Ask something about the project",
-        thinking: "The user started a chat session. I should ask what they need help with.",
-        isChatMode: true
+        thinking: "The user started a chat session. I should ask what they need help with."
     )
 
     QuickCaptureFormView(
@@ -492,7 +494,7 @@ extension View {
         activeTask: QuickCapturePanelPreview.runningTask(isChatMode: true))
     @Previewable @State var samples = QuickCapturePanelPreview.makeShowcaseSamples()
 
-    let cellWidth = QuickCapturePanelPreview.panelWidth + Spacing.l * 2
+    let cellWidth = QuickCapturePanelPreview.panelWidth + Spacing.large * 2
 
     ScrollView {
         LazyVGrid(
@@ -500,7 +502,7 @@ extension View {
             spacing: Spacing.xl
         ) {
             ForEach(samples) { sample in
-                VStack(spacing: Spacing.m) {
+                VStack(spacing: Spacing.medium) {
                     QuickCaptureFormView(
                         mode: sample.mode,
                         formState: sample.formState,

@@ -268,11 +268,11 @@ final class ToolExecutionTests: XCTestCase {
 
         let lines = jsonlLines(at: jsonlURL)
         XCTAssertEqual(lines.count, 2)
-        let writeIdx = lines.firstIndex { $0.contains("write_file") }
-        let listIdx = lines.firstIndex { $0.contains("\"list_files\"") }
-        XCTAssertNotNil(writeIdx)
-        XCTAssertNotNil(listIdx)
-        XCTAssertLessThan(writeIdx!, listIdx!,
+        let writeIndex = lines.firstIndex { $0.contains("write_file") }
+        let listIndex = lines.firstIndex { $0.contains("\"list_files\"") }
+        XCTAssertNotNil(writeIndex)
+        XCTAssertNotNil(listIndex)
+        XCTAssertLessThan(writeIndex!, listIndex!,
                           "Rejected call (emitted 2nd) is logged before the executed call (emitted 1st)")
     }
 
@@ -826,24 +826,24 @@ final class ToolExecutionTests: XCTestCase {
     /// create_artifact, sending read-only and chat roles into a
     /// tool_not_authorized ping-pong.
     func testLoopWarningMessage_scratchpadLoop_writerRole_namesEditFile() {
-        let msg = LLMExecutionService.loopWarningMessage(
+        let message = LLMExecutionService.loopWarningMessage(
             loopDetection: .repetitivePlanning(count: 4),
             allowedToolNames: [ToolNames.editFile, ToolNames.writeFile, ToolNames.askSupervisor]
         )
-        XCTAssertTrue(msg.contains("edit_file"))
-        XCTAssertTrue(msg.contains("ask_supervisor"))
-        XCTAssertFalse(msg.contains("create_artifact"), "not in this role's schema")
+        XCTAssertTrue(message.contains("edit_file"))
+        XCTAssertTrue(message.contains("ask_supervisor"))
+        XCTAssertFalse(message.contains("create_artifact"), "not in this role's schema")
     }
 
     func testLoopWarningMessage_scratchpadLoop_readOnlyRole_namesNoWriteTools() {
-        let msg = LLMExecutionService.loopWarningMessage(
+        let message = LLMExecutionService.loopWarningMessage(
             loopDetection: .repetitivePlanning(count: 4),
             allowedToolNames: [ToolNames.readFile, ToolNames.search]
         )
-        XCTAssertFalse(msg.contains("edit_file"))
-        XCTAssertFalse(msg.contains("git_commit"))
-        XCTAssertFalse(msg.contains("create_artifact"))
-        XCTAssertFalse(msg.contains("ask_supervisor"), "not in schema → not suggested")
+        XCTAssertFalse(message.contains("edit_file"))
+        XCTAssertFalse(message.contains("git_commit"))
+        XCTAssertFalse(message.contains("create_artifact"))
+        XCTAssertFalse(message.contains("ask_supervisor"), "not in schema → not suggested")
     }
 
     /// The message states the observed FACT and then one directive. It used to interpolate
@@ -851,16 +851,16 @@ final class ToolExecutionTests: XCTestCase {
     /// "make a code change or commit"; the fact is now stated here, where the schema is
     /// known. Tone assertions unchanged.
     func testLoopWarningMessage_genericLoop_statesTheFact_noShouting() {
-        let msg = LLMExecutionService.loopWarningMessage(
+        let message = LLMExecutionService.loopWarningMessage(
             loopDetection: .repetitiveTool(tool: ToolNames.readFile, count: 3),
             allowedToolNames: [ToolNames.askSupervisor]
         )
-        XCTAssertTrue(msg.contains("identical arguments"), msg)
+        XCTAssertTrue(message.contains("identical arguments"), message)
         XCTAssertTrue(
-            msg.contains("3 times in a row"),
-            "the claim must match the detector's consecutive-run semantics: \(msg)")
-        XCTAssertFalse(msg.contains("⚠️"), "no emoji decoration")
-        XCTAssertFalse(msg.contains("LOOP DETECTED"), "no caps-shouting")
+            message.contains("3 times in a row"),
+            "the claim must match the detector's consecutive-run semantics: \(message)")
+        XCTAssertFalse(message.contains("⚠️"), "no emoji decoration")
+        XCTAssertFalse(message.contains("LOOP DETECTED"), "no caps-shouting")
     }
 
     // MARK: - handleSupervisorAutoAnswer
@@ -1069,10 +1069,10 @@ final class ToolExecutionTests: XCTestCase {
         // 2. Top-level string `data`, `content`, and `response` shapes each get excerpted in place.
         let bigText = "START_" + String(repeating: "payload_chunk_", count: 300) + "_FINISH"
         for key in ["data", "content", "response"] {
-            let objData = try JSONSerialization.data(withJSONObject: ["ok": true, key: bigText])
-            let objJSON = try XCTUnwrap(String(data: objData, encoding: .utf8))
+            let objectData = try JSONSerialization.data(withJSONObject: ["ok": true, key: bigText])
+            let objectJSON = try XCTUnwrap(String(data: objectData, encoding: .utf8))
             let clamped = WireToolOutputGuard.clampIfNeeded(
-                toolName: ToolNames.bash, outputJSON: objJSON, maxBytes: 1_500)
+                toolName: ToolNames.bash, outputJSON: objectJSON, maxBytes: 1_500)
             XCTAssertLessThanOrEqual(clamped.utf8.count, 1_500, "key=\(key)")
             let parsed = try XCTUnwrap(
                 JSONSerialization.jsonObject(with: Data(clamped.utf8)) as? [String: Any])

@@ -381,42 +381,30 @@ nonisolated struct HostedMCPHTTPRequestParser: Sendable {
 
     private mutating func advanceHead() -> Bool {
         guard scanOffset < buffer.count else { return false }
-
-        let byte = buffer[scanOffset]
         let currentLineLength = scanOffset - lineStartOffset
+        if currentLineLength > configuration.maxLineBytes { return fail(.lineTooLong) }
+        if scanOffset >= configuration.maxHeaderBytes { return fail(.headersTooLarge) }
 
-        if currentLineLength > configuration.maxLineBytes {
-            return fail(.lineTooLong)
-        }
-        if scanOffset >= configuration.maxHeaderBytes {
-            return fail(.headersTooLarge)
-        }
-
-        if byte != 0x0A {
+        if buffer[scanOffset] != 0x0A {
             scanOffset += 1
             return scanOffset < buffer.count
         }
+        return consumeCompletedHeadLine()
+    }
 
-        // Found LF (0x0A); require preceding CR (0x0D).
+    private mutating func consumeCompletedHeadLine() -> Bool {
         guard scanOffset > lineStartOffset, buffer[scanOffset - 1] == 0x0D else {
             return fail(method == nil ? .malformedRequestLine : .malformedHeader)
         }
-
-        let lineEnd = scanOffset - 1
-        let lineData = buffer.subdata(in: lineStartOffset..<lineEnd)
+        let lineData = buffer.subdata(in: lineStartOffset..<(scanOffset - 1))
         scanOffset += 1
         lineStartOffset = scanOffset
 
         if lineData.isEmpty {
             return method == nil ? fail(.malformedRequestLine) : finalizeHead()
         }
-
-        if method == nil {
-            guard parseRequestLine(lineData) else { return false }
-        } else {
-            guard parseHeaderLine(lineData) else { return false }
-        }
-        return scanOffset < buffer.count
+        let accepted = method == nil ? parseRequestLine(lineData) : parseHeaderLine(lineData)
+        return accepted && scanOffset < buffer.count
     }
 
     private mutating func parseRequestLine(_ lineData: Data) -> Bool {
@@ -454,20 +442,28 @@ nonisolated struct HostedMCPHTTPRequestParser: Sendable {
             return fail(.tooManyHeaders)
         }
         headerCount += 1
+        guard let (rawName, rawValue) = Self.splitHeaderLine(lineData) else {
+            return fail(.malformedHeader)
+        }
+        return storeHeader(name: rawName.lowercased(), value: Self.trimHTTPWhitespace(rawValue))
+    }
 
+    private static func splitHeaderLine(_ lineData: Data) -> (name: String, value: String)? {
         guard let colonIndex = lineData.firstIndex(of: 0x3A),
               colonIndex > lineData.startIndex,
               let rawName = String(data: lineData[lineData.startIndex..<colonIndex], encoding: .utf8),
-              Self.isValidToken(rawName),
-              case let valueData = lineData[lineData.index(after: colonIndex)..<lineData.endIndex],
-              !valueData.contains(where: { ($0 < 0x20 && $0 != 0x09) || $0 == 0x7F }),
-              let rawValue = String(data: valueData, encoding: .utf8) else {
-            return fail(.malformedHeader)
+              isValidToken(rawName) else {
+            return nil
         }
+        let valueData = lineData[lineData.index(after: colonIndex)..<lineData.endIndex]
+        guard !valueData.contains(where: { ($0 < 0x20 && $0 != 0x09) || $0 == 0x7F }),
+              let rawValue = String(data: valueData, encoding: .utf8) else {
+            return nil
+        }
+        return (rawName, rawValue)
+    }
 
-        let lowerName = rawName.lowercased()
-        let trimmedValue = Self.trimHTTPWhitespace(rawValue)
-
+    private mutating func storeHeader(name lowerName: String, value trimmedValue: String) -> Bool {
         if Self.isSingleValueHeader(lowerName) {
             if headers[lowerName] != nil {
                 return fail(.duplicateHeader(lowerName))
@@ -488,22 +484,25 @@ nonisolated struct HostedMCPHTTPRequestParser: Sendable {
         )
         parsedHead = head
         compactConsumedPrefixIfAmortized()
+        guard validateExpectHeader() else { return false }
+        return resolveBodyFraming(for: head)
+    }
 
-        if let expectValue = headers["expect"] {
-            if expectValue.caseInsensitiveCompare("100-continue") == .orderedSame {
-                pending100Continue = true
-            } else {
-                return fail(.expectationFailed)
-            }
+    private mutating func validateExpectHeader() -> Bool {
+        guard let expectValue = headers["expect"] else { return true }
+        guard expectValue.caseInsensitiveCompare("100-continue") == .orderedSame else {
+            return fail(.expectationFailed)
         }
+        pending100Continue = true
+        return true
+    }
 
+    private mutating func resolveBodyFraming(for head: HostedMCPHTTPRequestHead) -> Bool {
         let contentLengthValue = headers["content-length"]
         let transferEncodingValue = headers["transfer-encoding"]
-
         if contentLengthValue != nil && transferEncodingValue != nil {
             return fail(.conflictingLengthHeaders)
         }
-
         if let transferEncodingValue {
             guard transferEncodingValue.caseInsensitiveCompare("chunked") == .orderedSame else {
                 return fail(.unsupportedTransferEncoding)
@@ -511,26 +510,27 @@ nonisolated struct HostedMCPHTTPRequestParser: Sendable {
             phase = .readingChunkSize
             return scanOffset < buffer.count
         }
-
         if let contentLengthValue {
-            guard let length = Self.parseDecimalSize(contentLengthValue) else {
-                return fail(.invalidContentLength)
-            }
-            guard length <= configuration.maxBodyBytes else {
-                return fail(.payloadTooLarge)
-            }
-            if length == 0 {
-                return complete(HostedMCPHTTPRequest(head: head, body: Data()))
-            }
-            phase = .readingFixedBody(expectedBytes: length)
-            return scanOffset < buffer.count
+            return configureContentLengthBody(contentLengthValue, head: head)
         }
-
-        if head.method == "POST" {
-            return fail(.lengthRequired)
-        }
-
+        if head.method == "POST" { return fail(.lengthRequired) }
         return complete(HostedMCPHTTPRequest(head: head, body: Data()))
+    }
+
+    private mutating func configureContentLengthBody(
+        _ contentLengthValue: String, head: HostedMCPHTTPRequestHead
+    ) -> Bool {
+        guard let length = Self.parseDecimalSize(contentLengthValue) else {
+            return fail(.invalidContentLength)
+        }
+        guard length <= configuration.maxBodyBytes else {
+            return fail(.payloadTooLarge)
+        }
+        if length == 0 {
+            return complete(HostedMCPHTTPRequest(head: head, body: Data()))
+        }
+        phase = .readingFixedBody(expectedBytes: length)
+        return scanOffset < buffer.count
     }
 
     private mutating func advanceFixedBody(expectedBytes: Int) -> Bool {
@@ -634,13 +634,19 @@ nonisolated struct HostedMCPHTTPRequestParser: Sendable {
         }
     }
 
+    private static let tokenPunctuationBytes: Set<UInt8> = [
+        0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2E, 0x5E, 0x5F, 0x60, 0x7C, 0x7E
+    ]
+
+    private static func isValidTokenByte(_ byte: UInt8) -> Bool {
+        if byte >= 0x30 && byte <= 0x39 { return true }
+        if byte >= 0x41 && byte <= 0x5A { return true }
+        if byte >= 0x61 && byte <= 0x7A { return true }
+        return tokenPunctuationBytes.contains(byte)
+    }
+
     private static func isValidToken(_ text: String) -> Bool {
-        !text.isEmpty && text.utf8.allSatisfy { byte in
-            byte == 0x21 || (byte >= 0x23 && byte <= 0x27) ||
-                byte == 0x2A || byte == 0x2B || byte == 0x2D || byte == 0x2E ||
-                byte == 0x5E || byte == 0x5F || byte == 0x60 || byte == 0x7C || byte == 0x7E ||
-                (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
-        }
+        !text.isEmpty && text.utf8.allSatisfy(isValidTokenByte)
     }
 
     static func trimHTTPWhitespace(_ value: String) -> String {
@@ -786,65 +792,49 @@ nonisolated enum HostedMCPRequestGuard {
         serverPort: UInt16,
         verifyToken: (String) -> HostedMCPTokenVerificationResult
     ) -> HostedMCPGuardDecision {
-        // 1. Path check
         let isMCPRoute = head.path == HostedMCPConstants.mcpPath
         let isIdentifyRoute = head.path == HostedMCPConstants.identifyPath
         guard isMCPRoute || isIdentifyRoute else {
             return reject(404, reason: "unknown_path")
         }
-
-        // 2. Host header check (421 Misdirected Request — before Origin and before token!)
         guard let rawHost = head.header("host"),
               isAllowedLoopbackHostHeader(rawHost, serverPort: serverPort) else {
             return reject(421, reason: "invalid_host")
         }
-
-        // 3. Origin header check (403 Forbidden — before token!)
-        if let rawOrigin = head.header("origin") {
-            guard isAllowedOriginHeader(rawOrigin) else {
-                return reject(403, reason: "forbidden_origin", rejectedOrigin: rawOrigin)
-            }
+        if let rawOrigin = head.header("origin"), !isAllowedOriginHeader(rawOrigin) {
+            return reject(403, reason: "forbidden_origin", rejectedOrigin: rawOrigin)
         }
+        if isIdentifyRoute { return evaluateIdentifyRoute(head: head) }
+        return evaluateMCPRoute(head: head, verifyToken: verifyToken)
+    }
 
-        if isIdentifyRoute {
-            return evaluateIdentifyRoute(head: head)
-        }
-
-        // 4. Authorization: Bearer <token>
+    private static func evaluateMCPRoute(
+        head: HostedMCPHTTPRequestHead,
+        verifyToken: (String) -> HostedMCPTokenVerificationResult
+    ) -> HostedMCPGuardDecision {
         guard let rawAuth = head.header("authorization"),
               let bearerToken = extractBearerToken(from: rawAuth) else {
             return reject(
-                401,
-                reason: "missing_or_malformed_bearer",
-                headers: [("WWW-Authenticate", HostedMCPConstants.wwwAuthenticateBearerRealm)]
-            )
+                401, reason: "missing_or_malformed_bearer",
+                headers: [("WWW-Authenticate", HostedMCPConstants.wwwAuthenticateBearerRealm)])
         }
-
         let agent: AgentIdentity
         switch verifyToken(bearerToken) {
         case .authenticated(let verifiedAgent):
             agent = verifiedAgent
         case .invalidToken:
             return reject(
-                401,
-                reason: "invalid_token",
-                headers: [("WWW-Authenticate", HostedMCPConstants.wwwAuthenticateBearerRealm)]
-            )
+                401, reason: "invalid_token",
+                headers: [("WWW-Authenticate", HostedMCPConstants.wwwAuthenticateBearerRealm)])
         case .storageFailure(let detail):
             return reject(503, reason: "keychain_unavailable:\(detail)")
         }
-
-        // 5. Method check (POST only; GET/OPTIONS/HEAD/DELETE -> 405 Allow: POST)
         guard head.method == "POST" else {
             return reject(405, reason: "method_not_allowed:\(head.method)", headers: [("Allow", "POST")])
         }
-
-        // 6. Content-Type: application/json (with any charset parameter)
-        guard let rawContentType = head.header("content-type"),
-              isJSONContentType(rawContentType) else {
+        guard let rawContentType = head.header("content-type"), isJSONContentType(rawContentType) else {
             return reject(415, reason: "unsupported_media_type")
         }
-
         return .accepted(.mcp(agent: agent))
     }
 
@@ -1038,57 +1028,59 @@ nonisolated final class HostedMCPHTTPConnectionDriver: @unchecked Sendable {
     func receive(_ chunk: Data) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard !isFinished, !hasDispatched else { return }
-
         let step = parser.feed(chunk)
+        guard evaluateHeadGuardIfReady() else { return }
+        handleFeedStep(step)
+    }
 
-        // As soon as the request head is available, run the ordered guard before
-        // sending 100 Continue or reporting body-framing errors like 411/413.
-        if acceptedRoute == nil, let head = parser.parsedHead {
-            cancelHeadTimer()
-            let decision = HostedMCPRequestGuard.evaluate(
-                head: head,
-                serverPort: serverPort,
-                verifyToken: verifyToken
-            )
-            switch decision {
-            case .accepted(let route):
-                acceptedRoute = route
-            case .rejected(let rejection):
-                onRejection?(rejection)
-                finishWithResponse(rejection.response)
-                return
-            }
+    private func evaluateHeadGuardIfReady() -> Bool {
+        guard acceptedRoute == nil, let head = parser.parsedHead else { return true }
+        cancelHeadTimer()
+        let decision = HostedMCPRequestGuard.evaluate(
+            head: head, serverPort: serverPort, verifyToken: verifyToken)
+        switch decision {
+        case .accepted(let route):
+            acceptedRoute = route
+            return true
+        case .rejected(let rejection):
+            onRejection?(rejection)
+            finishWithResponse(rejection.response)
+            return false
         }
+    }
 
+    private func handleFeedStep(_ step: HostedMCPHTTPParserStep) {
         switch step {
         case .needsMoreData:
             if acceptedRoute != nil {
-                if parser.take100ContinueRequired() {
-                    sendBytes(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
-                }
-                if bodyTimer == nil {
-                    scheduleBodyDeadline()
-                }
+                send100ContinueIfNeeded()
+                if bodyTimer == nil { scheduleBodyDeadline() }
             }
         case .complete(let request):
-            cancelHeadTimer()
-            cancelBodyTimer()
-            guard let route = acceptedRoute else { return }
-            if parser.take100ContinueRequired() {
-                sendBytes(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
-            }
-            hasDispatched = true
-            onRequest(route, request) { [weak self] response in
-                guard let self else { return }
-                self.queue.async {
-                    self.finishWithResponse(response)
-                }
-            }
+            completeParsedRequest(request)
         case .failed(let error):
             cancelHeadTimer()
             cancelBodyTimer()
             onParseError?(error)
             finishWithResponse(error.toResponse())
+        }
+    }
+
+    private func send100ContinueIfNeeded() {
+        if parser.take100ContinueRequired() {
+            sendBytes(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+        }
+    }
+
+    private func completeParsedRequest(_ request: HostedMCPHTTPRequest) {
+        cancelHeadTimer()
+        cancelBodyTimer()
+        guard let route = acceptedRoute else { return }
+        send100ContinueIfNeeded()
+        hasDispatched = true
+        onRequest(route, request) { [weak self] response in
+            guard let self else { return }
+            self.queue.async { self.finishWithResponse(response) }
         }
     }
 
@@ -1101,15 +1093,14 @@ nonisolated final class HostedMCPHTTPConnectionDriver: @unchecked Sendable {
 
     /// Completes an SSE stream on `queue` and closes the connection without sending a second HTTP header.
     func finishStream() {
-        dispatchPrecondition(condition: .onQueue(queue))
-        guard !isFinished else { return }
-        isFinished = true
-        cancelHeadTimer()
-        cancelBodyTimer()
-        closeConnection()
+        closeStream()
     }
 
     func cancel() {
+        closeStream()
+    }
+
+    private func closeStream() {
         dispatchPrecondition(condition: .onQueue(queue))
         guard !isFinished else { return }
         isFinished = true
@@ -1120,30 +1111,25 @@ nonisolated final class HostedMCPHTTPConnectionDriver: @unchecked Sendable {
 
     // MARK: - Timers & Completion
 
-    private func scheduleHeadDeadline() {
+    private func makeDeadlineTimer(after duration: Duration) -> DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        let nanos = Self.nanoseconds(for: parser.configuration.headDeadline)
+        let nanos = Self.nanoseconds(for: duration)
         timer.schedule(deadline: .now() + .nanoseconds(nanos))
         timer.setEventHandler { [weak self] in
             guard let self, !self.isFinished else { return }
             self.onParseError?(.requestTimeout)
             self.finishWithResponse(HostedMCPHTTPError.requestTimeout.toResponse())
         }
-        headTimer = timer
         timer.resume()
+        return timer
+    }
+
+    private func scheduleHeadDeadline() {
+        headTimer = makeDeadlineTimer(after: parser.configuration.headDeadline)
     }
 
     private func scheduleBodyDeadline() {
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        let nanos = Self.nanoseconds(for: parser.configuration.bodyDeadline)
-        timer.schedule(deadline: .now() + .nanoseconds(nanos))
-        timer.setEventHandler { [weak self] in
-            guard let self, !self.isFinished else { return }
-            self.onParseError?(.requestTimeout)
-            self.finishWithResponse(HostedMCPHTTPError.requestTimeout.toResponse())
-        }
-        bodyTimer = timer
-        timer.resume()
+        bodyTimer = makeDeadlineTimer(after: parser.configuration.bodyDeadline)
     }
 
     private func cancelHeadTimer() {

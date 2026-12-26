@@ -372,31 +372,31 @@ final class OneShotPromptTrainerConfigTests: XCTestCase {
 
         // 1. OneShotPromptTrainer (nil visionModel, stale explicit visionModel, and matching alias)
         let oneShotOut = dir.appendingPathComponent("oneshot.json").path
-        let oneShotCfg = try decode(
+        let oneShotConfig = try decode(
             #"{"outputPath":"\#(oneShotOut)","provider":"splash","runs":1,"services":["prompt_improvement"]}"#)
-        let oneShotResult = try await OneShotPromptTrainer(config: oneShotCfg, client: stubClient).run()
+        let oneShotResult = try await OneShotPromptTrainer(config: oneShotConfig, client: stubClient).run()
         XCTAssertEqual(oneShotResult.model, "org/live-splash:Q4")
         XCTAssertEqual(oneShotResult.visionModel, "org/live-splash:Q4")
 
-        let staleVisionCfg = try decode(
+        let staleVisionConfig = try decode(
             #"{"outputPath":"\#(oneShotOut)","provider":"splash","visionModel":"org/stale-vlm:Q4","runs":1,"services":["prompt_improvement"]}"#)
-        let staleVisionResult = try await OneShotPromptTrainer(config: staleVisionCfg, client: stubClient).run()
+        let staleVisionResult = try await OneShotPromptTrainer(config: staleVisionConfig, client: stubClient).run()
         XCTAssertEqual(staleVisionResult.visionModel, "org/live-splash:Q4")
 
-        let aliasVisionCfg = try decode(
+        let aliasVisionConfig = try decode(
             #"{"outputPath":"\#(oneShotOut)","provider":"splash","visionModel":"local","runs":1,"services":["prompt_improvement"]}"#)
-        let aliasVisionResult = try await OneShotPromptTrainer(config: aliasVisionCfg, client: stubClient).run()
+        let aliasVisionResult = try await OneShotPromptTrainer(config: aliasVisionConfig, client: stubClient).run()
         XCTAssertEqual(aliasVisionResult.visionModel, "local")
 
         // 2. CreateTeamTrainer
         let corpusURL = dir.appendingPathComponent("corpus.json")
         try Data(#"{"cases":[{"tag":"t1","task":"Build a CLI tool"}]}"#.utf8).write(to: corpusURL)
         let createOut = dir.appendingPathComponent("create.json").path
-        let createCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let createConfig = try JSONCoderFactory.makeWireDecoder().decode(
             CreateTeamTrainerConfig.self,
             from: Data(#"{"corpusPath":"\#(corpusURL.path)","outputPath":"\#(createOut)","provider":"splash","maxAttempts":1}"#.utf8))
         let createResult = try await CreateTeamTrainer(
-            config: createCfg,
+            config: createConfig,
             client: stubClient,
             generator: { _, llm, _ in
                 XCTAssertEqual(llm.modelName, "org/live-splash:Q4")
@@ -410,33 +410,33 @@ final class OneShotPromptTrainerConfigTests: XCTestCase {
 
         // 3. AutovisorContinuationTrainer
         let autoOut = dir.appendingPathComponent("auto.json").path
-        let autoCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let autoConfig = try JSONCoderFactory.makeWireDecoder().decode(
             AutovisorContinuationTrainerConfig.self,
             from: Data(#"{"outputPath":"\#(autoOut)","provider":"splash","runs":1,"variant":"after","scenarios":["chat_fallback_after_report"]}"#.utf8))
-        let autoResult = try await AutovisorContinuationTrainer(config: autoCfg, client: stubClient).run()
+        let autoResult = try await AutovisorContinuationTrainer(config: autoConfig, client: stubClient).run()
         XCTAssertEqual(autoResult.model, "org/live-splash:Q4")
 
         // 4. HeadlessRunner (`.served` resolves configuration.llmModelName; `.foreignServer` returns error)
         let foreignClient = TrainerSplashStubClient(reading: .foreignServer)
         let foreignService = LLMExecutionService(repository: NTMSRepository(), clientFactory: { foreignClient })
-        let headlessCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let headlessConfig = try JSONCoderFactory.makeWireDecoder().decode(
             HeadlessConfig.self,
             from: Data(#"{"projectPath":"\#(dir.path)","provider":"splash","taskTitle":"T","supervisorTask":"Do X","timeoutSeconds":1,"maxLLMRetries":0}"#.utf8))
         let servedService = LLMExecutionService(repository: NTMSRepository(), clientFactory: { stubClient })
         var capturedHeadlessConfig: StoreConfiguration?
         let notADir = dir.appendingPathComponent("not-a-dir.txt")
         try Data("x".utf8).write(to: notADir)
-        let servedHeadlessCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let servedHeadlessConfig = try JSONCoderFactory.makeWireDecoder().decode(
             HeadlessConfig.self,
             from: Data(#"{"projectPath":"\#(notADir.path)","provider":"splash","taskTitle":"T","supervisorTask":"Do X"}"#.utf8))
-        let servedHeadlessResult = await HeadlessRunner(config: servedHeadlessCfg) { cfg in
+        let servedHeadlessResult = await HeadlessRunner(config: servedHeadlessConfig) { cfg in
             capturedHeadlessConfig = cfg
             return TestOrchestrator.make(llmExecutionService: servedService, configuration: cfg)
         }.run()
         XCTAssertEqual(servedHeadlessResult.outcome, .error)
         XCTAssertEqual(capturedHeadlessConfig?.llmModelName, "org/live-splash:Q4")
 
-        let headlessResult = await HeadlessRunner(config: headlessCfg) { cfg in
+        let headlessResult = await HeadlessRunner(config: headlessConfig) { cfg in
             TestOrchestrator.make(llmExecutionService: foreignService, configuration: cfg)
         }.run()
         XCTAssertEqual(headlessResult.outcome, .error)
@@ -445,20 +445,20 @@ final class OneShotPromptTrainerConfigTests: XCTestCase {
         // 5. AskSupervisorFormTrainer (`.served` updates configuration.llmModelName; `.foreignServer` throws)
         let formOut = dir.appendingPathComponent("form.json").path
         var capturedFormConfig: StoreConfiguration?
-        let servedFormCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let servedFormConfig = try JSONCoderFactory.makeWireDecoder().decode(
             AskSupervisorFormTrainerConfig.self,
             from: Data(#"{"projectPath":"\#(notADir.path)","outputPath":"\#(formOut)","provider":"splash","runs":1}"#.utf8))
-        _ = try? await AskSupervisorFormTrainer(config: servedFormCfg) { cfg in
+        _ = try? await AskSupervisorFormTrainer(config: servedFormConfig) { cfg in
             capturedFormConfig = cfg
             return TestOrchestrator.make(llmExecutionService: servedService, configuration: cfg)
         }.run()
         XCTAssertEqual(capturedFormConfig?.llmModelName, "org/live-splash:Q4")
 
-        let formCfg = try JSONCoderFactory.makeWireDecoder().decode(
+        let formConfig = try JSONCoderFactory.makeWireDecoder().decode(
             AskSupervisorFormTrainerConfig.self,
             from: Data(#"{"projectPath":"\#(dir.path)","outputPath":"\#(formOut)","provider":"splash","runs":1}"#.utf8))
         do {
-            _ = try await AskSupervisorFormTrainer(config: formCfg) { cfg in
+            _ = try await AskSupervisorFormTrainer(config: formConfig) { cfg in
                 TestOrchestrator.make(llmExecutionService: foreignService, configuration: cfg)
             }.run()
             XCTFail("expected foreign server error")

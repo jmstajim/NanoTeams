@@ -33,7 +33,7 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         await sut.openWorkFolder(tempDir)
 
         // Find the Coding Agent team + its delegating role.
-        guard let (teamIdx, roleIdx, originalRole) = locateCodingAgentRole() else {
+        guard let (teamIndex, roleIndex, originalRole) = locateCodingAgentRole() else {
             XCTFail("Could not locate the seeded Coding Agent role in the default work folder.")
             return
         }
@@ -49,11 +49,11 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         editorState.load(from: originalRole)
         editorState.selectedDelegationTeamIDs.remove(secondID)
 
-        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIdx)
+        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIndex)
         XCTAssertNil(failure)
 
         // Re-read from the orchestrator's snapshot.
-        let savedRole = sut.snapshot!.projection.teams[teamIdx].roles[roleIdx]
+        let savedRole = sut.snapshot!.projection.teams[teamIndex].roles[roleIndex]
         XCTAssertEqual(
             savedRole.allowedDelegationTeamIDs, [firstID],
             "Whitelist must shrink to just the first ID after uncheck + save."
@@ -66,7 +66,7 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
     /// silently restored the whitelist, this would catch it.
     func testUncheckTeamFromWhitelist_survivesWorkFolderReopen() async {
         await sut.openWorkFolder(tempDir)
-        guard let (teamIdx, roleIdx, originalRole) = locateCodingAgentRole() else {
+        guard let (teamIndex, roleIndex, originalRole) = locateCodingAgentRole() else {
             XCTFail("Could not locate the seeded Coding Agent role.")
             return
         }
@@ -78,14 +78,14 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         editorState.load(from: originalRole)
         editorState.selectedDelegationTeamIDs.remove(secondID)
 
-        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIdx)
+        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIndex)
         XCTAssertNil(failure)
 
         // Close, then reopen the same work folder. Forces a disk round-trip.
         await sut.closeProject()
         await sut.openWorkFolder(tempDir)
 
-        let reloaded = sut.snapshot!.projection.teams[teamIdx].roles[roleIdx]
+        let reloaded = sut.snapshot!.projection.teams[teamIndex].roles[roleIndex]
         XCTAssertEqual(
             reloaded.allowedDelegationTeamIDs, [firstID],
             "Whitelist removal must survive disk round-trip (no load-time normalizer should restore it)."
@@ -110,7 +110,7 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
     /// PRE-save role value.
     func testStaleRoleReference_lookupByID_returnsPostSaveRole() async {
         await sut.openWorkFolder(tempDir)
-        guard let (teamIdx, roleIdx, originalRole) = locateCodingAgentRole() else {
+        guard let (teamIndex, roleIndex, originalRole) = locateCodingAgentRole() else {
             XCTFail("Could not locate the seeded Coding Agent role.")
             return
         }
@@ -127,12 +127,12 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         editorState.load(from: originalRole)
         editorState.selectedDelegationTeamIDs.remove(secondID)
 
-        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIdx)
+        let failure = await saveThroughTheEditor(editorState, editing: originalRole, inTeamAt: teamIndex)
         XCTAssertNil(failure)
 
         // Sanity: structurally, the stale reference and the persisted role
         // are equal per the id-only `==`. This is the trap the fix avoids.
-        let postSaveRole = sut.snapshot!.projection.teams[teamIdx].roles[roleIdx]
+        let postSaveRole = sut.snapshot!.projection.teams[teamIndex].roles[roleIndex]
         XCTAssertEqual(
             staleRoleReference, postSaveRole,
             "Pre-condition: id-only equality treats stale and post-save roles as equal."
@@ -141,7 +141,7 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         // The fix's invariant: looking up the role by id in the CURRENT
         // team yields the post-save data even when the caller is holding
         // a stale value.
-        let resolved = sut.snapshot!.projection.teams[teamIdx]
+        let resolved = sut.snapshot!.projection.teams[teamIndex]
             .roles.first(where: { $0.id == staleRoleReference.id })
 
         XCTAssertEqual(
@@ -154,7 +154,7 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
     /// the uncheck case to catch any asymmetric bug.
     func testCheckTeamIntoWhitelist_persistsThroughTheEditorsSave() async {
         await sut.openWorkFolder(tempDir)
-        guard let (teamIdx, roleIdx, originalRole) = locateCodingAgentRole() else {
+        guard let (teamIndex, roleIndex, originalRole) = locateCodingAgentRole() else {
             XCTFail("Could not locate the seeded Coding Agent role.")
             return
         }
@@ -164,20 +164,20 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
         var prep = originalRole
         prep.allowedDelegationTeamIDs = []
         await sut.mutateWorkFolder { projection in
-            projection.teams[teamIdx].roles[roleIdx] = prep
+            projection.teams[teamIndex].roles[roleIndex] = prep
         }
 
         // Now simulate the user adding the first team back.
         let toAdd = originalRole.allowedDelegationTeamIDs[0]
-        let baseline = sut.snapshot!.projection.teams[teamIdx].roles[roleIdx]
+        let baseline = sut.snapshot!.projection.teams[teamIndex].roles[roleIndex]
         var editorState = RoleEditorState()
         editorState.load(from: baseline)
         editorState.selectedDelegationTeamIDs.insert(toAdd)
 
-        let failure = await saveThroughTheEditor(editorState, editing: baseline, inTeamAt: teamIdx)
+        let failure = await saveThroughTheEditor(editorState, editing: baseline, inTeamAt: teamIndex)
         XCTAssertNil(failure)
 
-        let savedRole = sut.snapshot!.projection.teams[teamIdx].roles[roleIdx]
+        let savedRole = sut.snapshot!.projection.teams[teamIndex].roles[roleIndex]
         XCTAssertEqual(
             savedRole.allowedDelegationTeamIDs, [toAdd],
             "Re-checking a previously-unchecked team must land in the persisted whitelist."
@@ -190,9 +190,9 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
     /// it, the role composed on the team the Team Editor's binding reads, committed through
     /// `teamEdits` and the write awaited. `nil` when the role is stored.
     private func saveThroughTheEditor(
-        _ editorState: RoleEditorState, editing role: TeamRoleDefinition, inTeamAt teamIdx: Int
+        _ editorState: RoleEditorState, editing role: TeamRoleDefinition, inTeamAt teamIndex: Int
     ) async -> String? {
-        let team = sut.snapshot!.projection.teams[teamIdx]
+        let team = sut.snapshot!.projection.teams[teamIndex]
         let lifecycle = sut.currentFolderLifecycle
         let binding = sut.teamEdits.binding(for: team, editedIn: lifecycle)
         return await RoleEditorSheet.save(
@@ -202,13 +202,13 @@ final class RoleEditorSavePersistenceTests: NTMSOrchestratorTestBase, @unchecked
 
     /// Locate the seeded Coding Agent role (delegating, whitelist ≥ 2 teams).
     /// Returns the team index, role index, and the role definition.
-    private func locateCodingAgentRole() -> (teamIdx: Int, roleIdx: Int, role: TeamRoleDefinition)? {
+    private func locateCodingAgentRole() -> (teamIndex: Int, roleIndex: Int, role: TeamRoleDefinition)? {
         guard let projection = sut.snapshot?.projection else { return nil }
-        for (tIdx, team) in projection.teams.enumerated() {
-            for (rIdx, role) in team.roles.enumerated()
+        for (tIndex, team) in projection.teams.enumerated() {
+            for (rIndex, role) in team.roles.enumerated()
                 where !role.allowedDelegationTeamIDs.isEmpty
             {
-                return (tIdx, rIdx, role)
+                return (tIndex, rIndex, role)
             }
         }
         return nil

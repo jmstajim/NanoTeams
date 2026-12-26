@@ -151,96 +151,121 @@ nonisolated enum JSONStructuralCloserRepair {
     /// Walks `unicodeScalars` by integer index: a `"` followed by a combining mark is one
     /// `Character`, so a Character walk would miss it, and a `String.count` inside the loop
     /// is the quadratic trap ranked by the complexity axis `a5`.
-    private static func scan(_ scalars: [Unicode.Scalar]) -> Finding {
+    private struct ScanState {
         var stack: [Unicode.Scalar] = []
         var inString = false
         /// The most recent `,` while an ARRAY / an OBJECT is innermost — the walk-back target.
         var arrayComma: Int?
         var objectComma: Int?
         var lastSignificant: Unicode.Scalar?
-        var index = 0
 
-        while index < scalars.count {
-            let scalar = scalars[index]
+        mutating func clearCommas() {
+            arrayComma = nil
+            objectComma = nil
+        }
 
-            if inString {
-                if scalar == "\\", index + 1 < scalars.count {
-                    index += 2
-                    continue
-                }
-                if scalar == "\"" {
-                    inString = false
-                    lastSignificant = "\""
-                }
-                index += 1
-                continue
+        mutating func stepInString(_ scalar: Unicode.Scalar, index: inout Int, count: Int) {
+            if scalar == "\\", index + 1 < count {
+                index += 2
+                return
             }
-
-            switch scalar {
-            case "\"":
-                inString = true
-            case "{", "[":
-                // A container where a KEY belongs — only possible if the enclosing object
-                // should already have closed. Requires the separating comma to walk back to:
-                // without one the document is missing a separator as well, and choosing
-                // between the two would be two edits invented from one observation.
-                if stack.last == "{", lastSignificant == "," || lastSignificant == "{",
-                   let comma = objectComma {
-                    return .drop(at: comma, closer: "}")
-                }
-                stack.append(scalar)
-                arrayComma = nil
-                objectComma = nil
-            case "}":
-                if stack.last == "{" {
-                    stack.removeLast()
-                    arrayComma = nil
-                    objectComma = nil
-                } else if stack.last == "[" {
-                    return .drop(at: index, closer: "]")
-                }
-            // else: a closer with nothing open — trailing debris, not this drop.
-            case "]":
-                if stack.last == "[" {
-                    stack.removeLast()
-                    arrayComma = nil
-                    objectComma = nil
-                } else if stack.last == "{" {
-                    return .drop(at: index, closer: "}")
-                }
-            case ":":
-                // A `key: value` pair inside an array is impossible — the array's `]` was
-                // dropped before the preceding key, and the separating comma is where it
-                // goes. Without a comma there is NO place to put it, and the walk goes on:
-                // closing at the key's own start would put `]` immediately before a `"`,
-                // which no container accepts after a closer — an object wants `,` or `}`
-                // there and an array `,` or `]`. That candidate could never parse, so it was
-                // removed rather than tested around (2026-09-12; CLAUDE.md #189).
-                if stack.last == "[", let at = arrayComma {
-                    return .drop(at: at, closer: "]")
-                }
-            case ",":
-                if stack.last == "[" {
-                    arrayComma = index
-                } else if stack.last == "{" {
-                    objectComma = index
-                }
-            default:
-                break
+            if scalar == "\"" {
+                inString = false
+                lastSignificant = "\""
             }
-
-            if !scalar.properties.isWhitespace { lastSignificant = scalar }
             index += 1
         }
 
-        // Only a value that provably ENDED counts: a closed string or a closed container.
-        // Stated the other way round — as "not a separator, not an opener" — it also admits
-        // a bare literal, and a bare literal at end of text is exactly the cut that cannot be
-        // seen: `{"a":12` closes into `12` where the model was writing `125`, and no decoder
-        // can tell. Nothing else is a JSON value that can be known to be complete, so the
-        // rule is written as the small allowed set rather than as a list of exclusions.
-        let complete = !inString
-            && (lastSignificant == "\"" || lastSignificant == "}" || lastSignificant == "]")
-        return .endOfText(open: stack, endsOnCompleteValue: complete, endsInsideString: inString)
+        mutating func handleToken(_ scalar: Unicode.Scalar, at index: Int) -> Finding? {
+            switch scalar {
+            case "\"":
+                inString = true
+                return nil
+            case "{", "[":
+                return handleOpener(scalar)
+            case "}":
+                return handleCloser(expected: "{", mismatchCloser: "]", at: index)
+            case "]":
+                return handleCloser(expected: "[", mismatchCloser: "}", at: index)
+            case ":":
+                return handleColon()
+            case ",":
+                recordComma(at: index)
+                return nil
+            default:
+                return nil
+            }
+        }
+
+        private mutating func handleOpener(_ scalar: Unicode.Scalar) -> Finding? {
+            // A container where a KEY belongs — only possible if the enclosing object
+            // should already have closed. Requires the separating comma to walk back to.
+            if stack.last == "{", lastSignificant == "," || lastSignificant == "{",
+               let comma = objectComma {
+                return .drop(at: comma, closer: "}")
+            }
+            stack.append(scalar)
+            clearCommas()
+            return nil
+        }
+
+        private mutating func handleCloser(
+            expected: Unicode.Scalar,
+            mismatchCloser: Unicode.Scalar,
+            at index: Int
+        ) -> Finding? {
+            if stack.last == expected {
+                stack.removeLast()
+                clearCommas()
+                return nil
+            }
+            let opposite: Unicode.Scalar = expected == "{" ? "[" : "{"
+            if stack.last == opposite {
+                return .drop(at: index, closer: mismatchCloser)
+            }
+            return nil
+        }
+
+        private func handleColon() -> Finding? {
+            // A `key: value` pair inside an array means the array's `]` dropped before
+            // the preceding key; only close when a separating comma marks the spot.
+            if stack.last == "[", let comma = arrayComma {
+                return .drop(at: comma, closer: "]")
+            }
+            return nil
+        }
+
+        private mutating func recordComma(at index: Int) {
+            if stack.last == "[" {
+                arrayComma = index
+            } else if stack.last == "{" {
+                objectComma = index
+            }
+        }
+
+        var endFinding: Finding {
+            // Only a closed string or closed container proves a value ended cleanly.
+            let complete = !inString
+                && (lastSignificant == "\"" || lastSignificant == "}" || lastSignificant == "]")
+            return .endOfText(open: stack, endsOnCompleteValue: complete, endsInsideString: inString)
+        }
+    }
+
+    private static func scan(_ scalars: [Unicode.Scalar]) -> Finding {
+        var state = ScanState()
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if state.inString {
+                state.stepInString(scalar, index: &index, count: scalars.count)
+                continue
+            }
+            if let finding = state.handleToken(scalar, at: index) {
+                return finding
+            }
+            if !scalar.properties.isWhitespace { state.lastSignificant = scalar }
+            index += 1
+        }
+        return state.endFinding
     }
 }

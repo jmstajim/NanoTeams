@@ -163,26 +163,26 @@ struct TerminalStatusBadge: View {
 
 #if DEBUG
 #Preview("Status Badges") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         TerminalStatusBadge(glyph: TerminalGlyph.working, label: "working", color: Colors.info)
         TerminalStatusBadge(glyph: TerminalGlyph.done, label: "graph valid", color: Colors.success, bordered: false)
         TerminalStatusBadge(glyph: TerminalGlyph.failed, label: "2 issues", color: Colors.error, bordered: false)
         // The tag form, beside a selection mark in the accent — the comparison the
         // `info == accent` defect was invisible without.
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text(TerminalGlyph.checkedRadio)
                 .font(Typography.choiceMark)
                 .foregroundStyle(Colors.accent)
             TerminalStatusBadge.tag(label: "recommended")
         }
         // The agent mark: a short name, the unsigned automated Supervisor, and a name past the cap.
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             TerminalStatusBadge.agent(label: "Claude Code")
             TerminalStatusBadge.agent(label: LLMMessage.automatedSupervisorLabel)
             TerminalStatusBadge.agent(label: "An agent whose label runs far longer than any header")
         }
     }
-    .padding(Spacing.l)
+    .padding(Spacing.large)
     .background(Colors.surfaceElevated)
 }
 #endif

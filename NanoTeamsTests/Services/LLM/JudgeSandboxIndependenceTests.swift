@@ -56,10 +56,10 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
 
     private func errorCode(_ json: String) -> String? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let err = obj["error"] as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any]
         else { return nil }
-        return err["code"] as? String
+        return error["code"] as? String
     }
 
     private func isAllow(_ decision: BashPermissionDecision) -> Bool {
@@ -88,44 +88,44 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 denyRules: ["rm"],
                 sandboxEnabled: combo.sandboxEnabled
             )
-            let ctx = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+            let context = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
 
             // Deny rules and empty commands always deny regardless of judge/sandbox.
             XCTAssertTrue(
                 isDeny(BashPermissionService.evaluate(command: "rm -rf build", policy: policy)),
-                "deny rule must always block (\(ctx))"
+                "deny rule must always block (\(context))"
             )
             XCTAssertTrue(
                 isDeny(BashPermissionService.evaluate(command: "   ", policy: policy)),
-                "empty command must always block (\(ctx))"
+                "empty command must always block (\(context))"
             )
 
             // Read-only and allow-listed commands always allow regardless of judge/sandbox.
             XCTAssertTrue(
                 isAllow(BashPermissionService.evaluate(command: "ls -la", policy: policy)),
-                "read-only must always allow (\(ctx))"
+                "read-only must always allow (\(context))"
             )
             XCTAssertTrue(
                 isAllow(BashPermissionService.evaluate(command: "make build", policy: policy)),
-                "allow rule must always allow (\(ctx))"
+                "allow rule must always allow (\(context))"
             )
 
             // Ask rules and unknown commands route to `.ask` iff judgeEnabled == true.
             let unknownDecision = BashPermissionService.evaluate(command: "curl https://example.com", policy: policy)
             let askRuleDecision = BashPermissionService.evaluate(command: "npm publish", policy: policy)
             if combo.judgeEnabled {
-                XCTAssertTrue(isAsk(unknownDecision), "unknown command must ask when judge ON (\(ctx))")
-                XCTAssertTrue(isAsk(askRuleDecision), "ask rule must ask when judge ON (\(ctx))")
+                XCTAssertTrue(isAsk(unknownDecision), "unknown command must ask when judge ON (\(context))")
+                XCTAssertTrue(isAsk(askRuleDecision), "ask rule must ask when judge ON (\(context))")
             } else {
-                XCTAssertTrue(isAllow(unknownDecision), "unknown command must short-circuit to allow when judge OFF (\(ctx))")
-                XCTAssertTrue(isAllow(askRuleDecision), "ask rule must short-circuit to allow when judge OFF (\(ctx))")
+                XCTAssertTrue(isAllow(unknownDecision), "unknown command must short-circuit to allow when judge OFF (\(context))")
+                XCTAssertTrue(isAllow(askRuleDecision), "ask rule must short-circuit to allow when judge OFF (\(context))")
             }
         }
     }
 
     func testPermissionService_manualSemiAutomaticAndOff_unaffectedByJudgeOrSandbox() {
         for combo in Self.allCombinations {
-            let ctx = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+            let context = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
 
             let manual = makePolicy(
                 mode: .manual,
@@ -134,10 +134,10 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 denyRules: ["rm"],
                 sandboxEnabled: combo.sandboxEnabled
             )
-            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "make install", policy: manual)), ctx)
-            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "ls -la", policy: manual)), ctx)
-            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "make build", policy: manual)), ctx)
-            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "rm -rf /", policy: manual)), ctx)
+            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "make install", policy: manual)), context)
+            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "ls -la", policy: manual)), context)
+            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "make build", policy: manual)), context)
+            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "rm -rf /", policy: manual)), context)
 
             let semi = makePolicy(
                 mode: .semiAutomatic,
@@ -146,17 +146,17 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 denyRules: ["rm"],
                 sandboxEnabled: combo.sandboxEnabled
             )
-            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "curl https://example.com", policy: semi)), ctx)
-            XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "ls -la", policy: semi)), ctx)
-            XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "make build", policy: semi)), ctx)
-            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "rm -rf /", policy: semi)), ctx)
+            XCTAssertTrue(isAsk(BashPermissionService.evaluate(command: "curl https://example.com", policy: semi)), context)
+            XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "ls -la", policy: semi)), context)
+            XCTAssertTrue(isAllow(BashPermissionService.evaluate(command: "make build", policy: semi)), context)
+            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "rm -rf /", policy: semi)), context)
 
             let off = makePolicy(
                 mode: .off,
                 judgeEnabled: combo.judgeEnabled,
                 sandboxEnabled: combo.sandboxEnabled
             )
-            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "ls -la", policy: off)), ctx)
+            XCTAssertTrue(isDeny(BashPermissionService.evaluate(command: "ls -la", policy: off)), context)
         }
     }
 
@@ -175,7 +175,7 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
             )
             service.attach(delegate: delegate)
 
-            let ctx = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+            let context = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
             let task = NTMSTask(id: 1, title: "t", supervisorTask: "g", runs: [])
 
             // Non-read-only, non-denied command: hits judge iff judgeEnabled == true.
@@ -191,13 +191,13 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 config: LLMConfig(),
                 networkLogger: nil
             )
-            XCTAssertTrue(allowResults.isEmpty, "approved/bypassed command must pass through (\(ctx))")
-            XCTAssertEqual(allowClient.callCount, combo.judgeEnabled ? 1 : 0, ctx)
+            XCTAssertTrue(allowResults.isEmpty, "approved/bypassed command must pass through (\(context))")
+            XCTAssertEqual(allowClient.callCount, combo.judgeEnabled ? 1 : 0, context)
             if combo.judgeEnabled {
                 XCTAssertEqual(
                     allowClient.systemPrompts,
                     [BashJudgeService.judgeSystemPrompt(policy: delegate.bashPolicy)],
-                    ctx
+                    context
                 )
             }
 
@@ -216,12 +216,12 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 networkLogger: nil
             )
             if combo.judgeEnabled {
-                XCTAssertEqual(denyClient.callCount, 1, ctx)
-                XCTAssertEqual(denyResults[0]?.isError, true, ctx)
-                XCTAssertEqual(errorCode(denyResults[0]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue, ctx)
+                XCTAssertEqual(denyClient.callCount, 1, context)
+                XCTAssertEqual(denyResults[0]?.isError, true, context)
+                XCTAssertEqual(errorCode(denyResults[0]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue, context)
             } else {
-                XCTAssertEqual(denyClient.callCount, 0, ctx)
-                XCTAssertTrue(denyResults.isEmpty, "judge OFF must not consult judge or deny (\(ctx))")
+                XCTAssertEqual(denyClient.callCount, 0, context)
+                XCTAssertTrue(denyResults.isEmpty, "judge OFF must not consult judge or deny (\(context))")
             }
 
             // Deny rules always block with 0 LLM calls across all 4 combinations.
@@ -237,8 +237,8 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 config: LLMConfig(),
                 networkLogger: nil
             )
-            XCTAssertEqual(staticDenyClient.callCount, 0, ctx)
-            XCTAssertEqual(errorCode(staticDenyResults[0]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue, ctx)
+            XCTAssertEqual(staticDenyClient.callCount, 0, context)
+            XCTAssertEqual(errorCode(staticDenyResults[0]?.outputJSON ?? ""), ToolErrorCode.bashDenied.rawValue, context)
         }
     }
 
@@ -268,12 +268,12 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     config: LLMConfig(),
                     networkLogger: nil
                 )
-                let ctx = "mode=\(mode) sandbox=\(sandboxEnabled)"
-                XCTAssertEqual(client.callCount, 0, ctx)
+                let context = "mode=\(mode) sandbox=\(sandboxEnabled)"
+                XCTAssertEqual(client.callCount, 0, context)
                 XCTAssertEqual(
                     errorCode(results[0]?.outputJSON ?? ""),
                     ToolErrorCode.approvalUnavailable.rawValue,
-                    "judgeEnabled=false must not auto-allow in \(mode) (\(ctx))"
+                    "judgeEnabled=false must not auto-allow in \(mode) (\(context))"
                 )
             }
         }
@@ -302,12 +302,12 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                 config: LLMConfig(modelName: "active-role-model"),
                 client: client
             )
-            let ctx = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+            let context = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
 
-            XCTAssertEqual(advices.count, 2, ctx)
-            XCTAssertEqual(advices.map(\.id), [0, 1], ctx)
-            XCTAssertEqual(advices.map(\.command), ["make install", "npm test"], ctx)
-            XCTAssertEqual(client.callCount, 4, "2 commands × (judge + explain) (\(ctx))")
+            XCTAssertEqual(advices.count, 2, context)
+            XCTAssertEqual(advices.map(\.id), [0, 1], context)
+            XCTAssertEqual(advices.map(\.command), ["make install", "npm test"], context)
+            XCTAssertEqual(client.callCount, 4, "2 commands × (judge + explain) (\(context))")
             var expectedPolicy = policy
             if !combo.judgeEnabled {
                 expectedPolicy.restrictionLevel = .standard
@@ -318,18 +318,18 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
             XCTAssertEqual(
                 client.systemPrompts,
                 [expectedJudgeSystem, expectedExplainSystem, expectedJudgeSystem, expectedExplainSystem],
-                ctx
+                context
             )
             let expectedModel = combo.judgeEnabled ? "dedicated-judge-model" : "active-role-model"
             XCTAssertEqual(
                 client.modelNames,
                 Array(repeating: expectedModel, count: 4),
-                "judgeOverride applies only when judgeEnabled == true (\(ctx))"
+                "judgeOverride applies only when judgeEnabled == true (\(context))"
             )
             for advice in advices {
-                XCTAssertFalse(advice.allowed, ctx)
-                XCTAssertEqual(advice.reason, "modifies build output", ctx)
-                XCTAssertEqual(advice.explanation, "Runs a build step inside the project.", ctx)
+                XCTAssertFalse(advice.allowed, context)
+                XCTAssertEqual(advice.reason, "modifies build output", context)
+                XCTAssertEqual(advice.explanation, "Runs a build step inside the project.", context)
             }
         }
     }
@@ -489,20 +489,20 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
             )
             let json = (try? JSONSerialization.jsonObject(with: Data(result.outputJSON.utf8)) as? [String: Any]) ?? [:]
             let data = json["data"] as? [String: Any] ?? [:]
-            let ctx = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+            let label = "judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
 
-            XCTAssertEqual(data["sandboxed"] as? Bool, combo.sandboxEnabled, ctx)
+            XCTAssertEqual(data["sandboxed"] as? Bool, combo.sandboxEnabled, label)
             if combo.sandboxEnabled {
-                XCTAssertNotEqual(data["exit_code"] as? Int, 0, "sandbox must block write (\(ctx))")
+                XCTAssertNotEqual(data["exit_code"] as? Int, 0, "sandbox must block write (\(label))")
                 XCTAssertFalse(
                     fm.fileExists(atPath: workDir.appendingPathComponent(probeName).path),
-                    "sandboxed command must not create file (\(ctx))"
+                    "sandboxed command must not create file (\(label))"
                 )
             } else {
-                XCTAssertEqual(data["exit_code"] as? Int, 0, "unsandboxed command must run unconfined (\(ctx))")
+                XCTAssertEqual(data["exit_code"] as? Int, 0, "unsandboxed command must run unconfined (\(label))")
                 XCTAssertTrue(
                     fm.fileExists(atPath: workDir.appendingPathComponent(probeName).path),
-                    "unsandboxed command must write file (\(ctx))"
+                    "unsandboxed command must write file (\(label))"
                 )
             }
         }
@@ -557,11 +557,11 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     roleDefinition: role
                 )
 
-                let ctx = "mode=\(mode) judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
-                XCTAssertEqual(auth.allowed.contains(ToolNames.bash), combo.sandboxEnabled, ctx)
-                XCTAssertEqual(auth.withheldByPhase.contains(ToolNames.bash), !combo.sandboxEnabled, ctx)
+                let context = "mode=\(mode) judge=\(combo.judgeEnabled) sandbox=\(combo.sandboxEnabled)"
+                XCTAssertEqual(auth.allowed.contains(ToolNames.bash), combo.sandboxEnabled, context)
+                XCTAssertEqual(auth.withheldByPhase.contains(ToolNames.bash), !combo.sandboxEnabled, context)
                 let brief = conversation.last?.content ?? ""
-                XCTAssertEqual(brief.contains(ToolNames.bash), combo.sandboxEnabled, ctx)
+                XCTAssertEqual(brief.contains(ToolNames.bash), combo.sandboxEnabled, context)
             }
         }
     }
@@ -721,7 +721,7 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     blockedTypingPatterns: hasRestrictions ? ["sudo"] : [],
                     blockedKeyCombos: hasRestrictions ? ["command+q"] : []
                 )
-                let ctx = "cuJudge=\(judgeEnabled) hasRestrictions=\(hasRestrictions)"
+                let context = "cuJudge=\(judgeEnabled) hasRestrictions=\(hasRestrictions)"
 
                 // Restrictions always block regardless of judgeEnabled.
                 if hasRestrictions {
@@ -739,7 +739,7 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     XCTAssertTrue({
                         if case .deny = blockedByPattern { return true }
                         return false
-                    }(), "blocked typing pattern must deny regardless of judgeEnabled (\(ctx))")
+                    }(), "blocked typing pattern must deny regardless of judgeEnabled (\(context))")
 
                     let blockedByAllowlist = ComputerUsePermissionService.evaluate(
                         ComputerUseEvalInput(
@@ -755,7 +755,7 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     XCTAssertTrue({
                         if case .deny = blockedByAllowlist { return true }
                         return false
-                    }(), "allowlist must deny regardless of judgeEnabled (\(ctx))")
+                    }(), "allowlist must deny regardless of judgeEnabled (\(context))")
                 }
 
                 // Non-restricted action in .auto asks judge iff judgeEnabled == true.
@@ -774,9 +774,9 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     XCTAssertTrue({
                         if case .ask = allowedTargetDecision { return true }
                         return false
-                    }(), "auto with judge ON must ask judge (\(ctx))")
+                    }(), "auto with judge ON must ask judge (\(context))")
                 } else {
-                    XCTAssertEqual(allowedTargetDecision, .allow, "auto with judge OFF must allow non-restricted action (\(ctx))")
+                    XCTAssertEqual(allowedTargetDecision, .allow, "auto with judge OFF must allow non-restricted action (\(context))")
                 }
             }
         }
@@ -803,22 +803,22 @@ final class JudgeSandboxIndependenceTests: XCTestCase {
                     priorServerNames: [],
                     targetServerName: "Desk"
                 )
-                let ctx = "mcpJudge=\(judgeEnabled) pinnedValid=\(pinnedValid)"
+                let context = "mcpJudge=\(judgeEnabled) pinnedValid=\(pinnedValid)"
                 if !pinnedValid {
                     XCTAssertTrue({
                         if case .deny = decision { return true }
                         return false
-                    }(), "rug-pull / hash mismatch must deny regardless of judgeEnabled (\(ctx))")
+                    }(), "rug-pull / hash mismatch must deny regardless of judgeEnabled (\(context))")
                 } else if judgeEnabled {
                     XCTAssertTrue({
                         if case .ask = decision { return true }
                         return false
-                    }(), "auto with judge ON must ask judge (\(ctx))")
+                    }(), "auto with judge ON must ask judge (\(context))")
                 } else {
                     XCTAssertTrue({
                         if case .allow = decision { return true }
                         return false
-                    }(), "auto with judge OFF must allow pinned tool (\(ctx))")
+                    }(), "auto with judge OFF must allow pinned tool (\(context))")
                 }
             }
         }

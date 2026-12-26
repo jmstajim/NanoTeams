@@ -9,7 +9,7 @@ import Foundation
 
 /// An artifact that belongs to a specific team.
 /// Each team has its own set of artifacts that roles can require and produce.
-nonisolated struct TeamArtifact: Codable, Identifiable {
+nonisolated struct TeamArtifact: Codable, Identifiable, Timestamped {
     /// Unique identifier within the team
     var id: String
 
@@ -101,13 +101,6 @@ nonisolated struct TeamArtifact: Codable, Identifiable {
 // MARK: - Helper Methods
 
 nonisolated extension TeamArtifact {
-    /// Returns a copy of this artifact with updated timestamp
-    func withUpdatedTimestamp() -> TeamArtifact {
-        var copy = self
-        copy.updatedAt = MonotonicClock.shared.now()
-        return copy
-    }
-
     /// Returns true if this artifact has a markdown MIME type
     var isMarkdown: Bool {
         return mimeType == "text/markdown"
@@ -134,10 +127,7 @@ nonisolated extension TeamArtifact {
 
     /// Get the default icon for an artifact name from system templates
     static func defaultIconForName(_ name: String) -> String {
-        if let template = SystemTemplates.artifacts[name] {
-            return template.icon
-        }
-        return "doc.text"
+        Artifact.defaultIconForName(name)
     }
 }
 

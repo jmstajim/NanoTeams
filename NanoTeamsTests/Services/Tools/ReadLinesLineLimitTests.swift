@@ -97,8 +97,8 @@ final class ReadLinesLineLimitTests: XCTestCase {
     /// lines it actually contains. Used to verify the slice reflects the cap.
     private func contentLineCount(_ json: String) -> Int? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let dataField = obj["data"] as? [String: Any] ?? obj
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let dataField = object["data"] as? [String: Any] ?? object
         guard let content = dataField["content"] as? String else { return nil }
         if content.isEmpty { return 0 }
         return content.components(separatedBy: "\n").count
@@ -114,9 +114,9 @@ final class ReadLinesLineLimitTests: XCTestCase {
     private func rangeData(_ args: String, customLimit: Int? = nil) async throws -> [String: Any] {
         let r = await runReadLines(args: args, customLimit: customLimit)
         XCTAssertFalse(r.isError, r.outputJSON)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        return try XCTUnwrap(obj["data"] as? [String: Any])
+        return try XCTUnwrap(object["data"] as? [String: Any])
     }
 
     func testNextStartLine_presentWhenTheRangeWasCapped() async throws {
@@ -466,9 +466,9 @@ final class ReadLinesLineLimitTests: XCTestCase {
         assertStartLine(r.outputJSON, 50)
         assertEndLine(r.outputJSON, 100)
         assertTotalLines(r.outputJSON, 1000)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        let meta = try XCTUnwrap(obj["meta"] as? [String: Any])
+        let meta = try XCTUnwrap(object["meta"] as? [String: Any])
         let warnings = try XCTUnwrap(meta["warnings"] as? [String])
         XCTAssertTrue(
             warnings.contains { $0.contains("swapped to 50\u{2013}100") },
@@ -654,9 +654,9 @@ final class ReadLinesLineLimitTests: XCTestCase {
 
         let r = await runReadLines(args: "{\"path\": \"short.txt\", \"start_line\": 999}")
         XCTAssertTrue(r.isError)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let next = try XCTUnwrap(object["next"] as? [String: Any])
         let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
         XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
         XCTAssertEqual(suggested["path"] as? String, "short.txt")

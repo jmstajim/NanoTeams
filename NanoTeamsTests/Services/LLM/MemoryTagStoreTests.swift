@@ -166,11 +166,11 @@ final class MemoryTagStoreTests: XCTestCase {
             tagged,
             "{\"content\":\"1 │ hi\",\"lines\":\"1-50\",\"next_start_line\":51,\"path\":\"src/App.swift\",\"tag\":\"<§R1§>\",\"total_lines\":200,\"truncated\":true,\"warnings\":[\"renamed path\"]}"
         )
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(tagged.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["total_lines"] as? Int, 200)
-        XCTAssertEqual(obj["next_start_line"] as? Int, 51)
-        XCTAssertEqual(obj["truncated"] as? Bool, true)
+        XCTAssertEqual(object["total_lines"] as? Int, 200)
+        XCTAssertEqual(object["next_start_line"] as? Int, 51)
+        XCTAssertEqual(object["truncated"] as? Bool, true)
     }
 
     func testReadLines_omitsAbsentPaginationFieldsAndFalseTruncated() throws {
@@ -398,7 +398,7 @@ final class MemoryTagStoreTests: XCTestCase {
                 "NanoTeams/Services/LLM/LLMExecutionService+StepLifecycle.swift"),
             encoding: .utf8)
         XCTAssertTrue(
-            lifecycle.contains("seedTagCounters(replaying:" + " conversation)"),
+            lifecycle.contains("seedTagCounters(replaying:" + " context.conversation)"),
             "runStep must seed the store from the assembled conversation — a resumed "
                 + "step otherwise re-mints handles its replayed transcript already uses")
     }
@@ -464,10 +464,10 @@ final class MemoryTagStoreTests: XCTestCase {
             makeReadResult(path: "a.swift", content: content)) else {
             return XCTFail("expected .tagged")
         }
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(tagged.utf8)) as? [String: Any])
-        XCTAssertEqual(obj["content"] as? String, content, "content must round-trip verbatim")
-        XCTAssertEqual(obj["path"] as? String, "a.swift")
+        XCTAssertEqual(object["content"] as? String, content, "content must round-trip verbatim")
+        XCTAssertEqual(object["path"] as? String, "a.swift")
     }
 
     func testTaggedReadLinesContent_keepsForwardSlashesLiteral() {
@@ -485,8 +485,8 @@ final class MemoryTagStoreTests: XCTestCase {
             return XCTFail("git diff should be tagged")
         }
         XCTAssertFalse(tagged.contains("\\/"), "git diff slashes must stay literal: \(tagged)")
-        let obj = try JSONSerialization.jsonObject(with: tagged.data(using: .utf8)!) as? [String: Any]
-        XCTAssertEqual(obj?["content"] as? String, diff, "diff must round-trip verbatim")
+        let object = try JSONSerialization.jsonObject(with: tagged.data(using: .utf8)!) as? [String: Any]
+        XCTAssertEqual(object?["content"] as? String, diff, "diff must round-trip verbatim")
     }
 
     func testJsonEscape_roundTripsTrickyContent() throws {

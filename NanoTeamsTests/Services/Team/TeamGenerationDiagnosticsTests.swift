@@ -54,8 +54,8 @@ final class TeamGenerationDiagnosticsTests: XCTestCase {
         )
 
         XCTAssertEqual(outcome.diagnostics.parsingPath, .toolCall)
-        if case .failure(let err) = outcome.result {
-            XCTFail("Expected success, got failure: \(err)")
+        if case .failure(let error) = outcome.result {
+            XCTFail("Expected success, got failure: \(error)")
         }
     }
 
@@ -71,8 +71,8 @@ final class TeamGenerationDiagnosticsTests: XCTestCase {
         )
 
         XCTAssertEqual(outcome.diagnostics.parsingPath, .harmony)
-        if case .failure(let err) = outcome.result {
-            XCTFail("Expected success, got failure: \(err)")
+        if case .failure(let error) = outcome.result {
+            XCTFail("Expected success, got failure: \(error)")
         }
     }
 
@@ -85,8 +85,8 @@ final class TeamGenerationDiagnosticsTests: XCTestCase {
         )
 
         XCTAssertEqual(outcome.diagnostics.parsingPath, .jsonExtract)
-        if case .failure(let err) = outcome.result {
-            XCTFail("Expected success, got failure: \(err)")
+        if case .failure(let error) = outcome.result {
+            XCTFail("Expected success, got failure: \(error)")
         }
     }
 
@@ -99,10 +99,10 @@ final class TeamGenerationDiagnosticsTests: XCTestCase {
         )
 
         XCTAssertEqual(outcome.diagnostics.parsingPath, .none)
-        guard case .failure(let err) = outcome.result else {
+        guard case .failure(let error) = outcome.result else {
             return XCTFail("Expected failure")
         }
-        XCTAssertTrue(err is TeamGenerationService.GenerationError)
+        XCTAssertTrue(error is TeamGenerationService.GenerationError)
     }
 
     /// `parsingPath` reflects WHERE the call was found, not WHETHER decoding worked.
@@ -138,10 +138,10 @@ final class TeamGenerationDiagnosticsTests: XCTestCase {
         )
 
         XCTAssertEqual(outcome.diagnostics.parsingPath, .none)
-        guard case .failure(let err) = outcome.result else {
+        guard case .failure(let error) = outcome.result else {
             return XCTFail("Expected failure when stream throws")
         }
-        XCTAssertTrue(err is StreamError)
+        XCTAssertTrue(error is StreamError)
         XCTAssertGreaterThanOrEqual(outcome.diagnostics.elapsedSeconds, 0)
     }
 

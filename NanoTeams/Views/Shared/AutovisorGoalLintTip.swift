@@ -136,7 +136,7 @@ nonisolated enum AutovisorGoalLintCopy {
 }
 
 #Preview("AutovisorGoalLintTip") {
-    VStack(alignment: .leading, spacing: Spacing.l) {
+    VStack(alignment: .leading, spacing: Spacing.large) {
         HStack(spacing: Spacing.xs) {
             MonoLabel(text: "Goal")
             AutovisorGoalLintTip(

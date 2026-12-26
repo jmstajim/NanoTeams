@@ -260,45 +260,52 @@ nonisolated enum NoToolTurnNudges {
 
     // MARK: - Native-mode nudge builders (no Harmony syntax)
 
-    private static func missingToolNameNative(allowedToolNames: Set<String>) -> String {
-        "The turn immediately before this note wrote a tool-call JSON object as text without a "
-            + "tool name, so nothing ran and nothing was recorded. Make a native tool call"
-            + "\(examplesClause(allowedToolNames: allowedToolNames)) instead of writing call syntax as text."
+    private static func nativeTextCallNudge(
+        _ problem: String,
+        includeExamples: Bool = false,
+        allowedToolNames: Set<String>
+    ) -> String {
+        let examples = includeExamples ? examplesClause(allowedToolNames: allowedToolNames) : ""
+        return "\(problem), so nothing ran and nothing was recorded. Make a native tool call"
+            + "\(examples) instead of writing call syntax as text."
             + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
     }
 
+    private static func missingToolNameNative(allowedToolNames: Set<String>) -> String {
+        nativeTextCallNudge(
+            "The turn immediately before this note wrote a tool-call JSON object as text without a tool name",
+            includeExamples: true,
+            allowedToolNames: allowedToolNames)
+    }
+
     private static func toolNameInsideArgumentsNative(allowedToolNames: Set<String>) -> String {
-        "The turn immediately before this note wrote a tool-call JSON object as text with an "
-            + "unrecognised tool name inside `arguments`, so nothing ran and nothing was recorded. "
-            + "Make a native tool call\(examplesClause(allowedToolNames: allowedToolNames)) instead "
-            + "of writing call syntax as text."
-            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+        nativeTextCallNudge(
+            "The turn immediately before this note wrote a tool-call JSON object as text with an unrecognised tool name inside `arguments`",
+            includeExamples: true,
+            allowedToolNames: allowedToolNames)
     }
 
     private static func malformedJSONNative(
         defect: String, allowedToolNames: Set<String>, failingToolName: String?
     ) -> String {
         let subject = failingToolName.map { "The call to `\($0)`" } ?? "The tool call"
-        return "\(subject) in the turn immediately before this note was written as text with "
-            + "malformed JSON (\(defect)), so nothing ran and nothing was recorded. Make a native "
-            + "tool call instead of writing call syntax as text."
-            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+        return nativeTextCallNudge(
+            "\(subject) in the turn immediately before this note was written as text with malformed JSON (\(defect))",
+            allowedToolNames: allowedToolNames)
     }
 
     private static func noCallEnvelopeNative(allowedToolNames: Set<String>) -> String {
-        "The turn immediately before this note wrote tool-call framing as text without calling a "
-            + "tool, so nothing ran and nothing was recorded. Make a native tool call instead of "
-            + "writing call syntax as text."
-            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+        nativeTextCallNudge(
+            "The turn immediately before this note wrote tool-call framing as text without calling a tool",
+            allowedToolNames: allowedToolNames)
     }
 
     private static func unrecognisedSentinelNative(
         sentinel: String, allowedToolNames: Set<String>
     ) -> String {
-        return "The turn immediately before this note wrote tool-call text beginning with `\(sentinel)`, "
-            + "so nothing ran and nothing was recorded. Make a native tool call instead of writing "
-            + "call syntax as text."
-            + LLMExecutionService.callShapeClause(allowedToolNames: allowedToolNames, mode: .native)
+        nativeTextCallNudge(
+            "The turn immediately before this note wrote tool-call text beginning with `\(sentinel)`",
+            allowedToolNames: allowedToolNames)
     }
 
     private static func tokensOnlyNative(allowedToolNames: Set<String>) -> String {

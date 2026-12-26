@@ -24,14 +24,14 @@ nonisolated enum TeamConfigParser {
         if let fence = text.range(of: "```json", options: .caseInsensitive),
            let closing = text.range(of: "```", range: fence.upperBound..<text.endIndex) {
             let inner = String(text[fence.upperBound..<closing.lowerBound])
-            if let obj = scanBalancedObject(in: inner) { return obj }
+            if let object = scanBalancedObject(in: inner) { return object }
         }
         // Any ``` fenced block.
         if let fence = text.range(of: "```"),
            let afterFence = text.index(fence.upperBound, offsetBy: 0, limitedBy: text.endIndex),
            let closing = text.range(of: "```", range: afterFence..<text.endIndex) {
             let inner = String(text[afterFence..<closing.lowerBound])
-            if let obj = scanBalancedObject(in: inner) { return obj }
+            if let object = scanBalancedObject(in: inner) { return object }
         }
         // Raw scan.
         return scanBalancedObject(in: text)
@@ -49,45 +49,66 @@ nonisolated enum TeamConfigParser {
     /// Internal so `PlaybookConstantParityPinTests` can pin its parity with
     /// `HarmonyToolCallParsingHelpers.maxSalvageDepth` (REC.5).
     static let maxSalvageDepth = 3
-    private static func scanBalancedObject(in text: String) -> String? {
+    private struct BalancedScanState {
         var depth = 0
         var startIndex: String.Index?
         var inString = false
         var isEscaped = false
         var lastCloseEnd: String.Index?
-        var i = text.startIndex
-        while i < text.endIndex {
-            let c = text[i]
-            if isEscaped { isEscaped = false; i = text.index(after: i); continue }
-            if inString {
-                if c == "\\" { isEscaped = true }
-                else if c == "\"" { inString = false }
-            } else {
-                switch c {
-                case "\"": inString = true
-                case "{":
-                    if depth == 0 { startIndex = i }
-                    depth += 1
-                case "}":
-                    depth -= 1
-                    lastCloseEnd = text.index(after: i)
-                    if depth == 0, let start = startIndex {
-                        return String(text[start...i])
-                    }
-                default: break
-                }
+
+        mutating func step(character: Character, at position: String.Index, in text: String) -> String? {
+            if isEscaped {
+                isEscaped = false
+                return nil
             }
-            i = text.index(after: i)
+            if inString {
+                if character == "\\" { isEscaped = true }
+                else if character == "\"" { inString = false }
+                return nil
+            }
+            return stepOutsideString(character: character, at: position, in: text)
         }
-        // Salvage path: truncated stream with a shallow unbalanced open object.
-        // Prefer the span up to the last observed `}` (dropping trailing junk),
-        // then append synthetic closes.
-        if !inString, let start = startIndex, depth > 0, depth <= maxSalvageDepth {
+
+        private mutating func stepOutsideString(
+            character: Character,
+            at position: String.Index,
+            in text: String
+        ) -> String? {
+            switch character {
+            case "\"": inString = true
+            case "{":
+                if depth == 0 { startIndex = position }
+                depth += 1
+            case "}":
+                depth -= 1
+                lastCloseEnd = text.index(after: position)
+                if depth == 0, let start = startIndex {
+                    return String(text[start...position])
+                }
+            default: break
+            }
+            return nil
+        }
+
+        func salvagedObject(in text: String, maxSalvageDepth: Int) -> String? {
+            guard !inString, let start = startIndex, depth > 0, depth <= maxSalvageDepth else {
+                return nil
+            }
             let endIndex = lastCloseEnd ?? text.endIndex
-            let body = String(text[start..<endIndex])
-            return body + String(repeating: "}", count: depth)
+            return String(text[start..<endIndex]) + String(repeating: "}", count: depth)
         }
-        return nil
+    }
+
+    private static func scanBalancedObject(in text: String) -> String? {
+        var state = BalancedScanState()
+        var position = text.startIndex
+        while position < text.endIndex {
+            if let closed = state.step(character: text[position], at: position, in: text) {
+                return closed
+            }
+            position = text.index(after: position)
+        }
+        return state.salvagedObject(in: text, maxSalvageDepth: maxSalvageDepth)
     }
 
     // MARK: - Decode
@@ -159,17 +180,17 @@ nonisolated enum TeamConfigParser {
         let context: DecodingError.Context
         let prefix: String
         switch decodingError {
-        case .typeMismatch(let type, let ctx):
-            context = ctx
+        case .typeMismatch(let type, let errorContext):
+            context = errorContext
             prefix = "Type mismatch (expected \(type))"
-        case .valueNotFound(let type, let ctx):
-            context = ctx
+        case .valueNotFound(let type, let errorContext):
+            context = errorContext
             prefix = "Value not found (expected \(type))"
-        case .keyNotFound(let key, let ctx):
-            context = ctx
+        case .keyNotFound(let key, let errorContext):
+            context = errorContext
             prefix = "Key not found: \(key.stringValue)"
-        case .dataCorrupted(let ctx):
-            context = ctx
+        case .dataCorrupted(let errorContext):
+            context = errorContext
             prefix = "Data corrupted"
         @unknown default:
             return error.localizedDescription
@@ -190,40 +211,44 @@ nonisolated enum TeamConfigParser {
     /// Why brace-depth-only: the model has corrupted quote semantics here, so
     /// we can't trust `inString`. The risk is over-counting if an inner string
     /// value contains a literal `{` or `}` (rare in team configs).
-    static func extractInnerTeamConfig(from s: String) -> String? {
-        // Two wrapper shapes are observed in failing payloads:
-        //   `"team_config":"{…}"`  — string-encoded inner JSON (decode escapes after extraction)
-        //   `"team_config":{…}`    — object-form (no escape decode needed)
-        let stringForm = s.range(of: "\"team_config\":\"")
-        let objectForm = s.range(of: "\"team_config\":{")
-        let needsUnescape: Bool
-        let searchAfter: String.Index
-        if let r = stringForm, (objectForm == nil || r.lowerBound < objectForm!.lowerBound) {
-            needsUnescape = true
-            searchAfter = r.upperBound
-        } else if let r = objectForm {
-            needsUnescape = false
-            searchAfter = r.lowerBound  // the `{` is part of this match
-        } else {
+    static func extractInnerTeamConfig(from text: String) -> String? {
+        guard let (needsUnescape, searchAfter) = locateInnerConfigStart(in: text) else {
             return nil
         }
-        // Find the first `{` from searchAfter — start of inner JSON.
-        var pos = searchAfter
-        while pos < s.endIndex, s[pos] != "{" { pos = s.index(after: pos) }
-        guard pos < s.endIndex else { return nil }
-        let innerStart = pos
+        guard let captured = extractBraceBalancedSpan(in: text, from: searchAfter) else {
+            return nil
+        }
+        return needsUnescape ? reUnescapeInnerJSON(captured) : captured
+    }
+
+    private static func locateInnerConfigStart(
+        in text: String
+    ) -> (needsUnescape: Bool, searchAfter: String.Index)? {
+        let stringForm = text.range(of: "\"team_config\":\"")
+        let objectForm = text.range(of: "\"team_config\":{")
+        if let match = stringForm, (objectForm == nil || match.lowerBound < objectForm!.lowerBound) {
+            return (true, match.upperBound)
+        }
+        if let match = objectForm {
+            return (false, match.lowerBound)
+        }
+        return nil
+    }
+
+    private static func extractBraceBalancedSpan(in text: String, from searchAfter: String.Index) -> String? {
+        var position = searchAfter
+        while position < text.endIndex, text[position] != "{" { position = text.index(after: position) }
+        guard position < text.endIndex else { return nil }
+        let innerStart = position
         var depth = 0
-        while pos < s.endIndex {
-            let c = s[pos]
-            if c == "{" { depth += 1 }
-            else if c == "}" {
+        while position < text.endIndex {
+            let character = text[position]
+            if character == "{" { depth += 1 }
+            else if character == "}" {
                 depth -= 1
-                if depth == 0 {
-                    let captured = String(s[innerStart...pos])
-                    return needsUnescape ? reUnescapeInnerJSON(captured) : captured
-                }
+                if depth == 0 { return String(text[innerStart...position]) }
             }
-            pos = s.index(after: pos)
+            position = text.index(after: position)
         }
         return nil
     }
@@ -350,60 +375,28 @@ nonisolated enum TeamConfigParser {
     /// Observed on gpt-oss-20b: role prompts routinely contain unescaped quotes
     /// (`"Produce a "Decision Memo" artifact."`) which terminate the string
     /// prematurely for `JSONSerialization`.
-    private static func parseDictionaryStripping(_ s: String) -> [String: Any]? {
-        if let parsed = JSONUtilities.parseJSONDictionary(s) { return parsed }
-        if let trimmed = scanBalancedObject(in: s),
-           let parsed = JSONUtilities.parseJSONDictionary(trimmed) {
-            return parsed
+    private static func parseDictionaryStripping(_ raw: String) -> [String: Any]? {
+        let repaired = repairUnescapedInteriorQuotes(raw)
+        let attempts: [(String) -> String?] = [
+            { $0 },
+            scanBalancedObject(in:),
+            repairMissingArrayClose,
+            repairStructuralCloserDrop,
+            repairUnclosedTopLevel,
+        ]
+        for repair in attempts {
+            if let parsed = parseRepairedCandidate(raw, using: repair) { return parsed }
+            if let parsed = parseRepairedCandidate(repaired, using: repair) { return parsed }
         }
-        let repaired = repairUnescapedInteriorQuotes(s)
-        if let parsed = JSONUtilities.parseJSONDictionary(repaired) { return parsed }
-        if let trimmed = scanBalancedObject(in: repaired),
-           let parsed = JSONUtilities.parseJSONDictionary(trimmed) {
-            return parsed
-        }
-        if let injected = repairMissingArrayClose(s),
-           let parsed = JSONUtilities.parseJSONDictionary(injected) {
-            return parsed
-        }
-        if let injected = repairMissingArrayClose(repaired),
-           let parsed = JSONUtilities.parseJSONDictionary(injected) {
-            return parsed
-        }
-        // Single dropped structural closer at the roles boundary (Type A/B) —
-        // the general repair `repairMissingArrayClose`'s `"}]` case does not cover.
-        if let injected = repairStructuralCloserDrop(s),
-           let parsed = JSONUtilities.parseJSONDictionary(injected) {
-            return parsed
-        }
-        if let injected = repairStructuralCloserDrop(repaired),
-           let parsed = JSONUtilities.parseJSONDictionary(injected) {
-            return parsed
-        }
-        // The config's OWN closing brace, when that is the only one missing. The EOF salvage
-        // in `scanBalancedObject` counts BRACES only, so `{"roles":[{…}]` — everything closed
-        // but the document — is padded there into `{"roles":[{…}}` and fails; this rung reads
-        // the same walk `repairStructuralCloserDrop` uses and appends the bracket that was
-        // actually opened. Last in the chain because it is the widest guess, and adopted only
-        // if it then parses. Same shape, same seam, same scan as `ask_supervisor_form`'s
-        // fourth rung (2026-09-11) — a JSON document inside a `String` argument loses its
-        // last bracket the same way whichever tool carries it.
-        if let closed = repairUnclosedTopLevel(s),
-           let parsed = JSONUtilities.parseJSONDictionary(closed) {
-            return parsed
-        }
-        if let closed = repairUnclosedTopLevel(repaired),
-           let parsed = JSONUtilities.parseJSONDictionary(closed) {
-            return parsed
-        }
-        // No trailing-comma repair here on purpose. `JSONSerialization` accepts trailing
-        // commas (pinned by `TeamConfigParserTests.testJSONSerialization_toleratesTrailingCommas`)
-        // and `decodeFromConfigDict` re-serialises the dictionary before the strict
-        // `JSONDecoder` sees anything, so such a repair could never fire — it would only add
-        // two full-string passes to a path that has already failed six repairs for some
-        // OTHER reason. When that pin goes red, add the repair back, composed with the
-        // structural repairs above rather than only with `s`/`repaired`.
         return nil
+    }
+
+    private static func parseRepairedCandidate(
+        _ source: String,
+        using repair: (String) -> String?
+    ) -> [String: Any]? {
+        guard let candidate = repair(source) else { return nil }
+        return JSONUtilities.parseJSONDictionary(candidate)
     }
 
     /// Repairs the `"string"}]` → `"string"]}]` pattern: some models drop the
@@ -417,18 +410,18 @@ nonisolated enum TeamConfigParser {
     /// INDEPENDENTLY (leaving the others untouched) and return the first
     /// candidate that parses. This isolates the buggy site from valid sites.
     /// Returns `nil` if no candidate parses or the pattern is not present.
-    static func repairMissingArrayClose(_ s: String) -> String? {
+    static func repairMissingArrayClose(_ raw: String) -> String? {
         var positions: [String.Index] = []
-        var cursor = s.startIndex
-        while cursor < s.endIndex,
-              let match = s.range(of: "\"}]", range: cursor..<s.endIndex) {
+        var cursor = raw.startIndex
+        while cursor < raw.endIndex,
+              let match = raw.range(of: "\"}]", range: cursor..<raw.endIndex) {
             positions.append(match.lowerBound)
             cursor = match.upperBound
         }
         guard !positions.isEmpty else { return nil }
-        for pos in positions {
-            let end = s.index(pos, offsetBy: 3)
-            let candidate = s.replacingCharacters(in: pos..<end, with: "\"]}]")
+        for position in positions {
+            let end = raw.index(position, offsetBy: 3)
+            let candidate = raw.replacingCharacters(in: position..<end, with: "\"]}]")
             if JSONUtilities.parseJSONDictionary(candidate) != nil { return candidate }
         }
         return nil
@@ -454,8 +447,8 @@ nonisolated enum TeamConfigParser {
     /// case `repairMissingArrayClose` already covered). Runs AFTER
     /// `repairMissingArrayClose` in the chain, so R4's pinned behavior is
     /// untouched — this is additive coverage for the two new variants.
-    static func repairStructuralCloserDrop(_ s: String) -> String? {
-        guard let candidate = JSONStructuralCloserRepair.insertingDroppedCloser(in: s) else {
+    static func repairStructuralCloserDrop(_ raw: String) -> String? {
+        guard let candidate = JSONStructuralCloserRepair.insertingDroppedCloser(in: raw) else {
             return nil
         }
         let trimmed = scanBalancedObject(in: candidate) ?? candidate
@@ -470,8 +463,8 @@ nonisolated enum TeamConfigParser {
     /// bracket it miscounted, and padding it would produce a team missing roles it never
     /// wrote (CLAUDE.md #293). Returns `nil` when the input is already balanced, when it
     /// breaks off mid-value, or when the candidate does not parse.
-    static func repairUnclosedTopLevel(_ s: String) -> String? {
-        guard let candidate = JSONStructuralCloserRepair.closingTheTopLevelContainer(in: s) else {
+    static func repairUnclosedTopLevel(_ raw: String) -> String? {
+        guard let candidate = JSONStructuralCloserRepair.closingTheTopLevelContainer(in: raw) else {
             return nil
         }
         return JSONUtilities.parseJSONDictionary(candidate) != nil ? candidate : nil
@@ -486,53 +479,60 @@ nonisolated enum TeamConfigParser {
     /// Motivation: gpt-oss-20b emits role prompts with raw interior quotes
     /// (`"Produce a "Decision Memo" artifact."`). Standard JSON parsing fails,
     /// but the intent is obvious and recoverable.
-    static func repairUnescapedInteriorQuotes(_ s: String) -> String {
+    static func repairUnescapedInteriorQuotes(_ raw: String) -> String {
         var result = ""
-        result.reserveCapacity(s.count)
+        result.reserveCapacity(raw.count)
         var inString = false
         var isEscaped = false
-        let chars = Array(s)
-        var i = 0
-        while i < chars.count {
-            let c = chars[i]
-            if isEscaped {
-                result.append(c)
-                isEscaped = false
-                i += 1
-                continue
-            }
-            if inString {
-                if c == "\\" {
-                    result.append(c)
-                    isEscaped = true
-                    i += 1
-                    continue
-                }
-                if c == "\"" {
-                    // Lookahead past whitespace.
-                    var j = i + 1
-                    while j < chars.count, chars[j].isWhitespace { j += 1 }
-                    let isProperClose = j >= chars.count || "},]:".contains(chars[j])
-                    if isProperClose {
-                        result.append(c)
-                        inString = false
-                    } else {
-                        result.append("\\")
-                        result.append(c)
-                    }
-                    i += 1
-                    continue
-                }
-                result.append(c)
-                i += 1
-                continue
-            }
-            // Outside a string.
-            if c == "\"" { inString = true }
-            result.append(c)
-            i += 1
+        let characters = Array(raw)
+        for index in characters.indices {
+            appendRepairedQuoteCharacter(
+                characters[index], in: characters, at: index,
+                inString: &inString, isEscaped: &isEscaped, into: &result
+            )
         }
         return result
+    }
+
+    private static func appendRepairedQuoteCharacter(
+        _ character: Character,
+        in characters: [Character],
+        at index: Int,
+        inString: inout Bool,
+        isEscaped: inout Bool,
+        into result: inout String
+    ) {
+        if isEscaped {
+            result.append(character)
+            isEscaped = false
+            return
+        }
+        guard inString else {
+            if character == "\"" { inString = true }
+            result.append(character)
+            return
+        }
+        if character == "\\" {
+            result.append(character)
+            isEscaped = true
+            return
+        }
+        if character == "\"" {
+            if isProperClosingQuote(in: characters, after: index) {
+                inString = false
+            } else {
+                result.append("\\")
+            }
+        }
+        result.append(character)
+    }
+
+    private static func isProperClosingQuote(in characters: [Character], after index: Int) -> Bool {
+        var lookahead = index + 1
+        while lookahead < characters.count, characters[lookahead].isWhitespace {
+            lookahead += 1
+        }
+        return lookahead >= characters.count || "},]:".contains(characters[lookahead])
     }
 
     /// Applies one more round of JSON string unescaping to a value that has
@@ -543,8 +543,8 @@ nonisolated enum TeamConfigParser {
     /// Order matters: `\\` is replaced LAST so that an input `\\n` (which means
     /// the user actually wants a literal backslash followed by `n`) is preserved
     /// rather than being collapsed first into `\n` and then into a newline.
-    static func reUnescapeInnerJSON(_ s: String) -> String {
-        var result = s.replacingOccurrences(of: "\\\"", with: "\"")
+    static func reUnescapeInnerJSON(_ raw: String) -> String {
+        var result = raw.replacingOccurrences(of: "\\\"", with: "\"")
         result = result.replacingOccurrences(of: "\\n", with: "\n")
         result = result.replacingOccurrences(of: "\\t", with: "\t")
         result = result.replacingOccurrences(of: "\\r", with: "\r")

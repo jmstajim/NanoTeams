@@ -98,7 +98,7 @@ nonisolated enum ConsultationStatus: String, Codable, Hashable {
         .cancelled: "Cancelled",
     ]
 
-    var displayName: String { Self.displayNameMap[self] ?? rawValue.capitalized }
+    var displayName: String { Self.displayNameMap[self]! }
 
     private static let iconMap: [ConsultationStatus: String] = [
         .pending: "clock",
@@ -107,7 +107,7 @@ nonisolated enum ConsultationStatus: String, Codable, Hashable {
         .cancelled: "slash.circle",
     ]
 
-    var icon: String { Self.iconMap[self] ?? "questionmark.circle" }
+    var icon: String { Self.iconMap[self]! }
 }
 
 // MARK: - Consultation Helpers

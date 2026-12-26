@@ -52,9 +52,9 @@ final class BashPlanningPhaseSandboxTests: XCTestCase {
 
     private func data(_ json: String) -> [String: Any]? {
         guard let d = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
         else { return nil }
-        return obj["data"] as? [String: Any]
+        return object["data"] as? [String: Any]
     }
 
     /// Reading is the entire point of the phase. If the narrowing broke reads, the feature would
@@ -108,8 +108,8 @@ final class BashPlanningPhaseSandboxTests: XCTestCase {
             context: context(isPlanningPhase: true), args: ["command": "echo x > out.txt"])
 
         guard let d = r.outputJSON.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let meta = obj["meta"] as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let meta = object["meta"] as? [String: Any]
         else { return XCTFail("no meta in \(r.outputJSON)") }
 
         XCTAssertTrue((meta["warnings"] as? [String] ?? []).contains { $0.contains("update_scratchpad") },

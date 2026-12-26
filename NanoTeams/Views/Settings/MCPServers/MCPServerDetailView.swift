@@ -133,13 +133,13 @@ struct MCPServerDetailView: View {
     }
 
     /// The gutter between the pane's edge and every card on the page.
-    static let pageGutter: CGFloat = Spacing.m
+    static let pageGutter: CGFloat = Spacing.medium
 
     /// The page a server's cards sit in: one scroll view, the cards stacked inside the page's
     /// gutter. Static, so a layout test measures a card inside the page's own margins.
     static func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 content()
             }
             .padding(pageGutter)
@@ -227,12 +227,6 @@ struct MCPServerDetailView: View {
             })
     }
 
-    private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-    }
-
     // MARK: - Tools
 
     private func toolsCard(_ presentation: MCPServerDetailPresentation) -> some View {
@@ -242,7 +236,7 @@ struct MCPServerDetailView: View {
         ) {
             let descriptors = connection?.descriptors ?? []
             if descriptors.isEmpty {
-                caption(presentation.emptyToolsText)
+                SettingsCaptionText(text: presentation.emptyToolsText)
             } else {
                 // New tools only: a rewritten one is never approved in bulk — it goes through
                 // its own sheet, with the comparison in front of it.
@@ -356,20 +350,20 @@ struct MCPServerDetailView: View {
             // Caption size, not micro: a line is a sentence — the name and why — and it wraps
             // (10pt type never wraps; at the default pane width these took two lines each).
             ForEach(lines) { line in
-                caption(line.text)
+                SettingsCaptionText(text: line.text)
             }
         }
     }
 
     private func errorBanner(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
             Text(text)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.errorTint)
     }

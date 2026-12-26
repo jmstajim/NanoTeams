@@ -99,6 +99,13 @@ nonisolated enum ActivityDetailWindow: Hashable, Codable {
     /// subsequent clicks on the same record (even with mutated payload, e.g.
     /// streaming thinking) reuse the original window.
     var dedupKey: String {
+        if case .artifact(let taskID, let name, _, let relativePath, let createdAt) = self {
+            return Self.artifactDedupKey(taskID: taskID, name: name, relativePath: relativePath, createdAt: createdAt)
+        }
+        return nonArtifactDedupKey
+    }
+
+    private var nonArtifactDedupKey: String {
         switch self {
         case .thinking(let id, _, _):           return "thinking:\(id)"
         case .meetingThinking(let id, _, _):    return "meeting-thinking:\(id)"
@@ -106,29 +113,23 @@ nonisolated enum ActivityDetailWindow: Hashable, Codable {
         case .compaction(let id, _, _):         return "compaction:\(id)"
         case .toolCall(let id, _, _, _, _, _):  return "tool:\(id)"
         case .externalAgentCall(let id, _, _, _): return "external-call:\(id)"
-        case .artifact(let taskID, let name, _, let relativePath, let createdAt):
-            // `relativePath` (not `name`) is the source of truth for artifact
-            // identity: two roles in the same task can produce same-named
-            // artifacts (e.g. Frontend Developer + Quality Controller both
-            // emitting `index.html`) — names collide, paths don't (paths
-            // include the role-dir). Pinned by `TimelineArtifactIDCollisionTests`
-            // in spirit.
-            //
-            // Transient case (relativePath nil — artifact known to the UI
-            // before disk persistence): mix in `createdAt` so two roles'
-            // same-named in-flight artifacts open distinct windows. Same name
-            // + same timestamp (idempotent re-emit of the same artifact) still
-            // dedups to one window. `Artifact.createdAt` is sourced from
-            // `MonotonicClock` so two independent calls cannot share a
-            // timestamp accidentally.
-            if let relativePath {
-                return "artifact:\(taskID):\(relativePath)"
-            }
-            return "artifact:\(taskID):\(name):\(createdAt.timeIntervalSince1970)"
         case .meetingTool(let id, _):           return "meeting-tool:\(id)"
         case .meetingTools(let id, _):          return "meeting-tools:\(id)"
         case .systemNotice(let id, _, _):       return "system-notice:\(id)"
+        case .artifact:                         return ""
         }
+    }
+
+    private static func artifactDedupKey(
+        taskID: Int,
+        name: String,
+        relativePath: String?,
+        createdAt: Date
+    ) -> String {
+        if let relativePath {
+            return "artifact:\(taskID):\(relativePath)"
+        }
+        return "artifact:\(taskID):\(name):\(createdAt.timeIntervalSince1970)"
     }
 
     func hash(into hasher: inout Hasher) {

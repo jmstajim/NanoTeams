@@ -13,7 +13,7 @@ struct LLMErrorHandlingCard: View {
         SettingsCard(
             header: "Network & Error Handling"
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 LLMStepperSettingsRow(
                     title: "Request Timeout (s)",
                     value: $config.llmRequestTimeoutSeconds,

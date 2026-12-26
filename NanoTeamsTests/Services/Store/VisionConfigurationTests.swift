@@ -78,8 +78,8 @@ final class VisionConfigurationTests: XCTestCase {
         config.visionModelName = ""
         config.llmModelName = "google/gemma-4-26b-a4b"
         XCTAssertTrue(config.isVisionConfigured)
-        let cfg = config.visionLLMConfig
-        XCTAssertEqual(cfg?.modelName, "google/gemma-4-26b-a4b")
+        let visionConfig = config.visionLLMConfig
+        XCTAssertEqual(visionConfig?.modelName, "google/gemma-4-26b-a4b")
     }
 
     func testEnabled_visionOverride_takesPrecedence() {
@@ -275,15 +275,15 @@ final class VisionConfigurationTests: XCTestCase {
     func testDefault_storedFalse_wins() async {
         let seeded = InMemoryStorage()
         seeded.set(false, forKey: UserDefaultsKeys.visionEnabled)
-        let cfg = StoreConfiguration(storage: seeded)
-        XCTAssertFalse(cfg.visionEnabled)
+        let config = StoreConfiguration(storage: seeded)
+        XCTAssertFalse(config.visionEnabled)
     }
 
     func testDefault_storedTrue_wins() async {
         let seeded = InMemoryStorage()
         seeded.set(true, forKey: UserDefaultsKeys.visionEnabled)
-        let cfg = StoreConfiguration(storage: seeded)
-        XCTAssertTrue(cfg.visionEnabled)
+        let config = StoreConfiguration(storage: seeded)
+        XCTAssertTrue(config.visionEnabled)
     }
 
     /// Legacy upgrade path: an install with a configured vision model but no
@@ -291,8 +291,8 @@ final class VisionConfigurationTests: XCTestCase {
     func testDefault_legacyModelConfigured_noKey_staysEnabled() async {
         let seeded = InMemoryStorage()
         seeded.set("qwen-vl", forKey: UserDefaultsKeys.visionModelName)
-        let cfg = StoreConfiguration(storage: seeded)
-        XCTAssertTrue(cfg.visionEnabled)
+        let config = StoreConfiguration(storage: seeded)
+        XCTAssertTrue(config.visionEnabled)
     }
 
     /// `resetToDefaults()` must land on the same ON default. The `didSet`

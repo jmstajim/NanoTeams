@@ -33,18 +33,18 @@ struct ToolDefinitionEditorView: View {
                             isShowingRestoreConfirmation = true
                         }
                     }
-                    .padding(.horizontal, Spacing.s)
-                    .padding(.top, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
+                    .padding(.top, Spacing.small)
 
                     // DS-styled list: no native `List` (it brings native indigo
                     // selection + row dividers). Hover/selected backgrounds use
                     // `surfaceHover` / `accentTint`, squircle corners, no dividers.
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Spacing.s) {
+                        LazyVStack(alignment: .leading, spacing: Spacing.small) {
                             ForEach(categorizedTools, id: \.category.id) { group in
                                 VStack(alignment: .leading, spacing: Spacing.xxs) {
                                     NTMSSectionHeader(title: group.category.name)
-                                        .padding(.horizontal, Spacing.s)
+                                        .padding(.horizontal, Spacing.small)
 
                                     ForEach(group.tools) { tool in
                                         ToolDefinitionListRow(
@@ -56,7 +56,7 @@ struct ToolDefinitionEditorView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, Spacing.s)
+                        .padding(.horizontal, Spacing.small)
                         .padding(.vertical, Spacing.xs)
                     }
                     .scrollContentBackground(.hidden)
@@ -141,8 +141,8 @@ struct ToolDefinitionEditorView: View {
 
     private var selectedToolBinding: Binding<ToolDefinitionRecord>? {
         guard let id = selectedToolID else { return nil }
-        guard let idx = tools.firstIndex(where: { $0.id == id }) else { return nil }
-        return $tools[idx]
+        guard let index = tools.firstIndex(where: { $0.id == id }) else { return nil }
+        return $tools[index]
     }
 
     private func reloadFromStore() {
@@ -217,9 +217,9 @@ struct ToolDefinitionEditorView: View {
     }
 
     private func updateTool(id: String, mutate: (inout ToolDefinitionRecord) -> Void) {
-        guard let idx = tools.firstIndex(where: { $0.id == id }) else { return }
-        mutate(&tools[idx])
-        tools[idx].updatedAt = MonotonicClock.shared.now()
+        guard let index = tools.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&tools[index])
+        tools[index].updatedAt = MonotonicClock.shared.now()
     }
 
     private func save() async {
@@ -261,7 +261,7 @@ struct ToolDetailEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 SettingsCard(header: "Identity") {
                     if isBuiltIn {
                         HStack {
@@ -293,7 +293,7 @@ struct ToolDetailEditor: View {
                 }
 
                 SettingsCard(header: "Parameters (JSON Schema)") {
-                    VStack(alignment: .leading, spacing: Spacing.s) {
+                    VStack(alignment: .leading, spacing: Spacing.small) {
                         if isBuiltIn {
                             Text(parametersDraft)
                                 .font(Typography.mono)
@@ -316,7 +316,7 @@ struct ToolDetailEditor: View {
                     }
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -343,9 +343,7 @@ private struct ToolDefinitionListRow: View {
     @State private var isHovered = false
 
     private var rowBackground: Color {
-        if isSelected { return Colors.accentTint }
-        if isHovered { return Colors.surfaceHover }
-        return .clear
+        InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered)
     }
 
     var body: some View {
@@ -354,7 +352,7 @@ private struct ToolDefinitionListRow: View {
                 .font(Typography.termBase)
                 .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
                 .frame(maxWidth: .infinity, minHeight: Spacing.barHeight, alignment: .leading)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
                 .background(rowBackground, ignoresSafeAreaEdges: [])
                 .overlay(alignment: .leading) {

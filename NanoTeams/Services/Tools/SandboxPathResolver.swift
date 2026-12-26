@@ -403,100 +403,69 @@ nonisolated struct SandboxPathResolver {
         try resolve(relativePath: relativePath, enforcingRealContainment: false)
     }
 
-    private func resolve(relativePath: String?, enforcingRealContainment: Bool) throws -> URL {
-        let raw = (relativePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if hidesRoot { throw SandboxPathError.protectedWorkFolder }
-        if raw.isEmpty { return workFolderRoot }
-
-        // Normalize into a component list. Two entry forms:
-        //  - Absolute / tilde: accepted only if it standardizes to a location INSIDE the
-        //    work folder, in which case it's relativized (LLMs often paste the full path).
-        //    Anything outside the sandbox stays rejected — the security boundary is intact.
-        //  - Relative: split, reject `..`, drop `.`/empty (as before).
-        var components: [String]
-
+    private func parseNormalizedComponents(raw: String) throws -> [String]? {
         if raw.hasPrefix("/") || raw.hasPrefix("~") {
             let expanded = (raw as NSString).expandingTildeInPath
-            // `expandingTildeInPath` returns the string UNCHANGED for an unknown user
-            // (`~nosuchuser/x`), and `URL(fileURLWithPath:)` would then resolve it against the
-            // PROCESS working directory — a global this resolver does not own, so the same input
-            // would be accepted or rejected depending on where the process happens to be running
-            // (and accepted outright if the CWD sat inside the work folder). Fail closed instead.
             guard expanded.hasPrefix("/") else {
                 throw SandboxPathError.absolutePathNotAllowed(raw)
             }
-            let absURL = URL(fileURLWithPath: expanded).standardizedFileURL
-            // Chroot-style root: models often address the work folder as "/" (also
-            // "//", "/.", "/.."). Anything addressing the filesystem root means
-            // the work-folder root — the literal volume root is outside the sandbox
-            // and useless to the model anyway. Mirrors the empty-path early return.
-            if Self.addressesFilesystemRoot(absURL) { return workFolderRoot }
-            guard Self.isWithin(candidate: absURL, container: workFolderRoot) else {
-                // Preserve the ORIGINAL raw string in the error payload.
+            let absoluteURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            if Self.addressesFilesystemRoot(absoluteURL) { return nil }
+            guard Self.isWithin(candidate: absoluteURL, container: workFolderRoot) else {
                 throw SandboxPathError.absolutePathNotAllowed(raw)
             }
-            components = Array(absURL.pathComponents.dropFirst(workFolderRoot.pathComponents.count))
-        } else {
-            let parts = raw.split(separator: "/").map(String.init)
-            if parts.contains("..") {
-                throw SandboxPathError.parentTraversalNotAllowed(raw)
-            }
-            components = parts.filter { !$0.isEmpty && $0 != "." }
+            return Array(absoluteURL.pathComponents.dropFirst(workFolderRoot.pathComponents.count))
         }
+        let parts = raw.split(separator: "/").map(String.init)
+        if parts.contains("..") {
+            throw SandboxPathError.parentTraversalNotAllowed(raw)
+        }
+        return parts.filter { !$0.isEmpty && $0 != "." }
+    }
 
-        // Strip leading redundant work-folder-name components, one at a time. Keep the path
-        // when the first component is a genuine filesystem entity the model likely meant: an
-        // existing same-named DIRECTORY, or ANY same-named SYMLINK (including a dangling one —
-        // `fileExists` follows the link and reports false, so stripping there would silently
-        // redirect to `<root>/<tail>`; keeping fails loudly as not-found instead, the safer
-        // mode). Strip only when the component is truly absent or a same-named regular
-        // (non-symlink) file. Keying on the first component — not the full file path — lets a
-        // NEW-file write into a real same-named subdir survive (`root/app/new/x.tsx` doesn't
-        // exist yet, but `root/app` does). Looping absorbs a doubled prefix (`Foo/Foo/src` ->
-        // `<root>/src` when no `Foo` subdir exists). Fixes `Survivors/src/...` ->
-        // `<root>/src/...`; replaces the old bare-name shortcut (now case-insensitive; a bare
-        // name matching a real subdir resolves to that subdir, not root).
-        while let first = components.first,
+    private func stripRedundantRootPrefixes(from components: [String]) -> [String] {
+        var remaining = components
+        while let first = remaining.first,
               first.caseInsensitiveCompare(workFolderRoot.lastPathComponent) == .orderedSame {
             let firstURL = workFolderRoot.appendingPathComponent(first)
             var isDir: ObjCBool = false
             let dirExists = FileManager.default.fileExists(atPath: firstURL.path, isDirectory: &isDir)
             let isSymlink = (try? firstURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
-            if (dirExists && isDir.boolValue) || isSymlink { break }  // real dir or any same-named symlink → keep
-            components.removeFirst()
+            if (dirExists && isDir.boolValue) || isSymlink { break }
+            remaining.removeFirst()
         }
+        return remaining
+    }
 
+    private func resolveStandardizedURL(raw: String, components: [String]) throws -> URL {
         var candidate = workFolderRoot
         for component in components {
             candidate.appendPathComponent(component, isDirectory: false)
         }
-
         let initialStandardized = candidate.standardizedFileURL
-        guard initialStandardized == workFolderRoot
-            || Self.isWithin(candidate: initialStandardized, container: workFolderRoot) else {
+        try validateStandardizedURL(initialStandardized, raw: raw)
+        guard !components.isEmpty,
+              !FileManager.default.fileExists(atPath: initialStandardized.path),
+              let alternate = Self.resolveExistingUnicodeForm(under: workFolderRoot, components: components),
+              (try? validateStandardizedURL(alternate, raw: raw)) != nil
+        else {
+            return initialStandardized
+        }
+        return alternate
+    }
+
+    private func validateStandardizedURL(_ url: URL, raw: String) throws {
+        guard url == workFolderRoot || Self.isWithin(candidate: url, container: workFolderRoot) else {
             throw SandboxPathError.outsideSandbox(raw)
         }
-
-        if let internalDir, Self.isWithin(candidate: initialStandardized, container: internalDir) {
+        if let internalDir, Self.isWithin(candidate: url, container: internalDir) {
             throw SandboxPathError.restrictedPath
         }
+    }
 
-        // If the requested Unicode normalization (NFC vs NFD) misses on disk while the opposite
-        // canonical form exists, resolve to the on-disk form so pre-existing NFD files open cleanly.
-        let standardized: URL
-        if !components.isEmpty,
-           !FileManager.default.fileExists(atPath: initialStandardized.path),
-           let alternate = Self.resolveExistingUnicodeForm(under: workFolderRoot, components: components),
-           alternate == workFolderRoot || Self.isWithin(candidate: alternate, container: workFolderRoot),
-           internalDir.map({ !Self.isWithin(candidate: alternate, container: $0) }) ?? true {
-            standardized = alternate
-        } else {
-            standardized = initialStandardized
-        }
-
-        // Where the path really lands. Outside the work folder through a link is the same escape
-        // as `..`; the internal directory and the hidden locations answer "File not found", as
-        // the internal directory always has, so a probe learns nothing about what is there.
+    private func enforceRealContainment(
+        for standardized: URL, raw: String, enforcingRealContainment: Bool
+    ) throws {
         let real = Self.canonicalPath(standardized.path)
         if enforcingRealContainment {
             guard Self.isWithin(realPath: real, realContainer: canonicalRoot) else {
@@ -508,7 +477,17 @@ nonisolated struct SandboxPathResolver {
         } else if hides(canonicalPath: real) {
             throw SandboxPathError.restrictedPath
         }
+    }
 
+    private func resolve(relativePath: String?, enforcingRealContainment: Bool) throws -> URL {
+        let raw = (relativePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if hidesRoot { throw SandboxPathError.protectedWorkFolder }
+        if raw.isEmpty { return workFolderRoot }
+        guard let parsed = try parseNormalizedComponents(raw: raw) else { return workFolderRoot }
+        let components = stripRedundantRootPrefixes(from: parsed)
+        let standardized = try resolveStandardizedURL(raw: raw, components: components)
+        try enforceRealContainment(
+            for: standardized, raw: raw, enforcingRealContainment: enforcingRealContainment)
         return standardized
     }
 
@@ -554,10 +533,7 @@ nonisolated struct SandboxPathResolver {
     /// Checks whether `candidate` is equal to or contained within `container` using path components.
     /// Robust against partial directory name matches (e.g., `/foo/internal-backup` does NOT match `/foo/internal`).
     static func isWithin(candidate: URL, container: URL) -> Bool {
-        let containerComponents = container.standardizedFileURL.pathComponents
-        let candidateComponents = candidate.standardizedFileURL.pathComponents
-        guard candidateComponents.count >= containerComponents.count else { return false }
-        return Array(candidateComponents.prefix(containerComponents.count)) == containerComponents
+        NTMSPaths.isWithin(candidate: candidate, container: container)
     }
 
     /// Walks `components` under `base`, trying the opposite canonical Unicode form (NFC ↔ NFD)

@@ -17,39 +17,39 @@ final class EmbeddingAuthErrorMessageTests: XCTestCase {
     // MARK: - 401 — user must see "add your API token"
 
     func testHTTPError_401_routesThroughAuthClassifier() {
-        let err = EmbeddingClientError.httpError(status: 401, message: "Unauthorized")
-        let desc = err.errorDescription ?? ""
+        let error = EmbeddingClientError.httpError(status: 401, message: "Unauthorized")
+        let description = error.errorDescription ?? ""
 
         XCTAssertTrue(
-            desc.contains("Authentication required"),
-            "401 must surface the actionable auth-required message; got: \(desc)"
+            description.contains("Authentication required"),
+            "401 must surface the actionable auth-required message; got: \(description)"
         )
         XCTAssertTrue(
-            desc.contains("Settings → LLM"),
-            "Message must point the user at where to fix it; got: \(desc)"
+            description.contains("Settings → LLM"),
+            "Message must point the user at where to fix it; got: \(description)"
         )
         XCTAssertFalse(
-            desc.contains("Embedding HTTP"),
-            "401 must NOT show the generic 'Embedding HTTP' wrapper; got: \(desc)"
+            description.contains("Embedding HTTP"),
+            "401 must NOT show the generic 'Embedding HTTP' wrapper; got: \(description)"
         )
     }
 
     func testHTTPError_401_routesEvenWithEmptyBody() {
-        let err = EmbeddingClientError.httpError(status: 401, message: nil)
-        let desc = err.errorDescription ?? ""
+        let error = EmbeddingClientError.httpError(status: 401, message: nil)
+        let description = error.errorDescription ?? ""
 
-        XCTAssertTrue(desc.contains("Authentication required"), desc)
-        XCTAssertTrue(desc.contains("(HTTP 401)"), desc)
+        XCTAssertTrue(description.contains("Authentication required"), description)
+        XCTAssertTrue(description.contains("(HTTP 401)"), description)
     }
 
     // MARK: - 403 — same path; user with valid token but wrong permissions
 
     func testHTTPError_403_routesThroughAuthClassifier() {
-        let err = EmbeddingClientError.httpError(status: 403, message: "Forbidden")
-        let desc = err.errorDescription ?? ""
+        let error = EmbeddingClientError.httpError(status: 403, message: "Forbidden")
+        let description = error.errorDescription ?? ""
 
-        XCTAssertTrue(desc.contains("Authentication required"), desc)
-        XCTAssertTrue(desc.contains("(HTTP 403)"), desc)
+        XCTAssertTrue(description.contains("Authentication required"), description)
+        XCTAssertTrue(description.contains("(HTTP 403)"), description)
     }
 
     // MARK: - Non-auth statuses must NOT be misclassified as auth
@@ -57,24 +57,24 @@ final class EmbeddingAuthErrorMessageTests: XCTestCase {
     /// Critical: a 500 is a server bug, not an auth failure. Telling the user
     /// to "add an API token" for a 500 would send them on a wild goose chase.
     func testHTTPError_500_doesNotMentionAuthentication() {
-        let err = EmbeddingClientError.httpError(status: 500, message: "internal server error")
-        let desc = err.errorDescription ?? ""
+        let error = EmbeddingClientError.httpError(status: 500, message: "internal server error")
+        let description = error.errorDescription ?? ""
 
         XCTAssertFalse(
-            desc.contains("Authentication required"),
-            "500 must not be classified as auth; got: \(desc)"
+            description.contains("Authentication required"),
+            "500 must not be classified as auth; got: \(description)"
         )
         XCTAssertTrue(
-            desc.contains("500"),
-            "Generic HTTP error must still surface the status code; got: \(desc)"
+            description.contains("500"),
+            "Generic HTTP error must still surface the status code; got: \(description)"
         )
     }
 
     func testHTTPError_404_doesNotMentionAuthentication() {
-        let err = EmbeddingClientError.httpError(status: 404, message: "not found")
-        let desc = err.errorDescription ?? ""
+        let error = EmbeddingClientError.httpError(status: 404, message: "not found")
+        let description = error.errorDescription ?? ""
 
-        XCTAssertFalse(desc.contains("Authentication required"), desc)
+        XCTAssertFalse(description.contains("Authentication required"), description)
     }
 
     // MARK: - End-to-end: classifyHTTPError → errorDescription path
@@ -83,16 +83,16 @@ final class EmbeddingAuthErrorMessageTests: XCTestCase {
     /// produces `.httpError` → user sees the auth-required message.
     func testClassifyHTTPError_401_endToEndProducesActionableMessage() {
         let body = Data(#"{"error":{"message":"Unauthorized","type":"auth_error"}}"#.utf8)
-        let err = LMStudioEmbeddingClient.classifyHTTPError(
+        let error = LMStudioEmbeddingClient.classifyHTTPError(
             status: 401, data: body, modelName: "any-model"
         )
         // Pin the case shape so a future refactor that introduces an `.authRequired`
         // case still routes through this same description path.
-        guard case .httpError(let status, _) = err else {
-            XCTFail("Expected .httpError, got \(err)"); return
+        guard case .httpError(let status, _) = error else {
+            XCTFail("Expected .httpError, got \(error)"); return
         }
         XCTAssertEqual(status, 401)
-        XCTAssertTrue(err.errorDescription?.contains("Authentication required") == true)
+        XCTAssertTrue(error.errorDescription?.contains("Authentication required") == true)
     }
 
     /// 403 end-to-end — same chain as 401, separate test because the classifier
@@ -100,16 +100,16 @@ final class EmbeddingAuthErrorMessageTests: XCTestCase {
     /// handling could regress one without the other.
     func testClassifyHTTPError_403_endToEndProducesActionableMessage() {
         let body = Data(#"{"error":{"message":"Forbidden","type":"auth_error"}}"#.utf8)
-        let err = LMStudioEmbeddingClient.classifyHTTPError(
+        let error = LMStudioEmbeddingClient.classifyHTTPError(
             status: 403, data: body, modelName: "any-model"
         )
-        guard case .httpError(let status, _) = err else {
-            XCTFail("Expected .httpError, got \(err)"); return
+        guard case .httpError(let status, _) = error else {
+            XCTFail("Expected .httpError, got \(error)"); return
         }
         XCTAssertEqual(status, 403)
         XCTAssertTrue(
-            err.errorDescription?.contains("Authentication required") == true,
-            "403 must surface the actionable auth message: \(err.errorDescription ?? "nil")"
+            error.errorDescription?.contains("Authentication required") == true,
+            "403 must surface the actionable auth message: \(error.errorDescription ?? "nil")"
         )
     }
 
@@ -122,33 +122,33 @@ final class EmbeddingAuthErrorMessageTests: XCTestCase {
     /// hint.
     func testClassifyHTTPError_401_withHTMLBody_stillProducesActionableMessage() {
         let body = Data("<html><body><h1>401 Authorization Required</h1></body></html>".utf8)
-        let err = LMStudioEmbeddingClient.classifyHTTPError(
+        let error = LMStudioEmbeddingClient.classifyHTTPError(
             status: 401, data: body, modelName: "any-model"
         )
         XCTAssertTrue(
-            err.errorDescription?.contains("Authentication required") == true,
-            "Auth path must not depend on JSON body shape: \(err.errorDescription ?? "nil")"
+            error.errorDescription?.contains("Authentication required") == true,
+            "Auth path must not depend on JSON body shape: \(error.errorDescription ?? "nil")"
         )
     }
 
     func testClassifyHTTPError_401_withEmptyBody_stillProducesActionableMessage() {
-        let err = LMStudioEmbeddingClient.classifyHTTPError(
+        let error = LMStudioEmbeddingClient.classifyHTTPError(
             status: 401, data: Data(), modelName: "any-model"
         )
         XCTAssertTrue(
-            err.errorDescription?.contains("Authentication required") == true,
-            "Empty body must still route to the auth message: \(err.errorDescription ?? "nil")"
+            error.errorDescription?.contains("Authentication required") == true,
+            "Empty body must still route to the auth message: \(error.errorDescription ?? "nil")"
         )
     }
 
     func testClassifyHTTPError_401_withPlaintextBody_stillProducesActionableMessage() {
         let body = Data("nginx: 401 Unauthorized\nrequest_id=abc123".utf8)
-        let err = LMStudioEmbeddingClient.classifyHTTPError(
+        let error = LMStudioEmbeddingClient.classifyHTTPError(
             status: 401, data: body, modelName: "any-model"
         )
         XCTAssertTrue(
-            err.errorDescription?.contains("Authentication required") == true,
-            "Plaintext body must still route to the auth message: \(err.errorDescription ?? "nil")"
+            error.errorDescription?.contains("Authentication required") == true,
+            "Plaintext body must still route to the auth message: \(error.errorDescription ?? "nil")"
         )
     }
 }

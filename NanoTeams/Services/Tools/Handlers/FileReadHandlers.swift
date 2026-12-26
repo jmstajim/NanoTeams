@@ -11,7 +11,7 @@ private typealias JS = JSONSchema
 
 // MARK: - read_file
 
-nonisolated struct ReadFileTool: ToolHandler {
+nonisolated struct ReadFileTool: LineLimitedFileReadToolHandler {
     static let name = TN.readFile
     static let schema = ToolSchema(
         name: TN.readFile,
@@ -32,88 +32,84 @@ nonisolated struct ReadFileTool: ToolHandler {
     /// Hard line cap. `0` means unlimited (no size check).
     let lineLimit: Int
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager, lineLimit: dependencies.readFileMaxLines)
-    }
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult {
+        let path = try requiredString(args, "path")
 
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            let path = try requiredString(args, "path")
+        // Resolve + validate (existence, RTFD-as-file, directory rejection).
+        // read_file's not-found hint points at the parent directory.
+        let fileURL: URL
+        switch try FileReadSupport.resolveReadableFile(
+            toolName: Self.name, args: args, path: path,
+            resolver: resolver, fileManager: fileManager,
+            notFoundNext: NextHint.listingParent(of: path)
+        ) {
+        case .file(let url): fileURL = url
+        case .rejected(let error): return error
+        }
 
-            // Resolve + validate (existence, RTFD-as-file, directory rejection).
-            // read_file's not-found hint points at the parent directory.
-            let fileURL: URL
-            switch try FileReadSupport.resolveReadableFile(
-                toolName: Self.name, args: args, path: path,
-                resolver: resolver, fileManager: fileManager,
-                notFoundNext: NextHint.listingParent(of: path)
-            ) {
-            case .file(let url): fileURL = url
-            case .rejected(let err): return err
-            }
+        struct ReadFileData: Codable {
+            var path: String
+            var content: String
+            var start_line: Int
+            var end_line: Int
+            var total_lines: Int
+            var encoding: String
+        }
 
-            struct ReadFileData: Codable {
-                var path: String
-                var content: String
-                var start_line: Int
-                var end_line: Int
-                var total_lines: Int
-                var encoding: String
-            }
+        // Extract content (PDF/DOCX/RTF/etc. → plain text; otherwise raw UTF-8).
+        let fullContent: String
+        let encoding: String
+        switch try FileReadSupport.extractContent(
+            toolName: Self.name, args: args, path: path, fileURL: fileURL, resolver: resolver
+        ) {
+        case .text(let content, let enc):
+            fullContent = content
+            encoding = enc
+        case .failure(let error): return error
+        }
 
-            // Extract content (PDF/DOCX/RTF/etc. → plain text; otherwise raw UTF-8).
-            let fullContent: String
-            let encoding: String
-            switch try FileReadSupport.extractContent(
-                toolName: Self.name, args: args, path: path, fileURL: fileURL, resolver: resolver
-            ) {
-            case .text(let content, let enc): fullContent = content; encoding = enc
-            case .failure(let err): return err
-            }
+        // `TextLines`, the line model every file tool numbers by: a final newline ends the
+        // last line rather than opening an empty one, and CR-LF is one terminator.
+        let totalLines = TextLines.count(fullContent)
 
-            // `TextLines`, the line model every file tool numbers by: a final newline ends the
-            // last line rather than opening an empty one, and CR-LF is one terminator.
-            let totalLines = TextLines.count(fullContent)
-
-            // Hard block: file exceeds configured limit. `lineLimit == 0` is the
-            // "unlimited" sentinel — skip the check entirely so the LLM gets the
-            // full file regardless of size.
-            if lineLimit > 0 && totalLines > lineLimit {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .invalidArgs,
-                    message: "File has \(totalLines) lines, exceeding the \(lineLimit)-line read_file limit. Use read_lines with start_line/end_line ranges.",
-                    next: NextHint(
-                        suggested_cmd: TN.readLines,
-                        suggested_args: ["path": .string(path), "start_line": .int(1)],
-                        reason: "Read from line 1 (auto-capped at \(lineLimit) lines; follow next_start_line for the rest)"
-                    )
-                )
-            }
-            if let byteErr = Self.oversizeByteError(
-                args: args, path: path, byteCount: fullContent.utf8.count,
-                totalLines: totalLines, lineLimit: lineLimit) {
-                return byteErr
-            }
-
-            return makeSuccessResult(
+        // Hard block: file exceeds configured limit. `lineLimit == 0` is the
+        // "unlimited" sentinel — skip the check entirely so the LLM gets the
+        // full file regardless of size.
+        if lineLimit > 0 && totalLines > lineLimit {
+            return makeErrorResult(
                 toolName: Self.name, args: args,
-                data: ReadFileData(
-                    path: path,
-                    content: fullContent,
-                    start_line: totalLines == 0 ? 0 : 1,
-                    end_line: totalLines,
-                    total_lines: totalLines,
-                    encoding: encoding
+                code: .invalidArgs,
+                message: "File has \(totalLines) lines, exceeding the \(lineLimit)-line read_file limit. Use read_lines with start_line/end_line ranges.",
+                next: NextHint(
+                    suggested_cmd: TN.readLines,
+                    suggested_args: ["path": .string(path), "start_line": .int(1)],
+                    reason: "Read from line 1 (auto-capped at \(lineLimit) lines; follow next_start_line for the rest)"
                 )
             )
         }
+        if let byteError = Self.oversizeByteError(
+            args: args, path: path, byteCount: fullContent.utf8.count,
+            totalLines: totalLines, lineLimit: lineLimit) {
+            return byteError
+        }
+
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: ReadFileData(
+                path: path,
+                content: fullContent,
+                start_line: totalLines == 0 ? 0 : 1,
+                end_line: totalLines,
+                total_lines: totalLines,
+                encoding: encoding
+            )
+        )
     }
 }
 
 // MARK: - read_lines
 
-nonisolated struct ReadLinesTool: ToolHandler {
+nonisolated struct ReadLinesTool: LineLimitedFileReadToolHandler {
     static let name = TN.readLines
     static let schema = ToolSchema(
         name: TN.readLines,
@@ -137,142 +133,19 @@ nonisolated struct ReadLinesTool: ToolHandler {
     /// `0` means unlimited.
     let lineLimit: Int
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager, lineLimit: dependencies.readFileMaxLines)
-    }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
-            let path = try requiredString(args, "path")
-            let startLineRaw = try requiredInt(args, "start_line")
-            let endLineRaw = optionalInt(args, "end_line") ?? 0
-            let includeLineNumbers = optionalBool(args, "include_line_numbers", default: true)
-
-            // `endLineRaw <= 0` is the "read to EOF" intent (omitted / 0 / -1
-            // all collapse here). Per CORE_PRINCIPLES the runtime absorbs
-            // LLM sloppiness silently — no error envelope.
-            let readToEOF = endLineRaw <= 0
-
-            // Transposed range (e.g. start: 100, end: 50) clearly meant 50..100.
-            // Swap and proceed per R1.8.4, surfacing a warning note per REC.5.
-            let startLine: Int
-            let endLine: Int
-            var swapWarnings: [String] = []
-            if !readToEOF && endLineRaw < startLineRaw {
-                startLine = endLineRaw
-                endLine = startLineRaw
-                swapWarnings.append(
-                    "start_line (\(startLineRaw)) exceeded end_line (\(endLineRaw)); swapped to \(startLine)\u{2013}\(endLine). Omit end_line to read forward from start_line.")
-            } else {
-                startLine = startLineRaw
-                endLine = endLineRaw
-            }
-
-            guard startLine >= 1 else {
-                throw ToolArgumentError.invalidValue(
-                    key: "start_line", detail: "must be >= 1 (lines are numbered from 1).")
-            }
-
-            // Resolve + validate. read_lines omits the not-found hint.
-            let fileURL: URL
-            switch try FileReadSupport.resolveReadableFile(
-                toolName: Self.name, args: args, path: path,
-                resolver: resolver, fileManager: fileManager, notFoundNext: nil
-            ) {
-            case .file(let url): fileURL = url
-            case .rejected(let err): return err
-            }
-
-            let content: String
-            switch try FileReadSupport.extractContent(
-                toolName: Self.name, args: args, path: path, fileURL: fileURL, resolver: resolver
-            ) {
-            case .text(let extracted, _): content = extracted
-            case .failure(let err): return err
-            }
-            // `TextLines` — the same model `read_file`, `write_file` and `edit_file` number by.
-            let allLines = TextLines.split(content)
-            let totalLines = allLines.count
-
-            struct ReadRangeData: Codable {
-                var path: String
-                var content: String
-                var start_line: Int
-                var end_line: Int
-                var total_lines: Int
-                /// Where to resume when the requested range was capped by `lineLimit`, or `nil`
-                /// when the requested range completed uncapped.
-                var next_start_line: Int?
-            }
-
-            // An empty file has no lines, so no `start_line` is past its end: it reads as what it
-            // is — nothing — the way `read_file` answers it, rather than as a range error naming
-            // "between 1 and 0".
-            if totalLines == 0 {
-                return makeSuccessResult(
-                    toolName: Self.name, args: args,
-                    data: ReadRangeData(
-                        path: path, content: "", start_line: 0, end_line: 0, total_lines: 0,
-                        next_start_line: nil),
-                    meta: ToolResultMeta(warnings: swapWarnings))
-            }
-
-            guard startLine <= totalLines else {
-                // The fault AND the repair in one sentence (playbook R1.8.1): the value form
-                // to send next, plus the machine-copyable call in `next` — the same shape
-                // `read_file`'s over-cap rejection hands back.
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .rangeOutOfBounds,
-                    message: "start_line \(startLine) exceeds file length \(totalLines) — send start_line between 1 and \(totalLines).",
-                    next: NextHint(
-                        suggested_cmd: ToolNames.readLines,
-                        suggested_args: ["path": .string(path), "start_line": .int(1)],
-                        reason: "Read from the top of the file (auto-capped; follow next_start_line for the rest)"
-                    )
-                )
-            }
-
-            let requestedEndLine = readToEOF ? totalLines : min(endLine, totalLines)
-
-            // `lineLimit == 0` is the "unlimited" sentinel. A capped read is signalled by
-            // `next_start_line` in the envelope rather than by asking the model to notice
-            // `end_line < total_lines` and then compute `end_line + 1` — the same arithmetic
-            // instruction removed from `search`'s paging, on a much hotter path.
-            let actualEndLine: Int
-            if lineLimit > 0 {
-                actualEndLine = min(requestedEndLine, startLine + lineLimit - 1)
-            } else {
-                actualEndLine = requestedEndLine
-            }
-            let selectedLines = Array(allLines[(startLine - 1)..<actualEndLine])
-
-            let resultContent: String
-            if includeLineNumbers {
-                let maxLineNum = actualEndLine
-                let padWidth = max(4, String(maxLineNum).count + 1)
-                resultContent = selectedLines.enumerated().map { idx, line in
-                    let num = String(startLine + idx)
-                    let padded = num.padding(toLength: padWidth, withPad: " ", startingAt: 0)
-                    return "\(padded)\u{2502} \(line)"
-                }.joined(separator: "\n")
-            } else {
-                resultContent = selectedLines.joined(separator: "\n")
-            }
-
-            return makeSuccessResult(
-                toolName: Self.name, args: args,
-                data: ReadRangeData(
-                    path: path,
-                    content: resultContent,
-                    start_line: startLine,
-                    end_line: actualEndLine,
-                    total_lines: totalLines,
-                    next_start_line: actualEndLine < requestedEndLine ? actualEndLine + 1 : nil
-                ),
-                meta: ToolResultMeta(warnings: swapWarnings)
-            )
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult {
+        let rangeRequest = try Self.parseLineRangeRequest(from: args)
+        let content: String
+        switch try readValidatedLinesContent(path: rangeRequest.path, args: args) {
+        case .text(let extracted): content = extracted
+        case .failure(let errorResult): return errorResult
         }
+        return Self.makeReadLinesResult(
+            request: rangeRequest,
+            allLines: TextLines.split(content).map(String.init),
+            lineLimit: lineLimit,
+            args: args
+        )
     }
 }
 
@@ -326,154 +199,45 @@ nonisolated struct ListFilesTool: ToolHandler {
             // below `Int.max` so the `+ 1` cannot overflow on a wild model-supplied value.
             let depth = try Self.validatedDepth(args)
             let levels = depth + 1
-            let nameGlob = optionalString(args, "name_glob").flatMap {
-                let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
-            }
-            // Validate up front so a bad glob surfaces as a typed error instead of fail-closing
-            // on every entry, rewritten in `name_glob`'s vocabulary (R1.8.3).
+            let nameGlob = Self.trimmedNameGlob(from: args)
             let compiledNameGlob = try Self.compileNameGlob(nameGlob, depth: depth)
 
             let dirURL = try resolver.resolveFileURL(relativePath: path)
-
-            // Two states, two codes. One guard used to cover both and the message
-            // asserted the SECOND: a path that does not exist at all was answered
-            // "Not a directory: x", so the model concluded the path was a file and
-            // reached for `read_file` — a second failure for the same typo.
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: dirURL.path, isDirectory: &isDir) else {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .fileNotFound,
-                    message: "Nothing exists at \(path). Check the path — "
-                        + "list_files on the parent directory shows what is there."
-                )
-            }
-            guard isDir.boolValue else {
-                return makeErrorResult(
-                    toolName: Self.name, args: args,
-                    code: .notADirectory,
-                    message: "\(path) is a file, not a directory. Use read_file to read it."
-                )
+            if let invalidDirectory = validateDirectory(at: dirURL, path: path, args: args) {
+                return invalidDirectory
             }
 
-            // Entry paths are relative to the WORK-FOLDER ROOT, not to the listed
-            // directory — mirrors SearchExecutor, and makes every entry a verbatim
-            // valid argument for the file tools (which all resolve from the root
-            // via SandboxPathResolver). Derived from the RESOLVED url rather than
-            // the raw arg so it reflects whatever the resolver actually did with
-            // absolute paths and redundant work-folder-name components.
-            let rootPrefix: String = {
-                let rootComponents = resolver.workFolderRoot.standardizedFileURL.pathComponents
-                let dirComponents = dirURL.standardizedFileURL.pathComponents
-                guard dirComponents.count > rootComponents.count else { return "" }
-                return dirComponents.dropFirst(rootComponents.count).joined(separator: "/").precomposedStringWithCanonicalMapping
-            }()
-
-            var entries: [(path: String, isDir: Bool)] = []
-            // Links that lead out of the work folder, named rather than silently dropped:
-            // `bash`'s own `ls` shows them and `search` reports them, so a listing that just
-            // omits them reads as a broken tool. A hidden location stays silent, as the
-            // internal directory always has.
-            var linksOutside: [String] = []
+            let rootPrefix = rootRelativePrefix(for: dirURL)
             let maxEntries = ToolConstants.maxDirectoryEntries
-            let fm = fileManager
-            let internalDir = self.internalDir
-
-            // Collect ONE entry past the cap as a probe. Stopping exactly at the cap
-            // cannot distinguish "the directory holds exactly `maxEntries`" from
-            // "there was more", so the old `>= maxEntries` flagged a complete listing
-            // as truncated and provoked a needless narrowing re-call.
-            func listDir(at url: URL, relativePath: String, currentDepth: Int) {
-                guard currentDepth <= levels else { return }
-                guard entries.count <= maxEntries else { return }
-
-                guard let rawContents = try? fm.contentsOfDirectory(atPath: url.path) else { return }
-                // Sort BEFORE capping at `maxEntries` so truncated listings are deterministic across
-                // runs and preserve prefix-cache stability (KF6 / R4.2.1).
-                let contents = rawContents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-                // Each entry is judged where it really is, as `read_file` would judge it: a link
-                // a role's bash planted must not list what lies outside the work folder, and a
-                // hidden location inside it (a credential store, an agent token) is left
-                // out silently, like the internal directory (#375). One `realpath` per DIRECTORY;
-                // only a symlink entry pays its own.
-                let realDir = SandboxPathResolver.canonicalPath(url.path)
-
-                for name in contents {
-                    guard entries.count <= maxEntries else { return }
-                    guard !WalkSkipRules.shouldSkip(name: name) else { continue }
-
-                    let itemURL = url.appendingPathComponent(name)
-                    if let internalDir, SandboxPathResolver.isWithin(candidate: itemURL, container: internalDir) { continue }
-                    let isLink = (try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
-                    let realItem = isLink
-                        ? SandboxPathResolver.canonicalPath(itemURL.path)
-                        : (realDir as NSString).appendingPathComponent(name)
-                    guard resolver.permits(canonicalPath: realItem) else {
-                        if isLink, !resolver.hides(canonicalPath: realItem) {
-                            linksOutside.append(
-                                relativePath.isEmpty ? name : "\(relativePath)/\(name)")
-                        }
-                        continue
-                    }
-                    var itemIsDir: ObjCBool = false
-                    guard fm.fileExists(atPath: itemURL.path, isDirectory: &itemIsDir) else {
-                        continue
-                    }
-
-                    let entryPath = (relativePath.isEmpty ? name : "\(relativePath)/\(name)").precomposedStringWithCanonicalMapping
-
-                    // `name_glob` filters which entries are LISTED; recursion
-                    // below is unconditional so nested matches under a non-
-                    // matching subdirectory are still reachable (mirrors
-                    // SearchExecutor's file-glob-filters-files / always-recurse).
-                    let matchesGlob = compiledNameGlob?.matches(name.precomposedStringWithCanonicalMapping) ?? true
-
-                    if matchesGlob {
-                        entries.append((path: entryPath, isDir: itemIsDir.boolValue))
-                    }
-
-                    if itemIsDir.boolValue && currentDepth < levels {
-                        listDir(at: itemURL, relativePath: entryPath, currentDepth: currentDepth + 1)
-                    }
-                }
-            }
-
-            listDir(at: dirURL, relativePath: rootPrefix, currentDepth: 1)
+            var traversal = ListTraversalState(
+                resolver: resolver,
+                fileManager: fileManager,
+                internalDir: internalDir,
+                compiledNameGlob: compiledNameGlob,
+                levels: levels,
+                maxEntries: maxEntries
+            )
+            traversal.walk(at: dirURL, relativePath: rootPrefix, currentDepth: 1)
 
             // Drop the probe BEFORE sorting: in `contentsOfDirectory` order the last
             // element is already arbitrary, whereas after sorting it would be a
             // semantically meaningful entry.
-            let truncated = entries.count > maxEntries
-            if truncated { entries.removeLast() }
+            let truncated = traversal.entries.count > maxEntries
+            if truncated { traversal.entries.removeLast() }
 
-            // Sorted by full PATH, not by basename. Basename order was a natural fit
-            // while each entry carried its own `name`; against a bare path list it
-            // interleaves directories (`b/apple.txt` before `a/zebra.txt`) and reads
-            // as unsorted — a known trigger for re-calling the tool. Path order keeps
-            // each subtree contiguous. `localizedStandardCompare` still gives natural
-            // numeric ordering, so `f2.txt` precedes `f10.txt`.
-            entries.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-
-            var files: [String] = []
-            var dirs: [String] = []
-            for entry in entries {
-                if entry.isDir { dirs.append(entry.path) } else { files.append(entry.path) }
-            }
+            // Sorted by full PATH, not by basename, keeping each subtree contiguous.
+            // `localizedStandardCompare` preserves natural numeric ordering (`f2` before `f10`).
+            traversal.entries.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            let partitioned = Self.partitionEntries(traversal.entries)
+            let warnings = Self.listWarnings(
+                truncated: truncated,
+                maxEntries: maxEntries,
+                linksOutside: traversal.linksOutside
+            )
 
             /// Files and directories are split into two arrays rather than carried as
-            /// tagged objects: the key names are self-describing, so the discriminator
-            /// costs no schema text (which ships on every request), a file structurally
-            /// cannot appear under `dirs`, and no marker rides inside the path string
-            /// the model copies verbatim into the other file tools.
-            ///
-            /// Both arrays are always emitted, including empty ones — unlike
-            /// `SearchData`'s nil-out of `skipped_files`, an empty `dirs` here is the
-            /// real answer ("no subdirectories"), not an absent exception marker.
-            ///
-            /// `count` is the number of entries RETURNED, not the size of the
-            /// directory: when truncated it equals the cap, and `meta` carries that
-            /// fact.
+            /// tagged objects: the key names are self-describing, both arrays are always
+            /// emitted (even empty), and `count` equals returned entries.
             struct ListData: Codable {
                 var path: String
                 var count: Int
@@ -485,20 +249,11 @@ nonisolated struct ListFilesTool: ToolHandler {
                 toolName: Self.name, args: args,
                 data: ListData(
                     path: rootPrefix.isEmpty ? "." : rootPrefix,
-                    count: files.count + dirs.count,
-                    files: files,
-                    dirs: dirs
+                    count: partitioned.files.count + partitioned.dirs.count,
+                    files: partitioned.files,
+                    dirs: partitioned.dirs
                 ),
-                meta: ToolResultMeta(
-                    truncated: truncated,
-                    warnings: (truncated
-                        ? ["Listing capped at \(maxEntries) entries. Narrow with name_glob, or list a subdirectory."]
-                        : [])
-                        + (linksOutside.isEmpty
-                            ? []
-                            : ["Not listed, symlink points outside the work folder: "
-                                + linksOutside.sorted().joined(separator: ", ")])
-                )
+                meta: ToolResultMeta(truncated: truncated, warnings: warnings)
             )
         }
     }
@@ -580,144 +335,15 @@ nonisolated struct SearchTool: ToolHandler {
         canonicalArgs["exploratory"] = exploratory
 
         return await ToolErrorHandler.execute(toolName: Self.name, args: canonicalArgs) {
-            // `query` is optional: an empty/omitted query is the "list files"
-            // trigger (paired with file_glob or paths). `requiredString` would
-            // reject an omitted key and block that path.
-            let query = optionalString(canonicalArgs, "query") ?? ""
-            let rawMode = optionalString(canonicalArgs, "mode")
-            guard let mode = SearchMode(strict: rawMode) else {
-                throw ToolArgumentError.invalidValue(
-                    key: "mode",
-                    detail: "must be one of: substring, regex; received '\(rawMode ?? "")'. Fix the value, or omit the argument."
-                )
+            let parameters = try parseSearchParameters(from: canonicalArgs)
+            if let earlyResult = try makeEarlySearchResult(
+                parameters: parameters,
+                exploratory: exploratory,
+                args: canonicalArgs
+            ) {
+                return earlyResult
             }
-            let caseSensitive = optionalBool(canonicalArgs, "case_sensitive", default: false)
-            let countOnly = optionalBool(canonicalArgs, "count_only", default: false)
-            // Normalize constraints so a present-but-empty value can't pose as a real one.
-            let paths = optionalStringArray(canonicalArgs, "paths")?
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            let fileGlob = try Self.normalizeFileGlob(optionalString(canonicalArgs, "file_glob"))
-            let maxResults = optionalInt(canonicalArgs, "max_results") ?? defaultMaxResults
-            let offset = optionalInt(canonicalArgs, "offset") ?? 0
-            let contextBefore = optionalInt(canonicalArgs, "context_before") ?? defaultContextBefore
-            let contextAfter = optionalInt(canonicalArgs, "context_after") ?? defaultContextAfter
-
-            let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasConstraint = fileGlob != nil || (paths?.isEmpty == false)
-
-            // Empty query + a narrowing constraint = "list matching files".
-            // Handled here, BEFORE the exploratory branch, because an empty
-            // query has nothing to expand semantically. `count_only: true` also
-            // runs the exact plain count pass rather than semantic expansion.
-            if trimmedQuery.isEmpty {
-                guard hasConstraint else {
-                    return makeErrorResult(
-                        toolName: Self.name, args: canonicalArgs,
-                        code: .invalidArgs,
-                        message: "empty query requires file_glob or paths to list files; otherwise provide a search keyword"
-                    )
-                }
-                // Falls through to the plain executor below in list mode.
-            } else if exploratory && !countOnly {
-                let payload = try ExploratorySearchPayload(
-                    query: query,
-                    mode: mode,
-                    paths: paths,
-                    fileGlob: fileGlob,
-                    contextBefore: contextBefore,
-                    contextAfter: contextAfter,
-                    maxResults: maxResults,
-                    offset: offset,
-                    caseSensitive: caseSensitive,
-                    countOnly: false
-                )
-                return ToolExecutionResult(
-                    toolName: Self.name,
-                    argumentsJSON: encodeArgsToJSON(canonicalArgs),
-                    outputJSON: makeSuccessEnvelope(
-                        data: ["query": query, "status": "exploring"]
-                    ),
-                    isError: false,
-                    signal: .exploratorySearch(payload)
-                )
-            }
-
-            // Plain search path: delegate to SearchExecutor.
-            let output: SearchExecutorOutput
-            do {
-                output = try await SearchExecutor.run(SearchExecutorInput(
-                    workFolderRoot: workFolderRoot,
-                    resolver: resolver,
-                    fileManager: fileManager,
-                    queries: [query],
-                    mode: mode,
-                    paths: paths,
-                    fileGlob: fileGlob,
-                    contextBefore: contextBefore,
-                    contextAfter: contextAfter,
-                    maxResults: maxResults,
-                    offset: offset,
-                    internalDir: internalDir,
-                    caseSensitive: caseSensitive,
-                    countOnly: countOnly && !trimmedQuery.isEmpty
-                ))
-            } catch let error as SearchExecutorError {
-                if case .pathsNotFound = error {
-                    return makeErrorResult(
-                        toolName: Self.name, args: canonicalArgs,
-                        code: .fileNotFound,
-                        message: error.errorDescription
-                            ?? "Path not found. Check the path spelling, or omit paths to search the work folder."
-                    )
-                }
-                throw error
-            }
-
-            let isCountOnly = countOnly && !trimmedQuery.isEmpty
-
-            struct SearchData: Codable {
-                var query: String
-                /// Content hits folded by file — see `SearchFileGroup` for why the envelope
-                /// carries a different shape from the executor's per-hit `SearchMatch`.
-                var matches: [SearchFileGroup]
-                /// Results on this page that `offset` advances over — content hits normally,
-                /// `file_counts` in `count_only` mode, or `filename_matches` in list mode.
-                var count: Int
-                /// Echoed so a paging caller can see which slice it got back.
-                var offset: Int?
-                /// Another page exists. Repeat the call with `offset: next_offset`.
-                var has_more: Bool?
-                /// Where the next page starts. Present exactly when `has_more` is.
-                var next_offset: Int?
-                /// Exact total for the paged list (or exact corpus match count in `count_only` mode).
-                var total_matches: Int?
-                /// Exact number of files with >= 1 match when `count_only: true`.
-                var hit_files: Int?
-                /// Per-file exact match counts (paged) when `count_only: true`.
-                var file_counts: [SearchFileCount]?
-                var filename_matches: [FilenameMatch]?
-                var skipped_files: [SkippedFileGroup]?
-                var skipped_binary_count: Int?
-            }
-
-            return makeSuccessResult(
-                toolName: Self.name, args: canonicalArgs,
-                data: SearchData(
-                    query: query,
-                    matches: isCountOnly ? [] : SearchFileGroup.group(output.matches),
-                    count: output.pageCount,
-                    offset: offset > 0 ? offset : nil,
-                    has_more: output.truncated ? true : nil,
-                    next_offset: output.truncated ? offset + output.pageCount : nil,
-                    total_matches: output.totalMatches,
-                    hit_files: isCountOnly ? output.hitFiles : nil,
-                    file_counts: isCountOnly ? output.fileCounts : nil,
-                    filename_matches: output.filenameMatches.isEmpty ? nil : output.filenameMatches,
-                    skipped_files: output.skipped.isEmpty ? nil : SkippedFileGroup.group(output.skipped),
-                    skipped_binary_count: output.skippedBinaryCount > 0 ? output.skippedBinaryCount : nil
-                ),
-                meta: ToolResultMeta(truncated: output.truncated, warnings: output.warnings)
-            )
+            return try await runPlainSearch(parameters: parameters, args: canonicalArgs)
         }
     }
 }
@@ -769,6 +395,127 @@ private nonisolated extension ReadLinesTool {
         "to_line": .alias(of: "end_line"),
         "end": .alias(of: "end_line"),
     ]
+
+    struct LineRangeRequest {
+        let path: String
+        let startLine: Int
+        let endLine: Int
+        let readToEOF: Bool
+        let includeLineNumbers: Bool
+        let swapWarnings: [String]
+    }
+
+    struct ReadRangeData: Codable {
+        var path: String
+        var content: String
+        var start_line: Int
+        var end_line: Int
+        var total_lines: Int
+        var next_start_line: Int?
+    }
+
+    enum ReadContentOutcome {
+        case text(String)
+        case failure(ToolExecutionResult)
+    }
+
+    static func parseLineRangeRequest(from args: [String: Any]) throws -> LineRangeRequest {
+        let path = try requiredString(args, "path")
+        let startLineRaw = try requiredInt(args, "start_line")
+        let endLineRaw = optionalInt(args, "end_line") ?? 0
+        let includeLineNumbers = optionalBool(args, "include_line_numbers", default: true)
+        let readToEOF = endLineRaw <= 0
+        let (startLine, endLine, swapWarnings) = normalizedRange(
+            startLineRaw: startLineRaw, endLineRaw: endLineRaw, readToEOF: readToEOF)
+        guard startLine >= 1 else {
+            throw ToolArgumentError.invalidValue(
+                key: "start_line", detail: "must be >= 1 (lines are numbered from 1).")
+        }
+        return LineRangeRequest(
+            path: path, startLine: startLine, endLine: endLine, readToEOF: readToEOF,
+            includeLineNumbers: includeLineNumbers, swapWarnings: swapWarnings)
+    }
+
+    static func normalizedRange(
+        startLineRaw: Int, endLineRaw: Int, readToEOF: Bool
+    ) -> (startLine: Int, endLine: Int, warnings: [String]) {
+        guard !readToEOF && endLineRaw < startLineRaw else {
+            return (startLineRaw, endLineRaw, [])
+        }
+        let warning = "start_line (\(startLineRaw)) exceeded end_line (\(endLineRaw)); swapped to \(endLineRaw)\u{2013}\(startLineRaw). Omit end_line to read forward from start_line."
+        return (endLineRaw, startLineRaw, [warning])
+    }
+
+    func readValidatedLinesContent(path: String, args: [String: Any]) throws -> ReadContentOutcome {
+        let fileURL: URL
+        switch try FileReadSupport.resolveReadableFile(
+            toolName: Self.name, args: args, path: path,
+            resolver: resolver, fileManager: fileManager, notFoundNext: nil
+        ) {
+        case .file(let url): fileURL = url
+        case .rejected(let error): return .failure(error)
+        }
+        switch try FileReadSupport.extractContent(
+            toolName: Self.name, args: args, path: path, fileURL: fileURL, resolver: resolver
+        ) {
+        case .text(let extracted, _): return .text(extracted)
+        case .failure(let error): return .failure(error)
+        }
+    }
+
+    static func makeReadLinesResult(
+        request: LineRangeRequest,
+        allLines: [String],
+        lineLimit: Int,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
+        let totalLines = allLines.count
+        if totalLines == 0 {
+            return makeSuccessResult(
+                toolName: Self.name, args: args,
+                data: ReadRangeData(
+                    path: request.path, content: "", start_line: 0, end_line: 0,
+                    total_lines: 0, next_start_line: nil),
+                meta: ToolResultMeta(warnings: request.swapWarnings))
+        }
+        guard request.startLine <= totalLines else {
+            return makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .rangeOutOfBounds,
+                message: "start_line \(request.startLine) exceeds file length \(totalLines) — send start_line between 1 and \(totalLines).",
+                next: NextHint(
+                    suggested_cmd: ToolNames.readLines,
+                    suggested_args: ["path": .string(request.path), "start_line": .int(1)],
+                    reason: "Read from the top of the file (auto-capped; follow next_start_line for the rest)"
+                ))
+        }
+        let requestedEndLine = request.readToEOF ? totalLines : min(request.endLine, totalLines)
+        let actualEndLine = lineLimit > 0
+            ? min(requestedEndLine, request.startLine + lineLimit - 1)
+            : requestedEndLine
+        let selectedLines = Array(allLines[(request.startLine - 1)..<actualEndLine])
+        let content = formatSelectedLines(
+            selectedLines, startLine: request.startLine, actualEndLine: actualEndLine,
+            includeLineNumbers: request.includeLineNumbers)
+        let nextStartLine: Int? = actualEndLine < requestedEndLine ? actualEndLine + 1 : nil
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: ReadRangeData(
+                path: request.path, content: content, start_line: request.startLine,
+                end_line: actualEndLine, total_lines: totalLines, next_start_line: nextStartLine),
+            meta: ToolResultMeta(warnings: request.swapWarnings))
+    }
+
+    static func formatSelectedLines(
+        _ selectedLines: [String], startLine: Int, actualEndLine: Int, includeLineNumbers: Bool
+    ) -> String {
+        guard includeLineNumbers else { return selectedLines.joined(separator: "\n") }
+        let padWidth = max(4, String(actualEndLine).count + 1)
+        return selectedLines.enumerated().map { offset, line in
+            let padded = String(startLine + offset).padding(toLength: padWidth, withPad: " ", startingAt: 0)
+            return "\(padded)\u{2502} \(line)"
+        }.joined(separator: "\n")
+    }
 }
 
 private nonisolated extension ListFilesTool {
@@ -864,5 +611,332 @@ private nonisolated extension SearchTool {
                     + "in `paths` and the file pattern alone here.")
         }
         return effective
+    }
+}
+
+private nonisolated extension ListFilesTool {
+    struct ListTraversalState {
+        let resolver: SandboxPathResolver
+        // `nonisolated(unsafe)`: see `ToolHandlerDependencies.fileManager`.
+        nonisolated(unsafe) let fileManager: FileManager
+        let internalDir: URL?
+        let compiledNameGlob: CompiledGlob?
+        let levels: Int
+        let maxEntries: Int
+        var entries: [(path: String, isDir: Bool)] = []
+        var linksOutside: [String] = []
+
+        mutating func walk(at url: URL, relativePath: String, currentDepth: Int) {
+            guard currentDepth <= levels, entries.count <= maxEntries else { return }
+            guard let rawContents = try? fileManager.contentsOfDirectory(atPath: url.path) else { return }
+            // Sort BEFORE capping at `maxEntries` so truncated listings stay deterministic.
+            let contents = rawContents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            let realDir = SandboxPathResolver.canonicalPath(url.path)
+
+            for name in contents {
+                guard entries.count <= maxEntries else { return }
+                if let nextDirectory = visitEntry(
+                    name: name,
+                    in: url,
+                    realDir: realDir,
+                    relativePath: relativePath,
+                    currentDepth: currentDepth
+                ) {
+                    walk(at: nextDirectory.url, relativePath: nextDirectory.relativePath, currentDepth: currentDepth + 1)
+                }
+            }
+        }
+
+        private mutating func visitEntry(
+            name: String,
+            in directoryURL: URL,
+            realDir: String,
+            relativePath: String,
+            currentDepth: Int
+        ) -> (url: URL, relativePath: String)? {
+            guard !WalkSkipRules.shouldSkip(name: name) else { return nil }
+            let itemURL = directoryURL.appendingPathComponent(name)
+            if let internalDir, SandboxPathResolver.isWithin(candidate: itemURL, container: internalDir) {
+                return nil
+            }
+            let entryPath = relativePath.isEmpty ? name : "\(relativePath)/\(name)"
+            guard permitsEntry(itemURL: itemURL, name: name, realDir: realDir, entryPath: entryPath) else {
+                return nil
+            }
+            var itemIsDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: itemURL.path, isDirectory: &itemIsDir) else { return nil }
+
+            let normalizedPath = entryPath.precomposedStringWithCanonicalMapping
+            if compiledNameGlob?.matches(name.precomposedStringWithCanonicalMapping) ?? true {
+                entries.append((path: normalizedPath, isDir: itemIsDir.boolValue))
+            }
+            guard itemIsDir.boolValue && currentDepth < levels else { return nil }
+            return (itemURL, normalizedPath)
+        }
+
+        private mutating func permitsEntry(
+            itemURL: URL,
+            name: String,
+            realDir: String,
+            entryPath: String
+        ) -> Bool {
+            let isLink = (try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
+            let realItem = isLink
+                ? SandboxPathResolver.canonicalPath(itemURL.path)
+                : (realDir as NSString).appendingPathComponent(name)
+            guard resolver.permits(canonicalPath: realItem) else {
+                if isLink, !resolver.hides(canonicalPath: realItem) {
+                    linksOutside.append(entryPath)
+                }
+                return false
+            }
+            return true
+        }
+    }
+
+    static func trimmedNameGlob(from args: [String: Any]) -> String? {
+        optionalString(args, "name_glob").flatMap { rawGlob in
+            let trimmed = rawGlob.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    func validateDirectory(at dirURL: URL, path: String, args: [String: Any]) -> ToolExecutionResult? {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: dirURL.path, isDirectory: &isDir) else {
+            return makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .fileNotFound,
+                message: "Nothing exists at \(path). Check the path — "
+                    + "list_files on the parent directory shows what is there."
+            )
+        }
+        guard isDir.boolValue else {
+            return makeErrorResult(
+                toolName: Self.name, args: args,
+                code: .notADirectory,
+                message: "\(path) is a file, not a directory. Use read_file to read it."
+            )
+        }
+        return nil
+    }
+
+    func rootRelativePrefix(for dirURL: URL) -> String {
+        let rootComponents = resolver.workFolderRoot.standardizedFileURL.pathComponents
+        let dirComponents = dirURL.standardizedFileURL.pathComponents
+        guard dirComponents.count > rootComponents.count else { return "" }
+        return dirComponents
+            .dropFirst(rootComponents.count)
+            .joined(separator: "/")
+            .precomposedStringWithCanonicalMapping
+    }
+
+    static func partitionEntries(_ entries: [(path: String, isDir: Bool)]) -> (files: [String], dirs: [String]) {
+        var files: [String] = []
+        var dirs: [String] = []
+        for entry in entries {
+            if entry.isDir {
+                dirs.append(entry.path)
+            } else {
+                files.append(entry.path)
+            }
+        }
+        return (files, dirs)
+    }
+
+    static func listWarnings(truncated: Bool, maxEntries: Int, linksOutside: [String]) -> [String] {
+        var warnings: [String] = []
+        if truncated {
+            warnings.append("Listing capped at \(maxEntries) entries. Narrow with name_glob, or list a subdirectory.")
+        }
+        if !linksOutside.isEmpty {
+            warnings.append(
+                "Not listed, symlink points outside the work folder: "
+                    + linksOutside.sorted().joined(separator: ", ")
+            )
+        }
+        return warnings
+    }
+}
+
+private nonisolated extension SearchTool {
+    struct SearchParameters {
+        let query: String
+        let trimmedQuery: String
+        let mode: SearchMode
+        let caseSensitive: Bool
+        let countOnly: Bool
+        let paths: [String]?
+        let fileGlob: String?
+        let maxResults: Int
+        let offset: Int
+        let contextBefore: Int
+        let contextAfter: Int
+
+        var isCountOnly: Bool { countOnly && !trimmedQuery.isEmpty }
+        var hasConstraint: Bool { fileGlob != nil || (paths?.isEmpty == false) }
+    }
+
+    struct SearchData: Codable {
+        var query: String
+        var matches: [SearchFileGroup]
+        var count: Int
+        var offset: Int?
+        var has_more: Bool?
+        var next_offset: Int?
+        var total_matches: Int?
+        var hit_files: Int?
+        var file_counts: [SearchFileCount]?
+        var filename_matches: [FilenameMatch]?
+        var skipped_files: [SkippedFileGroup]?
+        var skipped_binary_count: Int?
+    }
+
+    func parseSearchParameters(from args: [String: Any]) throws -> SearchParameters {
+        let query = optionalString(args, "query") ?? ""
+        let rawMode = optionalString(args, "mode")
+        guard let mode = SearchMode(strict: rawMode) else {
+            throw ToolArgumentError.invalidValue(
+                key: "mode",
+                detail: "must be one of: substring, regex; received '\(rawMode ?? "")'. Fix the value, or omit the argument."
+            )
+        }
+        let paths = Self.normalizedPaths(from: args)
+        let fileGlob = try Self.normalizeFileGlob(optionalString(args, "file_glob"))
+        return SearchParameters(
+            query: query,
+            trimmedQuery: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            mode: mode,
+            caseSensitive: optionalBool(args, "case_sensitive", default: false),
+            countOnly: optionalBool(args, "count_only", default: false),
+            paths: paths,
+            fileGlob: fileGlob,
+            maxResults: optionalInt(args, "max_results") ?? defaultMaxResults,
+            offset: optionalInt(args, "offset") ?? 0,
+            contextBefore: optionalInt(args, "context_before") ?? defaultContextBefore,
+            contextAfter: optionalInt(args, "context_after") ?? defaultContextAfter
+        )
+    }
+
+    static func normalizedPaths(from args: [String: Any]) -> [String]? {
+        optionalStringArray(args, "paths")?
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    func makeEarlySearchResult(
+        parameters: SearchParameters,
+        exploratory: Bool,
+        args: [String: Any]
+    ) throws -> ToolExecutionResult? {
+        if parameters.trimmedQuery.isEmpty {
+            guard parameters.hasConstraint else {
+                return makeErrorResult(
+                    toolName: Self.name, args: args,
+                    code: .invalidArgs,
+                    message: "empty query requires file_glob or paths to list files; otherwise provide a search keyword"
+                )
+            }
+            return nil
+        }
+        guard exploratory && !parameters.countOnly else { return nil }
+        let payload = try ExploratorySearchPayload(
+            query: parameters.query,
+            mode: parameters.mode,
+            paths: parameters.paths,
+            fileGlob: parameters.fileGlob,
+            contextBefore: parameters.contextBefore,
+            contextAfter: parameters.contextAfter,
+            maxResults: parameters.maxResults,
+            offset: parameters.offset,
+            caseSensitive: parameters.caseSensitive,
+            countOnly: false
+        )
+        return ToolExecutionResult(
+            toolName: Self.name,
+            argumentsJSON: encodeArgsToJSON(args),
+            outputJSON: makeSuccessEnvelope(data: ["query": parameters.query, "status": "exploring"]),
+            isError: false,
+            signal: .exploratorySearch(payload)
+        )
+    }
+
+    func runPlainSearch(parameters: SearchParameters, args: [String: Any]) async throws -> ToolExecutionResult {
+        do {
+            let output = try await SearchExecutor.run(SearchExecutorInput(
+                workFolderRoot: workFolderRoot,
+                resolver: resolver,
+                fileManager: fileManager,
+                queries: [parameters.query],
+                mode: parameters.mode,
+                paths: parameters.paths,
+                fileGlob: parameters.fileGlob,
+                contextBefore: parameters.contextBefore,
+                contextAfter: parameters.contextAfter,
+                maxResults: parameters.maxResults,
+                offset: parameters.offset,
+                internalDir: internalDir,
+                caseSensitive: parameters.caseSensitive,
+                countOnly: parameters.isCountOnly
+            ))
+            return makeSearchSuccessResult(parameters: parameters, output: output, args: args)
+        } catch let error as SearchExecutorError {
+            if case .pathsNotFound = error {
+                return makeErrorResult(
+                    toolName: Self.name, args: args,
+                    code: .fileNotFound,
+                    message: error.errorDescription
+                        ?? "Path not found. Check the path spelling, or omit paths to search the work folder."
+                )
+            }
+            throw error
+        }
+    }
+
+    func makeSearchSuccessResult(
+        parameters: SearchParameters,
+        output: SearchExecutorOutput,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
+        let data = Self.buildSearchData(parameters: parameters, output: output)
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: data,
+            meta: ToolResultMeta(truncated: output.truncated, warnings: output.warnings)
+        )
+    }
+
+    static func buildSearchData(
+        parameters: SearchParameters,
+        output: SearchExecutorOutput
+    ) -> SearchData {
+        let isCountOnly = parameters.isCountOnly
+        let paging = searchPagingFields(offset: parameters.offset, truncated: output.truncated, pageCount: output.pageCount)
+        let matches = isCountOnly ? [] : SearchFileGroup.group(output.matches)
+        let filenameMatches = output.filenameMatches.isEmpty ? nil : output.filenameMatches
+        let skippedFiles = output.skipped.isEmpty ? nil : SkippedFileGroup.group(output.skipped)
+        return SearchData(
+            query: parameters.query,
+            matches: matches,
+            count: output.pageCount,
+            offset: paging.offset,
+            has_more: paging.hasMore,
+            next_offset: paging.nextOffset,
+            total_matches: output.totalMatches,
+            hit_files: isCountOnly ? output.hitFiles : nil,
+            file_counts: isCountOnly ? output.fileCounts : nil,
+            filename_matches: filenameMatches,
+            skipped_files: skippedFiles,
+            skipped_binary_count: output.skippedBinaryCount > 0 ? output.skippedBinaryCount : nil
+        )
+    }
+
+    private static func searchPagingFields(
+        offset: Int, truncated: Bool, pageCount: Int
+    ) -> (offset: Int?, hasMore: Bool?, nextOffset: Int?) {
+        (
+            offset: offset > 0 ? offset : nil,
+            hasMore: truncated ? true : nil,
+            nextOffset: truncated ? offset + pageCount : nil
+        )
     }
 }

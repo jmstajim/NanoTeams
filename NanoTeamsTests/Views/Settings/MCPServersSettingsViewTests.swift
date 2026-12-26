@@ -1306,10 +1306,10 @@ final class MCPServersSettingsViewTests: XCTestCase {
                 width, pane - 2 * MCPServerDetailView.pageGutter + 0.5,
                 "the Status card is \(width) pt wide in a \(pane)-point pane")
 
-            var autoCfg = try config(trusted: true, mode: .auto)
-            autoCfg.judgeStrictness = .permissive
+            var autoConfig = try config(trusted: true, mode: .auto)
+            autoConfig.judgeStrictness = .permissive
             let autoWidest = MCPServerRow(
-                config: autoCfg, status: .connected(era: .modern),
+                config: autoConfig, status: .connected(era: .modern),
                 isAllowedInThisFolder: true, hasRequiredSecrets: true,
                 tools: MCPToolTally(approved: 1, new: 2, changed: 1, rejected: 0))
             let autoWidth = try await statusCardWidth(of: autoWidest, inAPaneOf: pane)
@@ -1552,10 +1552,10 @@ final class MCPServersSettingsViewTests: XCTestCase {
         let catalog = ModelCatalog(clientFactory: { InertLLMClient() })
 
         func rendered(mode: MCPApprovalMode, judgeEnabled: Bool) throws -> PixelDiff.Render {
-            var cfg = try config(mode: mode)
-            cfg.judgeEnabled = judgeEnabled
+            var serverConfig = try config(mode: mode)
+            serverConfig.judgeEnabled = judgeEnabled
             let serverRow = MCPServerRow(
-                config: cfg, status: .connected(era: .modern),
+                config: serverConfig, status: .connected(era: .modern),
                 isAllowedInThisFolder: true, hasRequiredSecrets: true)
             let detail = MCPServerDetailView(
                 row: serverRow, connection: nil, folderRuleAvailable: false,

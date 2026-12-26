@@ -111,7 +111,8 @@ nonisolated struct BashTool: ToolHandler {
             // permanently crippled server. `plan_required`, not INVALID_ARGS: the argument is
             // well-formed, the PHASE is the blocker, and the identical call works next turn.
             if context.isPlanningPhase, runInBackground {
-                return makePlanRequiredResult(
+                return makeExecutorHandlerErrorResult(
+                    .planRequired,
                     toolName: Self.name, args: args,
                     message: "Background commands are unavailable until your plan is recorded — a "
                         + "detached process would keep this phase's write-blocked sandbox for its "
@@ -119,139 +120,162 @@ nonisolated struct BashTool: ToolHandler {
                         + "update_scratchpad.")
             }
 
-            // Per-call narrowing: during the planning phase the command may read anything the
-            // user's own grants allow and write nothing. The sandbox settings themselves come
-            // with the batch too (`ToolExecutionContext.bashSandbox`): the switch, the grants and
-            // the fallback a person changes mid-step govern the next command, where a handler
-            // field baked once per step by `ToolHandlerRegistry.buildHandlers` carried the old
-            // setting to the task's close in chat mode (review 2026-11-08).
-            //
-            // The fallback goes off with the phase: `allowUnsandboxedFallback` re-runs the
-            // command with NO confinement, which would silently retract the very guarantee that
-            // admits `bash` to the phase.
-            let sandbox = context.bashSandbox
-            let effectivePermissions = context.isPlanningPhase
-                ? sandbox.permissions.withWritesDisabled()
-                : sandbox.permissions
-            let effectiveFallback = context.isPlanningPhase ? false : sandbox.allowUnsandboxedFallback
-
-            // The loopback ports NanoTeams's own servers and connections use — read per BATCH,
-            // like the phase above, because a server configured mid-step is dialled at once
-            // (`ToolExecutionContext.guardedLoopbackPorts`) — plus every port a dial has reserved
-            // since, which a batch already in flight did not read (`LoopbackPortReservations`).
-            let guardedPorts = SeatbeltSandbox.effectiveGuardedPorts(
-                context.guardedLoopbackPorts + LoopbackPortReservations.shared.ports)
-            let sandboxProfile = sandbox.enabled
-                ? SeatbeltSandbox.profile(
-                    workFolderRoot: workFolderRoot,
-                    permissions: effectivePermissions,
-                    guardedLoopbackPorts: guardedPorts)
-                : nil
-
-            // MARK: Background
+            let sandboxConfig = resolveSandboxConfiguration(context: context)
             if runInBackground {
-                do {
-                    // The ports go with the entry: the process keeps this profile for its whole
-                    // life, and one launched before a port was reserved is stopped before that
-                    // port is dialled (`LoopbackPortReservations.reserve`) — or right now, when the
-                    // reservation landed while this profile was being built (`enforce`).
-                    let confinement = sandboxProfile.map {
-                        BackgroundBashRegistry.Confinement(profile: $0, guardedPorts: Set(guardedPorts))
-                    }
-                    let id = try BackgroundBashRegistry.shared.start(
-                        command: command, directory: cwd, confinement: confinement,
-                        taskID: context.taskID)
-                    if let confinement {
-                        LoopbackPortReservations.shared.enforce(
-                            onBackgroundCommand: id, guardedPorts: confinement.guardedPorts)
-                    }
-                    return makeSuccessResult(
-                        toolName: Self.name, args: args,
-                        data: BashBackgroundData(
-                            command_id: id, status: "running",
-                            message: "Command started in the background. Use bash_output with this command_id to read its output or stop it."),
-                        next: NextHint(
-                            suggested_cmd: TN.bashOutput,
-                            suggested_args: ["command_id": .string(id)],
-                            reason: "Read background command output"))
-                } catch {
-                    // Classified, not localized: `Process.run()` failures arrive as Cocoa
-                    // errors, whose `localizedDescription` is in the USER's system language
-                    // and names absolute paths. `classify` also picks the right code — a
-                    // spawn refused because `working_directory` does not exist is an
-                    // argument problem, not a command failure.
-                    let (code, message) = ToolErrorHandler.classify(error)
-                    return makeErrorResult(
-                        toolName: Self.name, args: args, code: code,
-                        message: "Failed to start background command: \(message) Check the command and its working_directory.")
-                }
+                return handleBackground(
+                    command: command,
+                    cwd: cwd,
+                    sandboxProfile: sandboxConfig.profile,
+                    guardedPorts: sandboxConfig.guardedPorts,
+                    taskID: context.taskID,
+                    args: args
+                )
             }
 
             // MARK: Foreground
             // ProcessRunnerError.cancelled propagates to ToolErrorHandler → makeCancelledResult.
             let (outcome, reservationStop) = try runForeground(
-                command: command, cwd: cwd, timeout: timeoutSec, sandboxProfile: sandboxProfile,
-                guardedPorts: Set(guardedPorts), fallbackAllowed: effectiveFallback)
-            // A reservation stopped it while it ran: its exit is NanoTeams's SIGKILL, not the
-            // command's own failure — nor the clock's, when it was already timing out — and the
-            // role is told so on either arm.
-            let stopWarnings: [String] = reservationStop.map { [$0] } ?? []
-
-            switch outcome {
-            case .timedOut(let stdout, let stderr, let ranSandboxed):
-                // Surface whatever the command printed before the deadline.
-                return makeSuccessResult(
-                    toolName: Self.name, args: args,
-                    data: BashResult(
-                        exit_code: nil, stdout: stdout, stderr: stderr, timed_out: true,
-                        sandboxed: ranSandboxed,
-                        writes_blocked: context.isPlanningPhase ? true : nil),
-                    meta: ToolResultMeta(warnings: stopWarnings))
-
-            case .completed(let result, let ranSandboxed, let launch):
-                // The wrapper refused and no fallback was allowed: nothing ran, and now that is
-                // a fact the WRAPPER reported rather than one inferred from a stream the command
-                // could write. The condition lives in `SeatbeltSandbox.response` — the retry
-                // gate in `runForeground` asks about the same verdict and the same flag, and a
-                // rule with two homes can disagree with itself (#51/#60).
-                if SeatbeltSandbox.response(
-                    ranSandboxed: ranSandboxed, launch: launch,
-                    fallbackAllowed: effectiveFallback) == .reportNothingRan {
-                    return makeErrorResult(
-                        toolName: Self.name, args: args, code: .bashDenied,
-                        message: "The macOS sandbox failed to initialize for this command, and running unsandboxed is not permitted. The command was not run — this is an environment failure, not an argument problem.")
-                }
-
-                // A profile that compiled but killed the shell before the command started: the
-                // result IS honest (exit 134, empty output), but on its own it reads as the
-                // command failing. Say what happened without flipping `isError` — same reasoning
-                // as `planningWriteDenialMeta`: the envelope's structural fields stay true and a
-                // warning adds the cause.
-                var meta = Self.planningWriteDenialMeta(
-                    isPlanningPhase: context.isPlanningPhase,
-                    exitCode: result.exitCode, stderr: result.stderr)
-                meta.warnings += Self.sandboxDenialWarnings(
-                    ranSandboxed: ranSandboxed, isPlanningPhase: context.isPlanningPhase,
-                    exitCode: result.exitCode, stderr: result.stderr, guardedPorts: guardedPorts)
-                meta.warnings += stopWarnings
-                if ranSandboxed, launch == .confinedBeforeStart {
-                    meta.warnings += [
-                        "The sandbox profile denied the reads the shell needs to start, so the command never ran. This is the confinement working, not an argument problem — narrow what the command touches, or ask the Supervisor to widen the bash sandbox scopes."
-                    ]
-                }
-
-                return makeSuccessResult(
-                    toolName: Self.name, args: args,
-                    data: BashResult(
-                        exit_code: Int(result.exitCode),
-                        stdout: result.stdout,
-                        stderr: result.stderr,
-                        timed_out: false,
-                        sandboxed: ranSandboxed,
-                        writes_blocked: context.isPlanningPhase ? true : nil),
-                    meta: meta)
-            }
+                command: command,
+                cwd: cwd,
+                timeout: timeoutSec,
+                sandboxProfile: sandboxConfig.profile,
+                guardedPorts: Set(sandboxConfig.guardedPorts),
+                fallbackAllowed: sandboxConfig.fallbackAllowed
+            )
+            return makeForegroundResult(
+                outcome: outcome,
+                stopWarnings: reservationStop.map { [$0] } ?? [],
+                guardedPorts: sandboxConfig.guardedPorts,
+                effectiveFallback: sandboxConfig.fallbackAllowed,
+                isPlanningPhase: context.isPlanningPhase,
+                args: args
+            )
         }
+    }
+
+    private func resolveSandboxConfiguration(
+        context: ToolExecutionContext
+    ) -> (profile: String?, guardedPorts: [UInt16], fallbackAllowed: Bool) {
+        let sandbox = context.bashSandbox
+        let effectivePermissions = context.isPlanningPhase
+            ? sandbox.permissions.withWritesDisabled()
+            : sandbox.permissions
+        let effectiveFallback = context.isPlanningPhase ? false : sandbox.allowUnsandboxedFallback
+        let guardedPorts = SeatbeltSandbox.effectiveGuardedPorts(
+            context.guardedLoopbackPorts + LoopbackPortReservations.shared.ports)
+        let sandboxProfile = sandbox.enabled
+            ? SeatbeltSandbox.profile(
+                workFolderRoot: workFolderRoot,
+                permissions: effectivePermissions,
+                guardedLoopbackPorts: guardedPorts)
+            : nil
+        return (sandboxProfile, guardedPorts, effectiveFallback)
+    }
+
+    private func handleBackground(
+        command: String,
+        cwd: URL,
+        sandboxProfile: String?,
+        guardedPorts: [UInt16],
+        taskID: Int,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
+        do {
+            let confinement = sandboxProfile.map {
+                BackgroundBashRegistry.Confinement(profile: $0, guardedPorts: Set(guardedPorts))
+            }
+            let id = try BackgroundBashRegistry.shared.start(
+                command: command, directory: cwd, confinement: confinement, taskID: taskID)
+            if let confinement {
+                LoopbackPortReservations.shared.enforce(
+                    onBackgroundCommand: id, guardedPorts: confinement.guardedPorts)
+            }
+            return makeSuccessResult(
+                toolName: Self.name, args: args,
+                data: BashBackgroundData(
+                    command_id: id, status: "running",
+                    message: "Command started in the background. Use bash_output with this command_id to read its output or stop it."),
+                next: NextHint(
+                    suggested_cmd: TN.bashOutput,
+                    suggested_args: ["command_id": .string(id)],
+                    reason: "Read background command output"))
+        } catch {
+            let (code, message) = ToolErrorHandler.classify(error)
+            return makeErrorResult(
+                toolName: Self.name, args: args, code: code,
+                message: "Failed to start background command: \(message) Check the command and its working_directory.")
+        }
+    }
+
+    private func makeForegroundResult(
+        outcome: ForegroundOutcome,
+        stopWarnings: [String],
+        guardedPorts: [UInt16],
+        effectiveFallback: Bool,
+        isPlanningPhase: Bool,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
+        switch outcome {
+        case .timedOut(let stdout, let stderr, let ranSandboxed):
+            return makeSuccessResult(
+                toolName: Self.name, args: args,
+                data: BashResult(
+                    exit_code: nil, stdout: stdout, stderr: stderr, timed_out: true,
+                    sandboxed: ranSandboxed,
+                    writes_blocked: isPlanningPhase ? true : nil),
+                meta: ToolResultMeta(warnings: stopWarnings))
+        case .completed(let result, let ranSandboxed, let launch):
+            return makeCompletedResult(
+                result: result,
+                ranSandboxed: ranSandboxed,
+                launch: launch,
+                stopWarnings: stopWarnings,
+                guardedPorts: guardedPorts,
+                effectiveFallback: effectiveFallback,
+                isPlanningPhase: isPlanningPhase,
+                args: args
+            )
+        }
+    }
+
+    private func makeCompletedResult(
+        result: ProcessRunner.Result,
+        ranSandboxed: Bool,
+        launch: SeatbeltSandbox.LaunchVerdict,
+        stopWarnings: [String],
+        guardedPorts: [UInt16],
+        effectiveFallback: Bool,
+        isPlanningPhase: Bool,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
+        if SeatbeltSandbox.response(
+            ranSandboxed: ranSandboxed, launch: launch, fallbackAllowed: effectiveFallback
+        ) == .reportNothingRan {
+            return makeErrorResult(
+                toolName: Self.name, args: args, code: .bashDenied,
+                message: "The macOS sandbox failed to initialize for this command, and running unsandboxed is not permitted. The command was not run — this is an environment failure, not an argument problem.")
+        }
+        var meta = Self.planningWriteDenialMeta(
+            isPlanningPhase: isPlanningPhase, exitCode: result.exitCode, stderr: result.stderr)
+        meta.warnings += Self.sandboxDenialWarnings(
+            ranSandboxed: ranSandboxed, isPlanningPhase: isPlanningPhase,
+            exitCode: result.exitCode, stderr: result.stderr, guardedPorts: guardedPorts)
+        meta.warnings += stopWarnings
+        if ranSandboxed, launch == .confinedBeforeStart {
+            meta.warnings += [
+                "The sandbox profile denied the reads the shell needs to start, so the command never ran. This is the confinement working, not an argument problem — narrow what the command touches, or ask the Supervisor to widen the bash sandbox scopes."
+            ]
+        }
+        return makeSuccessResult(
+            toolName: Self.name, args: args,
+            data: BashResult(
+                exit_code: Int(result.exitCode),
+                stdout: result.stdout,
+                stderr: result.stderr,
+                timed_out: false,
+                sandboxed: ranSandboxed,
+                writes_blocked: isPlanningPhase ? true : nil),
+            meta: meta)
     }
 
     /// What a foreground run actually did, including whether a sandbox was in effect.
@@ -497,6 +521,14 @@ nonisolated struct BashOutputTool: ToolHandler {
                         toolName: Self.name, args: args, code: .invalidArgs,
                         message: Self.unknownCommandIDMessage(commandID))
                 }
+                let status: String
+                if read.running {
+                    status = "running"
+                } else if read.stopReason == nil {
+                    status = "finished"
+                } else {
+                    status = "stopped"
+                }
                 return makeSuccessResult(
                     toolName: Self.name, args: args,
                     data: BashOutputData(
@@ -505,7 +537,7 @@ nonisolated struct BashOutputTool: ToolHandler {
                         output: read.newOutput,
                         running: read.running,
                         exit_code: read.exitCode.map(Int.init),
-                        status: read.running ? "running" : (read.stopReason == nil ? "finished" : "stopped"),
+                        status: status,
                         stop_reason: read.stopReason))
             }
         }

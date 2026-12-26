@@ -197,16 +197,16 @@ final class SecureTokenStorageTests: XCTestCase {
     }
 
     func testKeychainError_localizedDescription_pointsUserAtKeychainAccess() {
-        let err = KeychainError.unhandled(-25308)
-        XCTAssertTrue(err.localizedDescription.contains("Keychain"),
+        let error = KeychainError.unhandled(-25308)
+        XCTAssertTrue(error.localizedDescription.contains("Keychain"),
                       "User-facing message must mention Keychain.")
-        XCTAssertTrue(err.localizedDescription.contains("-25308"),
+        XCTAssertTrue(error.localizedDescription.contains("-25308"),
                       "Status code must be in the message for diagnosis.")
     }
 
     func testKeychainError_invalidUTF8_pointsUserAtRecoveryStep() {
-        let err = KeychainError.invalidUTF8
-        XCTAssertTrue(err.localizedDescription.lowercased().contains("re-enter")
-            || err.localizedDescription.lowercased().contains("re enter"))
+        let error = KeychainError.invalidUTF8
+        XCTAssertTrue(error.localizedDescription.lowercased().contains("re-enter")
+            || error.localizedDescription.lowercased().contains("re enter"))
     }
 }

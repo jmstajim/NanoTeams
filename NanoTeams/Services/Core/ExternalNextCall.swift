@@ -81,29 +81,37 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
     /// `CANCELLED`, `COMMAND_TIMED_OUT`: nothing happened, and the call may be made again.
     case retry
 
+    private static let commandsByCase: [ExternalNextCall: String] = [
+        .folderChanged: ExternalAutovisorToolNames.folderStatus,
+        .folderID: ExternalAutovisorToolNames.folderStatus,
+        .folderNotReady: ExternalAutovisorToolNames.folderStatus,
+        .autovisorOff: ExternalAutovisorToolNames.folderStatus,
+        .folderState: ExternalAutovisorToolNames.folderStatus,
+        .unknownTool: ExternalAutovisorToolNames.folderStatus,
+        .currentContext: ExternalAutovisorToolNames.folderStatus,
+        .taskIDs: ExternalAutovisorToolNames.listTasks,
+        .requestInProgress: ExternalAutovisorToolNames.listTasks,
+        .limitReached: ExternalAutovisorToolNames.listTasks,
+        .teams: ExternalAutovisorToolNames.listTeams,
+        .foreignTask: ExternalAutovisorToolNames.taskStatus,
+        .roles: ExternalAutovisorToolNames.taskStatus,
+        .schedule: ExternalAutovisorToolNames.taskStatus,
+        .timeout: ExternalAutovisorToolNames.taskStatus,
+        .taskState: ExternalAutovisorToolNames.taskStatus,
+        .whoSpoke: ExternalAutovisorToolNames.taskLog,
+        .passLog: ExternalAutovisorToolNames.taskLog,
+        .deliverableLog: ExternalAutovisorToolNames.taskLog,
+        .artifacts: ExternalAutovisorToolNames.taskResult,
+        .protectedFolder: ExternalAutovisorToolNames.taskResult,
+        .currentRound: ExternalAutovisorToolNames.taskChanges,
+        .firstPage: ExternalAutovisorToolNames.taskChanges,
+        .waitTimeout: ExternalAutovisorToolNames.waitForEvents,
+        .personsResume: ExternalAutovisorToolNames.waitForEvents,
+    ]
+
     /// The tool the hint names, or `nil` for the refused tool itself.
     var command: String? {
-        switch self {
-        case .folderChanged, .folderID, .folderNotReady, .autovisorOff, .folderState, .unknownTool,
-             .currentContext:
-            ExternalAutovisorToolNames.folderStatus
-        case .taskIDs, .requestInProgress, .limitReached:
-            ExternalAutovisorToolNames.listTasks
-        case .teams:
-            ExternalAutovisorToolNames.listTeams
-        case .foreignTask, .roles, .schedule, .timeout, .taskState:
-            ExternalAutovisorToolNames.taskStatus
-        case .whoSpoke, .passLog, .deliverableLog:
-            ExternalAutovisorToolNames.taskLog
-        case .artifacts, .protectedFolder:
-            ExternalAutovisorToolNames.taskResult
-        case .currentRound, .firstPage:
-            ExternalAutovisorToolNames.taskChanges
-        case .waitTimeout, .personsResume:
-            ExternalAutovisorToolNames.waitForEvents
-        case .fixArgument, .dropUndeclared, .afterRateLimit, .retry, .personMustAllow:
-            nil
-        }
+        Self.commandsByCase[self]
     }
 
     /// runtime-prompt
@@ -191,13 +199,27 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         let target = command ?? tool
         let carried = carriedArguments.subtracting(correcting)
         var args: [String: JSONValue] = [:]
-        if let task = taskID ?? (carried.contains(Self.taskIDKey) ? optionalInt(call, Self.taskIDKey) : nil),
-           Self.declares(target, Self.taskIDKey) {
+        if let task = resolveHintTaskID(explicit: taskID, carried: carried, call: call),
+           Self.declares(tool: target, argument: Self.taskIDKey) {
             args[Self.taskIDKey] = .int(task)
         }
-        for key in carried where key != Self.taskIDKey && Self.declares(target, key) {
+        for key in carried where key != Self.taskIDKey && Self.declares(tool: target, argument: key) {
             if let value = Self.hintValue(of: call[key]) { args[key] = value }
         }
+        applyFixedHintArguments(to: &args)
+        return NextHint(suggested_cmd: target, suggested_args: args.isEmpty ? nil : args, reason: reason)
+    }
+
+    private func resolveHintTaskID(
+        explicit: Int?,
+        carried: Set<String>,
+        call: [String: Any]
+    ) -> Int? {
+        if let explicit { return explicit }
+        return carried.contains(Self.taskIDKey) ? optionalInt(call, Self.taskIDKey) : nil
+    }
+
+    private func applyFixedHintArguments(to args: inout [String: JSONValue]) {
         switch self {
         case .firstPage:
             args["page"] = .int(1)
@@ -206,7 +228,6 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         default:
             break
         }
-        return NextHint(suggested_cmd: target, suggested_args: args.isEmpty ? nil : args, reason: reason)
     }
 
     /// The hint of a case that names its own tool — every case but the five that name the refused
@@ -253,7 +274,25 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
     /// 2026-11-12 the four write tools sent it back to the same call without one).
     static func fallback(for code: ToolErrorCode, taskID: Int?, taskIDMissing: Bool = false) -> ExternalNextCall {
         switch code {
-        case .invalidArgs: taskIDMissing ? .taskIDs : .fixArgument
+        case .invalidArgs:
+            return taskIDMissing ? .taskIDs : .fixArgument
+        case .folderChanged, .autovisorOff, .taskNotFound, .notOwner, .limitReached,
+             .artifactNotFound, .roleNotFound, .notWaiting, .pausedByPerson,
+             .notAllowed, .teamRefused, .requestInProgress, .snapshotsUnavailable,
+             .permissionDenied, .rateLimited, .cancelled, .commandTimedOut:
+            return Self.fixedFallback(for: code)
+        case .commandFailed, .fileNotFound, .notAFile, .notADirectory, .rangeOutOfBounds,
+             .anchorNotFound, .anchorAmbiguous, .patchApplyFailed, .conflict, .delegationDenied,
+             .delegationTimedOut, .delegationInterrupted, .bashDenied, .computerUseDenied,
+             .approvalUnavailable, .questionnaireRequired, .mcpToolError, .mcpTimedOut,
+             .mcpServerUnavailable, .mcpDenied, .mcpJudgeUnavailable,
+             .macOSDenied, .macOSJudgeUnavailable:
+            return taskID == nil ? .folderState : .taskState
+        }
+    }
+
+    private static func fixedFallback(for code: ToolErrorCode) -> ExternalNextCall {
+        switch code {
         case .folderChanged: .folderChanged
         case .autovisorOff: .autovisorOff
         case .taskNotFound: .taskIDs
@@ -270,15 +309,7 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         case .permissionDenied: .protectedFolder
         case .rateLimited: .afterRateLimit
         case .cancelled, .commandTimedOut: .retry
-        // `COMMAND_FAILED`, and the codes only the in-app tools return: what stands now, of the
-        // task the call named or of the folder.
-        case .commandFailed, .fileNotFound, .notAFile, .notADirectory, .rangeOutOfBounds,
-             .anchorNotFound, .anchorAmbiguous, .patchApplyFailed, .conflict, .delegationDenied,
-             .delegationTimedOut, .delegationInterrupted, .bashDenied, .computerUseDenied,
-             .approvalUnavailable, .questionnaireRequired, .mcpToolError, .mcpTimedOut,
-             .mcpServerUnavailable, .mcpDenied, .mcpJudgeUnavailable,
-             .macOSDenied, .macOSJudgeUnavailable:
-            taskID == nil ? .folderState : .taskState
+        default: .folderState
         }
     }
 
@@ -294,7 +325,7 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         else { return result }
         let taskID = optionalInt(args, taskIDKey)
         let code = error["code"]?.stringValue.flatMap(ToolErrorCode.init(rawValue:)) ?? .commandFailed
-        let taskIDMissing = taskID == nil && requires(toolName, taskIDKey)
+        let taskIDMissing = taskID == nil && requires(tool: toolName, argument: taskIDKey)
         let hint = fallback(for: code, taskID: taskID, taskIDMissing: taskIDMissing)
             .hint(after: toolName, taskID: taskID, call: args)
         var hintObject: [String: JSONValue] = [:]
@@ -314,11 +345,11 @@ nonisolated enum ExternalNextCall: String, CaseIterable, Sendable {
         HostedMCPCatalog.allTools.first { $0.name == tool }?.inputSchema
     }
 
-    private static func declares(_ tool: String, _ argument: String) -> Bool {
+    private static func declares(tool: String, argument: String) -> Bool {
         schema(of: tool)?.declaredArgumentNames.contains(argument) ?? false
     }
 
-    private static func requires(_ tool: String, _ argument: String) -> Bool {
+    private static func requires(tool: String, argument: String) -> Bool {
         schema(of: tool)?.required?.contains(argument) ?? false
     }
 

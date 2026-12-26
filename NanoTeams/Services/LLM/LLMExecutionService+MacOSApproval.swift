@@ -34,9 +34,9 @@ nonisolated struct MacOSApprovalRequest: Identifiable, Hashable, Sendable {
         let trimmed = argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
         let pretty: String
         if let data = trimmed.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data),
+           let jsonObject = try? JSONSerialization.jsonObject(with: data),
            let formatted = try? JSONSerialization.data(
-               withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+               withJSONObject: jsonObject, options: [.prettyPrinted, .sortedKeys]),
            let text = String(data: formatted, encoding: .utf8) {
             pretty = text
         } else {

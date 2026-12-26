@@ -151,6 +151,7 @@ nonisolated enum HostedMCPConstants {
 
     static let portEnvironmentVariable = "NANOTEAMS_MCP_PORT"
     static let tokenEnvironmentVariable = "NANOTEAMS_TOKEN"
+    static let mcpStdioFlag = "--mcp-stdio"
     static let scrubbedEnvironmentPrefix = "NANOTEAMS_MCP_"
 
     static let minValidPort = 1024

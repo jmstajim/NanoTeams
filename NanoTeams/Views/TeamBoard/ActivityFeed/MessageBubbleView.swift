@@ -307,7 +307,7 @@ struct MessageBubbleView: View {
                     } else if isSupervisorUtterance {
                         contentText
                             .padding(.vertical, Spacing.xsPlus)
-                            .padding(.leading, Spacing.s)
+                            .padding(.leading, Spacing.small)
                             .padding(.trailing, Spacing.xs)
                             .background(
                                 Rectangle()
@@ -326,7 +326,7 @@ struct MessageBubbleView: View {
                 // that pairing is the whole point of the status row's
                 // asymmetric spacing. With no thinking row the content
                 // takes the ordinary gap under the header instead.
-                .padding(.top, hasThinkingContent ? 0 : (showHeader ? Spacing.xs : 0))
+                .padding(.top, (!hasThinkingContent && showHeader) ? Spacing.xs : 0)
             }
 
             if Self.showsTrailingThinkingRow(
@@ -437,8 +437,13 @@ struct MessageBubbleView: View {
 extension MessageBubbleView: Equatable {
     static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
         lhs.message == rhs.message
-            && lhs.role == rhs.role
-            && lhs.roleDefinition?.renderIdentity == rhs.roleDefinition?.renderIdentity
+            && ActivityFeedRoleHeaderEquality.matches(
+                role: lhs.role, rhs.role,
+                roleDefinition: lhs.roleDefinition, rhs.roleDefinition,
+                showHeader: lhs.showHeader, rhs.showHeader,
+                roleLabelOverride: lhs.roleLabelOverride, rhs.roleLabelOverride,
+                roleTeamSuffix: lhs.roleTeamSuffix, rhs.roleTeamSuffix
+            )
             && lhs.content == rhs.content
             && lhs.thinking == rhs.thinking
             && lhs.processingStatus == rhs.processingStatus
@@ -447,9 +452,6 @@ extension MessageBubbleView: Equatable {
             && lhs.isCompacting == rhs.isCompacting
             && lhs.isStreaming == rhs.isStreaming
             && lhs.isImplicitStreamTarget == rhs.isImplicitStreamTarget
-            && lhs.showHeader == rhs.showHeader
-            && lhs.roleLabelOverride == rhs.roleLabelOverride
-            && lhs.roleTeamSuffix == rhs.roleTeamSuffix
             && lhs.attachmentPaths == rhs.attachmentPaths
             && lhs.clippedTexts == rhs.clippedTexts
             && lhs.workFolderURL == rhs.workFolderURL

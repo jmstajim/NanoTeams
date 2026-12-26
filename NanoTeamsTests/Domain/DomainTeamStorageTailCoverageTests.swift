@@ -147,7 +147,7 @@ final class FDomainGeneratedTeamStripInvariantTests: XCTestCase {
     /// `droppedNames.insert(s)` -> the Reviewer's requires list comes back empty and
     /// the `requires` assertion fails.
     func testStrip_producerKeepsNothing_downstreamIsRedirectedToTheSyntheticSummary() {
-        let cfg = config(
+        let teamConfig = config(
             roles: [
                 role("Engineer", produces: ["index.html"]),
                 role("Reviewer", produces: ["Review Notes"], requires: ["index.html"]),
@@ -155,7 +155,7 @@ final class FDomainGeneratedTeamStripInvariantTests: XCTestCase {
             supervisorRequires: ["Review Notes"]
         )
 
-        let build = GeneratedTeamBuilder.build(from: cfg)
+        let build = GeneratedTeamBuilder.build(from: teamConfig)
 
         let engineer = build.team.roles.first { $0.name == "Engineer" }
         let reviewer = build.team.roles.first { $0.name == "Reviewer" }
@@ -174,7 +174,7 @@ final class FDomainGeneratedTeamStripInvariantTests: XCTestCase {
     /// RED: change the `else if let firstKept = kept.first` branch to
     /// `droppedNames.insert(s)` -> Reviewer's requires comes back empty.
     func testStrip_producerKeepsOneValidArtifact_downstreamIsRedirectedToIt() {
-        let cfg = config(
+        let teamConfig = config(
             roles: [
                 role("Engineer", produces: ["Engineering Notes", "app.css"]),
                 role("Reviewer", produces: ["Review Notes"], requires: ["app.css"]),
@@ -182,7 +182,7 @@ final class FDomainGeneratedTeamStripInvariantTests: XCTestCase {
             supervisorRequires: ["Review Notes"]
         )
 
-        let build = GeneratedTeamBuilder.build(from: cfg)
+        let build = GeneratedTeamBuilder.build(from: teamConfig)
 
         let reviewer = build.team.roles.first { $0.name == "Reviewer" }
         XCTAssertEqual(reviewer?.dependencies.requiredArtifacts, ["Engineering Notes"],
@@ -215,8 +215,8 @@ final class FDomainGeneratedTeamStripInvariantTests: XCTestCase {
             ),
         ]
 
-        for cfg in cases {
-            let build = GeneratedTeamBuilder.build(from: cfg)
+        for config in cases {
+            let build = GeneratedTeamBuilder.build(from: config)
             let stripWarnings = build.warnings.filter { $0.contains("file-shaped artifact name") }
             XCTAssertFalse(stripWarnings.isEmpty,
                            "the file-shaped cleanup must announce itself — a silent strip is "

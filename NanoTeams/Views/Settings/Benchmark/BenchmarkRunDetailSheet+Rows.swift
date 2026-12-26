@@ -198,17 +198,19 @@ extension BenchmarkRunDetailSheet {
         return rows
     }
 
+    private nonisolated static func sortedRows(from values: [String: String]) -> [DetailRow] {
+        values.keys.sorted().map { DetailRow(label: $0, value: values[$0] ?? "") }
+    }
+
     nonisolated static func serverFieldRows(for run: GenerationBenchmarkRun) -> [DetailRow] {
         // Key-sorted so two runs of the same model can be read side by side, and VERBATIM: this
         // string is what you would match against a model card or another tool's output, and a
         // tidied-up spelling would match nothing.
-        run.serverFields.keys.sorted().map { DetailRow(label: $0, value: run.serverFields[$0] ?? "") }
+        sortedRows(from: run.serverFields)
     }
 
     nonisolated static func samplingParameterRows(for run: GenerationBenchmarkRun) -> [DetailRow] {
-        run.samplingParameters.keys.sorted().map {
-            DetailRow(label: $0, value: run.samplingParameters[$0] ?? "")
-        }
+        sortedRows(from: run.samplingParameters)
     }
 
     private nonisolated static func yesNo(_ value: Bool) -> String { value ? "yes" : "no" }

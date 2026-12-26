@@ -53,9 +53,9 @@ final class QuickCaptureStagedFileOwnershipCoverageTests: XCTestCase {
     /// A file OUTSIDE the work folder, so staging makes a real copy under
     /// `.nanoteams/staged/<draftID>/` rather than recording an in-folder reference.
     private func stageOutsideFile(_ name: String, draftID: UUID) throws -> StagedAttachment {
-        let src = outsideDir.appendingPathComponent(name)
-        try Data("payload".utf8).write(to: src)
-        guard let staged = store.stageAttachment(url: src, draftID: draftID) else {
+        let source = outsideDir.appendingPathComponent(name)
+        try Data("payload".utf8).write(to: source)
+        guard let staged = store.stageAttachment(url: source, draftID: draftID) else {
             throw XCTSkip("staging unavailable")
         }
         return staged

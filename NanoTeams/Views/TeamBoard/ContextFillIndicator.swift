@@ -97,7 +97,7 @@ struct ContextFillIndicator: View {
     private func inlay(_ content: some View) -> some View {
         content
             .padding(.leading, Spacing.xsPlus)
-            .padding(.trailing, Spacing.s - 2)
+            .padding(.trailing, Spacing.small - 2)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .leading) {
                 Rectangle()
@@ -186,14 +186,14 @@ struct ContextFillIndicator: View {
         (" 95", 0.95, Colors.error),
         ("100", 1.0, Colors.error),
     ]
-    return HStack(alignment: .top, spacing: Spacing.l) {
+    return HStack(alignment: .top, spacing: Spacing.large) {
         ForEach([false, true], id: \.self) { onAccent in
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 Text(onAccent ? "selected" : "unselected")
                     .font(Typography.termXs)
                     .foregroundStyle(onAccent ? Colors.textOnAccent : Colors.textTertiary)
                 ForEach(steps, id: \.0) { label, fraction, tint in
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         Text(label)
                             .font(Typography.termXs)
                             .monospacedDigit()

@@ -865,33 +865,33 @@ final class MCPToolDescriptorFactoryTests: XCTestCase {
         XCTAssertTrue(outcome.rejections.isEmpty, "\(outcome.rejections)")
         XCTAssertEqual(outcome.descriptors.count, 3)
 
-        let staticDesc = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource:file:///docs/readme.md" })
-        XCTAssertEqual(staticDesc.modelFacingName, "mcp__folio__read_resource__project_readme")
-        XCTAssertEqual(staticDesc.displayTitle, "Project Readme")
-        XCTAssertEqual(staticDesc.displayDescription, "Reads the project readme.")
-        XCTAssertTrue(staticDesc.strippedHiddenCharacters)
-        XCTAssertTrue(staticDesc.annotations.readOnlyHint)
-        XCTAssertTrue(staticDesc.isSynthesizedResource)
-        XCTAssertEqual(staticDesc.resourceTarget, .staticResource(uri: "file:///docs/readme.md"))
-        XCTAssertEqual(try staticDesc.resourceTarget?.resolveURI(arguments: .object([:])), "file:///docs/readme.md")
+        let staticDescription = try XCTUnwrap(outcome.descriptors.first { $0.originalName == "resource:file:///docs/readme.md" })
+        XCTAssertEqual(staticDescription.modelFacingName, "mcp__folio__read_resource__project_readme")
+        XCTAssertEqual(staticDescription.displayTitle, "Project Readme")
+        XCTAssertEqual(staticDescription.displayDescription, "Reads the project readme.")
+        XCTAssertTrue(staticDescription.strippedHiddenCharacters)
+        XCTAssertTrue(staticDescription.annotations.readOnlyHint)
+        XCTAssertTrue(staticDescription.isSynthesizedResource)
+        XCTAssertEqual(staticDescription.resourceTarget, .staticResource(uri: "file:///docs/readme.md"))
+        XCTAssertEqual(try staticDescription.resourceTarget?.resolveURI(arguments: .object([:])), "file:///docs/readme.md")
 
-        let templateDesc = try XCTUnwrap(
+        let templateDescription = try XCTUnwrap(
             outcome.descriptors.first { $0.originalName == "resource_template:repo://notes/{topic}/{section}" })
-        XCTAssertEqual(templateDesc.modelFacingName, "mcp__folio__read_resource__topic_note")
-        XCTAssertEqual(templateDesc.inputSchema.required, ["topic", "section"])
-        XCTAssertTrue(templateDesc.annotations.readOnlyHint)
+        XCTAssertEqual(templateDescription.modelFacingName, "mcp__folio__read_resource__topic_note")
+        XCTAssertEqual(templateDescription.inputSchema.required, ["topic", "section"])
+        XCTAssertTrue(templateDescription.annotations.readOnlyHint)
         XCTAssertEqual(
-            templateDesc.resourceTarget,
+            templateDescription.resourceTarget,
             .template(uriTemplate: "repo://notes/{topic}/{section}", variables: ["topic", "section"]))
 
-        let expanded = try templateDesc.resourceTarget?.resolveURI(arguments: .object([
+        let expanded = try templateDescription.resourceTarget?.resolveURI(arguments: .object([
             "topic": .string("mcp/security"),
             "section": .string("pinning & review"),
         ]))
         XCTAssertEqual(expanded, "repo://notes/mcp%2Fsecurity/pinning%20%26%20review")
 
-        XCTAssertThrowsError(try templateDesc.resourceTarget?.resolveURI(arguments: .object(["topic": .string("only")])))
-        XCTAssertThrowsError(try templateDesc.resourceTarget?.resolveURI(arguments: .null))
+        XCTAssertThrowsError(try templateDescription.resourceTarget?.resolveURI(arguments: .object(["topic": .string("only")])))
+        XCTAssertThrowsError(try templateDescription.resourceTarget?.resolveURI(arguments: .null))
         XCTAssertEqual(MCPResourceTarget.variables(in: "repo://notes/{topic,section}{unclosed"), ["topic", "section"])
         let multiTarget = MCPResourceTarget.template(
             uriTemplate: "repo://notes/{topic,section}/{flag}/{count}/{ratio}{unclosed",
@@ -1030,10 +1030,10 @@ final class MCPToolDescriptorFactoryTests: XCTestCase {
             MCPPromptDescriptor.Argument(name: "branch", description: "Target branch", isRequired: true),
             MCPPromptDescriptor.Argument(name: "focus", description: "", isRequired: false),
         ])
-        let reviewDesc = prompt.asReviewDescriptor(slug: slug)
-        XCTAssertEqual(reviewDesc.originalName, "prompt:code_review")
-        XCTAssertEqual(reviewDesc.modelFacingName, "mcp__folio__prompt__code_review")
-        XCTAssertEqual(reviewDesc.inputSchema.required, ["branch"])
+        let reviewDescription = prompt.asReviewDescriptor(slug: slug)
+        XCTAssertEqual(reviewDescription.originalName, "prompt:code_review")
+        XCTAssertEqual(reviewDescription.modelFacingName, "mcp__folio__prompt__code_review")
+        XCTAssertEqual(reviewDescription.inputSchema.required, ["branch"])
         XCTAssertEqual(outcome.rejections.map(\.toolName), ["(unnamed)", "poisoned", "code_review"])
     }
 }

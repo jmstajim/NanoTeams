@@ -176,6 +176,53 @@ final class TerminalPopoverTests: XCTestCase {
         XCTAssertEqual(noBounds.size, CGSize(width: 200, height: 100))
     }
 
+    func testLayoutWhenNeitherSideFits_picksSideWithMoreRoomAndClamps() {
+        let inset = TerminalPopoverLayout.defaultScreenInset
+        let screen = CGRect(x: 0, y: 0, width: 320, height: 220)
+        let oversized = CGSize(width: 260, height: 180)
+
+        // More room above than below while preferring .bottom: picks above and clamps inside top inset.
+        let lowerAnchor = CGRect(x: 100, y: 50, width: 20, height: 20)
+        let placedAbove = TerminalPopoverLayout.frame(
+            anchor: lowerAnchor, contentSize: oversized, preferredEdge: .bottom, visibleFrame: screen
+        )
+        XCTAssertEqual(placedAbove.maxY, screen.maxY - inset, accuracy: 0.5)
+
+        // More room below than above while preferring .top: picks below and clamps inside bottom inset.
+        let upperAnchor = CGRect(x: 100, y: 150, width: 20, height: 20)
+        let placedBelow = TerminalPopoverLayout.frame(
+            anchor: upperAnchor, contentSize: oversized, preferredEdge: .top, visibleFrame: screen
+        )
+        XCTAssertEqual(placedBelow.minY, screen.minY + inset, accuracy: 0.5)
+
+        // Equal room while preferring .top: tie breaks to the preferred high side.
+        let centeredAnchor = CGRect(x: 150, y: 100, width: 20, height: 20)
+        let tieTop = TerminalPopoverLayout.frame(
+            anchor: centeredAnchor, contentSize: oversized, preferredEdge: .top, visibleFrame: screen
+        )
+        XCTAssertEqual(tieTop.maxY, screen.maxY - inset, accuracy: 0.5)
+
+        // Equal room while preferring .bottom: tie breaks to the preferred low side.
+        let tieBottom = TerminalPopoverLayout.frame(
+            anchor: centeredAnchor, contentSize: oversized, preferredEdge: .bottom, visibleFrame: screen
+        )
+        XCTAssertEqual(tieBottom.minY, screen.minY + inset, accuracy: 0.5)
+
+        // Horizontal: more room on the trailing side while preferring .leading.
+        let leftAnchor = CGRect(x: 50, y: 100, width: 20, height: 20)
+        let placedRight = TerminalPopoverLayout.frame(
+            anchor: leftAnchor, contentSize: oversized, preferredEdge: .leading, visibleFrame: screen
+        )
+        XCTAssertEqual(placedRight.maxX, screen.maxX - inset, accuracy: 0.5)
+
+        // Horizontal: more room on the leading side while preferring .trailing.
+        let rightAnchor = CGRect(x: 250, y: 100, width: 20, height: 20)
+        let placedLeft = TerminalPopoverLayout.frame(
+            anchor: rightAnchor, contentSize: oversized, preferredEdge: .trailing, visibleFrame: screen
+        )
+        XCTAssertEqual(placedLeft.minX, screen.minX + inset, accuracy: 0.5)
+    }
+
     // MARK: - TerminalPopoverPanel AppKit invariants
 
     func testPanelInvariantsSupportTextFocusShadowAndEscapeDismissal() throws {
@@ -238,6 +285,43 @@ final class TerminalPopoverTests: XCTestCase {
         XCTAssertFalse(TerminalPopoverPanel.isWindow(host, inSubtreeOf: outer))
         XCTAssertFalse(TerminalPopoverPanel.isWindow(unrelated, inSubtreeOf: outer))
         XCTAssertFalse(TerminalPopoverPanel.isWindow(nil, inSubtreeOf: outer))
+    }
+
+    func testContainsScreenPoint_checksVisibleRootAndDescendantWindows() {
+        final class VisibilityStubWindow: NSWindow {
+            var stubbedVisible = false
+            override var isVisible: Bool { stubbedVisible }
+        }
+
+        let outer = track(VisibilityStubWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 150),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        ))
+        let inner = track(VisibilityStubWindow(
+            contentRect: NSRect(x: 400, y: 100, width: 120, height: 100),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        ))
+        outer.isReleasedWhenClosed = false
+        inner.isReleasedWhenClosed = false
+        outer.addChildWindow(inner, ordered: .above)
+
+        let insideOuter = CGPoint(x: 150, y: 150)
+        let insideInner = CGPoint(x: 450, y: 150)
+        let outsideBoth = CGPoint(x: 900, y: 900)
+
+        // Hidden windows never claim screen points.
+        XCTAssertFalse(TerminalPopoverPanel.containsScreenPoint(insideOuter, inSubtreeOf: outer))
+        XCTAssertFalse(TerminalPopoverPanel.containsScreenPoint(insideInner, inSubtreeOf: outer))
+
+        // Hidden root still recurses into visible descendant windows.
+        inner.stubbedVisible = true
+        XCTAssertFalse(TerminalPopoverPanel.containsScreenPoint(insideOuter, inSubtreeOf: outer))
+        XCTAssertTrue(TerminalPopoverPanel.containsScreenPoint(insideInner, inSubtreeOf: outer))
+
+        outer.stubbedVisible = true
+        XCTAssertTrue(TerminalPopoverPanel.containsScreenPoint(insideOuter, inSubtreeOf: outer))
+        XCTAssertTrue(TerminalPopoverPanel.containsScreenPoint(insideInner, inSubtreeOf: outer))
+        XCTAssertFalse(TerminalPopoverPanel.containsScreenPoint(outsideBoth, inSubtreeOf: outer))
     }
 
     // MARK: - Structural regression pins

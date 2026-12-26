@@ -17,10 +17,8 @@ extension NTMSOrchestrator {
     /// freshly-republished card.
     // periphery:ignore - protocol conformance (LLMStateDelegate)
     func computerUseApprovalDidEnd(taskID: Int, stepID: String, actionKey: String, createdAt: Date) {
-        let key = TaskStepKey(taskID: taskID, stepID: stepID)
-        if let request = computerUseApprovalRequests[key],
-           request.actionKey == actionKey, request.createdAt == createdAt {
-            computerUseApprovalRequests[key] = nil
+        clearApprovalRequest(at: \.computerUseApprovalRequests, taskID: taskID, stepID: stepID) {
+            $0.actionKey == actionKey && $0.createdAt == createdAt
         }
     }
 

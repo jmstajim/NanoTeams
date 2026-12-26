@@ -208,8 +208,8 @@ final class ReadFileDocumentTests: XCTestCase {
     // MARK: - read_file with plain text (unchanged behavior)
 
     func testReadFile_plainText_stillWorksAsUTF8() async throws {
-        let txtURL = tempDir.appendingPathComponent("plain.txt")
-        try "Just plain text".write(to: txtURL, atomically: true, encoding: .utf8)
+        let textURL = tempDir.appendingPathComponent("plain.txt")
+        try "Just plain text".write(to: textURL, atomically: true, encoding: .utf8)
 
         let call = StepToolCall(
             name: "read_file",
@@ -653,14 +653,14 @@ final class ReadFileDocumentTests: XCTestCase {
         XCTAssertTrue(tagResult[0].outputJSON.contains("landing.html"),
                       "tag-selector query must match HTML source: \(tagResult[0].outputJSON)")
 
-        let attrQuery = StepToolCall(
+        let attributeQuery = StepToolCall(
             name: "search",
             argumentsJSON: "{\"query\": \"class=\"}"
         )
-        let attrResult = await runtime.executeAll(context: context, toolCalls: [attrQuery])
-        XCTAssertFalse(attrResult[0].isError)
-        XCTAssertTrue(attrResult[0].outputJSON.contains("landing.html"),
-                      "attribute substring must match HTML source: \(attrResult[0].outputJSON)")
+        let attributeResult = await runtime.executeAll(context: context, toolCalls: [attributeQuery])
+        XCTAssertFalse(attributeResult[0].isError)
+        XCTAssertTrue(attributeResult[0].outputJSON.contains("landing.html"),
+                      "attribute substring must match HTML source: \(attributeResult[0].outputJSON)")
     }
 
     func testSearchDocuments_findsMatchInXLSX() async throws {
@@ -701,8 +701,8 @@ final class ReadFileDocumentTests: XCTestCase {
 
     func testSearchDocuments_respectsFileGlob_pdfOnly() async throws {
         _ = try createPDFWithText("Both files contain GLOBTOKEN")
-        let txtURL = tempDir.appendingPathComponent("plain.txt")
-        try "Plain text with GLOBTOKEN in it".write(to: txtURL, atomically: true, encoding: .utf8)
+        let textURL = tempDir.appendingPathComponent("plain.txt")
+        try "Plain text with GLOBTOKEN in it".write(to: textURL, atomically: true, encoding: .utf8)
 
         let call = StepToolCall(
             name: "search",
@@ -1005,23 +1005,23 @@ final class ReadFileDocumentTests: XCTestCase {
         var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
 
         let consumer = CGDataConsumer(data: data as CFMutableData)!
-        let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
+        let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
 
-        ctx.beginPDFPage(nil)
+        context.beginPDFPage(nil)
         let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
 
         // Draw each line at decreasing Y positions
         let lines = text.components(separatedBy: "\n")
         for (i, line) in lines.enumerated() {
-            let attrStr = NSAttributedString(string: line, attributes: attrs)
-            let ctLine = CTLineCreateWithAttributedString(attrStr)
-            ctx.textPosition = CGPoint(x: 72, y: 700 - CGFloat(i) * 16)
-            CTLineDraw(ctLine, ctx)
+            let attributedString = NSAttributedString(string: line, attributes: attrs)
+            let ctLine = CTLineCreateWithAttributedString(attributedString)
+            context.textPosition = CGPoint(x: 72, y: 700 - CGFloat(i) * 16)
+            CTLineDraw(ctLine, context)
         }
 
-        ctx.endPDFPage()
-        ctx.closePDF()
+        context.endPDFPage()
+        context.closePDF()
 
         try (data as Data).write(to: url)
         return url

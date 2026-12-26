@@ -27,7 +27,7 @@ struct FinalReviewDetailPane: View {
 
     private func artifactDetail(_ item: FinalReviewItem) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 headerRow(for: item)
 
                 if item.isReady {
@@ -50,7 +50,7 @@ struct FinalReviewDetailPane: View {
                     missingArtifactBanner
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -87,17 +87,7 @@ struct FinalReviewDetailPane: View {
                 .tracking(Typography.labelTracking)
                 .foregroundStyle(color)
         }
-        .padding(.horizontal, Spacing.xs)
-        .padding(.vertical, Spacing.xxs)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.micro)
-                .fill(color.opacity(DynamicTintOpacity.background))
-        )
-        .overlay(
-            RoundedRectangle.squircle(CornerRadius.micro)
-                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
-        )
-        .fixedSize()
+        .tintedBadgeChrome(color: color)
     }
 
     // MARK: - Producer byline
@@ -135,7 +125,7 @@ struct FinalReviewDetailPane: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     NTMSLoader(.small)
                     Text("Loading artifact content…")
                         .font(Typography.caption)
@@ -164,7 +154,7 @@ struct FinalReviewDetailPane: View {
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             Rectangle()

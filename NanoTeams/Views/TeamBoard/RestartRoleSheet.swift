@@ -9,14 +9,14 @@ struct RestartRoleSheet: View {
     let onRestart: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             SheetHeader(
                 title: "Restart Role",
                 subtitle: "This will reset \(roleName) and all downstream roles back to idle",
                 systemImage: "arrow.counterclockwise"
             )
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 // Sibling of MonoLabel, never inside it — MonoLabel combines its
                 // subtree for accessibility, which would drop the button's action.
                 HStack(spacing: Spacing.xs) {
@@ -54,7 +54,7 @@ struct RestartRoleSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: SheetLayout.standardWidth)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

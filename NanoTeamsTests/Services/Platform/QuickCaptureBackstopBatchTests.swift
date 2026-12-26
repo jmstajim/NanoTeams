@@ -59,7 +59,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
 
     /// `QueuedChatMessage(...)` is failable on empty payload — these helpers
     /// pre-validate so test bodies stay focused on the assertion.
-    private func msg(
+    private func message(
         _ text: String,
         target: String? = nil,
         auto: Bool = false,
@@ -113,7 +113,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
 
         for i in 1...8 {
             controller.formState.appendQueuedMessage(
-                msg("queued-\(i)", target: roleID), for: taskID
+                message("queued-\(i)", target: roleID), for: taskID
             )
         }
         XCTAssertEqual(controller.formState.queuedMessages(for: taskID).count, 8)
@@ -190,9 +190,9 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
         controller.formState.appendQueuedMessage(
-            msg("1. actually use Release", target: roleID), for: taskID)
+            message("1. actually use Release", target: roleID), for: taskID)
         controller.formState.appendQueuedMessage(
-            msg("and keep the diff tight", target: roleID), for: taskID)
+            message("and keep the diff tight", target: roleID), for: taskID)
 
         controller.tryFlushQueuedMessages()
         await waitFor {
@@ -253,7 +253,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
         controller.formState.appendQueuedMessage(
-            msg("after restart", target: roleID), for: taskID
+            message("after restart", target: roleID), for: taskID
         )
 
         controller.tryFlushQueuedMessages()
@@ -281,7 +281,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
         controller.formState.appendQueuedMessage(
-            msg("manager guidance", target: roleID, auto: true), for: taskID
+            message("manager guidance", target: roleID, auto: true), for: taskID
         )
 
         controller.tryFlushQueuedMessages()
@@ -305,10 +305,10 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
         controller.formState.appendQueuedMessage(
-            msg("manager guidance", target: roleID, auto: true), for: taskID
+            message("manager guidance", target: roleID, auto: true), for: taskID
         )
         controller.formState.appendQueuedMessage(
-            msg("human addendum", target: roleID), for: taskID
+            message("human addendum", target: roleID), for: taskID
         )
 
         controller.tryFlushQueuedMessages()
@@ -337,10 +337,10 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
 
         // Queue order interleaves the two surfaces — the resulting batch must
         // still order all targeted before all untargeted (tier priority).
-        controller.formState.appendQueuedMessage(msg("u1", target: nil), for: taskID)
-        controller.formState.appendQueuedMessage(msg("t1", target: roleID), for: taskID)
-        controller.formState.appendQueuedMessage(msg("u2", target: nil), for: taskID)
-        controller.formState.appendQueuedMessage(msg("t2", target: roleID), for: taskID)
+        controller.formState.appendQueuedMessage(message("u1", target: nil), for: taskID)
+        controller.formState.appendQueuedMessage(message("t1", target: roleID), for: taskID)
+        controller.formState.appendQueuedMessage(message("u2", target: nil), for: taskID)
+        controller.formState.appendQueuedMessage(message("t2", target: roleID), for: taskID)
 
         controller.tryFlushQueuedMessages()
         await waitFor {
@@ -367,9 +367,9 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
 
-        let pmA = msg("for pm A", target: pm)
-        let tlOnly = msg("for tl", target: tl)
-        let pmB = msg("for pm B", target: pm)
+        let pmA = message("for pm A", target: pm)
+        let tlOnly = message("for tl", target: tl)
+        let pmB = message("for pm B", target: pm)
         controller.formState.appendQueuedMessage(pmA, for: taskID)
         controller.formState.appendQueuedMessage(tlOnly, for: taskID)
         controller.formState.appendQueuedMessage(pmB, for: taskID)
@@ -410,8 +410,8 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
 
-        controller.formState.appendQueuedMessage(msg("a"), for: taskID)
-        controller.formState.appendQueuedMessage(msg("b"), for: taskID)
+        controller.formState.appendQueuedMessage(message("a"), for: taskID)
+        controller.formState.appendQueuedMessage(message("b"), for: taskID)
 
         controller.tryFlushQueuedMessages()
         await waitFor {
@@ -469,7 +469,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         controller.store = sut
 
         // Supervisor queues a message targeted at Role B (who isn't waiting yet).
-        controller.formState.appendQueuedMessage(msg("for-B", target: roleB), for: taskID)
+        controller.formState.appendQueuedMessage(message("for-B", target: roleB), for: taskID)
 
         // First flush attempt: B isn't in the waiting set yet, so the message
         // is collected as "skipped — target not waiting" and stays queued.
@@ -495,12 +495,12 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         // Simulate Role B's `setNeedsSupervisorInput` call: mutate B's step status.
         // (Production calls `delegate.mutateTask` with this same body.)
         await sut.mutateTask(taskID: taskID) { task in
-            guard let runIdx = task.runs.indices.last,
-                  let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.effectiveRoleID == roleB })
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.effectiveRoleID == roleB })
             else { return }
-            task.runs[runIdx].steps[stepIdx].status = .needsSupervisorInput
-            task.runs[runIdx].steps[stepIdx].needsSupervisorInput = true
-            task.runs[runIdx].steps[stepIdx].supervisorQuestion = "B asking too"
+            task.runs[runIndex].steps[stepIndex].status = .needsSupervisorInput
+            task.runs[runIndex].steps[stepIndex].needsSupervisorInput = true
+            task.runs[runIndex].steps[stepIndex].supervisorQuestion = "B asking too"
         }
 
         // Verify engine state did NOT change — this is the same-state re-entry
@@ -539,15 +539,15 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         )
         let formState = QuickCaptureFormState()
         sut.quickCaptureFormState = formState
-        formState.appendQueuedMessage(msg("for-B-headless", target: roleB), for: taskID)
+        formState.appendQueuedMessage(message("for-B-headless", target: roleB), for: taskID)
 
         await sut.mutateTask(taskID: taskID) { task in
-            guard let runIdx = task.runs.indices.last,
-                  let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.effectiveRoleID == roleB })
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.effectiveRoleID == roleB })
             else { return }
-            task.runs[runIdx].steps[stepIdx].status = .needsSupervisorInput
-            task.runs[runIdx].steps[stepIdx].needsSupervisorInput = true
-            task.runs[runIdx].steps[stepIdx].supervisorQuestion = "B asking too"
+            task.runs[runIndex].steps[stepIndex].status = .needsSupervisorInput
+            task.runs[runIndex].steps[stepIndex].needsSupervisorInput = true
+            task.runs[runIndex].steps[stepIndex].supervisorQuestion = "B asking too"
         }
 
         sut.notifyQueuedMessageBackstop(taskID: taskID)
@@ -576,7 +576,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
         controller.store = sut
 
         for i in 1...3 {
-            controller.formState.appendQueuedMessage(msg("m\(i)", target: roleID), for: taskID)
+            controller.formState.appendQueuedMessage(message("m\(i)", target: roleID), for: taskID)
         }
 
         // Fire two flushes back-to-back synchronously. Both spawn Tasks that
@@ -609,14 +609,14 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
     /// downstream invariant the failure handler relies on.
     func testFailurePath_prependQueuedMessages_keepsBatchAtHeadInOriginalOrder() async {
         let formState = QuickCaptureFormState()
-        let m1 = msg("first")
-        let m2 = msg("second")
-        let m3 = msg("third")
+        let m1 = message("first")
+        let m2 = message("second")
+        let m3 = message("third")
 
         // Simulate: a flush popped [m1, m2, m3] synchronously, started its
         // await, and meanwhile the user queued "newcomer". On answerSupervisor
         // failure the failure branch prepends the popped batch.
-        formState.appendQueuedMessage(msg("newcomer"), for: 1)
+        formState.appendQueuedMessage(message("newcomer"), for: 1)
         formState.prependQueuedMessages([m1, m2, m3], for: 1)
 
         XCTAssertEqual(formState.queuedMessages(for: 1).map(\.text),
@@ -787,7 +787,7 @@ final class QuickCaptureBackstopBatchTests: NTMSOrchestratorTestBase, @unchecked
 
         let controller = QuickCaptureController(formState: QuickCaptureFormState())
         controller.store = sut
-        controller.formState.appendQueuedMessage(msg("plain text", target: roleID), for: taskID)
+        controller.formState.appendQueuedMessage(message("plain text", target: roleID), for: taskID)
 
         let errorsBefore = sut.errorSurfaceCount
         controller.tryFlushQueuedMessages()

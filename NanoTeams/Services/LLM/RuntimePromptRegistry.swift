@@ -307,10 +307,11 @@ enum RuntimePromptRegistry {
         rows.append(OneShotPrompt(file: "ComputerUseJudgeService.swift", label: "ComputerUseJudgeService.systemPrompt") {
             ComputerUseJudgeService.systemPrompt(policy: ComputerUsePolicy())
         })
-        rows.append(OneShotPrompt(file: "MCPJudgeService.swift", label: "MCPJudgeService.systemPrompt") {
+        // Both judges wrap their system prompt into `ChatMessage(role: .system, ...)` in `JudgeCall.swift`.
+        rows.append(OneShotPrompt(file: "JudgeCall.swift", label: "MCPJudgeService.systemPrompt") {
             MCPJudgeService.systemPrompt(strictness: .standard)
         })
-        rows.append(OneShotPrompt(file: "MacOSJudgeService.swift", label: "MacOSJudgeService.systemPrompt") {
+        rows.append(OneShotPrompt(file: "JudgeCall.swift", label: "MacOSJudgeService.systemPrompt") {
             MacOSJudgeService.systemPrompt(restrictionLevel: .standard)
         })
         rows.append(OneShotPrompt(file: "VisionAnalysisService.swift", label: "VisionAnalysisService.systemPrompt") {

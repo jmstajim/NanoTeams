@@ -106,21 +106,27 @@ nonisolated enum MCPToolDescriptorFactory {
         slug: MCPServerSlug,
         era: MCPProtocolEra?
     ) throws -> Outcome {
-        var descriptors: [MCPToolDescriptor] = []
+        var builder = CatalogueBuilder(slug: slug, era: era)
+        for raw in rawTools {
+            try builder.appendTool(raw)
+        }
+        for raw in rawResources {
+            try builder.appendResource(raw)
+        }
+        for raw in rawResourceTemplates {
+            try builder.appendResourceTemplate(raw)
+        }
+        return Outcome(descriptors: builder.descriptors, rejections: builder.rejections)
+    }
+
+    private struct RejectionTracker {
         var rejections: [Rejection] = []
-        var originalByModelFacingName: [String: String] = [:]
-        // First listed wins, whether or not the first entry itself projects: the listing is
-        // ambiguous either way, and offering a later entry would be choosing a text for the
-        // person. `listAllTools` joins the pages first, so a repeat on a later page is caught
-        // here too.
         var seenOriginalNames: Set<String> = []
-        // Each repeated name is reported once, and the nameless entries in one counted row at
-        // the first one's place — so no two rejections are equal (`Outcome.rejections`).
         var reportedRepeats: Set<String> = []
         var unnamedCount = 0
         var unnamedRow: Int?
 
-        func recordUnnamed() {
+        mutating func recordUnnamed() {
             unnamedCount += 1
             let row = Rejection(toolName: unnamedToolName, reason: unnamedReason(count: unnamedCount))
             if let unnamedRow {
@@ -131,182 +137,187 @@ nonisolated enum MCPToolDescriptorFactory {
             }
         }
 
-        for raw in rawTools {
-            guard let object = raw.objectValue, let originalName = object["name"]?.stringValue,
-                  !originalName.isEmpty else {
-                recordUnnamed()
-                continue
-            }
-            guard seenOriginalNames.insert(originalName).inserted else {
-                if reportedRepeats.insert(originalName).inserted {
-                    rejections.append(Rejection(toolName: originalName, reason: repeatedNameReason))
+        mutating func registerUniqueName(_ key: String) -> Bool {
+            guard seenOriginalNames.insert(key).inserted else {
+                if reportedRepeats.insert(key).inserted {
+                    rejections.append(Rejection(toolName: key, reason: repeatedNameReason))
                 }
-                continue
+                return false
             }
+            return true
+        }
+
+        mutating func reject(toolName: String, reason: String) {
+            rejections.append(Rejection(toolName: toolName, reason: reason))
+        }
+    }
+
+    private struct CatalogueBuilder {
+        let slug: MCPServerSlug
+        let era: MCPProtocolEra?
+        var descriptors: [MCPToolDescriptor] = []
+        var originalByModelFacingName: [String: String] = [:]
+        var tracker = RejectionTracker()
+
+        var rejections: [Rejection] { tracker.rejections }
+
+        private mutating func claimModelFacingName(_ modelFacingName: String, for originalKey: String) throws {
+            if let existing = originalByModelFacingName[modelFacingName], existing != originalKey {
+                throw CatalogueError.nameCollision(
+                    first: existing, second: originalKey, modelFacingName: modelFacingName)
+            }
+            originalByModelFacingName[modelFacingName] = originalKey
+        }
+
+        private mutating func rejectUnfoldableName(key: String) {
+            tracker.reject(
+                toolName: key,
+                reason: "The name has no letters or digits left after folding, so it cannot be written in a prompt.")
+        }
+
+        mutating func appendTool(_ raw: JSONValue) throws {
+            guard let object = raw.objectValue,
+                  let originalName = object["name"]?.stringValue,
+                  !originalName.isEmpty else {
+                tracker.recordUnnamed()
+                return
+            }
+            guard tracker.registerUniqueName(originalName) else { return }
             guard let modelFacingName = MCPToolNaming.modelFacingName(
                 slug: slug.rawValue, toolName: originalName) else {
-                rejections.append(Rejection(
-                    toolName: originalName,
-                    reason: "The name has no letters or digits left after folding, so it cannot be written in a prompt."))
-                continue
+                rejectUnfoldableName(key: originalName)
+                return
             }
-            // Ambiguity is a catalogue-level fact: with two tools behind one name the model
-            // cannot say which it meant, and picking either would be picking for it.
-            if let existing = originalByModelFacingName[modelFacingName], existing != originalName {
-                throw CatalogueError.nameCollision(
-                    first: existing, second: originalName, modelFacingName: modelFacingName)
-            }
-            originalByModelFacingName[modelFacingName] = originalName
-
+            try claimModelFacingName(modelFacingName, for: originalName)
             do {
                 descriptors.append(try descriptor(
-                    raw: raw, object: object, originalName: originalName, modelFacingName: modelFacingName,
-                    era: era))
+                    raw: raw, object: object, originalName: originalName,
+                    modelFacingName: modelFacingName, era: era))
             } catch let error as MCPSchemaProjectionError {
-                rejections.append(Rejection(toolName: originalName, reason: error.message))
+                tracker.reject(toolName: originalName, reason: error.message)
             } catch let error as MCPHeaderParamError {
-                rejections.append(Rejection(toolName: originalName, reason: error.message))
+                tracker.reject(toolName: originalName, reason: error.message)
             }
         }
 
-        for raw in rawResources {
+        mutating func appendResource(_ raw: JSONValue) throws {
             guard let object = raw.objectValue,
                   let uri = object["uri"]?.stringValue, !uri.isEmpty,
                   let name = object["name"]?.stringValue, !name.isEmpty else {
-                recordUnnamed()
-                continue
+                tracker.recordUnnamed()
+                return
             }
             let pinKey = "resource:\(uri)"
-            guard seenOriginalNames.insert(pinKey).inserted else {
-                if reportedRepeats.insert(pinKey).inserted {
-                    rejections.append(Rejection(toolName: pinKey, reason: repeatedNameReason))
-                }
-                continue
-            }
+            guard tracker.registerUniqueName(pinKey) else { return }
             guard let modelFacingName = MCPToolNaming.resourceModelFacingName(
                 slug: slug.rawValue, resourceName: name) else {
-                rejections.append(Rejection(
-                    toolName: pinKey,
-                    reason: "The name has no letters or digits left after folding, so it cannot be written in a prompt."))
-                continue
+                rejectUnfoldableName(key: pinKey)
+                return
             }
-            if let existing = originalByModelFacingName[modelFacingName], existing != pinKey {
-                throw CatalogueError.nameCollision(
-                    first: existing, second: pinKey, modelFacingName: modelFacingName)
-            }
-            originalByModelFacingName[modelFacingName] = pinKey
+            try claimModelFacingName(modelFacingName, for: pinKey)
             descriptors.append(resourceDescriptor(
                 raw: raw, object: object, pinKey: pinKey, name: name, modelFacingName: modelFacingName,
                 target: .staticResource(uri: uri),
                 inputSchema: JSONSchema.object(properties: [:])))
         }
 
-        for raw in rawResourceTemplates {
+        mutating func appendResourceTemplate(_ raw: JSONValue) throws {
             guard let object = raw.objectValue,
                   let uriTemplate = object["uriTemplate"]?.stringValue, !uriTemplate.isEmpty,
                   let name = object["name"]?.stringValue, !name.isEmpty else {
-                recordUnnamed()
-                continue
+                tracker.recordUnnamed()
+                return
             }
             let pinKey = "resource_template:\(uriTemplate)"
-            guard seenOriginalNames.insert(pinKey).inserted else {
-                if reportedRepeats.insert(pinKey).inserted {
-                    rejections.append(Rejection(toolName: pinKey, reason: repeatedNameReason))
-                }
-                continue
-            }
+            guard tracker.registerUniqueName(pinKey) else { return }
             guard let modelFacingName = MCPToolNaming.resourceModelFacingName(
                 slug: slug.rawValue, resourceName: name) else {
-                rejections.append(Rejection(
-                    toolName: pinKey,
-                    reason: "The name has no letters or digits left after folding, so it cannot be written in a prompt."))
-                continue
+                rejectUnfoldableName(key: pinKey)
+                return
             }
             let variables = MCPResourceTarget.variables(in: uriTemplate)
             if let badReason = hiddenVariableReason(in: variables) {
-                rejections.append(Rejection(toolName: pinKey, reason: badReason))
-                continue
+                tracker.reject(toolName: pinKey, reason: badReason)
+                return
             }
-            if let existing = originalByModelFacingName[modelFacingName], existing != pinKey {
-                throw CatalogueError.nameCollision(
-                    first: existing, second: pinKey, modelFacingName: modelFacingName)
-            }
-            originalByModelFacingName[modelFacingName] = pinKey
+            try claimModelFacingName(modelFacingName, for: pinKey)
             let schema = templateInputSchema(uriTemplate: uriTemplate, variables: variables)
             descriptors.append(resourceDescriptor(
                 raw: raw, object: object, pinKey: pinKey, name: name, modelFacingName: modelFacingName,
                 target: .template(uriTemplate: uriTemplate, variables: variables),
                 inputSchema: schema))
         }
-
-        return Outcome(descriptors: descriptors, rejections: rejections)
     }
 
     /// Projects `prompts/list` entries into reviewable `MCPPromptDescriptor`s and rejections.
     static func buildPrompts(rawPrompts: [JSONValue], slug: MCPServerSlug) -> PromptOutcome {
         _ = slug
-        var prompts: [MCPPromptDescriptor] = []
-        var rejections: [Rejection] = []
-        var seenNames: Set<String> = []
-        var reportedRepeats: Set<String> = []
-        var unnamedCount = 0
-        var unnamedRow: Int?
-
+        var builder = PromptCatalogueBuilder()
         for raw in rawPrompts {
+            builder.append(raw)
+        }
+        return PromptOutcome(prompts: builder.prompts, rejections: builder.tracker.rejections)
+    }
+
+    private struct PromptCatalogueBuilder {
+        var prompts: [MCPPromptDescriptor] = []
+        var tracker = RejectionTracker()
+
+        mutating func append(_ raw: JSONValue) {
             guard let object = raw.objectValue,
                   let promptName = object["name"]?.stringValue, !promptName.isEmpty else {
-                unnamedCount += 1
-                let row = Rejection(toolName: unnamedToolName, reason: unnamedReason(count: unnamedCount))
-                if let unnamedRow {
-                    rejections[unnamedRow] = row
-                } else {
-                    unnamedRow = rejections.count
-                    rejections.append(row)
-                }
-                continue
+                tracker.recordUnnamed()
+                return
             }
-            guard seenNames.insert(promptName).inserted else {
-                if reportedRepeats.insert(promptName).inserted {
-                    rejections.append(Rejection(toolName: promptName, reason: repeatedNameReason))
-                }
-                continue
+            guard tracker.registerUniqueName(promptName) else { return }
+            switch parsePromptArguments(from: object["arguments"]?.arrayValue) {
+            case .failure(let reason):
+                tracker.reject(toolName: promptName, reason: reason)
+            case .success(let parsedArgs):
+                prompts.append(makePromptDescriptor(
+                    raw: raw, object: object, promptName: promptName, arguments: parsedArgs))
             }
-            var parsedArgs: [MCPPromptDescriptor.Argument] = []
-            var rejectedReason: String?
-            if let rawArgs = object["arguments"]?.arrayValue {
-                for rawArg in rawArgs {
-                    guard let argObj = rawArg.objectValue,
-                          let argName = argObj["name"]?.stringValue, !argName.isEmpty else { continue }
-                    if MCPTextSanitizer.containsStrippedCharacters(argName) {
-                        rejectedReason = "Argument “\(MCPTextSanitizer.visibleLine(argName))” contains hidden characters."
-                        break
-                    }
-                    let argDesc = MCPTextSanitizer.sanitize(argObj["description"]?.stringValue ?? "")
-                    let isRequired = argObj["required"]?.boolValue ?? false
-                    parsedArgs.append(MCPPromptDescriptor.Argument(
-                        name: argName, description: argDesc, isRequired: isRequired))
-                }
-            }
-            if let rejectedReason {
-                rejections.append(Rejection(toolName: promptName, reason: rejectedReason))
-                continue
-            }
-            let rawTitle = object["title"]?.stringValue ?? promptName
-            let cleanedTitle = MCPTextSanitizer.singleLine(rawTitle)
-            let displayTitle = cleanedTitle.isEmpty ? promptName : cleanedTitle
-            let displayDescription = MCPTextSanitizer.sanitize(object["description"]?.stringValue ?? "")
-            let pinKey = "prompt:\(promptName)"
-            prompts.append(MCPPromptDescriptor(
-                pinKey: pinKey,
-                promptName: promptName,
-                displayTitle: displayTitle,
-                displayDescription: displayDescription,
-                arguments: parsedArgs,
-                pinHash: MCPPinHasher.hash(rawTool: raw),
-                rawPrompt: raw,
-                strippedHiddenCharacters: MCPTextSanitizer.containsStrippedCharacters(in: raw)))
         }
-        return PromptOutcome(prompts: prompts, rejections: rejections)
+    }
+
+    private enum PromptArgumentsOutcome {
+        case success([MCPPromptDescriptor.Argument])
+        case failure(String)
+    }
+
+    private static func parsePromptArguments(from rawArgs: [JSONValue]?) -> PromptArgumentsOutcome {
+        guard let rawArgs else { return .success([]) }
+        var parsedArgs: [MCPPromptDescriptor.Argument] = []
+        for rawArg in rawArgs {
+            guard let argumentObject = rawArg.objectValue,
+                  let argName = argumentObject["name"]?.stringValue, !argName.isEmpty else { continue }
+            if MCPTextSanitizer.containsStrippedCharacters(argName) {
+                return .failure("Argument “\(MCPTextSanitizer.visibleLine(argName))” contains hidden characters.")
+            }
+            let argumentDescription = MCPTextSanitizer.sanitize(argumentObject["description"]?.stringValue ?? "")
+            let isRequired = argumentObject["required"]?.boolValue ?? false
+            parsedArgs.append(MCPPromptDescriptor.Argument(
+                name: argName, description: argumentDescription, isRequired: isRequired))
+        }
+        return .success(parsedArgs)
+    }
+
+    private static func makePromptDescriptor(
+        raw: JSONValue,
+        object: [String: JSONValue],
+        promptName: String,
+        arguments: [MCPPromptDescriptor.Argument]
+    ) -> MCPPromptDescriptor {
+        let cleanedTitle = MCPTextSanitizer.singleLine(object["title"]?.stringValue ?? promptName)
+        return MCPPromptDescriptor(
+            pinKey: "prompt:\(promptName)",
+            promptName: promptName,
+            displayTitle: cleanedTitle.isEmpty ? promptName : cleanedTitle,
+            displayDescription: MCPTextSanitizer.sanitize(object["description"]?.stringValue ?? ""),
+            arguments: arguments,
+            pinHash: MCPPinHasher.hash(rawTool: raw),
+            rawPrompt: raw,
+            strippedHiddenCharacters: MCPTextSanitizer.containsStrippedCharacters(in: raw))
     }
 
     private static func resourceDescriptor(
@@ -473,40 +484,75 @@ nonisolated enum MCPToolDescriptorFactory {
         in inputSchema: JSONValue
     ) -> [(path: [String]?, trail: [String], schema: [String: JSONValue])] {
         var found: [(path: [String]?, trail: [String], schema: [String: JSONValue])] = []
-        // `path` is the property chain when every step so far was a `properties` key, and nil
-        // once a step was anything else; `trail` is where the node is, for a refusal to name.
-        var stack: [(path: [String]?, trail: [String], node: JSONValue)] = [([], [], inputSchema)]
-        while let (path, trail, node) = stack.popLast() {
-            guard case .object(let schema) = node else { continue }
+        var stack: [SchemaWalkEntry] = [SchemaWalkEntry(path: [], trail: [], node: inputSchema)]
+        while let entry = stack.popLast() {
+            guard case .object(let schema) = entry.node else { continue }
             if schema[MCPHeaderParam.schemaKey] != nil {
-                found.append((path, trail, schema))
+                found.append((entry.path, entry.trail, schema))
             }
-            for keyword in schema.keys.sorted().reversed() {
-                guard let value = schema[keyword] else { continue }
-                if keyword == "properties" {
-                    guard case .object(let properties) = value else { continue }
-                    for name in properties.keys.sorted().reversed() {
-                        guard let sub = properties[name] else { continue }
-                        stack.append((path.map { $0 + [name] }, trail + [keyword, name], sub))
-                    }
-                } else if subschemaKeywords.contains(keyword) {
-                    switch value {
-                    case .object(let object) where mapSubschemaKeywords.contains(keyword):
-                        for name in object.keys.sorted().reversed() {
-                            guard let sub = object[name] else { continue }
-                            stack.append((nil, trail + [keyword, name], sub))
-                        }
-                    case .array(let list):
-                        for (index, sub) in list.enumerated().reversed() {
-                            stack.append((nil, trail + [keyword, String(index)], sub))
-                        }
-                    default:
-                        stack.append((nil, trail + [keyword], value))
-                    }
-                }
-            }
+            pushSchemaChildren(of: schema, from: entry, onto: &stack)
         }
         return found
+    }
+
+    private struct SchemaWalkEntry {
+        let path: [String]?
+        let trail: [String]
+        let node: JSONValue
+    }
+
+    private static func pushSchemaChildren(
+        of schema: [String: JSONValue],
+        from entry: SchemaWalkEntry,
+        onto stack: inout [SchemaWalkEntry]
+    ) {
+        for keyword in schema.keys.sorted().reversed() {
+            guard let value = schema[keyword] else { continue }
+            if keyword == "properties" {
+                pushPropertyChildren(value: value, keyword: keyword, from: entry, onto: &stack)
+            } else if subschemaKeywords.contains(keyword) {
+                pushSubschemaChildren(value: value, keyword: keyword, trail: entry.trail, onto: &stack)
+            }
+        }
+    }
+
+    private static func pushPropertyChildren(
+        value: JSONValue,
+        keyword: String,
+        from entry: SchemaWalkEntry,
+        onto stack: inout [SchemaWalkEntry]
+    ) {
+        guard case .object(let properties) = value else { return }
+        for name in properties.keys.sorted().reversed() {
+            guard let subschema = properties[name] else { continue }
+            stack.append(SchemaWalkEntry(
+                path: entry.path.map { $0 + [name] },
+                trail: entry.trail + [keyword, name],
+                node: subschema
+            ))
+        }
+    }
+
+    private static func pushSubschemaChildren(
+        value: JSONValue,
+        keyword: String,
+        trail: [String],
+        onto stack: inout [SchemaWalkEntry]
+    ) {
+        switch value {
+        case .object(let object) where mapSubschemaKeywords.contains(keyword):
+            for name in object.keys.sorted().reversed() {
+                guard let subschema = object[name] else { continue }
+                stack.append(SchemaWalkEntry(path: nil, trail: trail + [keyword, name], node: subschema))
+            }
+        case .array(let list):
+            for (index, subschema) in list.enumerated().reversed() {
+                stack.append(SchemaWalkEntry(
+                    path: nil, trail: trail + [keyword, String(index)], node: subschema))
+            }
+        default:
+            stack.append(SchemaWalkEntry(path: nil, trail: trail + [keyword], node: value))
+        }
     }
 
     /// The header parameters of the annotated properties, checked in path order — or the reason

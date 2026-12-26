@@ -61,10 +61,7 @@ nonisolated enum JSONCoderFactory {
     /// Every other persisted file keeps
     /// `makePersistenceEncoder()`: those are diffed, inspected by hand, and small.
     static func makeCompactPersistenceEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = dateEncodingStrategy
-        return encoder
+        makeJSONLEncoder()
     }
 
     /// Export encoder: prettyPrinted + sortedKeys + ISO 8601 dates.

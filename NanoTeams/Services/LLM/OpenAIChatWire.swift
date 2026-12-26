@@ -181,11 +181,11 @@ nonisolated enum OpenAIChatWire {
             }
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let message = try c.decodeIfPresent(String.self, forKey: .message)
-            let type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+            let type: String? = c.decodeOptional(forKey: .type)
             // OpenAI's own servers send `code` as a string or as null; a number is read too
             // rather than costing the envelope its message.
-            var code = (try? c.decodeIfPresent(String.self, forKey: .code)) ?? nil
-            if code == nil, let number = (try? c.decodeIfPresent(Int.self, forKey: .code)) ?? nil {
+            var code: String? = c.decodeOptional(forKey: .code)
+            if code == nil, let number: Int = c.decodeOptional(forKey: .code) {
                 code = String(number)
             }
             self.init(message: message, type: type, code: code)
@@ -231,10 +231,10 @@ nonisolated enum OpenAIChatWire {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             choices = try c.decodeIfPresent([Choice].self, forKey: .choices) ?? []
             // Telemetry: a mistyped count must not cost the chunk its delta.
-            usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
-            error = (try? c.decodeIfPresent(ErrorDetail.self, forKey: .error)) ?? nil
-            timings = (try? c.decodeIfPresent(Timings.self, forKey: .timings)) ?? nil
-            metrics = (try? c.decodeIfPresent(Metrics.self, forKey: .metrics)) ?? nil
+            usage = c.decodeOptional(forKey: .usage)
+            error = c.decodeOptional(forKey: .error)
+            timings = c.decodeOptional(forKey: .timings)
+            metrics = c.decodeOptional(forKey: .metrics)
         }
 
         struct Choice: Decodable {
@@ -249,7 +249,7 @@ nonisolated enum OpenAIChatWire {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 delta = try c.decodeIfPresent(Delta.self, forKey: .delta)
-                finishReason = (try? c.decodeIfPresent(String.self, forKey: .finishReason)) ?? nil
+                finishReason = c.decodeOptional(forKey: .finishReason)
             }
         }
 
@@ -274,7 +274,7 @@ nonisolated enum OpenAIChatWire {
                 reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
                 // Lenient: a call piece the server could not spell must not cost the content
                 // piece beside it.
-                toolCalls = (try? c.decodeIfPresent([ToolCallDelta].self, forKey: .toolCalls)) ?? nil
+                toolCalls = c.decodeOptional(forKey: .toolCalls)
             }
 
             /// Whichever reasoning field the chunk carried. Both at once is not a shape any
@@ -328,17 +328,17 @@ nonisolated enum OpenAIChatWire {
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                promptTokens = (try? c.decodeIfPresent(Int.self, forKey: .promptTokens)) ?? nil
-                completionTokens = (try? c.decodeIfPresent(Int.self, forKey: .completionTokens)) ?? nil
+                promptTokens = c.decodeOptional(forKey: .promptTokens)
+                completionTokens = c.decodeOptional(forKey: .completionTokens)
                 if let details = try? c.nestedContainer(keyedBy: DetailKeys.self, forKey: .completionTokensDetails) {
-                    reasoningTokens = (try? details.decodeIfPresent(Int.self, forKey: .reasoningTokens)) ?? nil
+                    reasoningTokens = details.decodeOptional(forKey: .reasoningTokens)
                 } else {
                     reasoningTokens = nil
                 }
                 if let details = try? c.nestedContainer(keyedBy: PromptDetailKeys.self, forKey: .promptTokensDetails) {
-                    cachedPromptTokens = (try? details.decodeIfPresent(Int.self, forKey: .cachedTokens)) ?? nil
-                    let lostState = (try? details.decodeIfPresent(Bool.self, forKey: .lostState)) ?? nil
-                    let reuseEnd = (try? details.decodeIfPresent(String.self, forKey: .reuseEnd)) ?? nil
+                    cachedPromptTokens = details.decodeOptional(forKey: .cachedTokens)
+                    let lostState: Bool? = details.decodeOptional(forKey: .lostState)
+                    let reuseEnd: String? = details.decodeOptional(forKey: .reuseEnd)
                     cacheStatement = (lostState == nil && reuseEnd == nil)
                         ? nil : ServerCacheStatement(lostState: lostState, reuseEnd: reuseEnd)
                 } else {
@@ -364,7 +364,7 @@ nonisolated enum OpenAIChatWire {
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                predictedPerSecond = (try? c.decodeIfPresent(Double.self, forKey: .predictedPerSecond)) ?? nil
+                predictedPerSecond = c.decodeOptional(forKey: .predictedPerSecond)
             }
         }
 
@@ -379,7 +379,7 @@ nonisolated enum OpenAIChatWire {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 if let latency = try? c.nestedContainer(keyedBy: LatencyKeys.self, forKey: .requestLatency) {
-                    wallMs = (try? latency.decodeIfPresent(Double.self, forKey: .wallMs)) ?? nil
+                    wallMs = latency.decodeOptional(forKey: .wallMs)
                 } else {
                     wallMs = nil
                 }

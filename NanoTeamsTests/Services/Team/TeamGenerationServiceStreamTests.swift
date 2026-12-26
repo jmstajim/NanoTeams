@@ -179,9 +179,9 @@ final class TeamGenerationServiceStreamTests: XCTestCase {
                 taskDescription: "x", config: LLMConfig(), client: stub
             )
             XCTFail("Empty roles in resolved tool call should throw, not silently fall through to content scan")
-        } catch let err as TeamGenerationService.GenerationError {
-            if case .invalidResponse = err { return }
-            XCTFail("Expected .invalidResponse, got \(err)")
+        } catch let error as TeamGenerationService.GenerationError {
+            if case .invalidResponse = error { return }
+            XCTFail("Expected .invalidResponse, got \(error)")
         } catch {
             XCTFail("Expected GenerationError.invalidResponse, got \(error)")
         }
@@ -291,11 +291,11 @@ final class TeamGenerationServiceStreamTests: XCTestCase {
         )
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertLessThan(elapsed, 0.5, "Deadline should abort well before the 1s stream finishes")
-        if case .failure(let err) = outcome.result {
+        if case .failure(let error) = outcome.result {
             XCTAssertTrue(
-                err.localizedDescription.contains("reasoning loop")
-                    || err.localizedDescription.contains("no content"),
-                "Expected reasoning-loop message — got: \(err.localizedDescription)"
+                error.localizedDescription.contains("reasoning loop")
+                    || error.localizedDescription.contains("no content"),
+                "Expected reasoning-loop message — got: \(error.localizedDescription)"
             )
         } else {
             XCTFail("Expected failure when deadline fires")

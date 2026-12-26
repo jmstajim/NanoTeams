@@ -5,107 +5,6 @@ import Synchronization
 #endif
 import UniformTypeIdentifiers
 
-// MARK: - Quick Capture Mode
-
-enum QuickCaptureMode {
-    /// Floating overlay panel (compact)
-    case overlay
-    /// Supervisor answer input — the overlay shows the questions waiting on this task, the
-    /// selected one's content, and the answer field.
-    ///
-    /// A SESSION and not a payload since 2026-09-10: with parallel roles (CLAUDE.md #45) a task
-    /// routinely parks two questions at once, and a panel carrying one of them had no route to
-    /// the others — answering the first was the only way to uncover the second.
-    case supervisorAnswer(session: SupervisorAnswerSession)
-    /// Task is running (LLM working) — overlay shows a loader
-    case taskWorking(roleName: String, isChatMode: Bool)
-    /// The task's run start is claimed but has not reached `engine.start()` yet — the
-    /// agent-instruction and role-skill rescans that feed the first prompt, then the
-    /// engine coming up.
-    ///
-    /// A CASE and not a flag on `.taskWorking` (CLAUDE.md #95): the two are mutually
-    /// exclusive, because "the engine is running" is exactly what this one is waiting
-    /// for, and this phase has no role to name — the engine has not picked one. A
-    /// `taskWorking(roleName:isChatMode:isInitializing:)` would have spelled the
-    /// impossible combination "initializing, by the Software Engineer".
-    ///
-    /// Everything a live-task mode does with the composer it does here identically —
-    /// ask through `liveTaskChatMode`, never by destructuring one of the two.
-    case taskInitializing(isChatMode: Bool)
-    /// Autovisor target is enabled and ready to receive a message (idle, parked on
-    /// `wait_for_events`, paused, or finished — no blocking `ask_supervisor_form` pending).
-    case autovisorReady(taskID: Int, lastMessage: String?)
-    /// Autovisor target is selected but unavailable (no real work folder, disabled, or external agent).
-    case autovisorUnavailable(reason: QuickCaptureAutovisorUnavailableReason)
-
-    /// A single waiting question, as a session of one.
-    ///
-    /// Kept as a named spelling rather than making every caller say
-    /// `.supervisorAnswer(session: SupervisorAnswerSession(single:))`: a surface that genuinely
-    /// has one payload — a preview, a test describing one question, a caller that already
-    /// picked — is describing a real session, not working around the case's shape. Pattern
-    /// matches bind the SESSION, so nothing that needs to know about the row can reach for this
-    /// by accident.
-    static func supervisorAnswer(payload: SupervisorAnswerPayload) -> QuickCaptureMode {
-        .supervisorAnswer(session: SupervisorAnswerSession(single: payload))
-    }
-
-    /// The questions this mode is answering, or nil for the modes that answer none.
-    nonisolated var answerSession: SupervisorAnswerSession? {
-        if case .supervisorAnswer(let session) = self { return session }
-        return nil
-    }
-
-    /// The chat-mode flag of the two modes that watch a LIVE task, or `nil` for the
-    /// modes that watch none.
-    ///
-    /// Six call sites used to ask this by destructuring `.taskWorking` alone — the
-    /// composer's bucket binding, the draft restore, the handoff, submit enablement.
-    /// Each would have been a place to forget `.taskInitializing`, and a guard placed at
-    /// some of N sites is a coincidence rather than a defence (CLAUDE.md #51). Asked
-    /// once, it cannot be forgotten once.
-
-    /// `nonisolated` because `QuickCapturePresentationPolicy` is: the policy is pure and
-    /// callable from tests without hopping to the main actor, and this accessor only
-    /// reads `self`. Pattern-matching the enum inline was nonisolated for free; a
-    /// computed property inherits the type's implicit `@MainActor` unless it says so.
-    nonisolated var liveTaskChatMode: Bool? {
-        switch self {
-        case .overlay, .supervisorAnswer, .autovisorReady, .autovisorUnavailable:
-            return nil
-        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
-            return isChatMode
-        }
-    }
-
-    /// Will the rendered form for this mode include a focusable text field?
-    /// Drives `QuickCapturePanel.show(expectsFocusableField:)` so the focus-
-    /// retry banner only surfaces when the absence-of-field IS a regression.
-    /// Loader-only working mode (non-chat) is the single legitimate "no field"
-    /// case — every other mode renders a `MessageComposer` and must focus it.
-    var expectsFocusableField: Bool {
-        switch self {
-        case .overlay, .supervisorAnswer, .autovisorReady:
-            return true
-        case .autovisorUnavailable:
-            return false
-        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
-            return isChatMode
-        }
-    }
-
-    var composerBindsAnswerBuckets: Bool {
-        switch self {
-        case .overlay, .autovisorUnavailable:
-            return false
-        case .supervisorAnswer, .autovisorReady:
-            return true
-        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
-            return isChatMode
-        }
-    }
-}
-
 // MARK: - Quick Capture Form View
 
 /// Shared form for creating tasks — used in both the floating overlay panel and in-app sheet.
@@ -258,7 +157,7 @@ struct QuickCaptureFormView: View {
         // `taskCreationBody` still pushes the composer to the bottom because
         // the VStack now accepts the proposed fill height.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         // Rounded surface fill (NOT a square `.background(Color)`): in the
         // QuickCapture NSPanel the window background is clear and this rounded
         // fill IS what paints the 4pt DS corners. A plain full-frame opaque
@@ -357,24 +256,8 @@ struct QuickCaptureFormView: View {
             // zero — its internal `ScrollView` still scrolls — instead of
             // the composer falling off the bottom edge. Removing this priority
             // re-introduces complaint #6 (composer goes missing on shrink).
-            MessageComposer(
-                text: $formState.answerText,
-                attachments: $formState.answerAttachments,
-                clips: $formState.answerClippedTexts,
-                showsSkillsPicker: true,
-                placeholder: "Type your answer...",
-                canSubmit: canSubmit,
-                isSubmitting: false,
-                onSubmit: onSubmit,
-                onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
-                onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
-                filePickerBinding: $isShowingFilePicker,
-                maxTextFieldHeight: taskFieldMaxHeight,
-                skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
-            ) {
-                quickCaptureSettingsMenu
-            }
-            .layoutPriority(1)
+            answerComposer(placeholder: "Type your answer...")
+                .layoutPriority(1)
         }
     }
 
@@ -391,24 +274,13 @@ struct QuickCaptureFormView: View {
         // scroll (CLAUDE.md Swift Style #50).
         Group {
             Spacer(minLength: 0)
-            MessageComposer(
+            quickCaptureComposer(
                 text: $formState.supervisorTask,
                 attachments: $formState.attachments,
                 clips: $formState.clippedTexts,
-                showsSkillsPicker: true,
                 placeholder: taskFieldPlaceholder,
-                canSubmit: canSubmit,
-                isSubmitting: false,
-                onSubmit: onSubmit,
-                onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
-                onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
-                filePickerBinding: $isShowingFilePicker,
-                autofocusOnAppear: true,
-                maxTextFieldHeight: taskFieldMaxHeight,
-                skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
-            ) {
-                quickCaptureSettingsMenu
-            }
+                autofocusOnAppear: true
+            )
         }
     }
 
@@ -425,7 +297,7 @@ struct QuickCaptureFormView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.trailing, Spacing.m + Spacing.xxs)
+                        .padding(.trailing, Spacing.medium + Spacing.xxs)
                 }
                 .frame(maxHeight: .infinity)
             } else {
@@ -445,24 +317,7 @@ struct QuickCaptureFormView: View {
                     queuedBadge(taskID: taskID)
                 }
 
-                MessageComposer(
-                    text: $formState.answerText,
-                    attachments: $formState.answerAttachments,
-                    clips: $formState.answerClippedTexts,
-                    showsSkillsPicker: true,
-                    placeholder: "Message Autovisor...",
-                    canSubmit: canSubmit,
-                    isSubmitting: false,
-                    onSubmit: onSubmit,
-                    onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
-                    onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
-                    filePickerBinding: $isShowingFilePicker,
-                    autofocusOnAppear: true,
-                    maxTextFieldHeight: taskFieldMaxHeight,
-                    skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
-                ) {
-                    quickCaptureSettingsMenu
-                }
+                answerComposer(placeholder: "Message Autovisor...", autofocusOnAppear: true)
             }
             .layoutPriority(1)
         }
@@ -480,7 +335,7 @@ struct QuickCaptureFormView: View {
                 .foregroundStyle(Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 if reason == .disabled {
                     Button("Turn On") {
                         Task {
@@ -525,7 +380,7 @@ struct QuickCaptureFormView: View {
     }
 
     private var targetSwitcher: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             ForEach(QuickCaptureTarget.allCases, id: \.self) { target in
                 let isSelected = target == selectedTarget
                 let isHovered = hoveredTarget == target
@@ -550,7 +405,11 @@ struct QuickCaptureFormView: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
-                    hoveredTarget = hovering ? target : (hoveredTarget == target ? nil : hoveredTarget)
+                    if hovering {
+                        hoveredTarget = target
+                    } else if hoveredTarget == target {
+                        hoveredTarget = nil
+                    }
                 }
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
@@ -558,7 +417,7 @@ struct QuickCaptureFormView: View {
     }
 
     private func overlayHeaderRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .center, spacing: Spacing.s) {
+        HStack(alignment: .center, spacing: Spacing.small) {
             content()
                 .layoutPriority(1)
             Spacer(minLength: 0)
@@ -727,7 +586,7 @@ struct QuickCaptureFormView: View {
     }
 
     private func workingHeader(caption: String) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text(caption)
                 .font(Typography.termMd)
                 .foregroundStyle(Colors.textSecondary)
@@ -740,7 +599,7 @@ struct QuickCaptureFormView: View {
         // regardless of whether a preview line is currently visible.
         // `previewLineHeight` is a `@ScaledMetric` property on the view so Dynamic Type
         // grows the reserve in lockstep with the preview Text's `.caption` font.
-        let previewGap: CGFloat = Spacing.m
+        let previewGap: CGFloat = Spacing.medium
 
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
@@ -763,8 +622,8 @@ struct QuickCaptureFormView: View {
     /// Submit moves the draft into `formState.queuedChatMessages` and flushes
     /// automatically when the engine next reaches `.needsSupervisorInput`.
     private func chatWorkingBody(taskID: Int) -> some View {
-        let previewGap: CGFloat = Spacing.m
-        let hasMacOSApprovals = !MacOSApprovalCardList
+        let previewGap: CGFloat = Spacing.medium
+        let hasMacOSApprovals = !ApprovalCardSupport
             .sortedRequests(for: taskID, from: store.macOSApprovalRequests)
             .isEmpty
 
@@ -795,25 +654,11 @@ struct QuickCaptureFormView: View {
                     queuedBadge(taskID: taskID)
                 }
 
-                MessageComposer(
-                    text: $formState.answerText,
-                    attachments: $formState.answerAttachments,
-                    clips: $formState.answerClippedTexts,
-                    showsSkillsPicker: true,
+                answerComposer(
                     placeholder: formState.hasQueuedMessage(for: taskID)
                         ? "Replace queued message..."
-                        : "Type to queue a message...",
-                    canSubmit: canSubmit,
-                    isSubmitting: false,
-                    onSubmit: onSubmit,
-                    onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
-                    onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
-                    filePickerBinding: $isShowingFilePicker,
-                    maxTextFieldHeight: taskFieldMaxHeight,
-                    skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
-                ) {
-                    quickCaptureSettingsMenu
-                }
+                        : "Type to queue a message..."
+                )
             }
         }
     }
@@ -848,7 +693,7 @@ struct QuickCaptureFormView: View {
             .accessibilityLabel("Discard queued message")
             .help("Discard the queued message")
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .background(
             Rectangle()
@@ -879,7 +724,7 @@ struct QuickCaptureFormView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .animation(nil, value: line)
         }
     }
@@ -1072,8 +917,8 @@ struct QuickCaptureFormView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // Keep trailing tags (`PICK ONE` / `PICK ANY` / `FREE TEXT`) clear of the macOS
             // overlay scrollbar track when the questionnaire overflows vertically.
-            .padding(.trailing, Spacing.m + Spacing.xxs)
-            .padding(.bottom, Spacing.s)
+            .padding(.trailing, Spacing.medium + Spacing.xxs)
+            .padding(.bottom, Spacing.small)
         }
         .frame(maxHeight: .infinity)
     }
@@ -1094,6 +939,46 @@ struct QuickCaptureFormView: View {
     private func handleCancel() { dictation.flushAndThen(onCancel) }
 
     // MARK: - Settings Menu
+
+    private func answerComposer(
+        placeholder: String,
+        autofocusOnAppear: Bool = false
+    ) -> some View {
+        quickCaptureComposer(
+            text: $formState.answerText,
+            attachments: $formState.answerAttachments,
+            clips: $formState.answerClippedTexts,
+            placeholder: placeholder,
+            autofocusOnAppear: autofocusOnAppear
+        )
+    }
+
+    private func quickCaptureComposer(
+        text: Binding<String>,
+        attachments: Binding<[StagedAttachment]>,
+        clips: Binding<[Clip]>,
+        placeholder: String,
+        autofocusOnAppear: Bool = false
+    ) -> some View {
+        MessageComposer(
+            text: text,
+            attachments: attachments,
+            clips: clips,
+            showsSkillsPicker: true,
+            placeholder: placeholder,
+            canSubmit: canSubmit,
+            isSubmitting: false,
+            onSubmit: onSubmit,
+            onStageAttachment: { url in store.stageAttachment(url: url, draftID: activeDraftID) },
+            onRemoveAttachment: { attachment in store.removeStagedAttachment(attachment) },
+            filePickerBinding: $isShowingFilePicker,
+            autofocusOnAppear: autofocusOnAppear,
+            maxTextFieldHeight: taskFieldMaxHeight,
+            skillsProjectRoot: store.hasRealWorkFolder ? store.workFolderURL : nil
+        ) {
+            quickCaptureSettingsMenu
+        }
+    }
 
     private var quickCaptureSettingsMenu: some View {
         let controller = QuickCaptureController.shared

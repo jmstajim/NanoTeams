@@ -458,6 +458,66 @@ nonisolated enum MacOSAdapterHelpers {
         return all.filter { wanted.contains($0.title.lowercased()) }.map(\.id)
     }
 
+    static func prepareWritableUpdate<Item>(
+        ensureAccess: () async throws -> Void,
+        fetchItem: () async -> Item?,
+        entity: String,
+        id: String,
+        containerName: (Item) -> String,
+        requestedContainerName: String?,
+        fetchContainers: () async -> [EventKitContainerSnapshot],
+        defaultContainer: @autoclosure () async -> EventKitContainerSnapshot?,
+        kind: String,
+        defaultOperation: String
+    ) async throws -> (existing: Item, targetContainer: EventKitContainerSnapshot) {
+        try await ensureAccess()
+        guard let existing = await fetchItem() else {
+            throw MacOSAdapterError.notFound(entity: entity, id: id)
+        }
+        let containers = await fetchContainers()
+        let targetContainer = try await resolveWritableTargetContainer(
+            existingName: containerName(existing),
+            requestedName: requestedContainerName,
+            containers: containers,
+            fallback: await defaultContainer(),
+            kind: kind,
+            defaultOperation: defaultOperation
+        )
+        return (existing, targetContainer)
+    }
+
+    static func resolveWritableTargetContainer(
+        existingName: String,
+        requestedName: String?,
+        containers: [EventKitContainerSnapshot],
+        fallback: @autoclosure () async -> EventKitContainerSnapshot?,
+        kind: String,
+        defaultOperation: String
+    ) async throws -> EventKitContainerSnapshot {
+        // Always guard the source container even when moving the item to another container.
+        let source = containerByName(existingName, in: containers)
+        if let source, !source.allowsModifications {
+            throw MacOSAdapterError.readOnlyContainer(name: source.title)
+        }
+        if let requestedName {
+            let target = try pickContainer(
+                all: containers,
+                fallback: await fallback(),
+                name: requestedName,
+                kind: kind,
+                defaultOperation: defaultOperation
+            )
+            guard target.allowsModifications else {
+                throw MacOSAdapterError.readOnlyContainer(name: target.title)
+            }
+            return target
+        }
+        if let source {
+            return source
+        }
+        throw MacOSAdapterError.containerNotFound(kind: kind, name: existingName)
+    }
+
     static func pickContainer(
         all: [EventKitContainerSnapshot],
         fallback: EventKitContainerSnapshot?,
@@ -659,41 +719,26 @@ nonisolated struct EventKitCalendarAdapter: MacOSCalendarAdapter {
                 throw MacOSAdapterError.operationFailed(operation: "save calendar event")
             }
             return saved
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "save calendar event")
         }
     }
 
     func updateEvent(id: String, patch: MacOSEventPatch) async throws -> MacOSEventRecord {
-        try await ensureFullAccess()
-        guard let existing = await backend.fetchEvent(id: id) else {
-            throw MacOSAdapterError.notFound(entity: "Calendar event", id: id)
-        }
-        let containers = await backend.fetchContainers(for: .event)
-        // Always guard the source calendar even when moving the event to another calendar.
-        let sourceCal = MacOSAdapterHelpers.containerByName(existing.calendarName, in: containers)
-        if let sourceCal, !sourceCal.allowsModifications {
-            throw MacOSAdapterError.readOnlyContainer(name: sourceCal.title)
-        }
-        let targetCal: EventKitContainerSnapshot
-        if let newCalName = patch.calendarName {
-            targetCal = try MacOSAdapterHelpers.pickContainer(
-                all: containers,
-                fallback: await backend.defaultContainer(for: .event),
-                name: newCalName,
-                kind: "Calendar",
-                defaultOperation: "resolve default calendar"
-            )
-            guard targetCal.allowsModifications else {
-                throw MacOSAdapterError.readOnlyContainer(name: targetCal.title)
-            }
-        } else if let sourceCal {
-            targetCal = sourceCal
-        } else {
-            throw MacOSAdapterError.containerNotFound(kind: "Calendar", name: existing.calendarName)
-        }
+        let (existing, targetCal) = try await MacOSAdapterHelpers.prepareWritableUpdate(
+            ensureAccess: ensureFullAccess,
+            fetchItem: { await backend.fetchEvent(id: id) },
+            entity: "Calendar event",
+            id: id,
+            containerName: \.calendarName,
+            requestedContainerName: patch.calendarName,
+            fetchContainers: { await backend.fetchContainers(for: .event) },
+            defaultContainer: await backend.defaultContainer(for: .event),
+            kind: "Calendar",
+            defaultOperation: "resolve default calendar"
+        )
         let newStart = patch.startDate ?? existing.startDate
         let newEnd = patch.endDate ?? existing.endDate
         guard newEnd >= newStart else { throw MacOSAdapterError.invalidDateRange }
@@ -718,8 +763,8 @@ nonisolated struct EventKitCalendarAdapter: MacOSCalendarAdapter {
                 throw MacOSAdapterError.notFound(entity: "Calendar event", id: id)
             }
             return updated
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "update calendar event")
         }
@@ -739,8 +784,8 @@ nonisolated struct EventKitCalendarAdapter: MacOSCalendarAdapter {
             guard try await backend.removeEvent(id: id) else {
                 throw MacOSAdapterError.notFound(entity: "Calendar event", id: id)
             }
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "delete calendar event")
         }
@@ -813,29 +858,39 @@ nonisolated struct EventKitRemindersAdapter: MacOSRemindersAdapter {
         try await ensureFullAccess()
         let ids = MacOSAdapterHelpers.resolveContainerIDs(
             all: await backend.fetchContainers(for: .reminder), names: listNames)
-        // Never pass an empty non-nil array to EventKit: `predicateForReminders` treats `[]` as all lists.
         if let ids, ids.isEmpty { return [] }
         let fetched = await backend.fetchReminders(
             calendarIDs: ids, includeCompleted: includeCompleted, dueStart: dueStart, dueEnd: dueEnd)
         return fetched
-            .filter { record in
-                if !includeCompleted, record.isCompleted { return false }
-                if dueStart != nil || dueEnd != nil {
-                    guard let due = record.dueDate else { return false }
-                    if let dueStart, due < dueStart { return false }
-                    if let dueEnd, due > dueEnd { return false }
-                }
-                return true
+            .filter {
+                Self.matchesReminderFilter(
+                    $0, includeCompleted: includeCompleted, dueStart: dueStart, dueEnd: dueEnd)
             }
-            .sorted { lhs, rhs in
-                switch (lhs.dueDate, rhs.dueDate) {
-                case (let a?, let b?): return a < b
-                case (_?, nil): return true
-                case (nil, _?): return false
-                case (nil, nil):
-                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-                }
-            }
+            .sorted(by: Self.compareReminders)
+    }
+
+    private static func matchesReminderFilter(
+        _ record: MacOSReminderRecord,
+        includeCompleted: Bool,
+        dueStart: Date?,
+        dueEnd: Date?
+    ) -> Bool {
+        if !includeCompleted, record.isCompleted { return false }
+        guard dueStart != nil || dueEnd != nil else { return true }
+        guard let due = record.dueDate else { return false }
+        if let dueStart, due < dueStart { return false }
+        if let dueEnd, due > dueEnd { return false }
+        return true
+    }
+
+    private static func compareReminders(_ lhs: MacOSReminderRecord, _ rhs: MacOSReminderRecord) -> Bool {
+        switch (lhs.dueDate, rhs.dueDate) {
+        case (let firstDue?, let secondDue?): return firstDue < secondDue
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil):
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
     }
 
     func searchReminders(query: String, listNames: [String]?, includeCompleted: Bool) async throws -> [MacOSReminderRecord] {
@@ -874,41 +929,26 @@ nonisolated struct EventKitRemindersAdapter: MacOSRemindersAdapter {
                 throw MacOSAdapterError.operationFailed(operation: "save reminder")
             }
             return saved
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "save reminder")
         }
     }
 
     func updateReminder(id: String, patch: MacOSReminderPatch) async throws -> MacOSReminderRecord {
-        try await ensureFullAccess()
-        guard let existing = await backend.fetchReminder(id: id) else {
-            throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
-        }
-        let containers = await backend.fetchContainers(for: .reminder)
-        // Always guard the source list even when moving the reminder to another list.
-        let sourceList = MacOSAdapterHelpers.containerByName(existing.listName, in: containers)
-        if let sourceList, !sourceList.allowsModifications {
-            throw MacOSAdapterError.readOnlyContainer(name: sourceList.title)
-        }
-        let targetList: EventKitContainerSnapshot
-        if let newListName = patch.listName {
-            targetList = try MacOSAdapterHelpers.pickContainer(
-                all: containers,
-                fallback: await backend.defaultContainer(for: .reminder),
-                name: newListName,
-                kind: "Reminder list",
-                defaultOperation: "resolve default reminder list"
-            )
-            guard targetList.allowsModifications else {
-                throw MacOSAdapterError.readOnlyContainer(name: targetList.title)
-            }
-        } else if let sourceList {
-            targetList = sourceList
-        } else {
-            throw MacOSAdapterError.containerNotFound(kind: "Reminder list", name: existing.listName)
-        }
+        let (existing, targetList) = try await MacOSAdapterHelpers.prepareWritableUpdate(
+            ensureAccess: ensureFullAccess,
+            fetchItem: { await backend.fetchReminder(id: id) },
+            entity: "Reminder",
+            id: id,
+            containerName: \.listName,
+            requestedContainerName: patch.listName,
+            fetchContainers: { await backend.fetchContainers(for: .reminder) },
+            defaultContainer: await backend.defaultContainer(for: .reminder),
+            kind: "Reminder list",
+            defaultOperation: "resolve default reminder list"
+        )
         let dueDate: Date? = patch.clearDueDate ? nil : (patch.dueDate ?? existing.dueDate)
         let notes = patch.notes.map { $0.isEmpty ? nil : $0 } ?? existing.notes
         let isCompleted = patch.isCompleted ?? existing.isCompleted
@@ -927,8 +967,8 @@ nonisolated struct EventKitRemindersAdapter: MacOSRemindersAdapter {
                 throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
             }
             return updated
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "update reminder")
         }
@@ -952,8 +992,8 @@ nonisolated struct EventKitRemindersAdapter: MacOSRemindersAdapter {
             guard try await backend.removeReminder(id: id) else {
                 throw MacOSAdapterError.notFound(entity: "Reminder", id: id)
             }
-        } catch let err as MacOSAdapterError {
-            throw err
+        } catch let error as MacOSAdapterError {
+            throw error
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "delete reminder")
         }
@@ -1019,7 +1059,7 @@ nonisolated struct ContactsStoreAdapter: MacOSContactsAdapter {
         try await ensureReadAccess()
         do {
             return try await backend.fetchContactDetail(id: id)
-        } catch let err as CNError where err.code == .recordDoesNotExist {
+        } catch let error as CNError where error.code == .recordDoesNotExist {
             return nil
         } catch {
             throw MacOSAdapterError.operationFailed(operation: "read contact")
@@ -1183,9 +1223,9 @@ private actor SystemContactsStore: ContactsStoreBackend {
 
     func fetchContactSummaries() throws -> [MacOSContactSummary] {
         var out: [MacOSContactSummary] = []
-        let req = CNContactFetchRequest(keysToFetch: ContactsStoreAdapter.makeSummaryKeys())
-        req.sortOrder = .userDefault
-        try store.enumerateContacts(with: req) { contact, _ in out.append(ContactsStoreAdapter.mapSummary(contact)) }
+        let request = CNContactFetchRequest(keysToFetch: ContactsStoreAdapter.makeSummaryKeys())
+        request.sortOrder = .userDefault
+        try store.enumerateContacts(with: request) { contact, _ in out.append(ContactsStoreAdapter.mapSummary(contact)) }
         return out
     }
 

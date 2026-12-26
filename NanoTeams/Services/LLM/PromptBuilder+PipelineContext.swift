@@ -48,93 +48,92 @@ nonisolated extension PromptBuilder {
         // later roles.
         let inFlightStatuses: Set<StepStatus> = [.pending, .running]
 
-        for idx in 0..<upToStepIndex {
-            let step = run.steps[idx]
-
-            // Skip in-progress non-dependency parallel steps. Regression: Run 14
-            // UX Researcher drifted 67k+76k chars of thinking reasoning about
-            // PM's "Product Requirements Status: running" because it couldn't
-            // tell whether it needed to wait for / fetch the missing artifact.
-            // PR wasn't in UXR's required_artifacts, so pure noise.
-            //
-            // Filter intentionally narrow: in-flight (pending/ready/running) only.
-            // Failed/paused/needsSupervisorInput stay visible — silently dropping
-            // those would hide real upstream problems from downstream roles.
-            if let required = requiredArtifactNames,
-               step.role != .supervisor,
-               inFlightStatuses.contains(step.status),
-               !step.artifacts.contains(where: { required.contains($0.name) })
+        for index in 0..<upToStepIndex {
+            let step = run.steps[index]
+            if shouldSkipInFlightStep(
+                step, requiredArtifactNames: requiredArtifactNames, inFlightStatuses: inFlightStatuses)
             {
                 continue
             }
-
-            lines.append("")
-            let title = (step.title != step.role.displayName && !step.title.isEmpty)
-                ? ": \(step.title)" : ""
-            lines.append("### Step \(idx + 1) — \(step.role.displayName)\(title) — \(statusPhrase(step.status))")
-
-            // `Supervisor A:` is read by OTHER roles, so it may only carry what a Supervisor
-            // actually said. The `[ Ask as form ]` directive lives in the same field — it is
-            // the only channel a parked step has — but it is the app telling that role to
-            // re-ask, not a decision anyone made. To this summary it is an UNANSWERED
-            // question, which is also true: the role is still owed one.
-            let answer = step.lastSupervisorAskResolution == .questionnaireRequest
-                ? nil : step.effectiveSupervisorAnswer
-            if let q = step.supervisorQuestion, let a = answer, !q.isEmpty, !a.isEmpty {
-                lines.append("Supervisor Q: \(q)")
-                lines.append("Supervisor A: \(a)")
-            } else if let q = step.supervisorQuestion, !q.isEmpty {
-                lines.append("Supervisor Q: \(q)")
-            } else if let a = answer, !a.isEmpty {
-                lines.append("Supervisor A: \(a)")
-            }
-
-            // Filter out artifacts that are already shown as required artifacts
-            let artifactsToShow = step.artifacts.filter { !excludeArtifactNames.contains($0.name) }
-            if !artifactsToShow.isEmpty {
-                lines.append("### Artifacts")
-                for artifact in artifactsToShow {
-                    let shouldAutoInject = (step.role == .supervisor)
-
-                    if shouldAutoInject {
-                        lines.append("- \(artifact.name):")
-                        if let content = artifactReader(artifact),
-                           !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            // Same escape hardening as buildRequiredArtifactsSection:
-                            // fence outgrows any backtick run inside the body.
-                            let fence = artifactFence(for: content)
-                            lines.append(fence)
-                            lines.append(content)
-                            lines.append(fence)
-                        } else {
-                            lines.append("(content missing or unreadable)")
-                        }
-                    } else {
-                        var meta = "- \(artifact.name)"
-                        // Show the path the file tools accept (project-root-relative, with the
-                        // `.nanoteams/` prefix the sandbox resolves against) — NOT the bare
-                        // stored `relativePath`, which `read_file` would fail to resolve.
-                        // nil for internal/non-persisted artifacts (no readable reference).
-                        if let readable = artifact.llmReadablePath {
-                            meta += " (path: \(readable))"
-                        }
-                        lines.append(meta)
-                    }
-                }
-            }
-
-            if !step.amendments.isEmpty {
-                lines.append("Amendments: \(step.amendments.count)")
-                for amendment in step.amendments {
-                    lines.append("  - \(amendment.reason) [requested by \(amendment.requestedByRoleID), \(amendment.meetingDecision)]")
-                }
-            }
+            lines.append(contentsOf: pipelineStepLines(
+                step, stepNumber: index + 1,
+                artifactReader: artifactReader, excludeArtifactNames: excludeArtifactNames))
         }
 
         // Every step filtered out ⇒ no section at all, not an empty one.
         let body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return "" }
         return "## Prior Steps\n\n" + body
+    }
+
+    private static func shouldSkipInFlightStep(
+        _ step: StepExecution,
+        requiredArtifactNames: Set<String>?,
+        inFlightStatuses: Set<StepStatus>
+    ) -> Bool {
+        guard let required = requiredArtifactNames,
+              step.role != .supervisor,
+              inFlightStatuses.contains(step.status)
+        else { return false }
+        return !step.artifacts.contains(where: { required.contains($0.name) })
+    }
+
+    private static func pipelineStepLines(
+        _ step: StepExecution,
+        stepNumber: Int,
+        artifactReader: (Artifact) -> String?,
+        excludeArtifactNames: Set<String>
+    ) -> [String] {
+        var lines: [String] = [""]
+        let title = (step.title != step.role.displayName && !step.title.isEmpty)
+            ? ": \(step.title)" : ""
+        lines.append("### Step \(stepNumber) — \(step.role.displayName)\(title) — \(statusPhrase(step.status))")
+        appendSupervisorExchangeLines(from: step, into: &lines)
+
+        let artifactsToShow = step.artifacts.filter { !excludeArtifactNames.contains($0.name) }
+        if !artifactsToShow.isEmpty {
+            lines.append("### Artifacts")
+            for artifact in artifactsToShow {
+                lines.append(contentsOf: pipelineArtifactLines(
+                    artifact, autoInject: step.role == .supervisor, artifactReader: artifactReader))
+            }
+        }
+        if !step.amendments.isEmpty {
+            lines.append("Amendments: \(step.amendments.count)")
+            for amendment in step.amendments {
+                lines.append("  - \(amendment.reason) [requested by \(amendment.requestedByRoleID), \(amendment.meetingDecision)]")
+            }
+        }
+        return lines
+    }
+
+    private static func appendSupervisorExchangeLines(
+        from step: StepExecution, into lines: inout [String]
+    ) {
+        let answer = step.lastSupervisorAskResolution == .questionnaireRequest
+            ? nil : step.effectiveSupervisorAnswer
+        if let question = step.supervisorQuestion, !question.isEmpty {
+            lines.append("Supervisor Q: \(question)")
+        }
+        if let answer, !answer.isEmpty {
+            lines.append("Supervisor A: \(answer)")
+        }
+    }
+
+    private static func pipelineArtifactLines(
+        _ artifact: Artifact,
+        autoInject: Bool,
+        artifactReader: (Artifact) -> String?
+    ) -> [String] {
+        guard autoInject else {
+            let readableSuffix = artifact.llmReadablePath.map { " (path: \($0))" } ?? ""
+            return ["- \(artifact.name)\(readableSuffix)"]
+        }
+        guard let content = artifactReader(artifact),
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return ["- \(artifact.name):", "(content missing or unreadable)"] }
+        let fence = artifactFence(for: content)
+        return ["- \(artifact.name):", fence, content, fence]
     }
 
     /// Plain-words status for the model — `step.status.rawValue` leaked internal
@@ -214,43 +213,37 @@ nonisolated extension PromptBuilder {
             sections.append(SkillConstants.nestedBody(context, under: workFolderHeadingLevel))
         }
 
-        var injectedAnyInstructions = false
         if let snapshot = agentInstructions {
-            for file in snapshot.injectedFiles {
-                // Scanner stores trimmed non-empty content; the whitespace probe
-                // (O(1) for real content) is defense against hand-built values —
-                // no re-trim of a possibly-100KB string per render.
-                guard let content = file.injectedContent,
-                      content.contains(where: { !$0.isWhitespace }) else { continue }
-                // The CAV.6.2 hole itself: a `CLAUDE.md` in the work folder is
-                // third-party prose that rides every role's system prompt.
-                sections.append(
-                    "### Agent instructions (\(file.relativePath))\n\n"
-                        + SkillConstants.nestedBody(content, under: workFolderHeadingLevel + 1))
-                injectedAnyInstructions = true
-            }
-            let listed = snapshot.listedPaths
-            if !listed.isEmpty {
-                let bullets = listed.map { "- \($0)" }.joined(separator: "\n")
-                let lead = toolNames.contains(ToolNames.readFile)
-                    ? "Read with read_file when relevant:\n"
-                    : ""
-                sections.append("### Other agent instruction files\n\n\(lead)\(bullets)")
-            }
-            if injectedAnyInstructions {
-                sections.append(runnableCommandsSection(toolNames: toolNames))
-            }
+            appendAgentInstructionSections(snapshot: snapshot, toolNames: toolNames, to: &sections)
         }
 
         if sections.isEmpty {
-            return nil  // No useful work folder context to send
+            return nil
         }
-
-        // The name as a heading one level under the `## Work folder` carrier — the same
-        // level as `### Agent instructions (…)` beside it. Bold was chosen over a `Name:`
-        // label to avoid mixed label style, and was itself a second emphasis system in a
-        // repo-authored layer (R4.3.2) until 2026-09-07.
         return "### \(wf.name)\n\n\(sections.joined(separator: "\n\n"))"
+    }
+
+    private static func appendAgentInstructionSections(
+        snapshot: AgentInstructionsSnapshot, toolNames: Set<String>, to sections: inout [String]
+    ) {
+        var injectedAnyInstructions = false
+        for file in snapshot.injectedFiles {
+            guard let content = file.injectedContent,
+                  content.contains(where: { !$0.isWhitespace }) else { continue }
+            sections.append(
+                "### Agent instructions (\(file.relativePath))\n\n"
+                    + SkillConstants.nestedBody(content, under: workFolderHeadingLevel + 1))
+            injectedAnyInstructions = true
+        }
+        let listed = snapshot.listedPaths
+        if !listed.isEmpty {
+            let bullets = listed.map { "- \($0)" }.joined(separator: "\n")
+            let lead = toolNames.contains(ToolNames.readFile) ? "Read with read_file when relevant:\n" : ""
+            sections.append("### Other agent instruction files\n\n\(lead)\(bullets)")
+        }
+        if injectedAnyInstructions {
+            sections.append(runnableCommandsSection(toolNames: toolNames))
+        }
     }
 
     /// One line reconciling third-party instructions with the role's actual tools.

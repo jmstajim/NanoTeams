@@ -69,187 +69,150 @@ nonisolated struct VocabVectorIndexBuilder {
         force: Bool,
         progressHandler: @Sendable (BuildProgress) -> Void = { _ in }
     ) async throws -> BuildResult {
-
-        // 1. The vocabulary IS the target set — already filtered where the frequency was
-        //    known. Until 2026-09-11 the builder re-derived it from `searchIndex.postings`,
-        //    which is the only reason that 6.8 MB map had a second reader.
         let targetVocab = searchIndex.vocabulary
+        let diff = computeVocabDiff(
+            targetVocab: targetVocab, current: current, modelName: config.modelName, force: force)
+        if diff.added.isEmpty, diff.goneCount == 0, diff.staleFailedCount == 0, let current {
+            return BuildResult(
+                index: current, needsPersist: false, addedCount: 0,
+                removedCount: 0, failedCount: current.meta.failedTokens.count)
+        }
+        let embedded = try await embedAddedTokens(
+            diff.added, config: config, progressHandler: progressHandler)
+        guard let dims = resolveEmbeddingDimensions(embeddings: embedded.vectors, current: current) else {
+            return try emptyBuildResult(
+                searchIndex: searchIndex, modelName: config.modelName,
+                goneCount: diff.goneCount, failedTokens: embedded.failedTokens)
+        }
+        return try assembleBuiltIndex(
+            searchIndex: searchIndex, current: current, modelName: config.modelName,
+            reused: diff.reused, embeddings: embedded.vectors, dims: dims,
+            goneCount: diff.goneCount, failedTokens: embedded.failedTokens)
+    }
 
-        // 2. Compute diff against the existing index. Force clears the
-        //    reused-token set so every target token shows up as added.
+    private struct VocabDiff {
         let reused: Set<String>
         let added: [String]
         let goneCount: Int
-        if let current, !force, current.meta.modelName == config.modelName {
+        let staleFailedCount: Int
+    }
+
+    private func computeVocabDiff(
+        targetVocab: Set<String>, current: VocabVectorIndex?, modelName: String, force: Bool
+    ) -> VocabDiff {
+        let staleFailedCount = current.map {
+            Set($0.meta.failedTokens).subtracting(targetVocab).count
+        } ?? 0
+        if let current, !force, current.meta.modelName == modelName {
             let existing = Set(current.meta.tokenMap.keys)
-            reused = targetVocab.intersection(existing)
-            added = targetVocab.subtracting(existing).sorted()
-            goneCount = existing.subtracting(targetVocab).count
-        } else {
-            reused = []
-            added = targetVocab.sorted()
-            goneCount = current?.meta.tokenMap.count ?? 0
+            return VocabDiff(
+                reused: targetVocab.intersection(existing),
+                added: targetVocab.subtracting(existing).sorted(),
+                goneCount: existing.subtracting(targetVocab).count,
+                staleFailedCount: staleFailedCount)
         }
+        return VocabDiff(
+            reused: [],
+            added: targetVocab.sorted(),
+            goneCount: current?.meta.tokenMap.count ?? 0,
+            staleFailedCount: staleFailedCount)
+    }
 
-        // 3. Compute stale failedTokens — previous-run failures for tokens
-        //    that are no longer in the current vocab. Pruning them prevents
-        //    unbounded growth of `meta.failedTokens` on long-running projects
-        //    where transient failures accumulate for files that later get
-        //    deleted.
-        let staleFailedCount: Int = {
-            guard let current else { return 0 }
-            let allPreviousFailed = Set(current.meta.failedTokens)
-            return allPreviousFailed.subtracting(targetVocab).count
-        }()
-
-        // 4. Short-circuit when there's nothing to embed, nothing to prune
-        //    from tokenMap, AND no stale failedTokens — caller avoids the
-        //    atomic persist entirely.
-        if added.isEmpty, goneCount == 0, staleFailedCount == 0, let current {
-            return BuildResult(
-                index: current,
-                needsPersist: false,
-                addedCount: 0,
-                removedCount: 0,
-                failedCount: current.meta.failedTokens.count
-            )
-        }
-
-        // 5. Embed added tokens. Each batch is retried up to `batchRetries`
-        //    times; permanent failures land in `failedTokens` and the loop
-        //    continues.
+    private func embedAddedTokens(
+        _ added: [String], config: EmbeddingConfig, progressHandler: @Sendable (BuildProgress) -> Void
+    ) async throws -> (vectors: [String: [Float]], failedTokens: [String]) {
         progressHandler(BuildProgress(processed: 0, total: added.count, failed: 0))
         var embeddings: [String: [Float]] = [:]
         var failedTokens: [String] = []
-
-        // `config.batchSize > 0` is guaranteed by `EmbeddingConfig`'s init
-        // validation — no defensive `max(1, ...)` needed.
-        let batches = chunked(added, size: config.batchSize)
         var processed = 0
-        for batch in batches {
+        for batch in chunked(added, size: config.batchSize) {
             try Task.checkCancellation()
-            let vectors = try await embedBatchWithRetry(batch, config: config)
-            if let vectors {
-                for (token, vec) in zip(batch, vectors) {
-                    embeddings[token] = VectorMath.normalize(vec)
+            if let vectors = try await embedBatchWithRetry(batch, config: config) {
+                for (token, vector) in zip(batch, vectors) {
+                    embeddings[token] = VectorMath.normalize(vector)
                 }
                 processed += batch.count
             } else {
                 failedTokens.append(contentsOf: batch)
             }
             progressHandler(BuildProgress(
-                processed: processed,
-                total: added.count,
-                failed: failedTokens.count
-            ))
+                processed: processed, total: added.count, failed: failedTokens.count))
         }
+        return (embeddings, failedTokens)
+    }
 
-        // 5. Determine dims. Priority: first new embedding > existing index.
-        //    If neither is available (no added, no current), nothing to
-        //    persist — surface as "nothing changed" with an empty index.
-        let dims: Int
-        if let firstEmbed = embeddings.values.first {
-            dims = firstEmbed.count
-        } else if let current {
-            dims = current.meta.dims
-        } else {
-            let emptyMeta = try VocabVectorIndex.Meta(
-                generatedAt: Date(),
-                modelName: config.modelName,
-                dims: 0,
-                indexSignature: searchIndex.signature,
-                tokenMap: [:],
-                failedTokens: failedTokens
-            )
-            return BuildResult(
-                index: try VocabVectorIndex(meta: emptyMeta, vectors: []),
-                needsPersist: false,
-                addedCount: 0,
-                removedCount: goneCount,
-                failedCount: failedTokens.count
-            )
-        }
+    private func resolveEmbeddingDimensions(
+        embeddings: [String: [Float]], current: VocabVectorIndex?
+    ) -> Int? {
+        embeddings.values.first?.count ?? current?.meta.dims
+    }
 
-        // 6. Assemble the new index. Reused tokens first (stable sort by
-        //    token string), then newly embedded tokens. Row indices are
-        //    compact — 0, 1, 2... no holes.
-        let reusedSorted = reused.sorted()
-        let embeddedSorted = embeddings.keys.sorted()
-        let allTokens = reusedSorted + embeddedSorted
+    private func emptyBuildResult(
+        searchIndex: SearchIndex, modelName: String, goneCount: Int, failedTokens: [String]
+    ) throws -> BuildResult {
+        let emptyMeta = try VocabVectorIndex.Meta(
+            generatedAt: Date(), modelName: modelName, dims: 0,
+            indexSignature: searchIndex.signature, tokenMap: [:], failedTokens: failedTokens)
+        return BuildResult(
+            index: try VocabVectorIndex(meta: emptyMeta, vectors: []),
+            needsPersist: false, addedCount: 0, removedCount: goneCount,
+            failedCount: failedTokens.count)
+    }
+
+    private func assembleBuiltIndex(
+        searchIndex: SearchIndex,
+        current: VocabVectorIndex?,
+        modelName: String,
+        reused: Set<String>,
+        embeddings: [String: [Float]],
+        dims: Int,
+        goneCount: Int,
+        failedTokens: [String]
+    ) throws -> BuildResult {
+        let allTokens = reused.sorted() + embeddings.keys.sorted()
         var newVectors: [Float] = []
         newVectors.reserveCapacity(allTokens.count * dims)
         var newTokenMap: [String: Int] = [:]
-        // Tokens with no vector AT THIS RUN'S WIDTH. Re-queued as failures so
-        // the next build sees them in `added` and re-embeds them — see the
-        // `else` arm below for why they exist at all.
-        var droppedTokens: [String] = []
-        // Row indices must be compact (`Meta` validates the bijection onto
-        // `0..<count`), so the counter advances only on a token that is
-        // actually placed — `allTokens.enumerated()` would leave holes as soon
-        // as one token is dropped.
-        var row = 0
-        // New tokens that actually made it into the map. NOT `embeddings.count`:
-        // an embedding of the wrong width is dropped below, and counting it as
-        // "added" would report work that did not land.
+        var allFailed = failedTokens
         var placedNewCount = 0
-
         for token in allTokens {
-            // Branch by SET membership, not by "does token exist in current's
-            // tokenMap". When `force: true`, `reused` is empty and every
-            // target token must consume its fresh embedding — checking
-            // `current.meta.tokenMap[token]` would wrongly copy the old
-            // vector and silently no-op the force rebuild.
-            if reused.contains(token),
-               let current,
-               let oldRow = current.meta.tokenMap[token],
-               current.meta.dims == dims {
-                let start = oldRow * current.meta.dims
-                let end = start + current.meta.dims
-                newVectors.append(contentsOf: current.vectors[start..<end])
-            } else if let vec = embeddings[token], vec.count == dims {
-                newVectors.append(contentsOf: vec)
-                placedNewCount += 1
-            } else {
-                // A token with no vector at `dims`. This used to be a
-                // `preconditionFailure` labelled "unreachable by construction",
-                // and it is not: the diff keys on `meta.modelName` alone, so a
-                // server that changes its embedding WIDTH under an unchanged
-                // model name (Matryoshka truncation, a re-quantised model)
-                // leaves every REUSED token at the old width while `dims` is the
-                // new one — the reused arm's `current.meta.dims == dims` fails
-                // and `embeddings` has nothing for a reused token. Trapping
-                // there killed the app, and killed it again on the next launch,
-                // because the on-disk index still carried the old width.
-                //
-                // Dropping the token instead is recoverable AND self-healing: it
-                // is absent from `newTokenMap`, so the next build classifies it
-                // as `added` and re-embeds it at the current width. One extra
-                // build converges.
-                droppedTokens.append(token)
+            guard let vectorSlice = resolveTokenVector(
+                token: token, reused: reused, current: current, embeddings: embeddings, dims: dims,
+                placedNewCount: &placedNewCount
+            ) else {
+                allFailed.append(token)
                 continue
             }
-            newTokenMap[token] = row
-            row += 1
+            newTokenMap[token] = newTokenMap.count
+            newVectors.append(contentsOf: vectorSlice)
         }
-        failedTokens.append(contentsOf: droppedTokens)
-
         let meta = try VocabVectorIndex.Meta(
-            generatedAt: Date(),
-            modelName: config.modelName,
-            dims: dims,
-            indexSignature: searchIndex.signature,
-            tokenMap: newTokenMap,
-            failedTokens: failedTokens
-        )
-        let index = try VocabVectorIndex(meta: meta, vectors: newVectors)
-
+            generatedAt: Date(), modelName: modelName, dims: dims,
+            indexSignature: searchIndex.signature, tokenMap: newTokenMap, failedTokens: allFailed)
         return BuildResult(
-            index: index,
-            needsPersist: true,
-            addedCount: placedNewCount,
-            removedCount: goneCount,
-            failedCount: failedTokens.count
-        )
+            index: try VocabVectorIndex(meta: meta, vectors: newVectors),
+            needsPersist: true, addedCount: placedNewCount, removedCount: goneCount,
+            failedCount: allFailed.count)
+    }
+
+    private func resolveTokenVector(
+        token: String,
+        reused: Set<String>,
+        current: VocabVectorIndex?,
+        embeddings: [String: [Float]],
+        dims: Int,
+        placedNewCount: inout Int
+    ) -> ArraySlice<Float>? {
+        if reused.contains(token), let current,
+           let oldRow = current.meta.tokenMap[token], current.meta.dims == dims {
+            let start = oldRow * current.meta.dims
+            return current.vectors[start..<(start + current.meta.dims)]
+        }
+        if let vector = embeddings[token], vector.count == dims {
+            placedNewCount += 1
+            return vector[...]
+        }
+        return nil
     }
 
     // MARK: - Embedding with retry
@@ -276,11 +239,11 @@ nonisolated struct VocabVectorIndexBuilder {
                 return try await client.embed(texts: inputs, config: config)
             } catch is CancellationError {
                 throw CancellationError()
-            } catch let err as EmbeddingClientError where err.isTerminal {
+            } catch let error as EmbeddingClientError where error.isTerminal {
                 // Terminal: re-attempting won't help. Propagate to the
                 // service, which routes to `.modelUnavailable` / `.error`
                 // state instead of burning minutes on pointless retries.
-                throw err
+                throw error
             } catch {
                 attempt += 1
                 if attempt > batchRetries {

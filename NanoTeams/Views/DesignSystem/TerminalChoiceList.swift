@@ -113,7 +113,7 @@ struct TerminalChoiceList<ID: Hashable>: View {
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 // The column is the MARK's own three cells, measured from the font — not a
                 // hand-picked 26pt, which was right for one size of one token and silently
                 // wrong for the next. `MonoCell` holds the width open so the column does not
@@ -134,7 +134,7 @@ struct TerminalChoiceList<ID: Hashable>: View {
                     // alignment is for the wrapped case, which is the common one at composer
                     // width. The MARK column outside stays first-baseline: it points at where
                     // the option STARTS.
-                    HStack(alignment: .center, spacing: Spacing.s) {
+                    HStack(alignment: .center, spacing: Spacing.small) {
                         Text(option.label)
                             .font(Typography.termBase)
                             .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
@@ -175,7 +175,7 @@ struct TerminalChoiceList<ID: Hashable>: View {
                 // area (CLAUDE.md #12).
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
@@ -201,7 +201,7 @@ struct TerminalChoiceList<ID: Hashable>: View {
     @Previewable @State var one: Set<String> = []
     @Previewable @State var many: Set<String> = ["unit"]
 
-    return VStack(alignment: .leading, spacing: Spacing.l) {
+    return VStack(alignment: .leading, spacing: Spacing.large) {
         TerminalChoiceList(
             options: [
                 .init(id: "debug", label: "Debug", detail: "what CI uses", badge: "recommended"),
@@ -219,7 +219,7 @@ struct TerminalChoiceList<ID: Hashable>: View {
             mode: .multiple,
             selection: $many)
     }
-    .padding(Spacing.l)
+    .padding(Spacing.large)
     .frame(width: 420)
     .background(Colors.surfaceCard)
 }

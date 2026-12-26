@@ -253,4 +253,35 @@ final class WatchtowerNotificationTypeTests: XCTestCase {
             XCTFail("Expected computerUseApprovalNeeded notification")
         }
     }
+
+    func testTitle_coversAcceptanceFailedTaskDoneTimedOutAndApprovalNotifications() {
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let acceptance = WatchtowerNotificationType.acceptance(stepID: stepID, roleID: "eng", roleName: "Architect")
+        XCTAssertEqual(acceptance.title(isChatMode: false), "Architect needs your review")
+
+        let failed = WatchtowerNotificationType.failed(stepID: stepID, role: .softwareEngineer, errorMessage: "boom")
+        XCTAssertTrue(failed.title(isChatMode: false).contains("encountered an error"))
+
+        let done = WatchtowerNotificationType.taskDone(taskID: 7, taskTitle: "Release")
+        XCTAssertEqual(done.title(isChatMode: false), "Release completed")
+
+        let timedOut = WatchtowerNotificationType.timedOut(taskID: 7, taskTitle: "Release")
+        XCTAssertEqual(timedOut.title(isChatMode: false), "Release timed out")
+
+        let bash = WatchtowerNotificationType.bashApprovalNeeded(
+            stepID: stepID, taskID: 7, command: "ls", role: .softwareEngineer, createdAt: stamp
+        )
+        XCTAssertTrue(bash.title(isChatMode: false).contains("wants to run a command"))
+
+        let mcp = WatchtowerNotificationType.mcpApprovalNeeded(
+            stepID: stepID, taskID: 7, toolName: "read", serverName: "folio", role: .softwareEngineer, createdAt: stamp
+        )
+        XCTAssertTrue(mcp.title(isChatMode: false).contains("wants to call read on folio"))
+
+        let macOS = WatchtowerNotificationType.macOSApprovalNeeded(
+            stepID: stepID, taskID: 7, integrationName: "Calendar", action: "list", role: .softwareEngineer, createdAt: stamp
+        )
+        XCTAssertTrue(macOS.title(isChatMode: false).contains("wants to run list on Calendar"))
+    }
 }

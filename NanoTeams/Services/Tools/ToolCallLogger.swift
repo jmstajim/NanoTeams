@@ -39,15 +39,13 @@ nonisolated struct ToolCallLogRecord: Codable, Hashable {
 }
 
 nonisolated final class ToolCallLogger: @unchecked Sendable {
-    let logURL: URL
-    private let encoder: JSONEncoder
-    private let fileManager: FileManager
+    var logURL: URL { writer.url }
+    private let writer: JSONLFileLog.Writer
 
     init(logURL: URL, fileManager: FileManager = .default) {
-        self.logURL = logURL
-        self.fileManager = fileManager
-
-        self.encoder = JSONCoderFactory.makeJSONLEncoder()
+        self.writer = JSONLFileLog.Writer(
+            url: logURL, fileManager: fileManager,
+            directoryAttributes: NTMSRepository.internalDirAttributes)
     }
 
     /// Best-effort: never fails tool execution over a logging issue. The append
@@ -56,9 +54,7 @@ nonisolated final class ToolCallLogger: @unchecked Sendable {
     /// #45) lives in `JSONLFileLog`, the single home this body was the original
     /// copy of.
     func append(_ record: ToolCallLogRecord) {
-        JSONLFileLog.append(
-            record, to: logURL, encoder: encoder, fileManager: fileManager,
-            directoryAttributes: NTMSRepository.internalDirAttributes)
+        writer.append(record)
     }
     nonisolated deinit {}
 }

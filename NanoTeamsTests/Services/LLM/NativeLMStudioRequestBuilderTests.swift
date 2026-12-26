@@ -359,10 +359,10 @@ final class NativeLMStudioRequestBuilderTests: XCTestCase {
                        parameters: .object(properties: ["path": JSONSchema.string("Path")],
                                            required: ["path"])),
         ]
-        let prebuiltBody = NativeLMStudioClient.buildToolSchemaSection(tools: tools)
+        let preparedBody = NativeLMStudioClient.buildToolSchemaSection(tools: tools)
         let messages = [ChatMessage(
             role: .system,
-            content: "Base prompt.\n\n" + prebuiltBody
+            content: "Base prompt.\n\n" + preparedBody
         )]
         let request = NativeLMStudioClient.buildRequest(
             config: config, messages: messages, tools: tools
@@ -604,15 +604,15 @@ final class NativeLMStudioRequestBuilderTests: XCTestCase {
         XCTAssertTrue(prompt.contains("array of string"),
                       "Array params must render as `array of <itemType>`")
         // Keys sorted: alpha < tags < zebra
-        guard let alphaIdx = prompt.range(of: "- alpha")?.lowerBound,
-              let tagsIdx = prompt.range(of: "- tags")?.lowerBound,
-              let zebraIdx = prompt.range(of: "- zebra")?.lowerBound
+        guard let alphaIndex = prompt.range(of: "- alpha")?.lowerBound,
+              let tagsIndex = prompt.range(of: "- tags")?.lowerBound,
+              let zebraIndex = prompt.range(of: "- zebra")?.lowerBound
         else {
             XCTFail("All three property lines must be present")
             return
         }
-        XCTAssertLessThan(alphaIdx, tagsIdx, "alpha must precede tags (sorted)")
-        XCTAssertLessThan(tagsIdx, zebraIdx, "tags must precede zebra (sorted)")
+        XCTAssertLessThan(alphaIndex, tagsIndex, "alpha must precede tags (sorted)")
+        XCTAssertLessThan(tagsIndex, zebraIndex, "tags must precede zebra (sorted)")
         XCTAssertTrue(prompt.contains("- alpha (string, required, enum: a|b|c)"),
                       "Required enum string must combine all three attributes")
     }
@@ -1089,15 +1089,15 @@ final class NativeLMStudioRequestBuilderTests: XCTestCase {
         }
 
         // 3. Shared delegation across LM Studio, OpenAI compat (both modes), and Ollama (.native).
-        let lmPromptTaughtReq = NativeLMStudioClient.buildRequest(
+        let lmPromptTaughtRequest = NativeLMStudioClient.buildRequest(
             config: lmConfigPromptTaught, messages: baseMessages, tools: [readTool, calendarTool])
         XCTAssertEqual(
-            (lmPromptTaughtReq.systemPrompt ?? "").components(separatedBy: Self.macOSBoundarySentence).count - 1, 1)
+            (lmPromptTaughtRequest.systemPrompt ?? "").components(separatedBy: Self.macOSBoundarySentence).count - 1, 1)
 
         for mode in [ToolCallingMode.promptTaught, .native] {
-            let openAIReq = OpenAIChatWire.buildRequest(
+            let openAIRequest = OpenAIChatWire.buildRequest(
                 config: lmConfigNative, messages: baseMessages, tools: [readTool, calendarTool], mode: mode)
-            if case .text(let sys) = openAIReq.messages.first?.content {
+            if case .text(let sys) = openAIRequest.messages.first?.content {
                 XCTAssertEqual(
                     sys.components(separatedBy: Self.macOSBoundarySentence).count - 1, 1,
                     "OpenAIChatWire [\(mode)] must include macOS boundary once via ChatWireProjection")
@@ -1106,10 +1106,10 @@ final class NativeLMStudioRequestBuilderTests: XCTestCase {
             }
         }
 
-        let ollamaReq = OllamaClient.buildRequest(
+        let ollamaRequest = OllamaClient.buildRequest(
             config: ollamaConfigNative, messages: baseMessages, tools: [readTool, calendarTool])
         XCTAssertEqual(
-            (ollamaReq.messages.first?.content ?? "").components(separatedBy: Self.macOSBoundarySentence).count - 1, 1,
+            (ollamaRequest.messages.first?.content ?? "").components(separatedBy: Self.macOSBoundarySentence).count - 1, 1,
             "OllamaClient (.native) must include macOS boundary once via ChatWireProjection")
 
         // 4. Combined macOS + MCP ordering: injectionBoundary -> macOSResultBoundary -> mcpResultBoundary.

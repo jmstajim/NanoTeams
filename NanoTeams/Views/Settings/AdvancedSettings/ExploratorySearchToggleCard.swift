@@ -23,7 +23,7 @@ struct ExploratorySearchToggleCard: View {
                         "Indexes the work folder in `.nanoteams/internal/search_index.json` and updates on file changes.",
                         accessibilityLabel: "About enable exploratory search"
                     )
-                    Spacer(minLength: Spacing.s)
+                    Spacer(minLength: Spacing.small)
                     Toggle("", isOn: Binding(
                         get: { config.exploratorySearchEnabled },
                         set: { newValue in
@@ -50,7 +50,7 @@ struct ExploratorySearchToggleCard: View {
                         "When ON, `search(...)` calls without an explicit `exploratory` argument run in exploratory mode. OFF by default — the LLM has to opt in per call.",
                         accessibilityLabel: "About default search calls to exploratory"
                     )
-                    Spacer(minLength: Spacing.s)
+                    Spacer(minLength: Spacing.small)
                     Toggle("", isOn: $config.searchExploratoryByDefault)
                         .toggleStyle(.terminal)
                         .labelsHidden()

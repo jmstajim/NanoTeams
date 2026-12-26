@@ -6,15 +6,10 @@ struct ToolBehaviorSettingsView: View {
     @Environment(StoreConfiguration.self) var config
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Spacing.s) {
-                readFileCard
-                searchCard
-            }
-            .padding(Spacing.m)
+        SettingsPageScrollContainer {
+            readFileCard
+            searchCard
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
     }
 
     // MARK: - read_file Card

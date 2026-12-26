@@ -69,44 +69,52 @@ nonisolated struct JSONTopLevelMember {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 
+    private static func skipWhitespace(in bytes: [UInt8], index: inout Int) {
+        while index < bytes.count, isWhitespace(bytes[index]) { index += 1 }
+    }
+
+    private static func readMember(
+        in bytes: [UInt8], index: inout Int
+    ) -> (name: String?, valueRange: Range<Int>)? {
+        guard bytes[index] == quote, let keyEnd = endOfString(in: bytes, from: index) else { return nil }
+        let name = decodedKey(bytes[index..<keyEnd])
+        index = keyEnd
+        skipWhitespace(in: bytes, index: &index)
+        guard index < bytes.count, bytes[index] == colon else { return nil }
+        index += 1
+        skipWhitespace(in: bytes, index: &index)
+        let valueStart = index
+        guard let valueEnd = endOfValue(in: bytes, from: valueStart) else { return nil }
+        index = valueEnd
+        skipWhitespace(in: bytes, index: &index)
+        return (name, valueStart..<valueEnd)
+    }
+
     /// The first `key` member's value range — answered only once the scan has reached the
     /// object's closing brace and found nothing but whitespace after it.
     private static func valueByteRange(of key: String, in bytes: [UInt8]) -> Range<Int>? {
         var index = 0
-        func skipWhitespace() {
-            while index < bytes.count, isWhitespace(bytes[index]) { index += 1 }
-        }
-        skipWhitespace()
+        skipWhitespace(in: bytes, index: &index)
         guard index < bytes.count, bytes[index] == openBrace else { return nil }
         index += 1
-        skipWhitespace()
+        skipWhitespace(in: bytes, index: &index)
         var member: Range<Int>?
         // One member per pass, entered where its key should begin: after the brace, or after the
         // comma that ended the member before. The object's closing brace ends the scan from inside.
         while index < bytes.count {
-            guard bytes[index] == quote, let keyEnd = endOfString(in: bytes, from: index) else { return nil }
-            let name = decodedKey(bytes[index..<keyEnd])
-            index = keyEnd
-            skipWhitespace()
-            guard index < bytes.count, bytes[index] == colon else { return nil }
-            index += 1
-            skipWhitespace()
-            let valueStart = index
-            guard let valueEnd = endOfValue(in: bytes, from: valueStart) else { return nil }
-            if member == nil, name == key { member = valueStart..<valueEnd }
-            index = valueEnd
-            skipWhitespace()
+            guard let parsed = readMember(in: bytes, index: &index) else { return nil }
+            if member == nil, parsed.name == key { member = parsed.valueRange }
             // Every value — a bare one above all, which ends only where its delimiter is — must be
             // followed by the next member or by the end of the object.
             guard index < bytes.count else { return nil }
             if bytes[index] == comma {
                 index += 1
-                skipWhitespace()
+                skipWhitespace(in: bytes, index: &index)
                 continue
             }
             guard bytes[index] == closeBrace else { return nil }
             index += 1
-            skipWhitespace()
+            skipWhitespace(in: bytes, index: &index)
             return index == bytes.count ? member : nil
         }
         // The text stopped where a key should begin.
@@ -134,34 +142,44 @@ nonisolated struct JSONTopLevelMember {
         case quote:
             return endOfString(in: bytes, from: start)
         case openBrace, openBracket:
-            var depth = 0
-            var index = start
-            while index < bytes.count {
-                switch bytes[index] {
-                case quote:
-                    guard let end = endOfString(in: bytes, from: index) else { return nil }
-                    index = end
-                    continue
-                case openBrace, openBracket:
-                    depth += 1
-                case closeBrace, closeBracket:
-                    depth -= 1
-                    if depth == 0 { return index + 1 }
-                default:
-                    break
-                }
-                index += 1
-            }
-            return nil
+            return endOfContainer(in: bytes, from: start)
         default:
-            var index = start
-            while index < bytes.count,
-                  !isWhitespace(bytes[index]),
-                  bytes[index] != comma, bytes[index] != closeBrace, bytes[index] != closeBracket {
-                index += 1
-            }
-            return index > start ? index : nil
+            return endOfBareValue(in: bytes, from: start)
         }
+    }
+
+    private static func endOfContainer(in bytes: [UInt8], from start: Int) -> Int? {
+        var depth = 0
+        var index = start
+        while index < bytes.count {
+            switch bytes[index] {
+            case quote:
+                guard let end = endOfString(in: bytes, from: index) else { return nil }
+                index = end
+                continue
+            case openBrace, openBracket:
+                depth += 1
+            case closeBrace, closeBracket:
+                depth -= 1
+                if depth == 0 { return index + 1 }
+            default:
+                break
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    private static func endOfBareValue(in bytes: [UInt8], from start: Int) -> Int? {
+        var index = start
+        while index < bytes.count, !isBareValueDelimiter(bytes[index]) {
+            index += 1
+        }
+        return index > start ? index : nil
+    }
+
+    private static func isBareValueDelimiter(_ byte: UInt8) -> Bool {
+        isWhitespace(byte) || byte == comma || byte == closeBrace || byte == closeBracket
     }
 
     /// A key's text with its quotes removed — through the JSON reader when it carries an escape.

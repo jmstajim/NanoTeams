@@ -176,8 +176,8 @@ nonisolated enum AcceptanceMode: String, Codable, CaseIterable, Hashable {
         .customCheckpoints: ("Custom Checkpoints", "Supervisor selects which roles require approval"),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var description: String { Self.metadata[self]?.description ?? "" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var description: String { Self.metadata[self]!.description }
 }
 
 // MARK: - Supervisor Mode
@@ -212,8 +212,8 @@ nonisolated enum SupervisorMode: String, Codable, CaseIterable, Hashable {
         .off: ("Off", "Roles cannot ask the Supervisor: ask_supervisor is withheld from every role. Engine escalations still wait for you"),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var description: String { Self.metadata[self]?.description ?? "" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var description: String { Self.metadata[self]!.description }
 }
 
 // MARK: - Role Dependencies

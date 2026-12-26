@@ -30,15 +30,10 @@ struct ThemeSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Spacing.s) {
-                pickerCard
-                effectsCard
-            }
-            .padding(Spacing.m)
+        SettingsPageScrollContainer {
+            pickerCard
+            effectsCard
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Colors.surfacePrimary)
     }
 
     // MARK: - Picker Card
@@ -49,9 +44,9 @@ struct ThemeSettingsView: View {
             info: "System follows your macOS appearance setting."
         ) {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: Spacing.s)],
+                columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: Spacing.small)],
                 alignment: .leading,
-                spacing: Spacing.s
+                spacing: Spacing.small
             ) {
                 ForEach(Theme.allCases) { theme in
                     ThemeTile(
@@ -73,7 +68,7 @@ struct ThemeSettingsView: View {
         SettingsCard(
             header: "Effects"
         ) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Spinner glitch effect",
                     icon: "waveform.path",
@@ -84,7 +79,7 @@ struct ThemeSettingsView: View {
                 // Gated on scroll visibility so its 80ms ticker doesn't run
                 // while the card is scrolled out of view below the grid.
                 NTMSLoader(.small, isVisible: isPreviewVisible)
-                    .padding(.trailing, Spacing.s)
+                    .padding(.trailing, Spacing.small)
                     .onScrollVisibilityChange(threshold: 0.1) { isPreviewVisible = $0 }
             }
         }
@@ -130,11 +125,18 @@ private struct ThemeTile: View {
 
             Rectangle()
                 .strokeBorder(
-                    isSelected ? Colors.accent : (isHovered ? Colors.borderStrong : Colors.borderSubtle),
+                    previewBorderColor,
                     lineWidth: isSelected ? 2 : 1
                 )
                 .frame(height: tileHeight)
         }
+    }
+
+    private var previewBorderColor: Color {
+        InteractiveRowColors.selectionColor(
+            isSelected: isSelected, isHovered: isHovered,
+            selected: Colors.accent, hovered: Colors.borderStrong, idle: Colors.borderSubtle
+        )
     }
 
     @ViewBuilder
@@ -180,7 +182,7 @@ private struct ThemeTile: View {
                 }
                 .frame(height: 3)
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
         }
     }
 

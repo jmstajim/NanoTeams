@@ -405,17 +405,17 @@ final class SearchIndexCoordinator {
         // Vector phase: serialize via the existing helper. If an FS-event
         // vector build is in flight, we wait for it first (it may already
         // have done most of the embed work we'd otherwise repeat).
-        let idx = await service.loadOrBuild(force: false)
-        await runSerializedVectorBuild(searchIndex: idx, force: force)
+        let searchIndex = await service.loadOrBuild(force: false)
+        await runSerializedVectorBuild(searchIndex: searchIndex, force: force)
     }
 
     private func performTokenBuild(force: Bool) async {
         isBuilding = true
-        let idx = await service.loadOrBuild(force: force)
-        tokenCount = idx.vocabulary.count
-        fileCount = idx.files.count
-        lastBuiltAt = idx.generatedAt
-        maxProjectFileMTime = idx.maxProjectFileMTime
+        let searchIndex = await service.loadOrBuild(force: force)
+        tokenCount = searchIndex.vocabulary.count
+        fileCount = searchIndex.files.count
+        lastBuiltAt = searchIndex.generatedAt
+        maxProjectFileMTime = searchIndex.maxProjectFileMTime
         // Surface persistence / load failures AND non-fatal walk warnings so
         // the Advanced settings status card can show the user why their index
         // didn't stick on disk, was regenerated because the prior copy was
@@ -462,8 +462,8 @@ final class SearchIndexCoordinator {
         // vector domain.
         let task = Task { [weak self] in
             guard let self else { return }
-            let idx = await self.service.loadOrBuild(force: false)
-            await self.performVectorBuild(searchIndex: idx, force: false)
+            let searchIndex = await self.service.loadOrBuild(force: false)
+            await self.performVectorBuild(searchIndex: searchIndex, force: false)
             // Drain any FS events that arrived while we were building.
             // Suppressed once `stop()` has set the gate so a cancellation
             // handoff doesn't leak an uncancelled successor.
@@ -479,8 +479,8 @@ final class SearchIndexCoordinator {
     /// rebuild depending on `force`. Awaits completion so the user-facing
     /// progress UI tracks accurately.
     private func runVectorBuild(force: Bool) async {
-        let idx = await service.loadOrBuild(force: false)
-        await runSerializedVectorBuild(searchIndex: idx, force: force)
+        let searchIndex = await service.loadOrBuild(force: false)
+        await runSerializedVectorBuild(searchIndex: searchIndex, force: force)
     }
 
     /// Serialized wrapper: token-index rebuild, FS-watcher-driven vector

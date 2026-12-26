@@ -47,7 +47,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         )
     }
 
-    private func ctx() -> ToolExecutionContext {
+    private func context() -> ToolExecutionContext {
         ToolExecutionContext(workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "tester")
     }
 
@@ -73,7 +73,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     /// only sound if the field is actually there whenever another page is promised — and if it
     /// really is where the next page starts.
     private func searchData(_ args: [String: Any]) async throws -> [String: Any] {
-        let result = await makeTool().handle(context: ctx(), args: args)
+        let result = await makeTool().handle(context: context(), args: args)
         XCTAssertFalse(result.isError, result.outputJSON)
         let dict = try parse(result.outputJSON)
         return try XCTUnwrap(dict["data"] as? [String: Any])
@@ -119,7 +119,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_envelopeHasOkDataMetaKeys() async throws {
         try write("a.swift", content: "target line\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         XCTAssertEqual(env["ok"] as? Bool, true)
@@ -130,7 +130,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_dataHasQueryMatchesCount() async throws {
         try write("a.swift", content: "target\nbeta\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target", "context_before": 0, "context_after": 0]
+            context: context(), args: ["query": "target", "context_before": 0, "context_after": 0]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -179,8 +179,8 @@ final class SearchToolPlainParityTests: XCTestCase {
         }
         let args: [String: Any] = ["query": "target", "context_before": 1, "context_after": 1]
 
-        let first = await makeTool().handle(context: ctx(), args: args)
-        let second = await makeTool().handle(context: ctx(), args: args)
+        let first = await makeTool().handle(context: context(), args: args)
+        let second = await makeTool().handle(context: context(), args: args)
 
         XCTAssertEqual(first.outputJSON, second.outputJSON,
                        "two runs of one query must produce byte-identical envelopes")
@@ -228,7 +228,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         // Cross-tool parity: handing `search`'s line number verbatim to `read_lines` reads the same line.
         let readLinesTool = ReadLinesTool(resolver: resolver, fileManager: fm, lineLimit: AppDefaults.readFileMaxLines)
         let readResult = await readLinesTool.handle(
-            context: ctx(),
+            context: context(),
             args: ["path": "crlf.txt", "start_line": 2, "end_line": 2, "include_line_numbers": false])
         XCTAssertFalse(readResult.isError, readResult.outputJSON)
         let readData = try XCTUnwrap((try parse(readResult.outputJSON))["data"] as? [String: Any])
@@ -239,7 +239,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_metaHasTruncatedFalseWhenWithinLimits() async throws {
         try write("a.swift", content: "target\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         let meta = env["meta"] as? [String: Any]
@@ -250,7 +250,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         let lines = (0..<30).map { "target \($0)" }.joined(separator: "\n")
         try write("a.swift", content: lines)
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "max_results": 5]
         )
         let env = try parse(result.outputJSON)
@@ -263,7 +263,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_skippedKeys_omittedWhenEmpty() async throws {
         try write("a.swift", content: "target\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -282,7 +282,7 @@ final class SearchToolPlainParityTests: XCTestCase {
             try write(name, content: "legacy binary content")
         }
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "target"])
+        let result = await makeTool().handle(context: context(), args: ["query": "target"])
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
         let groups = try XCTUnwrap(data?["skipped_files"] as? [[String: Any]])
@@ -307,7 +307,7 @@ final class SearchToolPlainParityTests: XCTestCase {
             try write("legacy\(i).doc", content: "legacy binary content")
         }
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "target"])
+        let result = await makeTool().handle(context: context(), args: ["query": "target"])
         let env = try parse(result.outputJSON)
         let groups = try XCTUnwrap((env["data"] as? [String: Any])?["skipped_files"] as? [[String: Any]])
 
@@ -325,7 +325,7 @@ final class SearchToolPlainParityTests: XCTestCase {
             try Data(count: over + i).write(to: tempDir.appendingPathComponent(name))
         }
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "target"])
+        let result = await makeTool().handle(context: context(), args: ["query": "target"])
         let env = try parse(result.outputJSON)
         let groups = try XCTUnwrap((env["data"] as? [String: Any])?["skipped_files"] as? [[String: Any]])
 
@@ -348,7 +348,7 @@ final class SearchToolPlainParityTests: XCTestCase {
             try writeTruncatedDOCX(name)
         }
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "target"])
+        let result = await makeTool().handle(context: context(), args: ["query": "target"])
         let env = try parse(result.outputJSON)
         let meta = env["meta"] as? [String: Any]
         let warnings = try XCTUnwrap(meta?["warnings"] as? [String])
@@ -378,7 +378,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         // Add a binary file to trigger the binary counter.
         try Data([0xFF, 0xFE]).write(to: tempDir.appendingPathComponent("blob.bin"))
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -395,7 +395,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         // Explicit 0/0 — `makeTool()` propagates non-zero AppDefaults so the
         // test must override them to exercise the "context omitted" branch.
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "context_before": 0, "context_after": 0]
         )
         let env = try parse(result.outputJSON)
@@ -410,7 +410,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_contextFields_present_whenRequested() async throws {
         try write("a.swift", content: "before\ntarget\nafter\n")
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "target", "context_before": 1, "context_after": 1]
         )
         let env = try parse(result.outputJSON)
@@ -433,7 +433,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("bb.swift", content: "target\n")
         try write("cc.swift", content: "target\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         let matches = (env["data"] as? [String: Any])?["matches"] as? [[String: Any]]
@@ -446,15 +446,15 @@ final class SearchToolPlainParityTests: XCTestCase {
 
     func testPlain_missingQuery_errorEnvelopeShape() async throws {
         let result = await makeTool().handle(
-            context: ctx(), args: [:]
+            context: context(), args: [:]
         )
         XCTAssertTrue(result.isError)
         let env = try parse(result.outputJSON)
         XCTAssertEqual(env["ok"] as? Bool, false)
-        let err = env["error"] as? [String: Any]
-        XCTAssertNotNil(err)
-        XCTAssertNotNil(err?["code"])
-        XCTAssertNotNil(err?["message"])
+        let error = env["error"] as? [String: Any]
+        XCTAssertNotNil(error)
+        XCTAssertNotNil(error?["code"])
+        XCTAssertNotNil(error?["message"])
     }
 
     // MARK: - Filename matches envelope shape
@@ -465,7 +465,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_filenameMatches_omittedWhenEmpty() async throws {
         try write("a.swift", content: "target line\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target"]
+            context: context(), args: ["query": "target"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -476,7 +476,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_filenameMatches_presentWhenBasenameHits() async throws {
         try write("Sources/SearchExecutor.swift", content: "// no content match\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "SearchExecutor"]
+            context: context(), args: ["query": "SearchExecutor"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -492,7 +492,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("Services/Search/Foo.swift", content: "")
         try write("Domain/Search.swift", content: "")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "Search"]
+            context: context(), args: ["query": "Search"]
         )
         let env = try parse(result.outputJSON)
         let names = (env["data"] as? [String: Any])?["filename_matches"] as? [[String: Any]]
@@ -508,7 +508,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("Domain/Search.swift", content: "")
         try write("Services/Search/Foo.swift", content: "")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "Search"]
+            context: context(), args: ["query": "Search"]
         )
         let env = try parse(result.outputJSON)
         let names = (env["data"] as? [String: Any])?["filename_matches"] as? [[String: Any]]
@@ -528,7 +528,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_filenameMatches_unaffectedByContentRegexMode() async throws {
         try write("FooBar.swift", content: "no regex match here\n")
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "FooBar", "mode": "regex"]
         )
         let env = try parse(result.outputJSON)
@@ -544,7 +544,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_filenameMatches_alongsideContentMatches() async throws {
         try write("Search.swift", content: "// Search\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "Search"]
+            context: context(), args: ["query": "Search"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -562,7 +562,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("a.swift", content: "")
         try write("a.md", content: "")
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "a.", "file_glob": "*.swift"]
         )
         let env = try parse(result.outputJSON)
@@ -578,7 +578,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_emptyEnvelope_omitsBothMatchArrays() async throws {
         try write("README.md", content: "no relevant content\n")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "nonexistent-token"]
+            context: context(), args: ["query": "nonexistent-token"]
         )
         let env = try parse(result.outputJSON)
         let data = env["data"] as? [String: Any]
@@ -593,7 +593,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write(".nanoteams/internal/SecretsHelper.swift", content: "")
         try write("Sources/Helper.swift", content: "")
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "Helper"]
+            context: context(), args: ["query": "Helper"]
         )
         let env = try parse(result.outputJSON)
         let names = (env["data"] as? [String: Any])?["filename_matches"] as? [[String: Any]]
@@ -619,7 +619,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("notes.md", content: "also nothing\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "nonexistent-token"])
+            context: context(), args: ["query": "nonexistent-token"])
         let notices = try warnings(result.outputJSON)
 
         XCTAssertEqual(notices.count, 1, "one sentence, not a list: \(notices)")
@@ -631,7 +631,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_contentHits_carryNoZeroHitNotice() async throws {
         try write("a.swift", content: "target\n")
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "target"])
+        let result = await makeTool().handle(context: context(), args: ["query": "target"])
 
         XCTAssertEqual(try warnings(result.outputJSON), [],
                        "a search with hits must not carry the empty-result sentence")
@@ -644,7 +644,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("a.swift", content: "target\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target", "file_glob": "*.kt"])
+            context: context(), args: ["query": "target", "file_glob": "*.kt"])
         let notices = try warnings(result.outputJSON)
 
         XCTAssertEqual(notices.count, 1, "\(notices)")
@@ -659,7 +659,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("Sources/SearchExecutor.swift", content: "// no content match\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "SearchExecutor"])
+            context: context(), args: ["query": "SearchExecutor"])
         let notices = try warnings(result.outputJSON)
 
         XCTAssertEqual(notices.count, 1, "\(notices)")
@@ -672,7 +672,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("a.swift", content: "anything\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["file_glob": "*.swift"])
+            context: context(), args: ["file_glob": "*.swift"])
         let env = try parse(result.outputJSON)
         let data = try XCTUnwrap(env["data"] as? [String: Any])
 
@@ -689,7 +689,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("a.swift", content: "target\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "target", "offset": 50])
+            context: context(), args: ["query": "target", "offset": 50])
 
         XCTAssertEqual(try warnings(result.outputJSON), [])
     }
@@ -712,7 +712,7 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_zeroHits_emitsQueryShapeDiagnostic() async throws {
         try write("a.swift", content: "hello world\n")
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "foo|bar"])
+        let result = await makeTool().handle(context: context(), args: ["query": "foo|bar"])
         let notices = try warnings(result.outputJSON)
         XCTAssertEqual(notices.count, 1)
         XCTAssertTrue(notices[0].contains("mode: \"regex\""), notices[0])
@@ -721,12 +721,12 @@ final class SearchToolPlainParityTests: XCTestCase {
     func testPlain_unknownMode_returnsInvalidArgs() async throws {
         try write("a.swift", content: "hello\n")
 
-        let result = await makeTool().handle(context: ctx(), args: ["query": "hello", "mode": "fuzzy"])
+        let result = await makeTool().handle(context: context(), args: ["query": "hello", "mode": "fuzzy"])
         XCTAssertTrue(result.isError)
         let env = try parse(result.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
-        XCTAssertTrue((err["message"] as? String ?? "").contains("substring, regex"))
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        XCTAssertTrue((error["message"] as? String ?? "").contains("substring, regex"))
     }
 
     func testPlain_fileGlob_stripsDoubleStarAndSupportsBracesAndCaseInsensitivity() async throws {
@@ -740,7 +740,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         let braced = try await searchData(["query": "needle", "file_glob": "*.{swift,md}"])
         XCTAssertEqual(braced["count"] as? Int, 2)
 
-        let badPathGlob = await makeTool().handle(context: ctx(), args: ["query": "needle", "file_glob": "sub/*.swift"])
+        let badPathGlob = await makeTool().handle(context: context(), args: ["query": "needle", "file_glob": "sub/*.swift"])
         XCTAssertTrue(badPathGlob.isError)
         XCTAssertTrue(badPathGlob.outputJSON.contains("paths"), badPathGlob.outputJSON)
     }
@@ -766,7 +766,7 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("c.swift", content: "needle\nneedle\nneedle\n")
 
         let result = await makeTool().handle(
-            context: ctx(),
+            context: context(),
             args: ["query": "needle", "count_only": true, "exploratory": true, "max_results": 2])
         XCTAssertFalse(result.isError, result.outputJSON)
         XCTAssertNil(result.signal, "count_only must bypass exploratory search signal")
@@ -796,14 +796,14 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("present.swift", content: "needle\n")
 
         let allMissing = await makeTool().handle(
-            context: ctx(), args: ["query": "needle", "paths": ["ghost.swift"]])
+            context: context(), args: ["query": "needle", "paths": ["ghost.swift"]])
         XCTAssertTrue(allMissing.isError)
-        let errEnv = try parse(allMissing.outputJSON)
-        let err = try XCTUnwrap(errEnv["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, ToolErrorCode.fileNotFound.rawValue)
+        let errorEnv = try parse(allMissing.outputJSON)
+        let error = try XCTUnwrap(errorEnv["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.fileNotFound.rawValue)
 
         let partial = await makeTool().handle(
-            context: ctx(), args: ["query": "needle", "paths": ["present.swift", "ghost.swift"]])
+            context: context(), args: ["query": "needle", "paths": ["present.swift", "ghost.swift"]])
         XCTAssertFalse(partial.isError, partial.outputJSON)
         let partialWarnings = try warnings(partial.outputJSON)
         XCTAssertTrue(partialWarnings.contains("path not found: ghost.swift — check the path spelling"),
@@ -814,11 +814,11 @@ final class SearchToolPlainParityTests: XCTestCase {
         try write("a.swift", content: "hello\n")
 
         let result = await makeTool().handle(
-            context: ctx(), args: ["query": "[unclosed", "mode": "regex"])
+            context: context(), args: ["query": "[unclosed", "mode": "regex"])
         XCTAssertTrue(result.isError, result.outputJSON)
         let env = try parse(result.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, ToolErrorCode.commandFailed.rawValue)
-        XCTAssertTrue((err["message"] as? String ?? "").contains("does not compile"), result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.commandFailed.rawValue)
+        XCTAssertTrue((error["message"] as? String ?? "").contains("does not compile"), result.outputJSON)
     }
 }

@@ -213,7 +213,8 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     }
 
     func setToken(_ token: String?, forKey key: String) throws {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         if let injectedError = _writeFailure?(key, token) {
             throw injectedError
         }
@@ -227,7 +228,8 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     }
 
     func loadToken(forKey key: String) throws -> String? {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         // Read `_readError` directly — going through the public `readError`
         // property here would re-acquire `lock` and deadlock (NSLock is
         // not reentrant).
@@ -239,7 +241,8 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     }
 
     func accountNames(withPrefix prefix: String) throws -> [String] {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         if let injectedError = _readError {
             throw injectedError
         }
@@ -250,7 +253,8 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     /// hold one — `loadToken` throws `.invalidUTF8` for it, `accountNames` lists it, and a write
     /// or a delete replaces it.
     func storeCorruptEntry(forKey key: String) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         tokens.removeValue(forKey: key)
         corrupt.insert(key)
     }
@@ -262,8 +266,16 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     /// inside `loadToken` use `_readError` directly to avoid recursive
     /// locking.
     var readError: KeychainError? {
-        get { lock.lock(); defer { lock.unlock() }; return _readError }
-        set { lock.lock(); defer { lock.unlock() }; _readError = newValue }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _readError
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _readError = newValue
+        }
     }
     private var _readError: KeychainError?
 
@@ -273,8 +285,16 @@ nonisolated final class InMemorySecureTokenStorage: SecureTokenStorage, @uncheck
     /// Keychain locked between two writes) is the thing worth testing, and a hook that failed
     /// every write could not show it.
     var writeFailure: (@Sendable (_ key: String, _ token: String?) -> KeychainError?)? {
-        get { lock.lock(); defer { lock.unlock() }; return _writeFailure }
-        set { lock.lock(); defer { lock.unlock() }; _writeFailure = newValue }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _writeFailure
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _writeFailure = newValue
+        }
     }
     private var _writeFailure: (@Sendable (_ key: String, _ token: String?) -> KeychainError?)?
 }

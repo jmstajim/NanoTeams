@@ -161,8 +161,8 @@ final class HeadlessRunnerTests: XCTestCase {
         if !result.errors.isEmpty {
             print("[HEADLESS] ---")
             print("[HEADLESS] Errors:")
-            for err in result.errors {
-                print("[HEADLESS]   \(err)")
+            for error in result.errors {
+                print("[HEADLESS]   \(error)")
             }
         }
         print("[HEADLESS] ==========================================")

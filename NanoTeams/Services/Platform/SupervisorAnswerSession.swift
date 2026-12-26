@@ -89,3 +89,104 @@ nonisolated struct SupervisorAnswerSession {
     /// "next" against.
     var stepIDs: [String] { questions.map(\.stepID) }
 }
+
+// MARK: - Quick Capture Mode
+
+enum QuickCaptureMode {
+    /// Floating overlay panel (compact)
+    case overlay
+    /// Supervisor answer input — the overlay shows the questions waiting on this task, the
+    /// selected one's content, and the answer field.
+    ///
+    /// A SESSION and not a payload since 2026-09-10: with parallel roles (CLAUDE.md #45) a task
+    /// routinely parks two questions at once, and a panel carrying one of them had no route to
+    /// the others — answering the first was the only way to uncover the second.
+    case supervisorAnswer(session: SupervisorAnswerSession)
+    /// Task is running (LLM working) — overlay shows a loader
+    case taskWorking(roleName: String, isChatMode: Bool)
+    /// The task's run start is claimed but has not reached `engine.start()` yet — the
+    /// agent-instruction and role-skill rescans that feed the first prompt, then the
+    /// engine coming up.
+    ///
+    /// A CASE and not a flag on `.taskWorking` (CLAUDE.md #95): the two are mutually
+    /// exclusive, because "the engine is running" is exactly what this one is waiting
+    /// for, and this phase has no role to name — the engine has not picked one. A
+    /// `taskWorking(roleName:isChatMode:isInitializing:)` would have spelled the
+    /// impossible combination "initializing, by the Software Engineer".
+    ///
+    /// Everything a live-task mode does with the composer it does here identically —
+    /// ask through `liveTaskChatMode`, never by destructuring one of the two.
+    case taskInitializing(isChatMode: Bool)
+    /// Autovisor target is enabled and ready to receive a message (idle, parked on
+    /// `wait_for_events`, paused, or finished — no blocking `ask_supervisor_form` pending).
+    case autovisorReady(taskID: Int, lastMessage: String?)
+    /// Autovisor target is selected but unavailable (no real work folder, disabled, or external agent).
+    case autovisorUnavailable(reason: QuickCaptureAutovisorUnavailableReason)
+
+    /// A single waiting question, as a session of one.
+    ///
+    /// Kept as a named spelling rather than making every caller say
+    /// `.supervisorAnswer(session: SupervisorAnswerSession(single:))`: a surface that genuinely
+    /// has one payload — a preview, a test describing one question, a caller that already
+    /// picked — is describing a real session, not working around the case's shape. Pattern
+    /// matches bind the SESSION, so nothing that needs to know about the row can reach for this
+    /// by accident.
+    static func supervisorAnswer(payload: SupervisorAnswerPayload) -> QuickCaptureMode {
+        .supervisorAnswer(session: SupervisorAnswerSession(single: payload))
+    }
+
+    /// The questions this mode is answering, or nil for the modes that answer none.
+    nonisolated var answerSession: SupervisorAnswerSession? {
+        if case .supervisorAnswer(let session) = self { return session }
+        return nil
+    }
+
+    /// The chat-mode flag of the two modes that watch a LIVE task, or `nil` for the
+    /// modes that watch none.
+    ///
+    /// Six call sites used to ask this by destructuring `.taskWorking` alone — the
+    /// composer's bucket binding, the draft restore, the handoff, submit enablement.
+    /// Each would have been a place to forget `.taskInitializing`, and a guard placed at
+    /// some of N sites is a coincidence rather than a defence (CLAUDE.md #51). Asked
+    /// once, it cannot be forgotten once.
+    ///
+    /// `nonisolated` because `QuickCapturePresentationPolicy` is: the policy is pure and
+    /// callable from tests without hopping to the main actor, and this accessor only
+    /// reads `self`. Pattern-matching the enum inline was nonisolated for free; a
+    /// computed property inherits the type's implicit `@MainActor` unless it says so.
+    nonisolated var liveTaskChatMode: Bool? {
+        switch self {
+        case .overlay, .supervisorAnswer, .autovisorReady, .autovisorUnavailable:
+            return nil
+        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
+            return isChatMode
+        }
+    }
+
+    /// Will the rendered form for this mode include a focusable text field?
+    /// Drives `QuickCapturePanel.show(expectsFocusableField:)` so the focus-
+    /// retry banner only surfaces when the absence-of-field IS a regression.
+    /// Loader-only working mode (non-chat) is the single legitimate "no field"
+    /// case — every other mode renders a `MessageComposer` and must focus it.
+    var expectsFocusableField: Bool {
+        switch self {
+        case .overlay, .supervisorAnswer, .autovisorReady:
+            return true
+        case .autovisorUnavailable:
+            return false
+        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
+            return isChatMode
+        }
+    }
+
+    var composerBindsAnswerBuckets: Bool {
+        switch self {
+        case .overlay, .autovisorUnavailable:
+            return false
+        case .supervisorAnswer, .autovisorReady:
+            return true
+        case .taskWorking(_, let isChatMode), .taskInitializing(let isChatMode):
+            return isChatMode
+        }
+    }
+}

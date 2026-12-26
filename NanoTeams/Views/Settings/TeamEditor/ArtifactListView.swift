@@ -32,61 +32,26 @@ struct ArtifactListView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Toolbar: search + add
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 SearchFieldView(placeholder: "Filter artifacts...", text: $searchText)
 
-                // Add artifact button
-                Button {
-                    openArtifactEditor(.create)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(Typography.termBase.weight(.bold))
-                        .foregroundStyle(Colors.accent)
-                        .frame(width: 28, height: 28)
-                        .background(Colors.accentTint)
-                        .overlay(
-                            Rectangle()
-                                .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Add artifact")
-                .accessibilityLabel("Add artifact")
-
-                // More actions menu
-                Menu {
-                    Button {
-                        openArtifactEditor(.create)
-                    } label: {
-                        Label("New Artifact", systemImage: "plus")
-                    }
-
-                    Button {
-                        handleImportArtifact()
-                    } label: {
-                        Label("Import Artifact...", systemImage: "square.and.arrow.down")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(Typography.subheadlineMedium)
-                        .foregroundStyle(Colors.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .buttonStyle(.plain)
-                .fixedSize()
+                TeamEditorListAddControls(
+                    addHelp: "Add artifact",
+                    newItemTitle: "New Artifact",
+                    importItemTitle: "Import Artifact...",
+                    onCreate: { openArtifactEditor(.create) },
+                    onImport: handleImportArtifact
+                )
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
 
             // Content
             if team.artifacts.isEmpty {
                 emptyState
             } else if filteredArtifacts.isEmpty {
-                noResultsState
+                NTMSSearchEmptyState(searchText: searchText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 artifactList
             }
@@ -139,18 +104,13 @@ struct ArtifactListView: View {
     // MARK: - Empty State
 
     private var emptyState: some View {
-        TeamEditorEmptyStateView(
+        SettingsEmptyState(
             title: "No Artifacts",
-            icon: "doc.text",
+            systemImage: "doc.text",
             description: "Add artifacts to define the deliverables produced by roles",
             actionTitle: "Add First Artifact",
-            onAction: { openArtifactEditor(.create) }
+            action: { openArtifactEditor(.create) }
         )
-    }
-
-    private var noResultsState: some View {
-        NTMSSearchEmptyState(searchText: searchText)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Artifact List
@@ -204,11 +164,59 @@ struct ArtifactListView: View {
                     }
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
         }
     }
 
+}
+
+// MARK: - Shared Team Editor List Controls
+
+struct TeamEditorListAddControls: View {
+    let addHelp: String
+    let newItemTitle: String
+    let importItemTitle: String
+    let onCreate: () -> Void
+    let onImport: () -> Void
+
+    var body: some View {
+        Button(action: onCreate) {
+            Image(systemName: "plus")
+                .font(Typography.termBase.weight(.bold))
+                .foregroundStyle(Colors.accent)
+                .frame(width: 28, height: 28)
+                .background(Colors.accentTint)
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(Colors.accentBorder, lineWidth: Spacing.hairline)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(addHelp)
+        .accessibilityLabel(addHelp)
+
+        Menu {
+            Button(action: onCreate) {
+                Label(newItemTitle, systemImage: "plus")
+            }
+
+            Button(action: onImport) {
+                Label(importItemTitle, systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(Typography.subheadlineMedium)
+                .foregroundStyle(Colors.textSecondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
 }
 
 // MARK: - Selectable Artifact Row
@@ -224,32 +232,15 @@ private struct SelectableArtifactRow: View {
 
     @State private var isHovered = false
 
-    private var rowBackground: Color {
-        if isSelected { return Colors.accentTint }
-        if isHovered { return Colors.surfaceHover }
-        return .clear
-    }
-
     var body: some View {
         ArtifactListItemView(artifact: artifact, team: team)
-            .padding(.horizontal, Spacing.s)
-            .frame(minHeight: Spacing.barHeight)
-            .background(rowBackground, ignoresSafeAreaEdges: [])
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(isSelected ? Colors.accent : .clear)
-                    .frame(width: 2)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Colors.borderSubtle.opacity(0.55))
-                    .frame(height: Spacing.hairline)
-            }
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
-            // Higher-count gesture first so SwiftUI gives double-tap priority.
-            .onTapGesture(count: 2) { onEdit() }
-            .onTapGesture { onSelect() }
+            .modifier(SelectableListRowChrome(
+                isSelected: isSelected,
+                isHovered: isHovered,
+                onHover: { isHovered = $0 },
+                onSelect: onSelect,
+                onEdit: onEdit
+            ))
     }
 }
 
@@ -263,7 +254,7 @@ private struct ArtifactListItemView: View {
     private static let iconSize: CGFloat = 28
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             // Artifact icon — bare glyph, matching `RoleListItemView`.
             Image(systemName: artifact.icon)
                 .font(Typography.termLg)

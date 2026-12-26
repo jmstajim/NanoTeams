@@ -46,28 +46,28 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
     // MARK: - Concurrent streams on the same stepID
 
     func testSameStepID_twoTasks_streamContentIndependently() async {
-        let msgA = UUID()
-        let msgB = UUID()
+        let messageA = UUID()
+        let messageB = UUID()
 
-        seedLiveStream(taskID: taskA, messageID: msgA, content: "task A content", thinking: "A thinks")
-        seedLiveStream(taskID: taskB, messageID: msgB, content: "task B content", thinking: "B thinks")
+        seedLiveStream(taskID: taskA, messageID: messageA, content: "task A content", thinking: "A thinks")
+        seedLiveStream(taskID: taskB, messageID: messageB, content: "task B content", thinking: "B thinks")
 
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskA), "task A content")
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskB), "task B content")
         XCTAssertEqual(sut.streamingThinking(stepID: stepID, taskID: taskA), "A thinks")
         XCTAssertEqual(sut.streamingThinking(stepID: stepID, taskID: taskB), "B thinks")
-        XCTAssertTrue(sut.isStreaming(messageID: msgA), "task A's message must stay registered")
-        XCTAssertTrue(sut.isStreaming(messageID: msgB), "task B's message must stay registered")
+        XCTAssertTrue(sut.isStreaming(messageID: messageA), "task A's message must stay registered")
+        XCTAssertTrue(sut.isStreaming(messageID: messageB), "task B's message must stay registered")
     }
 
     /// THE indicator bug from the production trace: task A finishing its turn
     /// (commit) wiped task B's `hasStreamActivity` / progress / tool-call flags,
     /// flipping B's bubble from "Generating" back to "Waiting" (or hiding it).
     func testCommit_oneTask_keepsOtherTasksIndicatorState() async {
-        let msgA = UUID()
-        let msgB = UUID()
-        seedLiveStream(taskID: taskA, messageID: msgA, content: "A", thinking: "A thinks")
-        seedLiveStream(taskID: taskB, messageID: msgB, content: "B", thinking: "B thinks")
+        let messageA = UUID()
+        let messageB = UUID()
+        seedLiveStream(taskID: taskA, messageID: messageA, content: "A", thinking: "A thinks")
+        seedLiveStream(taskID: taskB, messageID: messageB, content: "B", thinking: "B thinks")
 
         sut.commit(stepID: stepID, taskID: taskA)
 
@@ -76,7 +76,7 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
         XCTAssertFalse(sut.hasReceivedStreamActivity(stepID: stepID, taskID: taskA))
         XCTAssertFalse(sut.isStreamingToolCall(stepID: stepID, taskID: taskA))
         XCTAssertNil(sut.lastStreamActivity(stepID: stepID, taskID: taskA))
-        XCTAssertFalse(sut.isStreaming(messageID: msgA))
+        XCTAssertFalse(sut.isStreaming(messageID: messageA))
 
         // Task B's live indicator state survived in full.
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskB), "B")
@@ -87,40 +87,40 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
         XCTAssertTrue(sut.isStreamingToolCall(stepID: stepID, taskID: taskB))
         XCTAssertNotNil(sut.promptProcessingStatus(stepID: stepID, taskID: taskB))
         XCTAssertNotNil(sut.lastStreamActivity(stepID: stepID, taskID: taskB))
-        XCTAssertTrue(sut.isStreaming(messageID: msgB))
+        XCTAssertTrue(sut.isStreaming(messageID: messageB))
     }
 
     func testClear_oneTask_keepsOtherTasksState() async {
-        let msgA = UUID()
-        let msgB = UUID()
-        seedLiveStream(taskID: taskA, messageID: msgA, content: "A", thinking: "A thinks")
-        seedLiveStream(taskID: taskB, messageID: msgB, content: "B", thinking: "B thinks")
+        let messageA = UUID()
+        let messageB = UUID()
+        seedLiveStream(taskID: taskA, messageID: messageA, content: "A", thinking: "A thinks")
+        seedLiveStream(taskID: taskB, messageID: messageB, content: "B", thinking: "B thinks")
 
         sut.clear(stepID: stepID, taskID: taskB)
 
         XCTAssertNil(sut.streamingContent(stepID: stepID, taskID: taskB))
-        XCTAssertFalse(sut.isStreaming(messageID: msgB))
+        XCTAssertFalse(sut.isStreaming(messageID: messageB))
 
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskA), "A")
         XCTAssertTrue(sut.hasReceivedStreamActivity(stepID: stepID, taskID: taskA))
-        XCTAssertTrue(sut.isStreaming(messageID: msgA))
+        XCTAssertTrue(sut.isStreaming(messageID: messageA))
     }
 
     /// The held trailing run (`StreamingPreviewManagerTrailingWhitespaceTests`) is per-step
     /// state like every other transient here: task B's stream on the shared stepID must
     /// neither receive task A's held run nor drop it.
     func testHeldTrailingWhitespace_isPerTask_andSurvivesTheOtherTasksBeginStreaming() async {
-        let msgA = UUID()
-        seedLiveStream(taskID: taskA, messageID: msgA, content: "A mid-stream", thinking: "A thinks")
-        sut.append(stepID: stepID, taskID: taskA, messageID: msgA, role: .softwareEngineer, content: "\n\n")
+        let messageA = UUID()
+        seedLiveStream(taskID: taskA, messageID: messageA, content: "A mid-stream", thinking: "A thinks")
+        sut.append(stepID: stepID, taskID: taskA, messageID: messageA, role: .softwareEngineer, content: "\n\n")
 
-        let msgB = UUID()
-        sut.beginStreaming(stepID: stepID, taskID: taskB, messageID: msgB, role: .softwareEngineer)
-        sut.append(stepID: stepID, taskID: taskB, messageID: msgB, role: .softwareEngineer, content: "B")
+        let messageB = UUID()
+        sut.beginStreaming(stepID: stepID, taskID: taskB, messageID: messageB, role: .softwareEngineer)
+        sut.append(stepID: stepID, taskID: taskB, messageID: messageB, role: .softwareEngineer, content: "B")
 
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskB), "B",
                        "task A's held run must not be delivered into task B's preview")
-        sut.append(stepID: stepID, taskID: taskA, messageID: msgA, role: .softwareEngineer, content: "more")
+        sut.append(stepID: stepID, taskID: taskA, messageID: messageA, role: .softwareEngineer, content: "more")
         XCTAssertEqual(sut.streamingContent(stepID: stepID, taskID: taskA), "A mid-stream\n\nmore",
                        "task B's beginStreaming must not drop task A's held run")
     }
@@ -129,8 +129,8 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
     /// per-stream transients (the `⚠️OVERWRITE` the diagnostic trace was armed
     /// to catch) and deregistered A's messageID.
     func testBeginStreaming_secondTask_doesNotResetFirstTasksTransients() async {
-        let msgA = UUID()
-        seedLiveStream(taskID: taskA, messageID: msgA, content: "A mid-stream", thinking: "A thinks")
+        let messageA = UUID()
+        seedLiveStream(taskID: taskA, messageID: messageA, content: "A mid-stream", thinking: "A thinks")
 
         sut.beginStreaming(stepID: stepID, taskID: taskB, messageID: UUID(), role: .softwareEngineer)
 
@@ -140,7 +140,7 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
         XCTAssertEqual(sut.streamingThinking(stepID: stepID, taskID: taskA), "A thinks")
         XCTAssertTrue(sut.hasReceivedStreamActivity(stepID: stepID, taskID: taskA))
         XCTAssertTrue(sut.isStreamingToolCall(stepID: stepID, taskID: taskA))
-        XCTAssertTrue(sut.isStreaming(messageID: msgA))
+        XCTAssertTrue(sut.isStreaming(messageID: messageA))
 
         // And task B starts genuinely fresh — no inherited flags from A.
         XCTAssertFalse(sut.hasReceivedStreamActivity(stepID: stepID, taskID: taskB))
@@ -164,16 +164,16 @@ final class StreamingPreviewManagerCrossTaskIsolationTests: XCTestCase, @uncheck
     /// must be deregistered from the active set, or `isStreaming(messageID:)`
     /// would keep animating a bubble whose stream was replaced.
     func testBeginStreamingReentry_sameKey_deregistersOldMessageID() async {
-        let msg1 = UUID()
-        let msg2 = UUID()
-        sut.beginStreaming(stepID: stepID, taskID: taskA, messageID: msg1, role: .softwareEngineer)
-        XCTAssertTrue(sut.isStreaming(messageID: msg1))
+        let message1 = UUID()
+        let message2 = UUID()
+        sut.beginStreaming(stepID: stepID, taskID: taskA, messageID: message1, role: .softwareEngineer)
+        XCTAssertTrue(sut.isStreaming(messageID: message1))
 
-        sut.beginStreaming(stepID: stepID, taskID: taskA, messageID: msg2, role: .softwareEngineer)
+        sut.beginStreaming(stepID: stepID, taskID: taskA, messageID: message2, role: .softwareEngineer)
 
-        XCTAssertTrue(sut.isStreaming(messageID: msg2))
+        XCTAssertTrue(sut.isStreaming(messageID: message2))
         XCTAssertFalse(
-            sut.isStreaming(messageID: msg1),
+            sut.isStreaming(messageID: message1),
             "Re-entry on the same (taskID, stepID) must deregister the replaced messageID")
     }
 
@@ -400,11 +400,11 @@ final class PauseRunCrossTaskCollisionTests: NTMSOrchestratorTestBase, @unchecke
         }
         sut.llmExecutionService._testInjectRunningTask(
             stepID: sharedStepID, taskID: taskA, runningTask: runningA)
-        let msgA = UUID()
+        let messageA = UUID()
         sut.streamingPreviewManager.beginStreaming(
-            stepID: sharedStepID, taskID: taskA, messageID: msgA, role: .softwareEngineer)
+            stepID: sharedStepID, taskID: taskA, messageID: messageA, role: .softwareEngineer)
         sut.streamingPreviewManager.append(
-            stepID: sharedStepID, taskID: taskA, messageID: msgA,
+            stepID: sharedStepID, taskID: taskA, messageID: messageA,
             role: .softwareEngineer, content: "A is thinking out loud")
         sut.streamingPreviewManager.markStreamActivity(stepID: sharedStepID, taskID: taskA)
 
@@ -677,25 +677,25 @@ final class StreamingSnapshotKeyingTests: XCTestCase, @unchecked Sendable {
     func testSnapshot_readsUnderOwningTaskID_notTheOtherTasks() async {
         let parentTask = 1
         let childTask = 2
-        let msgParent = UUID()
-        let msgChild = UUID()
+        let messageParent = UUID()
+        let messageChild = UUID()
 
-        manager.beginStreaming(stepID: stepID, taskID: parentTask, messageID: msgParent, role: .softwareEngineer)
-        manager.append(stepID: stepID, taskID: parentTask, messageID: msgParent,
+        manager.beginStreaming(stepID: stepID, taskID: parentTask, messageID: messageParent, role: .softwareEngineer)
+        manager.append(stepID: stepID, taskID: parentTask, messageID: messageParent,
                        role: .softwareEngineer, content: "parent stream")
-        manager.beginStreaming(stepID: stepID, taskID: childTask, messageID: msgChild, role: .softwareEngineer)
-        manager.append(stepID: stepID, taskID: childTask, messageID: msgChild,
+        manager.beginStreaming(stepID: stepID, taskID: childTask, messageID: messageChild, role: .softwareEngineer)
+        manager.append(stepID: stepID, taskID: childTask, messageID: messageChild,
                        role: .softwareEngineer, content: "child stream")
         manager.markStreamActivity(stepID: stepID, taskID: childTask)
 
         let childSnapshot = TeamActivityFeedView.makeStreamingSnapshot(
-            manager: manager, messageID: msgChild, stepID: stepID, taskID: childTask)
+            manager: manager, messageID: messageChild, stepID: stepID, taskID: childTask)
         XCTAssertEqual(childSnapshot.content, "child stream")
         XCTAssertTrue(childSnapshot.isStreaming)
         XCTAssertTrue(childSnapshot.hasStreamActivity)
 
         let parentSnapshot = TeamActivityFeedView.makeStreamingSnapshot(
-            manager: manager, messageID: msgParent, stepID: stepID, taskID: parentTask)
+            manager: manager, messageID: messageParent, stepID: stepID, taskID: parentTask)
         XCTAssertEqual(
             parentSnapshot.content, "parent stream",
             "Parent bubble must not pick up the child's stream on the shared stepID")
@@ -709,19 +709,19 @@ final class StreamingSnapshotKeyingTests: XCTestCase, @unchecked Sendable {
     func testSnapshot_progressToolCallAndThinking_keyedPerTask() async {
         let parentTask = 1
         let childTask = 2
-        let msgParent = UUID()
-        let msgChild = UUID()
-        manager.beginStreaming(stepID: stepID, taskID: parentTask, messageID: msgParent, role: .softwareEngineer)
-        manager.beginStreaming(stepID: stepID, taskID: childTask, messageID: msgChild, role: .softwareEngineer)
+        let messageParent = UUID()
+        let messageChild = UUID()
+        manager.beginStreaming(stepID: stepID, taskID: parentTask, messageID: messageParent, role: .softwareEngineer)
+        manager.beginStreaming(stepID: stepID, taskID: childTask, messageID: messageChild, role: .softwareEngineer)
 
         manager.updateProcessingStatus(stepID: stepID, taskID: parentTask, status: .fraction(0.4))
         manager.markStreamingToolCall(stepID: stepID, taskID: childTask)
         manager.appendThinking(stepID: stepID, taskID: childTask, content: "child reasons")
 
         let parent = TeamActivityFeedView.makeStreamingSnapshot(
-            manager: manager, messageID: msgParent, stepID: stepID, taskID: parentTask)
+            manager: manager, messageID: messageParent, stepID: stepID, taskID: parentTask)
         let child = TeamActivityFeedView.makeStreamingSnapshot(
-            manager: manager, messageID: msgChild, stepID: stepID, taskID: childTask)
+            manager: manager, messageID: messageChild, stepID: stepID, taskID: childTask)
 
         XCTAssertEqual(parent.processingStatus, .fraction(0.4))
         XCTAssertNil(child.processingStatus, "Parent's Processing % must not render on the child bubble")

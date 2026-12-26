@@ -101,7 +101,7 @@ final class ConsumeQueuedSupervisorMessageTests: NTMSOrchestratorTestBase, @unch
         kind: QuickCaptureFormState.QueuedChatMessage.Kind = .supervisorSpeech,
         isRedelivery: Bool = false
     ) -> UUID {
-        let msg = QuickCaptureFormState.QueuedChatMessage(
+        let message = QuickCaptureFormState.QueuedChatMessage(
             text: text,
             attachments: attachments,
             clippedTexts: clippedTexts,
@@ -109,8 +109,8 @@ final class ConsumeQueuedSupervisorMessageTests: NTMSOrchestratorTestBase, @unch
             kind: kind,
             isRedelivery: isRedelivery
         )!
-        formState.appendQueuedMessage(msg, for: taskID)
-        return msg.id
+        formState.appendQueuedMessage(message, for: taskID)
+        return message.id
     }
 
     /// A realistic event notice, built by the PRODUCTION composer so the shape under test is
@@ -540,10 +540,10 @@ final class ConsumeQueuedSupervisorMessageTests: NTMSOrchestratorTestBase, @unch
     /// implementation phase never saw it — but the user typed once and must not watch their own
     /// message appear twice in the feed.
     private func queueRedelivery(taskID: Int, text: String, targetRoleID: String? = nil) {
-        let msg = QuickCaptureFormState.QueuedChatMessage(
+        let message = QuickCaptureFormState.QueuedChatMessage(
             text: text, attachments: [], clippedTexts: [],
             targetRoleID: targetRoleID, isRedelivery: true)!
-        formState.appendQueuedMessage(msg, for: taskID)
+        formState.appendQueuedMessage(message, for: taskID)
     }
 
     private func conversation(taskID: Int, stepID: String) -> [LLMMessage] {

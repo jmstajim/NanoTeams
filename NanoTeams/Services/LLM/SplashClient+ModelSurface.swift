@@ -130,14 +130,7 @@ nonisolated extension SplashClient {
         guard let entry = await servedEntry(config: config) else { return nil }
         let status = try? await status(baseURLString: config.baseURLString)
         var fields: [ModelLoadDetails.Field] = []
-
-        if let status {
-            if status.weightsRestoring == true {
-                fields.append(.init(label: "State", value: "Restoring"))
-            } else if let resident = status.weightsAreResident {
-                fields.append(.init(label: "State", value: resident ? "Loaded" : "Released"))
-            }
-        }
+        appendStatusField(from: status, to: &fields)
         if let context = entry.servedContextLength {
             fields.append(.init(label: "Context length", value: String(context)))
         }
@@ -151,6 +144,17 @@ nonisolated extension SplashClient {
             fields.append(.init(label: "Concurrent requests", value: String(concurrent)))
         }
         return fields.isEmpty ? nil : ModelLoadDetails(fields: fields)
+    }
+
+    private func appendStatusField(
+        from status: StatusResponse?, to fields: inout [ModelLoadDetails.Field]
+    ) {
+        guard let status else { return }
+        if status.weightsRestoring == true {
+            fields.append(.init(label: "State", value: "Restoring"))
+        } else if let resident = status.weightsAreResident {
+            fields.append(.init(label: "State", value: resident ? "Loaded" : "Released"))
+        }
     }
 
     // MARK: Residency

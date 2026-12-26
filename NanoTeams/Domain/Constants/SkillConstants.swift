@@ -156,8 +156,14 @@ nonisolated enum SkillConstants {
                 if trimmed.hasPrefix(open) { fence = nil }
                 continue
             }
-            if trimmed.hasPrefix("```") { fence = "```"; continue }
-            if trimmed.hasPrefix("~~~") { fence = "~~~"; continue }
+            if trimmed.hasPrefix("```") {
+                fence = "```"
+                continue
+            }
+            if trimmed.hasPrefix("~~~") {
+                fence = "~~~"
+                continue
+            }
             // Unindented only: `line`, not `trimmed`, so an indented heading-like
             // line inside a list or code sample is left alone.
             guard line.hasPrefix("#") else { continue }

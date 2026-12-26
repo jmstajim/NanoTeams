@@ -94,21 +94,25 @@ nonisolated enum LLMConnectionChecker {
                 return .foreignServer
             }
             return .http(http.statusCode, served: provider.servedModel(fromProbeBody: body))
-        } catch let urlErr as URLError {
-            switch urlErr.code {
-            case .cannotFindHost, .dnsLookupFailed:
-                return .dnsLookupFailed
-            case .cannotConnectToHost:
-                return .connectionRefused
-            case .timedOut:
-                return .timedOut
-            case .notConnectedToInternet:
-                return .offline
-            default:
-                return .otherTransport(urlErr.localizedDescription)
-            }
+        } catch let urlError as URLError {
+            return classifyURLError(urlError)
         } catch {
             return .otherTransport(error.localizedDescription)
+        }
+    }
+
+    private static func classifyURLError(_ urlError: URLError) -> LLMProbeOutcome {
+        switch urlError.code {
+        case .cannotFindHost, .dnsLookupFailed:
+            return .dnsLookupFailed
+        case .cannotConnectToHost:
+            return .connectionRefused
+        case .timedOut:
+            return .timedOut
+        case .notConnectedToInternet:
+            return .offline
+        default:
+            return .otherTransport(urlError.localizedDescription)
         }
     }
 
@@ -156,14 +160,23 @@ nonisolated enum LLMConnectionChecker {
             baseURL: baseURL, provider: provider, bearerToken: bearerToken,
             session: session, resolver: resolver
         )
-        switch outcome {
-        case .http(let status, let served):
+        if case .http(let status, let served) = outcome {
             return ConnectionResult(
                 isReachable: true,
                 message: "Successfully connected to \(provider.displayName) server.",
                 statusCode: status,
                 served: served
             )
+        }
+        return failureConnectionResult(for: outcome, baseURL: baseURL, provider: provider)
+    }
+
+    private static func failureConnectionResult(
+        for outcome: LLMProbeOutcome, baseURL: String, provider: LLMProvider
+    ) -> ConnectionResult {
+        switch outcome {
+        case .http:
+            return ConnectionResult(isReachable: true, message: "", statusCode: nil)
         case .refused(let status, let failure):
             return ConnectionResult(
                 isReachable: false,
@@ -176,42 +189,33 @@ nonisolated enum LLMConnectionChecker {
                 message: provider.notThisServerMessage(baseURL: baseURL),
                 statusCode: nil
             )
+        default:
+            return ConnectionResult(
+                isReachable: false,
+                message: transportFailureMessage(for: outcome, baseURL: baseURL, provider: provider),
+                statusCode: nil
+            )
+        }
+    }
+
+    private static func transportFailureMessage(
+        for outcome: LLMProbeOutcome, baseURL: String, provider: LLMProvider
+    ) -> String {
+        switch outcome {
         case .dnsLookupFailed:
-            return ConnectionResult(
-                isReachable: false,
-                message: "Hostname not found. Check the URL — `\(baseURL)` does not resolve.",
-                statusCode: nil
-            )
+            return "Hostname not found. Check the URL — `\(baseURL)` does not resolve."
         case .connectionRefused:
-            return ConnectionResult(
-                isReachable: false,
-                message: "Connection refused at \(baseURL). \(provider.displayName) is not listening on that port.",
-                statusCode: nil
-            )
+            return "Connection refused at \(baseURL). \(provider.displayName) is not listening on that port."
         case .timedOut:
-            return ConnectionResult(
-                isReachable: false,
-                message: "Server did not respond within 5s. Check that \(provider.displayName) is running and reachable.",
-                statusCode: nil
-            )
+            return "Server did not respond within 5s. Check that \(provider.displayName) is running and reachable."
         case .offline:
-            return ConnectionResult(
-                isReachable: false,
-                message: "Device is offline. Connect to a network and try again.",
-                statusCode: nil
-            )
+            return "Device is offline. Connect to a network and try again."
         case .otherTransport(let detail):
-            return ConnectionResult(
-                isReachable: false,
-                message: "Could not reach \(provider.displayName) at \(baseURL): \(detail)",
-                statusCode: nil
-            )
+            return "Could not reach \(provider.displayName) at \(baseURL): \(detail)"
         case .invalidURL:
-            return ConnectionResult(
-                isReachable: false,
-                message: "Server address is not a valid URL: `\(baseURL)`.",
-                statusCode: nil
-            )
+            return "Server address is not a valid URL: `\(baseURL)`."
+        case .http, .refused, .foreignServer:
+            return ""
         }
     }
 

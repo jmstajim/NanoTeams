@@ -22,7 +22,7 @@ struct ResolvedPromptView: View {
             Text(displayString)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(Spacing.s)
+                .padding(Spacing.small)
         }
         .scrollIndicators(.automatic)
         .task(id: ObjectIdentifier(attributed)) {

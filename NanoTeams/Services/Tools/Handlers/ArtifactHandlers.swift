@@ -132,7 +132,8 @@ nonisolated struct CreateArtifactTool: ToolHandler {
                     // generic `commandFailed` envelope falls through to "retry
                     // with correct arguments", which loops the model on a
                     // call that can't succeed.
-                    return makeToolNotAuthorizedConfigResult(
+                    return makeExecutorHandlerErrorResult(
+                        .toolNotAuthorized,
                         toolName: Self.name,
                         args: args,
                         message: "create_artifact is not authorized for this role (no declared deliverables). Remove the call, or add producesArtifacts to the role definition."

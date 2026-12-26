@@ -75,7 +75,7 @@ final class TeamBoardRunLogAvailabilityTests: NTMSOrchestratorTestBase, @uncheck
                           + "assertion below would pass vacuously")
         // Strip line comments: without this the pin is satisfiable by prose that merely
         // MENTIONS the forbidden call, and defeated by prose that explains it.
-        let src = try String(contentsOf: url, encoding: .utf8)
+        let source = try String(contentsOf: url, encoding: .utf8)
             .components(separatedBy: "\n")
             .map { line -> String in
                 guard let c = line.range(of: "//") else { return line }
@@ -85,16 +85,16 @@ final class TeamBoardRunLogAvailabilityTests: NTMSOrchestratorTestBase, @uncheck
 
         // Anti-vacuum FIRST: the menu items this polices must still exist, or a pin that
         // says "no filesystem probe here" is green because the whole feature was deleted.
-        XCTAssertTrue(src.contains("runLogAvailability"),
+        XCTAssertTrue(source.contains("runLogAvailability"),
                       "the toolbar no longer reads the memoized availability — if the log "
                           + "menu items were removed, remove this pin; if they were renamed, "
                           + "re-aim it (CLAUDE.md #104)")
-        XCTAssertEqual(src.components(separatedBy: ".disabled(!runLogAvailability").count - 1, 2,
+        XCTAssertEqual(source.components(separatedBy: ".disabled(!runLogAvailability").count - 1, 2,
                        "expected exactly two log menu items gated on the memoized value")
 
         for forbidden in ["conversationLogExists", "networkLogExists", "fileExists"] {
             XCTAssertFalse(
-                src.contains(forbidden),
+                source.contains(forbidden),
                 "`\(forbidden)` is back in the toolbar. Menu content is built EAGERLY, so a "
                     + "filesystem probe there runs on every body pass of a view that reads "
                     + "`store.activeTask` — i.e. on every mutateTask, on the MainActor")

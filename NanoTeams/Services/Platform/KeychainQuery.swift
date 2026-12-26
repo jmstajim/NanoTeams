@@ -130,28 +130,30 @@ nonisolated enum KeychainStatus {
         case failed(OSStatus)
     }
 
-    static func write(_ status: OSStatus) -> WriteOutcome {
+    private static func classify<Outcome>(
+        _ status: OSStatus,
+        success: Outcome,
+        when specialStatus: OSStatus,
+        give specialOutcome: Outcome,
+        failed: (OSStatus) -> Outcome
+    ) -> Outcome {
         switch status {
-        case errSecSuccess: return .stored
-        case errSecDuplicateItem: return .needsUpdate
-        default: return .failed(status)
+        case errSecSuccess: return success
+        case specialStatus: return specialOutcome
+        default: return failed(status)
         }
+    }
+
+    static func write(_ status: OSStatus) -> WriteOutcome {
+        classify(status, success: .stored, when: errSecDuplicateItem, give: .needsUpdate, failed: WriteOutcome.failed)
     }
 
     static func read(_ status: OSStatus) -> ReadOutcome {
-        switch status {
-        case errSecSuccess: return .found
-        case errSecItemNotFound: return .absent
-        default: return .failed(status)
-        }
+        classify(status, success: .found, when: errSecItemNotFound, give: .absent, failed: ReadOutcome.failed)
     }
 
     static func delete(_ status: OSStatus) -> DeleteOutcome {
-        switch status {
-        case errSecSuccess: return .removed
-        case errSecItemNotFound: return .alreadyAbsent
-        default: return .failed(status)
-        }
+        classify(status, success: .removed, when: errSecItemNotFound, give: .alreadyAbsent, failed: DeleteOutcome.failed)
     }
 
     /// Two-state outcome for a call that has no legitimate non-success status.

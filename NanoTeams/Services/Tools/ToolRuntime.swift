@@ -464,9 +464,9 @@ nonisolated final class ToolRuntime: @unchecked Sendable {
         return #"{"error":""# + type + #""}"#
     }
 
-    private func escapeJSON(_ s: String) -> String {
+    private func escapeJSON(_ text: String) -> String {
         var out = ""
-        for scalar in s.unicodeScalars {
+        for scalar in text.unicodeScalars {
             switch scalar.value {
             case 0x22: out.append(#"\""#)  // "
             case 0x5C: out.append(#"\\"#)  // \

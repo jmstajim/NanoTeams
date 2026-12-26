@@ -12,7 +12,7 @@ struct GenerateTeamSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 GenerateTeamLLMOverrideCard(
                     config: config,
                     onTokenSaveError: { error in
@@ -27,7 +27,7 @@ struct GenerateTeamSettingsView: View {
 
                 GenerateTeamDefaultsCard(config: config)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

@@ -62,11 +62,11 @@ nonisolated enum RoleExecutionStatus: String, Codable, Hashable, CaseIterable {
                                            isActive: false, isComplete: true,  requiresSupervisorAttention: false, canStart: false, canRestart: true),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? "" }
-    var icon: String { Self.metadata[self]?.icon ?? "circle" }
-    var isActive: Bool { Self.metadata[self]?.isActive ?? false }
-    var isComplete: Bool { Self.metadata[self]?.isComplete ?? false }
-    var requiresSupervisorAttention: Bool { Self.metadata[self]?.requiresSupervisorAttention ?? false }
-    var canStart: Bool { Self.metadata[self]?.canStart ?? false }
-    var canRestart: Bool { Self.metadata[self]?.canRestart ?? false }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var icon: String { Self.metadata[self]!.icon }
+    var isActive: Bool { Self.metadata[self]!.isActive }
+    var isComplete: Bool { Self.metadata[self]!.isComplete }
+    var requiresSupervisorAttention: Bool { Self.metadata[self]!.requiresSupervisorAttention }
+    var canStart: Bool { Self.metadata[self]!.canStart }
+    var canRestart: Bool { Self.metadata[self]!.canRestart }
 }

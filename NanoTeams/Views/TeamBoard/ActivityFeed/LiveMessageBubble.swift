@@ -62,7 +62,7 @@ struct LiveMessageBubble: View {
     var body: some View {
         // Reading the state registers the dependency the poll's writes rely on.
         let _ = polledSnapshot
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: message, streaming: liveSnapshot)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: liveSnapshot)
         // `.equatable()` unconditionally: for a committed bubble `==` is true and SwiftUI skips the
         // whole subtree; gating it on `inputs.isStreaming` would need a conditional branch, which
         // is exactly the remount the single slot exists to avoid.

@@ -6,75 +6,87 @@ import Foundation
 /// still parse.
 nonisolated struct XLSXDocumentExtractor: DocumentFormatExtractor {
     func extract(from url: URL) -> DocumentExtractionOutcome {
-        // Collect ALL errors — later iterations must not mask earlier ones, and every one
-        // reaches the caller: as the failure reason when nothing parsed, as warnings
-        // alongside the text when something did.
         var errors: [String] = []
-        var sharedStringsFailed = false
-
-        // 1. Shared strings table (optional — some spreadsheets have only inline strings)
-        let sharedStrings: [String]
+        let shared = loadSharedStrings(from: url, errors: &errors)
+        let sheetEntries: [String]
         do {
-            if let ssData = try ZIPReader.readEntry(named: "xl/sharedStrings.xml", from: url) {
-                sharedStrings = SharedStringsParser.parse(data: ssData)
-            } else {
-                sharedStrings = []
-            }
-        } catch {
-            errors.append("shared strings: \(error)")
-            sharedStringsFailed = true
-            sharedStrings = []
-        }
-
-        // 2. List sheets
-        let entryNames: [String]
-        do {
-            entryNames = try ZIPReader.listEntries(at: url).map(\.name)
+            sheetEntries = try listSheetEntries(from: url)
         } catch {
             return .failure(reason: ToolErrorHandler.classify(error).message)
         }
-        let sheetEntries = entryNames
-            .filter { $0.hasPrefix("xl/worksheets/sheet") && $0.hasSuffix(".xml") }
-            .sorted()
-
         guard !sheetEntries.isEmpty else {
             let reason = errors.isEmpty ? "no worksheet data found" : errors.joined(separator: "; ")
             return .failure(reason: reason)
         }
+        let sections = extractSheetSections(
+            entries: sheetEntries, from: url, sharedStrings: shared.strings, errors: &errors)
+        return finishExtraction(
+            sections: sections, errors: errors, sharedStringsFailed: shared.failed)
+    }
 
-        // 3. Parse each sheet into markdown table
-        var sections: [String] = []
-        for (index, entry) in sheetEntries.enumerated() {
-            let data: Data?
-            do {
-                data = try ZIPReader.readEntry(named: entry, from: url)
-            } catch {
-                errors.append("sheet \(index + 1): \(error)")
-                continue
+    private func loadSharedStrings(
+        from url: URL, errors: inout [String]
+    ) -> (strings: [String], failed: Bool) {
+        do {
+            if let data = try ZIPReader.readEntry(named: "xl/sharedStrings.xml", from: url) {
+                return (SharedStringsParser.parse(data: data), false)
             }
-            guard let sheetData = data else {
-                errors.append("sheet \(index + 1): listed in archive but entry body missing")
-                continue
-            }
-            let rows = XLSXSheetParser.parse(data: sheetData, sharedStrings: sharedStrings)
-            guard !rows.isEmpty else { continue }
-
-            let header = "### Sheet \(index + 1)"
-            let table = Self.formatMarkdownTable(rows: rows, maxRows: DocumentConstants.maxXLSXRows)
-            sections.append(header + "\n\n" + table)
+            return ([], false)
+        } catch {
+            errors.append("shared strings: \(error)")
+            return ([], true)
         }
+    }
 
+    private func listSheetEntries(from url: URL) throws -> [String] {
+        try ZIPReader.listEntries(at: url)
+            .map(\.name)
+            .filter { $0.hasPrefix("xl/worksheets/sheet") && $0.hasSuffix(".xml") }
+            .sorted()
+    }
+
+    private func extractSheetSections(
+        entries: [String], from url: URL, sharedStrings: [String], errors: inout [String]
+    ) -> [String] {
+        var sections: [String] = []
+        for (sheetOffset, entry) in entries.enumerated() {
+            if let section = extractSingleSheet(
+                entry: entry, sheetNumber: sheetOffset + 1, from: url,
+                sharedStrings: sharedStrings, errors: &errors) {
+                sections.append(section)
+            }
+        }
+        return sections
+    }
+
+    private func extractSingleSheet(
+        entry: String, sheetNumber: Int, from url: URL,
+        sharedStrings: [String], errors: inout [String]
+    ) -> String? {
+        let data: Data?
+        do {
+            data = try ZIPReader.readEntry(named: entry, from: url)
+        } catch {
+            errors.append("sheet \(sheetNumber): \(error)")
+            return nil
+        }
+        guard let sheetData = data else {
+            errors.append("sheet \(sheetNumber): listed in archive but entry body missing")
+            return nil
+        }
+        let rows = XLSXSheetParser.parse(data: sheetData, sharedStrings: sharedStrings)
+        guard !rows.isEmpty else { return nil }
+        return "### Sheet \(sheetNumber)\n\n" + Self.formatMarkdownTable(rows: rows, maxRows: DocumentConstants.maxXLSXRows)
+    }
+
+    private func finishExtraction(
+        sections: [String], errors: [String], sharedStringsFailed: Bool
+    ) -> DocumentExtractionOutcome {
         if sections.isEmpty {
             guard errors.isEmpty else { return .failure(reason: errors.joined(separator: "; ")) }
-            // Worksheets parsed and held nothing. Only worksheets were opened, so text in a
-            // chart or a cell comment would not have been seen.
             return .empty(reason: "empty spreadsheet",
                           scope: .mainPartOnly(unread: "charts, pivot caches and cell comments"))
         }
-
-        // Per-sheet read failures used to be accumulated here and then dropped whenever ANY
-        // sheet parsed — a workbook whose second sheet failed to unzip returned partial
-        // content with no notice at all. They ride `warnings` now, alongside the text.
         var warnings = errors
         if sharedStringsFailed {
             warnings.append("shared string table unreadable — string cells may show as integer indices")
@@ -128,16 +140,28 @@ nonisolated private final class SharedStringsParser: NSObject, XMLParserDelegate
         _ parser: XMLParser, didStartElement elementName: String,
         namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]
     ) {
-        if elementName == "si" { inSI = true; currentString = "" }
-        if elementName == "t" && inSI { inT = true; currentT = "" }
+        if elementName == "si" {
+            inSI = true
+            currentString = ""
+        }
+        if elementName == "t" && inSI {
+            inT = true
+            currentT = ""
+        }
     }
 
     func parser(
         _ parser: XMLParser, didEndElement elementName: String,
         namespaceURI: String?, qualifiedName: String?
     ) {
-        if elementName == "t" && inT { currentString += currentT; inT = false }
-        if elementName == "si" && inSI { strings.append(currentString); inSI = false }
+        if elementName == "t" && inT {
+            currentString += currentT
+            inT = false
+        }
+        if elementName == "si" && inSI {
+            strings.append(currentString)
+            inSI = false
+        }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -158,7 +182,10 @@ nonisolated private final class XLSXSheetParser: NSObject, XMLParserDelegate {
     private var inInlineT = false
     private var currentInlineT = ""
 
-    private init(sharedStrings: [String]) { self.sharedStrings = sharedStrings; super.init() }
+    private init(sharedStrings: [String]) {
+        self.sharedStrings = sharedStrings
+        super.init()
+    }
 
     static func parse(data: Data, sharedStrings: [String]) -> [[String]] {
         let p = XLSXSheetParser(sharedStrings: sharedStrings)
@@ -204,17 +231,21 @@ nonisolated private final class XLSXSheetParser: NSObject, XMLParserDelegate {
             inlineText += currentInlineT
             inInlineT = false
         case "c":
-            if cellType == "inlineStr" {
-                currentRow.append(inlineText)
-            } else if cellType == "s", let idx = Int(cellValue), sharedStrings.indices.contains(idx) {
-                currentRow.append(sharedStrings[idx])
-            } else {
-                currentRow.append(cellValue)
-            }
+            appendCompletedCell()
         case "row":
             if !currentRow.isEmpty { rows.append(currentRow) }
         default:
             break
+        }
+    }
+
+    private func appendCompletedCell() {
+        if cellType == "inlineStr" {
+            currentRow.append(inlineText)
+        } else if cellType == "s", let index = Int(cellValue), sharedStrings.indices.contains(index) {
+            currentRow.append(sharedStrings[index])
+        } else {
+            currentRow.append(cellValue)
         }
     }
 

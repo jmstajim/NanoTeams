@@ -170,14 +170,14 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         request: HostedMCPHTTPRequest,
         agent: AgentIdentity
     ) -> HostedMCPHTTPResponse {
-        let metaObj = notification.params?.objectValue?["_meta"]?.objectValue
-        let isModernNotification = metaObj?[MCPWire.protocolVersionMetaKey] != nil
+        let metaObject = notification.params?.objectValue?["_meta"]?.objectValue
+        let isModernNotification = metaObject?[MCPWire.protocolVersionMetaKey] != nil
             || request.head.header(MCPConstants.protocolVersionHeader) == MCPConstants.modernProtocolVersion
 
         if isModernNotification {
             let headerVer = request.head.header(MCPConstants.protocolVersionHeader)?
                 .trimmingCharacters(in: .whitespaces)
-            if let metaVer = metaObj?[MCPWire.protocolVersionMetaKey]?.stringValue {
+            if let metaVer = metaObject?[MCPWire.protocolVersionMetaKey]?.stringValue {
                 if headerVer != metaVer {
                     return rpcErrorResponse(
                         statusCode: 400,
@@ -204,8 +204,8 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         }
 
         if notification.method == MCPWire.cancelledNotification {
-            if let rawReqID = notification.params?.objectValue?["requestId"],
-               let targetID = Self.parseJSONRPCID(from: rawReqID)
+            if let rawRequestID = notification.params?.objectValue?["requestId"],
+               let targetID = Self.parseJSONRPCID(from: rawRequestID)
             {
                 let sessionID = Self.normalizedHeader(request.head.header("Mcp-Session-Id"))
                 cancelLegacyInFlight(agentID: agent.id, sessionID: sessionID, requestID: targetID)
@@ -232,9 +232,9 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
             return .httpResponse(handleLegacyInitialize(rpcRequest, agent: agent))
         }
 
-        let paramsObj = rpcRequest.params?.objectValue
-        let metaObj = paramsObj?["_meta"]?.objectValue
-        let hasModernMetaKey = metaObj?[MCPWire.protocolVersionMetaKey] != nil
+        let paramsObject = rpcRequest.params?.objectValue
+        let metaObject = paramsObject?["_meta"]?.objectValue
+        let hasModernMetaKey = metaObject?[MCPWire.protocolVersionMetaKey] != nil
         let headerVersion = Self.normalizedHeader(
             httpRequest.head.header(MCPConstants.protocolVersionHeader)
         )
@@ -244,8 +244,8 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
                 rpcRequest,
                 httpRequest: httpRequest,
                 headerVersion: headerVersion,
-                paramsObj: paramsObj,
-                metaObj: metaObj,
+                paramsObject: paramsObject,
+                metaObject: metaObject,
                 agent: agent,
                 onSSEHead: onSSEHead,
                 onSSEChunk: onSSEChunk
@@ -255,8 +255,8 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
                 rpcRequest,
                 httpRequest: httpRequest,
                 headerVersion: headerVersion,
-                paramsObj: paramsObj,
-                metaObj: metaObj,
+                paramsObject: paramsObject,
+                metaObject: metaObject,
                 agent: agent,
                 onSSEHead: onSSEHead,
                 onSSEChunk: onSSEChunk
@@ -270,98 +270,35 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         _ rpcRequest: JSONRPCRequest,
         httpRequest: HostedMCPHTTPRequest,
         headerVersion: String?,
-        paramsObj: [String: JSONValue]?,
-        metaObj: [String: JSONValue]?,
+        paramsObject: [String: JSONValue]?,
+        metaObject: [String: JSONValue]?,
         agent: AgentIdentity,
         onSSEHead: (@Sendable (Data) async -> Void)?,
         onSSEChunk: (@Sendable (Data) async -> Void)?
     ) async -> HostedMCPDispatchOutcome {
-        // 1. If `MCP-Protocol-Version: 2026-07-28` is sent without `_meta[protocolVersion]` -> 400 -32602
-        guard let metaVersion = metaObj?[MCPWire.protocolVersionMetaKey]?.stringValue else {
-            return .httpResponse(rpcErrorResponse(
-                statusCode: 400,
-                id: rpcRequest.id,
-                code: MCPErrorCode.invalidParams,
-                message: "Invalid params: params._meta.io.modelcontextprotocol/protocolVersion is required"
-            ))
+        if let errorResponse = validateModernRequestHeaders(
+            rpcRequest: rpcRequest,
+            httpRequest: httpRequest,
+            headerVersion: headerVersion,
+            paramsObject: paramsObject,
+            metaObject: metaObject
+        ) {
+            return .httpResponse(errorResponse)
         }
-
-        // 2. `MCP-Protocol-Version` header is required and must match `_meta` -> else 400 -32020
-        guard let headerVersion, headerVersion == metaVersion else {
-            return .httpResponse(rpcErrorResponse(
-                statusCode: 400,
-                id: rpcRequest.id,
-                code: MCPErrorCode.headerMismatch,
-                message: "Header mismatch: MCP-Protocol-Version must match params._meta.io.modelcontextprotocol/protocolVersion"
-            ))
-        }
-
-        // 3. Supported modern version check -> else 400 -32022 with `data.supported`
-        guard metaVersion == MCPConstants.modernProtocolVersion else {
-            return .httpResponse(unsupportedVersionResponse(id: rpcRequest.id))
-        }
-
-        // 4. Required `_meta[clientCapabilities]` key -> else 400 -32602
-        guard metaObj?[MCPWire.clientCapabilitiesMetaKey]?.objectValue != nil else {
-            return .httpResponse(rpcErrorResponse(
-                statusCode: 400,
-                id: rpcRequest.id,
-                code: MCPErrorCode.invalidParams,
-                message: "Invalid params: params._meta.io.modelcontextprotocol/clientCapabilities is required"
-            ))
-        }
-
-        // 5. `Mcp-Method` header must equal `method` -> else 400 -32020
-        let mcpMethodHeader = Self.normalizedHeader(httpRequest.head.header("Mcp-Method"))
-        guard mcpMethodHeader == rpcRequest.method else {
-            return .httpResponse(rpcErrorResponse(
-                statusCode: 400,
-                id: rpcRequest.id,
-                code: MCPErrorCode.headerMismatch,
-                message: "Header mismatch: Mcp-Method must equal the request body method"
-            ))
-        }
-
-        // 6. For `tools/call`, `Mcp-Name` (after `=?base64?…?=` decoding) must equal `params.name` -> else 400 -32020
-        if rpcRequest.method == MCPWire.toolsCallMethod {
-            let bodyToolName = paramsObj?["name"]?.stringValue
-            let rawNameHeader = httpRequest.head.header("Mcp-Name")
-            let decodedHeaderName = rawNameHeader.flatMap(Self.decodeSentinelHeaderValue)
-            guard let bodyToolName, !bodyToolName.isEmpty, decodedHeaderName == bodyToolName else {
-                return .httpResponse(rpcErrorResponse(
-                    statusCode: 400,
-                    id: rpcRequest.id,
-                    code: MCPErrorCode.headerMismatch,
-                    message: "Header mismatch: Mcp-Name must match params.name"
-                ))
-            }
-        }
-
-        // 7. Method dispatch in Modern Era: only `server/discover`, `tools/list`, `tools/call` exist.
-        // Any other method (including `ping` and `subscriptions/listen`) -> 404 -32601 (§7.3).
         switch rpcRequest.method {
         case MCPWire.discoverMethod, MCPWire.toolsListMethod:
-            if let retryAfterMs = checkRateLimit(for: agent.id) {
-                return .httpResponse(rateLimitHTTP429Response(id: rpcRequest.id, retryAfterMs: retryAfterMs))
-            }
-            let result = rpcRequest.method == MCPWire.discoverMethod
-                ? buildModernDiscoverResult()
-                : buildModernToolsListResult()
-            let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
-            return .httpResponse(.json(statusCode: 200, body: body))
-
+            return dispatchModernReadMethod(rpcRequest, agent: agent)
         case MCPWire.toolsCallMethod:
             return await executeToolsCall(
                 rpcRequest: rpcRequest,
-                paramsObj: paramsObj,
-                metaObj: metaObj,
+                paramsObject: paramsObject,
+                metaObject: metaObject,
                 agent: agent,
                 sessionID: nil,
                 modern: true,
                 onSSEHead: onSSEHead,
                 onSSEChunk: onSSEChunk
             )
-
         default:
             return .httpResponse(rpcErrorResponse(
                 statusCode: 404,
@@ -372,14 +309,85 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         }
     }
 
+    private func validateModernRequestHeaders(
+        rpcRequest: JSONRPCRequest,
+        httpRequest: HostedMCPHTTPRequest,
+        headerVersion: String?,
+        paramsObject: [String: JSONValue]?,
+        metaObject: [String: JSONValue]?
+    ) -> HostedMCPHTTPResponse? {
+        guard let metaVersion = metaObject?[MCPWire.protocolVersionMetaKey]?.stringValue else {
+            return rpcErrorResponse(
+                statusCode: 400, id: rpcRequest.id, code: MCPErrorCode.invalidParams,
+                message: "Invalid params: params._meta.io.modelcontextprotocol/protocolVersion is required"
+            )
+        }
+        guard let headerVersion, headerVersion == metaVersion else {
+            return rpcErrorResponse(
+                statusCode: 400, id: rpcRequest.id, code: MCPErrorCode.headerMismatch,
+                message: "Header mismatch: MCP-Protocol-Version must match params._meta.io.modelcontextprotocol/protocolVersion"
+            )
+        }
+        guard metaVersion == MCPConstants.modernProtocolVersion else {
+            return unsupportedVersionResponse(id: rpcRequest.id)
+        }
+        guard metaObject?[MCPWire.clientCapabilitiesMetaKey]?.objectValue != nil else {
+            return rpcErrorResponse(
+                statusCode: 400, id: rpcRequest.id, code: MCPErrorCode.invalidParams,
+                message: "Invalid params: params._meta.io.modelcontextprotocol/clientCapabilities is required"
+            )
+        }
+        return validateModernMethodAndNameHeaders(
+            rpcRequest: rpcRequest, httpRequest: httpRequest, paramsObject: paramsObject)
+    }
+
+    private func validateModernMethodAndNameHeaders(
+        rpcRequest: JSONRPCRequest,
+        httpRequest: HostedMCPHTTPRequest,
+        paramsObject: [String: JSONValue]?
+    ) -> HostedMCPHTTPResponse? {
+        let mcpMethodHeader = Self.normalizedHeader(httpRequest.head.header("Mcp-Method"))
+        guard mcpMethodHeader == rpcRequest.method else {
+            return rpcErrorResponse(
+                statusCode: 400, id: rpcRequest.id, code: MCPErrorCode.headerMismatch,
+                message: "Header mismatch: Mcp-Method must equal the request body method"
+            )
+        }
+        guard rpcRequest.method == MCPWire.toolsCallMethod else { return nil }
+        let bodyToolName = paramsObject?["name"]?.stringValue
+        let rawNameHeader = httpRequest.head.header("Mcp-Name")
+        let decodedHeaderName = rawNameHeader.flatMap(Self.decodeSentinelHeaderValue)
+        guard let bodyToolName, !bodyToolName.isEmpty, decodedHeaderName == bodyToolName else {
+            return rpcErrorResponse(
+                statusCode: 400, id: rpcRequest.id, code: MCPErrorCode.headerMismatch,
+                message: "Header mismatch: Mcp-Name must match params.name"
+            )
+        }
+        return nil
+    }
+
+    private func dispatchModernReadMethod(
+        _ rpcRequest: JSONRPCRequest,
+        agent: AgentIdentity
+    ) -> HostedMCPDispatchOutcome {
+        if let retryAfterMs = checkRateLimit(for: agent.id) {
+            return .httpResponse(rateLimitHTTP429Response(id: rpcRequest.id, retryAfterMs: retryAfterMs))
+        }
+        let result = rpcRequest.method == MCPWire.discoverMethod
+            ? buildModernDiscoverResult()
+            : buildModernToolsListResult()
+        let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
+        return .httpResponse(.json(statusCode: 200, body: body))
+    }
+
     // MARK: - Legacy Era (2025-11-25 / 2025-06-18, Session-Based, §7.3)
 
     private func handleLegacyInitialize(
         _ rpcRequest: JSONRPCRequest,
         agent: AgentIdentity
     ) -> HostedMCPHTTPResponse {
-        let paramsObj = rpcRequest.params?.objectValue
-        guard let requestedVersion = paramsObj?["protocolVersion"]?.stringValue?
+        let paramsObject = rpcRequest.params?.objectValue
+        guard let requestedVersion = paramsObject?["protocolVersion"]?.stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines),
             !requestedVersion.isEmpty
         else {
@@ -420,62 +428,36 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         _ rpcRequest: JSONRPCRequest,
         httpRequest: HostedMCPHTTPRequest,
         headerVersion: String?,
-        paramsObj: [String: JSONValue]?,
-        metaObj: [String: JSONValue]?,
+        paramsObject: [String: JSONValue]?,
+        metaObject: [String: JSONValue]?,
         agent: AgentIdentity,
         onSSEHead: (@Sendable (Data) async -> Void)?,
         onSSEChunk: (@Sendable (Data) async -> Void)?
     ) async -> HostedMCPDispatchOutcome {
         let sessionID = Self.normalizedHeader(httpRequest.head.header("Mcp-Session-Id"))
-
-        // Validate version header or session version (§7.3, E4):
-        // - Header present but unsupported -> 400 -32022
-        // - Header absent -> use session's remembered version
-        // - Neither header nor remembered session version -> 400 -32022 with supported versions
-        if let headerVersion {
-            guard HostedMCPConstants.supportedLegacyProtocolVersions.contains(headerVersion) else {
-                return .httpResponse(unsupportedVersionResponse(id: rpcRequest.id))
-            }
-            if let sessionID {
-                // Unknown session ID with valid version header is accepted as a new session namespace (D7, E5).
-                rememberLegacySessionIfAbsent(agentID: agent.id, sessionID: sessionID, version: headerVersion)
-            }
-        } else {
-            guard let sessionID,
-                  lookupLegacySessionVersion(agentID: agent.id, sessionID: sessionID) != nil
-            else {
-                return .httpResponse(unsupportedVersionResponse(id: rpcRequest.id))
-            }
+        if let versionError = validateLegacyVersionAndSession(
+            rpcRequest: rpcRequest,
+            headerVersion: headerVersion,
+            sessionID: sessionID,
+            agentID: agent.id
+        ) {
+            return .httpResponse(versionError)
         }
 
         switch rpcRequest.method {
         case MCPWire.pingMethod, MCPWire.toolsListMethod:
-            if let retryAfterMs = checkRateLimit(for: agent.id) {
-                return .httpResponse(rateLimitHTTP429Response(id: rpcRequest.id, retryAfterMs: retryAfterMs))
-            }
-            let result: JSONValue = rpcRequest.method == MCPWire.pingMethod
-                ? .object([:])
-                : .object([
-                    "tools": .array(HostedMCPCatalog.allToolsWireJSON),
-                    "_meta": .object([
-                        HostedMCPConstants.agentTextVersionMetaKey: .string(agentTextVersion),
-                    ]),
-                ])
-            let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
-            return .httpResponse(.json(statusCode: 200, body: body))
-
+            return dispatchLegacyReadMethod(rpcRequest, agent: agent)
         case MCPWire.toolsCallMethod:
             return await executeToolsCall(
                 rpcRequest: rpcRequest,
-                paramsObj: paramsObj,
-                metaObj: metaObj,
+                paramsObject: paramsObject,
+                metaObject: metaObject,
                 agent: agent,
                 sessionID: sessionID,
                 modern: false,
                 onSSEHead: onSSEHead,
                 onSSEChunk: onSSEChunk
             )
-
         default:
             return .httpResponse(rpcErrorResponse(
                 statusCode: 400,
@@ -486,12 +468,53 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         }
     }
 
+    private func validateLegacyVersionAndSession(
+        rpcRequest: JSONRPCRequest,
+        headerVersion: String?,
+        sessionID: String?,
+        agentID: UUID
+    ) -> HostedMCPHTTPResponse? {
+        if let headerVersion {
+            guard HostedMCPConstants.supportedLegacyProtocolVersions.contains(headerVersion) else {
+                return unsupportedVersionResponse(id: rpcRequest.id)
+            }
+            if let sessionID {
+                rememberLegacySessionIfAbsent(agentID: agentID, sessionID: sessionID, version: headerVersion)
+            }
+            return nil
+        }
+        guard let sessionID,
+              lookupLegacySessionVersion(agentID: agentID, sessionID: sessionID) != nil else {
+            return unsupportedVersionResponse(id: rpcRequest.id)
+        }
+        return nil
+    }
+
+    private func dispatchLegacyReadMethod(
+        _ rpcRequest: JSONRPCRequest,
+        agent: AgentIdentity
+    ) -> HostedMCPDispatchOutcome {
+        if let retryAfterMs = checkRateLimit(for: agent.id) {
+            return .httpResponse(rateLimitHTTP429Response(id: rpcRequest.id, retryAfterMs: retryAfterMs))
+        }
+        let result: JSONValue = rpcRequest.method == MCPWire.pingMethod
+            ? .object([:])
+            : .object([
+                "tools": .array(HostedMCPCatalog.allToolsWireJSON),
+                "_meta": .object([
+                    HostedMCPConstants.agentTextVersionMetaKey: .string(agentTextVersion),
+                ]),
+            ])
+        let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
+        return .httpResponse(.json(statusCode: 200, body: body))
+    }
+
     // MARK: - Tool Execution & SSE Promotion (§7.3)
 
     private func executeToolsCall(
         rpcRequest: JSONRPCRequest,
-        paramsObj: [String: JSONValue]?,
-        metaObj: [String: JSONValue]?,
+        paramsObject: [String: JSONValue]?,
+        metaObject: [String: JSONValue]?,
         agent: AgentIdentity,
         sessionID: String?,
         modern: Bool,
@@ -499,49 +522,30 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         onSSEChunk: (@Sendable (Data) async -> Void)?
     ) async -> HostedMCPDispatchOutcome {
         if let retryAfterMs = checkRateLimit(for: agent.id) {
-            let result = buildRateLimitedToolCallResult(
-                toolName: paramsObj?["name"]?.stringValue ?? "tools/call",
-                arguments: paramsObj?["arguments"]?.objectValue ?? [:],
+            return rateLimitedOutcome(
+                rpcRequest: rpcRequest,
+                paramsObject: paramsObject,
                 retryAfterMs: retryAfterMs,
                 modern: modern
             )
-            let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
-            return .httpResponse(.json(statusCode: 200, body: body))
         }
-
-        guard let toolName = paramsObj?["name"]?.stringValue, !toolName.isEmpty else {
-            return .httpResponse(rpcErrorResponse(
-                statusCode: 400,
-                id: rpcRequest.id,
-                code: MCPErrorCode.invalidParams,
-                message: "Invalid params: tools/call requires a non-empty string 'name'"
-            ))
-        }
-
+        let toolName: String
         let arguments: [String: JSONValue]
-        if let rawArgs = paramsObj?["arguments"], rawArgs != .null {
-            guard let obj = rawArgs.objectValue else {
-                return .httpResponse(rpcErrorResponse(
-                    statusCode: 400,
-                    id: rpcRequest.id,
-                    code: MCPErrorCode.invalidParams,
-                    message: "Invalid params: tools/call 'arguments' must be a JSON object"
-                ))
-            }
-            arguments = obj
-        } else {
-            arguments = [:]
+        switch parseToolsCallTarget(rpcRequest: rpcRequest, paramsObject: paramsObject) {
+        case .valid(let name, let parsedArgs):
+            toolName = name
+            arguments = parsedArgs
+        case .invalid(let outcome):
+            return outcome
         }
 
-        let progressToken = Self.extractProgressToken(from: metaObj)
-        let shouldPromoteSSE: Bool = {
-            guard onSSEChunk != nil else { return false }
-            if progressToken != nil { return true }
-            guard toolName == ExternalAutovisorToolNames.waitForEvents else { return false }
-            let waitSeconds = arguments["timeout_seconds"].flatMap(\.intValue) ?? HostedMCPConstants.defaultWaitSeconds
-            return waitSeconds > ssePromotionWaitThresholdSeconds
-        }()
-
+        let progressToken = Self.extractProgressToken(from: metaObject)
+        let shouldPromoteSSE = shouldPromoteToSSE(
+            toolName: toolName,
+            arguments: arguments,
+            progressToken: progressToken,
+            hasSSEChunk: onSSEChunk != nil
+        )
         let cancelToken = HostedMCPCancellationToken()
         let entryID = registerInFlight(
             agentID: agent.id,
@@ -550,84 +554,185 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
             token: cancelToken,
             modern: modern
         )
-        defer {
-            unregisterInFlight(entryID: entryID, modern: modern)
-        }
-
-        let executor = self.toolExecutor
-        let executeClosure: @Sendable () async -> ToolExecutionResult = {
-            if modern {
-                return await withTaskCancellationHandler {
-                    await executor.executeTool(
-                        name: toolName,
-                        arguments: arguments,
-                        agent: agent,
-                        sessionID: sessionID,
-                        isCancelled: { cancelToken.isCancelled || Task.isCancelled }
-                    )
-                } onCancel: {
-                    cancelToken.cancel()
-                }
-            } else {
-                // In legacy era, client connection disconnect is NOT treated as cancellation (§7.3).
-                // Only `notifications/cancelled` or agent token rotation/revocation triggers `cancelToken`.
-                let detachedLegacyCall = Task {
-                    await executor.executeTool(
-                        name: toolName,
-                        arguments: arguments,
-                        agent: agent,
-                        sessionID: sessionID,
-                        isCancelled: { cancelToken.isCancelled }
-                    )
-                }
-                cancelToken.onCancel {
-                    if HostedMCPCatalog.isReadOnlyTool(toolName) {
-                        detachedLegacyCall.cancel()
-                    }
-                }
-                return await detachedLegacyCall.value
-            }
-        }
+        defer { unregisterInFlight(entryID: entryID, modern: modern) }
 
         if shouldPromoteSSE, let onSSEChunk {
-            let headBytes = HostedMCPSSEWriter.responseHeaderData()
-            await onSSEHead?(headBytes)
-            await onSSEChunk(HostedMCPSSEWriter.primingCommentData())
-
-            let gate = SSEProgressGate()
-            let interval = self.keepAliveInterval
-            let tickerTask = Task {
-                var step = 0
-                while !Task.isCancelled {
-                    do {
-                        try await Task.sleep(for: .seconds(interval))
-                    } catch {
-                        break
-                    }
-                    if Task.isCancelled { break }
-                    guard let tickData = gate.nextTickData(step: &step, progressToken: progressToken) else {
-                        break
-                    }
-                    await onSSEChunk(tickData)
-                }
-            }
-
-            let execResult = await executeClosure()
-            gate.markFinished()
-            tickerTask.cancel()
-            _ = await tickerTask.value
-
-            let rpcResult = buildToolCallResultJSON(from: execResult, modern: modern)
-            let finalResponse = JSONRPCResponse(id: rpcRequest.id, outcome: .result(rpcResult))
-            let finalFrame = HostedMCPSSEWriter.messageFrameData(JSONRPCCodec.encode(finalResponse))
-            await onSSEChunk(finalFrame)
-            return .sse(headBytes: headBytes)
-        } else {
-            let execResult = await executeClosure()
-            let rpcResult = buildToolCallResultJSON(from: execResult, modern: modern)
-            let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(rpcResult)))
-            return .httpResponse(.json(statusCode: 200, body: body))
+            return await executeSSEToolsCall(
+                rpcRequest: rpcRequest,
+                toolName: toolName,
+                arguments: arguments,
+                progressToken: progressToken,
+                agent: agent,
+                sessionID: sessionID,
+                modern: modern,
+                cancelToken: cancelToken,
+                onSSEHead: onSSEHead,
+                onSSEChunk: onSSEChunk
+            )
         }
+        let execResult = await runToolCall(
+            toolName: toolName,
+            arguments: arguments,
+            agent: agent,
+            sessionID: sessionID,
+            modern: modern,
+            cancelToken: cancelToken
+        )
+        let rpcResult = buildToolCallResultJSON(from: execResult, modern: modern)
+        let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(rpcResult)))
+        return .httpResponse(.json(statusCode: 200, body: body))
+    }
+
+    private enum ToolsCallTarget {
+        case valid(name: String, arguments: [String: JSONValue])
+        case invalid(HostedMCPDispatchOutcome)
+    }
+
+    private func rateLimitedOutcome(
+        rpcRequest: JSONRPCRequest,
+        paramsObject: [String: JSONValue]?,
+        retryAfterMs: Int,
+        modern: Bool
+    ) -> HostedMCPDispatchOutcome {
+        let result = buildRateLimitedToolCallResult(
+            toolName: paramsObject?["name"]?.stringValue ?? "tools/call",
+            arguments: paramsObject?["arguments"]?.objectValue ?? [:],
+            retryAfterMs: retryAfterMs,
+            modern: modern
+        )
+        let body = JSONRPCCodec.encode(JSONRPCResponse(id: rpcRequest.id, outcome: .result(result)))
+        return .httpResponse(.json(statusCode: 200, body: body))
+    }
+
+    private func parseToolsCallTarget(
+        rpcRequest: JSONRPCRequest,
+        paramsObject: [String: JSONValue]?
+    ) -> ToolsCallTarget {
+        guard let toolName = paramsObject?["name"]?.stringValue, !toolName.isEmpty else {
+            return .invalid(.httpResponse(rpcErrorResponse(
+                statusCode: 400,
+                id: rpcRequest.id,
+                code: MCPErrorCode.invalidParams,
+                message: "Invalid params: tools/call requires a non-empty string 'name'"
+            )))
+        }
+        guard let rawArgs = paramsObject?["arguments"], rawArgs != .null else {
+            return .valid(name: toolName, arguments: [:])
+        }
+        guard let object = rawArgs.objectValue else {
+            return .invalid(.httpResponse(rpcErrorResponse(
+                statusCode: 400,
+                id: rpcRequest.id,
+                code: MCPErrorCode.invalidParams,
+                message: "Invalid params: tools/call 'arguments' must be a JSON object"
+            )))
+        }
+        return .valid(name: toolName, arguments: object)
+    }
+
+    private func shouldPromoteToSSE(
+        toolName: String,
+        arguments: [String: JSONValue],
+        progressToken: JSONValue?,
+        hasSSEChunk: Bool
+    ) -> Bool {
+        guard hasSSEChunk else { return false }
+        if progressToken != nil { return true }
+        guard toolName == ExternalAutovisorToolNames.waitForEvents else { return false }
+        let waitSeconds = arguments["timeout_seconds"].flatMap(\.intValue) ?? HostedMCPConstants.defaultWaitSeconds
+        return waitSeconds > ssePromotionWaitThresholdSeconds
+    }
+
+    private func runToolCall(
+        toolName: String,
+        arguments: [String: JSONValue],
+        agent: AgentIdentity,
+        sessionID: String?,
+        modern: Bool,
+        cancelToken: HostedMCPCancellationToken
+    ) async -> ToolExecutionResult {
+        let executor = self.toolExecutor
+        if modern {
+            return await withTaskCancellationHandler {
+                await executor.executeTool(
+                    name: toolName,
+                    arguments: arguments,
+                    agent: agent,
+                    sessionID: sessionID,
+                    isCancelled: { cancelToken.isCancelled || Task.isCancelled }
+                )
+            } onCancel: {
+                cancelToken.cancel()
+            }
+        }
+        // In legacy era, client disconnect is NOT cancellation (§7.3).
+        let detachedLegacyCall = Task {
+            await executor.executeTool(
+                name: toolName,
+                arguments: arguments,
+                agent: agent,
+                sessionID: sessionID,
+                isCancelled: { cancelToken.isCancelled }
+            )
+        }
+        cancelToken.onCancel {
+            if HostedMCPCatalog.isReadOnlyTool(toolName) {
+                detachedLegacyCall.cancel()
+            }
+        }
+        return await detachedLegacyCall.value
+    }
+
+    private func executeSSEToolsCall(
+        rpcRequest: JSONRPCRequest,
+        toolName: String,
+        arguments: [String: JSONValue],
+        progressToken: JSONValue?,
+        agent: AgentIdentity,
+        sessionID: String?,
+        modern: Bool,
+        cancelToken: HostedMCPCancellationToken,
+        onSSEHead: (@Sendable (Data) async -> Void)?,
+        onSSEChunk: @escaping @Sendable (Data) async -> Void
+    ) async -> HostedMCPDispatchOutcome {
+        let headBytes = HostedMCPSSEWriter.responseHeaderData()
+        await onSSEHead?(headBytes)
+        await onSSEChunk(HostedMCPSSEWriter.primingCommentData())
+
+        let gate = SSEProgressGate()
+        let interval = self.keepAliveInterval
+        let tickerTask = Task {
+            var step = 0
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    break
+                }
+                if Task.isCancelled { break }
+                guard let tickData = gate.nextTickData(step: &step, progressToken: progressToken) else {
+                    break
+                }
+                await onSSEChunk(tickData)
+            }
+        }
+
+        let execResult = await runToolCall(
+            toolName: toolName,
+            arguments: arguments,
+            agent: agent,
+            sessionID: sessionID,
+            modern: modern,
+            cancelToken: cancelToken
+        )
+        gate.markFinished()
+        tickerTask.cancel()
+        _ = await tickerTask.value
+
+        let rpcResult = buildToolCallResultJSON(from: execResult, modern: modern)
+        let finalResponse = JSONRPCResponse(id: rpcRequest.id, outcome: .result(rpcResult))
+        await onSSEChunk(HostedMCPSSEWriter.messageFrameData(JSONRPCCodec.encode(finalResponse)))
+        return .sse(headBytes: headBytes)
     }
 
     // MARK: - Result & Error Builders
@@ -741,12 +846,12 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         retryAfterMs: Int
     ) -> HostedMCPHTTPResponse {
         let retrySeconds = max(1, Int(ceil(Double(retryAfterMs) / 1_000.0)))
-        let err = JSONRPCError(
+        let error = JSONRPCError(
             code: MCPErrorCode.invalidRequest,
             message: "Too Many Requests: retry after \(retryAfterMs) ms",
             data: .object(["retry_after_ms": .int(retryAfterMs)])
         )
-        let body = JSONRPCCodec.encode(JSONRPCResponse(id: id, outcome: .failure(err)))
+        let body = JSONRPCCodec.encode(JSONRPCResponse(id: id, outcome: .failure(error)))
         return .json(
             statusCode: 429,
             headers: [("Retry-After", "\(retrySeconds)")],
@@ -758,12 +863,12 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         let data: JSONValue = .object([
             "supported": .array(HostedMCPConstants.allSupportedProtocolVersions.map(JSONValue.string)),
         ])
-        let err = JSONRPCError(
+        let error = JSONRPCError(
             code: MCPErrorCode.unsupportedProtocolVersion,
             message: "Unsupported protocol version",
             data: data
         )
-        let body = JSONRPCCodec.encodeError(err, id: id)
+        let body = JSONRPCCodec.encodeError(error, id: id)
         return .json(statusCode: 400, body: body)
     }
 
@@ -774,8 +879,8 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         message: String,
         data: JSONValue? = nil
     ) -> HostedMCPHTTPResponse {
-        let err = JSONRPCError(code: code, message: message, data: data)
-        let body = JSONRPCCodec.encodeError(err, id: id)
+        let error = JSONRPCError(code: code, message: message, data: data)
+        let body = JSONRPCCodec.encodeError(error, id: id)
         return .json(statusCode: statusCode, body: body)
     }
 
@@ -914,8 +1019,8 @@ nonisolated final class HostedMCPDispatcher: @unchecked Sendable {
         return trimmed
     }
 
-    private static func extractProgressToken(from metaObj: [String: JSONValue]?) -> JSONValue? {
-        guard let raw = metaObj?["progressToken"] else { return nil }
+    private static func extractProgressToken(from metaObject: [String: JSONValue]?) -> JSONValue? {
+        guard let raw = metaObject?["progressToken"] else { return nil }
         switch raw {
         case .string(let s) where !s.isEmpty:
             return .string(s)

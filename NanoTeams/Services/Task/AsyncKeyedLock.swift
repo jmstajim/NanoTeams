@@ -11,13 +11,13 @@ nonisolated final class AsyncKeyedLock: @unchecked Sendable {
     func acquire(key: String) async {
         await withCheckedContinuation { continuation in
             lock.lock()
-            if !lockedKeys.contains(key) {
+            if lockedKeys.contains(key) {
+                waiters[key, default: []].append(continuation)
+                lock.unlock()
+            } else {
                 lockedKeys.insert(key)
                 lock.unlock()
                 continuation.resume()
-            } else {
-                waiters[key, default: []].append(continuation)
-                lock.unlock()
             }
         }
     }

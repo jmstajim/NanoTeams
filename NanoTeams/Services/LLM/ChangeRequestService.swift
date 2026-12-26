@@ -78,15 +78,27 @@ enum ChangeRequestService {
         meetingMessages: [TeamMessage], coordinator: Role?, target: Role?
     ) -> VoteResult {
         var ballots: [Role: Ballot] = [:]
-        for msg in meetingMessages {
-            let upper = msg.content.uppercased()
-            if upper.contains("VOTE: APPROVE") || upper.contains("VOTE:APPROVE") {
-                ballots[msg.role] = .approve
-            } else if upper.contains("VOTE: REJECT") || upper.contains("VOTE:REJECT") {
-                ballots[msg.role] = .reject
+        for message in meetingMessages {
+            if let ballot = parseBallot(in: message.content) {
+                ballots[message.role] = ballot
             }
         }
+        return resolveVoteOutcome(ballots: ballots, coordinator: coordinator, target: target)
+    }
 
+    private static func parseBallot(in content: String) -> Ballot? {
+        let upper = content.uppercased()
+        if upper.contains("VOTE: APPROVE") || upper.contains("VOTE:APPROVE") {
+            return .approve
+        } else if upper.contains("VOTE: REJECT") || upper.contains("VOTE:REJECT") {
+            return .reject
+        }
+        return nil
+    }
+
+    private static func resolveVoteOutcome(
+        ballots: [Role: Ballot], coordinator: Role?, target: Role?
+    ) -> VoteResult {
         let chairBallot = coordinator.flatMap { ballots[$0] }
         let electorate = ballots.filter { role, _ in role != coordinator && role != target }.values
         let approves = electorate.count { $0 == .approve }
@@ -94,7 +106,6 @@ enum ChangeRequestService {
 
         if approves > rejects { return .approved }
         if rejects > approves { return .rejected }
-        // Even among the electorate, or no electorate at all — the arbiter's moment.
         switch chairBallot {
         case .approve: return .approved
         case .reject: return .rejected
@@ -157,24 +168,10 @@ enum ChangeRequestService {
         //
         // Derived from the dependency graph rather than a new field: the edge already exists
         // and is already what the engine schedules on.
-        let requesterDef = team?.findRole(byIdentifier: requestingRole.baseID)
-        if let requesterDef {
-            let supplies = Set(targetRoleDef.dependencies.producesArtifacts)
-            let needs = Set(requesterDef.dependencies.requiredArtifacts)
-            if supplies.isDisjoint(with: needs) {
-                let allowed = (team?.roles ?? [])
-                    .filter { !$0.isSupervisor
-                        && !Set($0.dependencies.producesArtifacts).isDisjoint(with: needs) }
-                    .map(\.name)
-                    .sorted()
-                let suffix = allowed.isEmpty
-                    ? " You have no upstream role to ask; record the problem in your own output instead."
-                    : " You can only ask a role whose work you read: \(allowed.joined(separator: ", "))."
-                return (
-                    "'\(targetRoleDef.name)' does not produce any artifact you require, so it is "
-                        + "not yours to send back.\(suffix)",
-                    nil)
-            }
+        if let supplyError = directSupplyError(
+            targetRoleDef: targetRoleDef, requestingRole: requestingRole, team: team
+        ) {
+            return (supplyError, nil)
         }
 
         // Target step must be .done
@@ -186,16 +183,44 @@ enum ChangeRequestService {
         }
 
         // Limits
-        let maxCR = teamSettings.limits.maxChangeRequestsPerRun
-        if maxCR > 0, run.changeRequests.count(where: \.status.countsAgainstTheRunsBudget) >= maxCR {
-            return ("Change request limit reached (\(maxCR) per run).", nil)
+        if let limitError = changeRequestLimitError(
+            run: run, targetStep: targetStep, targetName: targetRoleDef.name, limits: teamSettings.limits
+        ) {
+            return (limitError, nil)
         }
-        let maxAmend = teamSettings.limits.maxAmendmentsPerStep
-        if maxAmend > 0, targetStep.amendments.count >= maxAmend {
-            return ("Amendment limit reached for \(targetRoleDef.name) (\(maxAmend) per step).", nil)
-        }
-
         return (nil, targetRoleDef)
+    }
+
+    private static func directSupplyError(
+        targetRoleDef: TeamRoleDefinition, requestingRole: Role, team: Team?
+    ) -> String? {
+        guard let requesterDef = team?.findRole(byIdentifier: requestingRole.baseID) else { return nil }
+        let supplies = Set(targetRoleDef.dependencies.producesArtifacts)
+        let needs = Set(requesterDef.dependencies.requiredArtifacts)
+        guard supplies.isDisjoint(with: needs) else { return nil }
+        let allowed = (team?.roles ?? [])
+            .filter { !$0.isSupervisor && !Set($0.dependencies.producesArtifacts).isDisjoint(with: needs) }
+            .map(\.name)
+            .sorted()
+        let suffix = allowed.isEmpty
+            ? " You have no upstream role to ask; record the problem in your own output instead."
+            : " You can only ask a role whose work you read: \(allowed.joined(separator: ", "))."
+        return "'\(targetRoleDef.name)' does not produce any artifact you require, so it is "
+            + "not yours to send back.\(suffix)"
+    }
+
+    private static func changeRequestLimitError(
+        run: Run, targetStep: StepExecution, targetName: String, limits: TeamLimits
+    ) -> String? {
+        let maxCR = limits.maxChangeRequestsPerRun
+        if maxCR > 0, run.changeRequests.count(where: \.status.countsAgainstTheRunsBudget) >= maxCR {
+            return "Change request limit reached (\(maxCR) per run)."
+        }
+        let maxAmend = limits.maxAmendmentsPerStep
+        if maxAmend > 0, targetStep.amendments.count >= maxAmend {
+            return "Amendment limit reached for \(targetName) (\(maxAmend) per step)."
+        }
+        return nil
     }
 
     // MARK: - Voting Context

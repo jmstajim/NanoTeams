@@ -41,8 +41,8 @@ final class TeamGraphLayoutSendableTests: XCTestCase {
             producerID: "a",
             consumerID: "b",
             artifactName: "Spec",
-            fromPos: TeamNodePosition(roleID: "a", x: 0, y: 0),
-            toPos: TeamNodePosition(roleID: "b", x: 100, y: 100)
+            fromPosition: TeamNodePosition(roleID: "a", x: 0, y: 0),
+            toPosition: TeamNodePosition(roleID: "b", x: 100, y: 100)
         )
         XCTAssertEqual(info.producerID, "a")
         XCTAssertEqual(info.consumerID, "b")

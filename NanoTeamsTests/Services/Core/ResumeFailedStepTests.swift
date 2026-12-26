@@ -200,8 +200,8 @@ final class ResumeFailedStepTests: NTMSOrchestratorTestBase, @unchecked Sendable
             let old = StepExecution(id: "old", role: .softwareEngineer, title: "Old", status: .failed)
             var run0 = Run(id: 0, steps: [old], roleStatuses: ["old": .failed])
             run0.updatedAt = MonotonicClock.shared.now()
-            let cur = StepExecution(id: "cur", role: .productManager, title: "Cur", status: .failed)
-            var run1 = Run(id: 1, steps: [cur], roleStatuses: ["cur": .failed])
+            let current = StepExecution(id: "cur", role: .productManager, title: "Cur", status: .failed)
+            var run1 = Run(id: 1, steps: [current], roleStatuses: ["cur": .failed])
             run1.updatedAt = MonotonicClock.shared.now()
             task.runs = [run0, run1]
             task.status = .paused

@@ -109,194 +109,128 @@ enum DelegatedSupervisorAnswerService {
         lifecycle: WorkFolderLifecycle,
         logger: NetworkLogger? = nil
     ) async -> String? {
-        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
-        // Locate the role's step and resolve its effective LLM config.
-        guard let task = delegate.loadedTask(taskID),
+        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle),
+              let task = delegate.loadedTask(taskID),
               let run = task.runs.last,
               let step = run.steps.first(where: { $0.id == roleID })
-        else {
-            return nil
-        }
+        else { return nil }
         let roleDef = roleTeam.findRole(byIdentifier: roleID)
         var effectiveConfig = LLMExecutionService.buildEffectiveConfig(
-            globalConfig: globalConfig,
-            roleOverride: roleDef?.llmOverride
-        )
-        // The exchange advertises the two supervisor-ask schemas, so it is a tool-bearing
-        // request — and its seed is the parent step's own system prompt, whose `{toolCalling}`
-        // chip was rendered for the mode PINNED on that step. The mode must be the pin, not the
-        // memo of the moment: both request builders skip the auto-append when the chip is
-        // present, so a chip rendered native under a prompt-taught memo would leave the
-        // answering role with no ask tools at all (review of 2026-09-13). The parent is
-        // mid-loop, so the pin was set at its first request; the fallback is the rule
-        // `replayToolCallingMode` documents.
+            globalConfig: globalConfig, roleOverride: roleDef?.llmOverride)
         effectiveConfig.toolCallingMode = step.replayToolCallingMode ?? .promptTaught
-
-        // 3. Build messages for the side exchange: the parent's wire transcript
-        //    when non-empty (falling back to `llmConversation` for legacy/test
-        //    fixtures), plus the new question turn.
         let questionTurnText = Self.questionTurn(targetTeamName: targetTeamName, question: question)
-        let questionTurn = ChatMessage(
-            role: .user,
-            content: questionTurnText
-        )
+        let messagesToSend = Self.buildSeed(
+            step: step, questionTurn: ChatMessage(role: .user, content: questionTurnText))
+        guard let captured = await streamSupervisorExchange(
+            taskID: taskID, runID: run.id, roleID: roleID,
+            roleName: roleDef?.name ?? step.role.displayName,
+            effectiveConfig: effectiveConfig, messagesToSend: messagesToSend,
+            client: client, delegate: delegate, lifecycle: lifecycle, logger: logger)
+        else { return nil }
+        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
+        await persistExchange(
+            parentTaskID: taskID, parentRoleID: roleID,
+            questionTurnText: questionTurnText, response: captured, delegate: delegate)
+        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
+        if let escalation = captured.toolCalls.first(where: \.isSupervisorAsk) {
+            return await handleSupervisorEscalation(
+                question: SupervisorAskPayload.question(for: escalation) ?? question,
+                task: task, taskID: taskID, roleID: roleID, roleTeam: roleTeam,
+                client: client, globalConfig: globalConfig, delegate: delegate,
+                lifecycle: lifecycle, logger: logger)
+        }
+        let answerText = ConversationRepairService.cleanHarmonyTokens(captured.content)
+        return answerText.isEmpty ? "(no answer provided)" : answerText
+    }
 
-        // Seed from `step.wireTranscript` when non-empty (pairing in-flight tool calls and
-        // replaying prior exchanges); fall back to `llmConversation` otherwise.
-        let messagesToSend = Self.buildSeed(step: step, questionTurn: questionTurn)
-
-        // Stream the side exchange.
-        //
-        // On failure we MUST surface the underlying cause to the UI banner.
-        // A bare `return nil` swallows 401 (auth), model-unloaded, transport
-        // failures, and JSON parse errors — the caller (`handleDelegateToTeam`)
-        // then surfaces a generic "Failed to answer the delegated team's question"
-        // with no diagnostic.
-        var captured: (content: String, toolCalls: [StepToolCall]) = ("", [])
+    private static func streamSupervisorExchange(
+        taskID: Int,
+        runID: Int,
+        roleID: String,
+        roleName: String,
+        effectiveConfig: LLMConfig,
+        messagesToSend: [ChatMessage],
+        client: any LLMClient,
+        delegate: any LLMStateDelegate,
+        lifecycle: WorkFolderLifecycle,
+        logger: NetworkLogger?
+    ) async -> (content: String, toolCalls: [StepToolCall])? {
+        var content = ""
+        var reasoning = ""
         var accumulator = ToolCallAccumulator()
-
+        var ending = ModelReplyEnding()
         do {
-            // Logged into the delegating step's run log under the answering role's name:
-            // the answer becomes the child's Supervisor turn, and a request that shapes a
-            // wire must be readable from a wire log (until 2026-09-07 it had none). The
-            // escalation recursion keeps the same log — it is one delegation's audit trail.
             let resolvedConfig = try await client.resolvingServedModel(for: effectiveConfig)
-            // A real accumulating chain, not a one-shot: `persistExchange` appends every
-            // (question, answer) pair back onto the parent step's conversation, so the seed GROWS and
-            // a second question resends a strict superset of the first. Keyed by (task, run, role) —
-            // the same granularity as the consultation chain, which matters for the escalation
-            // recursion, where each level up is genuinely a different conversation. Recorded after
-            // served-model resolution so the ledger names the actual Splash model and skips foreign
-            // servers.
             await delegate.recordPrefixChainForTasklessCall(
-                owner: .chain(id: "delegatedSupervisor:\(taskID):\(run.id):\(roleID)"),
-                config: resolvedConfig,
-                messages: messagesToSend)
+                owner: .chain(id: "delegatedSupervisor:\(taskID):\(runID):\(roleID)"),
+                config: resolvedConfig, messages: messagesToSend)
             let stream = client.streamChat(
-                config: resolvedConfig,
-                messages: messagesToSend,
+                config: resolvedConfig, messages: messagesToSend,
                 tools: ToolHandlerRegistry.supervisorAskSchemas,
-                logger: logger,
-                stepID: roleID,
-                roleName: roleDef?.name ?? step.role.displayName
-            )
-            var reasoning = ""
-            var ending = ModelReplyEnding()
+                logger: logger, stepID: roleID, roleName: roleName)
             for try await event in stream {
                 guard ending.note(event) else { break }
-                captured.content += event.contentDelta
+                content += event.contentDelta
                 reasoning += event.thinkingDelta
-                if !event.toolCallDeltas.isEmpty {
-                    accumulator.absorb(event.toolCallDeltas)
-                }
+                if !event.toolCallDeltas.isEmpty { accumulator.absorb(event.toolCallDeltas) }
             }
             try Task.checkCancellation()
-            // Promote the reasoning channel BEFORE any consumer looks, because all three
-            // read `captured.content`: the Harmony salvage gate below (so an escalation
-            // emitted as a reasoning-channel envelope was invisible), `persistExchange`'s
-            // feed record, and the plain-text return — which handed the CHILD TEAM
-            // "(no answer provided)" as the Supervisor's decision while the answer sat
-            // unread in the other channel. Trim only: `cleanHarmonyTokens` runs later on
-            // the plain path, and stripping the envelope here would blind the salvage.
-            captured.content = ModelReplyChannels.answer(
-                content: captured.content,
-                reasoning: reasoning,
-                ending: ending,
+            let promoted = ModelReplyChannels.answer(
+                content: content, reasoning: reasoning, ending: ending,
                 prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            // Resolve native deltas, Harmony envelopes, and bare tool calls through
-            // `FinishedReplyToolCallResolver` (`REC.5` single tolerant parse seam),
-            // canonicalizing provider prefixes (`functions.ask_supervisor` → `ask_supervisor`).
             let resolution = FinishedReplyToolCallResolver.resolve(
-                content: captured.content,
-                nativeCalls: accumulator.finalize(),
+                content: promoted, nativeCalls: accumulator.finalize(),
                 advertised: ToolHandlerRegistry.supervisorAskSchemas)
-            captured.content = resolution.content
-            captured.toolCalls = resolution.toolCalls.map { call in
+            let normalizedCalls = resolution.toolCalls.map { call -> StepToolCall in
                 var normalized = call
                 normalized.name = ToolRegistry.resolveToolName(call.name)
                 return normalized
             }
+            return (resolution.content, normalizedCalls)
         } catch {
-            // A Pause is not an answering failure. `handleDelegateToTeam` reads a nil return
-            // as an internal failure and tears the child team down, so classifying the
-            // user's own Pause as one destroys the delegation they paused to inspect — and
-            // posts a red banner blaming the role. Return nil without the banner: the parent
-            // step is being cancelled anyway, and the child stays intact for the resume.
             if CancellationClassifier.isCancellation(error) || !delegate.isCurrentFolderLifecycle(lifecycle) {
                 return nil
             }
             let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             delegate.setLastErrorMessageForUI(
-                "Delegated supervisor answer failed for role \(roleID): \(reason)"
-            )
+                "Delegated supervisor answer failed for role \(roleID): \(reason)")
             return nil
         }
+    }
 
-        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
-
-        // Persist exact (questionTurnText, answer) pair to the role's llmConversation
-        // so Q2+ replays a byte-exact superset of Q1 (R4.2.1 / KF6) and the activity feed
-        // renders the side exchange.
-        await persistExchange(
-            parentTaskID: taskID,
-            parentRoleID: roleID,
-            questionTurnText: questionTurnText,
-            response: captured,
-            delegate: delegate
-        )
-        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
-
-        // Plain text answer or escalation?
-        // The FIRST parking call in emission order, by membership in the closed set — the
-        // same ascending-position rule `AskCallIndex.parkedPositions` reads, so the two seams
-        // cannot disagree about which call parked.
-        if let escalation = captured.toolCalls.first(where: \.isSupervisorAsk) {
-            let escalatedQuestion = SupervisorAskPayload.question(for: escalation) ?? question
-
-            // Recurse to the role's own supervisor in the chain (if any).
-            if let grandparentTID = task.parentTaskID,
-               let grandparentRoleID = task.parentRoleID,
-               let grandparentTask = delegate.loadedTask(grandparentTID),
-               let grandparentTeamRef = resolveTeam(task: grandparentTask, delegate: delegate)
-            {
-                return await askSupervisorRole(
-                    question: escalatedQuestion,
-                    taskID: grandparentTID,
-                    roleID: grandparentRoleID,
-                    roleTeam: grandparentTeamRef,
-                    targetTeamName: roleTeam.name,
-                    client: client,
-                    globalConfig: globalConfig,
-                    delegate: delegate,
-                    lifecycle: lifecycle,
-                    logger: logger
-                )
-            } else {
-                // V1: bottom-of-chain escalation has no UI surface yet — the activity
-                // feed doesn't render `ancillaryQuestion` cards (V2 follow-up). Persist
-                // the question on `step.ancillaryQuestion` for diagnostics, surface a
-                // banner, and return nil so the original handler aborts the delegation
-                // with a clear envelope.
-                await delegate.mutateTask(taskID: taskID) { task in
-                    guard let runIdx = task.runs.indices.last,
-                          let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.id == roleID })
-                    else { return }
-                    task.runs[runIdx].steps[stepIdx].setAncillaryQuestion(escalatedQuestion)
-                }
-                guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
-                delegate.setLastInfoMessageForUI(
-                    "Delegated team escalated a question that requires Supervisor input. The delegation was aborted; the question is recorded on the step's ancillary log."
-                )
-                return nil
-            }
+    private static func handleSupervisorEscalation(
+        question: String,
+        task: NTMSTask,
+        taskID: Int,
+        roleID: String,
+        roleTeam: Team,
+        client: any LLMClient,
+        globalConfig: LLMConfig,
+        delegate: any LLMStateDelegate,
+        lifecycle: WorkFolderLifecycle,
+        logger: NetworkLogger?
+    ) async -> String? {
+        if let grandparentTID = task.parentTaskID,
+           let grandparentRoleID = task.parentRoleID,
+           let grandparentTask = delegate.loadedTask(grandparentTID),
+           let grandparentTeamRef = resolveTeam(task: grandparentTask, delegate: delegate)
+        {
+            return await askSupervisorRole(
+                question: question, taskID: grandparentTID, roleID: grandparentRoleID,
+                roleTeam: grandparentTeamRef, targetTeamName: roleTeam.name,
+                client: client, globalConfig: globalConfig, delegate: delegate,
+                lifecycle: lifecycle, logger: logger)
         }
-
-        // Plain-text answer path. Strip Harmony channel headers + stray `<|…|>`
-        // model tokens so partial envelope leakage never reaches the child as
-        // the answer body (`cleanHarmonyTokens` also removes glued channel
-        // keywords like `final`, which bare token-stripping would leave behind).
-        let answerText = ConversationRepairService.cleanHarmonyTokens(captured.content)
-        return answerText.isEmpty ? "(no answer provided)" : answerText
+        await delegate.mutateTask(taskID: taskID) { task in
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == roleID })
+            else { return }
+            task.runs[runIndex].steps[stepIndex].setAncillaryQuestion(question)
+        }
+        guard !Task.isCancelled, delegate.isCurrentFolderLifecycle(lifecycle) else { return nil }
+        delegate.setLastInfoMessageForUI(
+            "Delegated team escalated a question that requires Supervisor input. The delegation was aborted; the question is recorded on the step's ancillary log.")
+        return nil
     }
 
     /// Persists the (question, answer) pair to the parent step's llmConversation
@@ -331,11 +265,11 @@ enum DelegatedSupervisorAnswerService {
             sourceContext: nil
         )
         await delegate.mutateTask(taskID: parentTaskID) { task in
-            guard let runIdx = task.runs.indices.last,
-                  let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.id == parentRoleID })
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == parentRoleID })
             else { return }
-            task.runs[runIdx].steps[stepIdx].llmConversation.append(questionMessage)
-            task.runs[runIdx].steps[stepIdx].llmConversation.append(answerMessage)
+            task.runs[runIndex].steps[stepIndex].llmConversation.append(questionMessage)
+            task.runs[runIndex].steps[stepIndex].llmConversation.append(answerMessage)
         }
     }
 
@@ -425,26 +359,39 @@ enum DelegatedSupervisorAnswerService {
             trailingToolStart -= 1
         }
         guard trailingToolStart > messages.startIndex else { return }
-        let assistantMsg = messages[trailingToolStart - 1]
-        guard assistantMsg.role == .assistant,
-              let calls = assistantMsg.toolCalls,
+        let assistantMessage = messages[trailingToolStart - 1]
+        guard assistantMessage.role == .assistant,
+              let calls = assistantMessage.toolCalls,
               !calls.isEmpty else {
             return
         }
         let trailingTools = messages[trailingToolStart..<messages.endIndex]
+        let answeredIndices = matchAnsweredToolCallIndices(calls: calls, trailingTools: trailingTools)
+        for (index, call) in calls.enumerated() where !answeredIndices.contains(index) {
+            messages.append(ChatMessage(
+                role: .tool,
+                content: delegationInProgressToolContent,
+                toolCallID: call.id
+            ))
+        }
+    }
+
+    private static func matchAnsweredToolCallIndices(
+        calls: [ChatToolCall], trailingTools: ArraySlice<ChatMessage>
+    ) -> Set<Int> {
         var answeredIndices: Set<Int> = []
         var positionByID: [String: Int] = [:]
-        for (idx, call) in calls.enumerated() where positionByID[call.id] == nil {
-            positionByID[call.id] = idx
+        for (index, call) in calls.enumerated() where positionByID[call.id] == nil {
+            positionByID[call.id] = index
         }
         var cursor = 0
-        for toolMsg in trailingTools {
-            if let id = toolMsg.toolCallID,
-               let pos = positionByID[id],
-               !answeredIndices.contains(pos)
+        for toolMessage in trailingTools {
+            if let id = toolMessage.toolCallID,
+               let position = positionByID[id],
+               !answeredIndices.contains(position)
             {
-                answeredIndices.insert(pos)
-            } else if toolMsg.toolCallID == nil {
+                answeredIndices.insert(position)
+            } else if toolMessage.toolCallID == nil {
                 while cursor < calls.count, answeredIndices.contains(cursor) { cursor += 1 }
                 if cursor < calls.count {
                     answeredIndices.insert(cursor)
@@ -452,13 +399,7 @@ enum DelegatedSupervisorAnswerService {
                 }
             }
         }
-        for (idx, call) in calls.enumerated() where !answeredIndices.contains(idx) {
-            messages.append(ChatMessage(
-                role: .tool,
-                content: delegationInProgressToolContent,
-                toolCallID: call.id
-            ))
-        }
+        return answeredIndices
     }
 
     /// Replays prior delegated Q&A exchanges persisted by `persistExchange` so Q2+ carries
@@ -469,11 +410,11 @@ enum DelegatedSupervisorAnswerService {
         var out: [ChatMessage] = []
         var i = 0
         while i < llmConversation.count {
-            let msg = llmConversation[i]
-            if msg.role == .user,
-               msg.sourceContext == .delegatedQuestion || msg.sourceContext == .delegationEscalation
+            let message = llmConversation[i]
+            if message.role == .user,
+               message.sourceContext == .delegatedQuestion || message.sourceContext == .delegationEscalation
             {
-                out.append(ChatMessage(role: .user, content: msg.content))
+                out.append(ChatMessage(role: .user, content: message.content))
                 if i + 1 < llmConversation.count,
                    llmConversation[i + 1].role == .assistant,
                    !llmConversation[i + 1].isForThePersonOnly

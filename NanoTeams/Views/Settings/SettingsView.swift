@@ -204,10 +204,10 @@ struct SettingsView: View {
                     .foregroundStyle(Colors.textPrimary)
                     .focused($isFilterFocused)
                     .onExitCommand {
-                        if !filterQuery.isEmpty {
-                            filterQuery = ""
-                        } else {
+                        if filterQuery.isEmpty {
                             isFilterFocused = false
+                        } else {
+                            filterQuery = ""
                         }
                     }
                     .inputSurface(
@@ -237,7 +237,7 @@ struct SettingsView: View {
                         }
                     )
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.top, Spacing.xs)
             .padding(.bottom, Spacing.xs)
             .background(Colors.surfaceBackground)
@@ -257,7 +257,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.terminalSecondary)
                         }
-                        .padding(Spacing.m)
+                        .padding(Spacing.medium)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ForEach(sections) { section in
@@ -265,7 +265,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                .padding(.bottom, Spacing.s)
+                .padding(.bottom, Spacing.small)
             }
         }
         .background(Colors.surfaceBackground.ignoresSafeArea())
@@ -279,7 +279,7 @@ struct SettingsView: View {
                     .tracking(Typography.labelTracking)
                     .foregroundStyle(Colors.textSecondary)
                     .lineLimit(1)
-                    .padding(.horizontal, Spacing.m)
+                    .padding(.horizontal, Spacing.medium)
                     .padding(.top, Spacing.xsPlus)
                     .padding(.bottom, Spacing.xxs)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -423,7 +423,7 @@ struct SettingsLLMHeroRow: View {
     var body: some View {
         let isReachable = monitor.isReachable
         Button(action: onSelect) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Image(systemName: Self.tab.icon)
                     .font(Typography.termSm.weight(.regular))
                     .foregroundStyle(Colors.accent)
@@ -447,19 +447,7 @@ struct SettingsLLMHeroRow: View {
                     .fill(isReachable ? Colors.success : Colors.error)
                     .frame(width: 6, height: 6)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xxs)
-            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-            .contentShape(Rectangle())
-            .background(
-                isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Color.clear),
-                ignoresSafeAreaEdges: []
-            )
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(isSelected ? Colors.accent : .clear)
-                    .frame(width: 2)
-            }
+            .modifier(SettingsSidebarRowChrome(isSelected: isSelected, isHovered: isHovered))
         }
         .buttonStyle(.plain)
         .trackHover($isHovered)
@@ -498,7 +486,7 @@ private struct SettingsRowView: View {
         Button(action: onSelect) {
             // A subtitled row keeps its icon on the NAME's line: centred, the icon would float
             // beside the subtitle's wrap. A plain row stays centred, as it always was.
-            HStack(alignment: tab.subtitle == nil ? .center : .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: tab.subtitle == nil ? .center : .firstTextBaseline, spacing: Spacing.small) {
                 Image(systemName: tab.icon)
                     .font(Typography.termSm.weight(.regular))
                     .foregroundStyle(isSelected ? Colors.accent : Colors.textSecondary)
@@ -526,12 +514,28 @@ private struct SettingsRowView: View {
 
                 Spacer()
             }
-            .padding(.horizontal, Spacing.m)
+            .modifier(SettingsSidebarRowChrome(isSelected: isSelected, isHovered: isHovered))
+        }
+        .buttonStyle(.plain)
+        .trackHover($isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isHovered)
+        .animationWithReduceMotion(Animations.quick, value: isSelected)
+        .accessibilityHint("Configure \(tab.rawValue.lowercased()) settings")
+    }
+}
+
+private struct SettingsSidebarRowChrome: ViewModifier {
+    let isSelected: Bool
+    let isHovered: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xxs)
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
             .background(
-                isSelected ? Colors.accentTint : (isHovered ? Colors.surfaceHover : Color.clear),
+                InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered),
                 ignoresSafeAreaEdges: []
             )
             .overlay(alignment: .leading) {
@@ -539,12 +543,6 @@ private struct SettingsRowView: View {
                     .fill(isSelected ? Colors.accent : .clear)
                     .frame(width: 2)
             }
-        }
-        .buttonStyle(.plain)
-        .trackHover($isHovered)
-        .animationWithReduceMotion(Animations.quick, value: isHovered)
-        .animationWithReduceMotion(Animations.quick, value: isSelected)
-        .accessibilityHint("Configure \(tab.rawValue.lowercased()) settings")
     }
 }
 

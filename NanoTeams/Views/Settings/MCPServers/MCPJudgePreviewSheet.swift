@@ -34,30 +34,16 @@ struct MCPJudgePreviewSheet: View {
     var body: some View {
         let rendered = Self.renderedPrompt(strictness: strictness)
         VStack(spacing: 0) {
-            HStack {
-                MonoLabel(text: "MCP Judge Prompt Preview", rule: true)
-
-                TerminalStatusBadge.tag(label: "Auto · \(strictness.displayName)")
-
-                Spacer()
-
-                Button {
+            PromptPreviewSheetHeader(
+                title: "MCP Judge Prompt Preview",
+                onCopy: {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(rendered, forType: .string)
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                        .font(Typography.caption)
-                }
-                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
+                },
+                onDone: { dismiss() }
+            ) {
+                TerminalStatusBadge.tag(label: "Auto · \(strictness.displayName)")
             }
-            .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
-
-            TerminalDivider()
 
             ScrollView {
                 Text(rendered)

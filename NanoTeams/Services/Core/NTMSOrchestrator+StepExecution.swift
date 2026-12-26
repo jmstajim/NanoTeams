@@ -124,43 +124,12 @@ extension NTMSOrchestrator {
               !isDormantAutovisorManagerTask(taskID)
         else { return false }
         let workFolderID = snapshot?.projection.id
-        // Who answers, for the Resume the answer may cause: the person unless an automated path
-        // answered — the Autovisor names itself, any other automated answerer is the app's.
-        let answerer = answerer ?? (origin == .automated ? .builtInAutovisor : .person)
-        // Read before the answer lands: an automated answer delivered into a task paused in the
-        // app leaves it paused (`isPausedInTheApp`).
+        let answerer = resolveQuestionAnswerer(origin: origin, explicit: answerer)
         let leavesThePauseStanding = answerer.isAutomated && isPausedInTheApp(taskID: taskID)
-        // Into a task that stands paused for any reason the answer lands in the PARKED step, and
-        // the Resume below — or the person's, later — lifts the pause. Turning the step `.pending`
-        // here lifted it before `resumeRun` could read it, and the Resume went unrecorded: no
-        // timeline event, and no `resumed` for the agent (the review of W1, 2026-11-09).
-        let pauseStands = loadedTask(taskID).flatMap { autovisorPauseReason(of: $0) } != nil
-        // Bash approvals are NOT answered here — they are held in-loop by the gate
-        // and resolved DIRECTLY via the Allow/Deny buttons (`resolveBashApproval`),
-        // bypassing the model. This path handles only normal `ask_supervisor`.
+        let pauseStands = taskHasStandingPause(taskID: taskID)
 
-        // Finalize staged attachments. There is deliberately no draft-directory cleanup here:
-        // the parameter that drove one (`draftID`) had no caller and its body was the same
-        // whole-directory delete `cancelDraft` had to stop doing — `formState.draftID` names one
-        // `.nanoteams/staged/<id>/` that the task draft and every saved answer draft write into.
-        // Staged copies that outlive a submit are swept at the next `openWorkFolder`
-        // (`cleanupAllStagedDrafts`), so removing it costs nothing and removes a landmine.
-        var finalPaths: [String] = []
-        if let workFolderRoot = workFolderURL {
-            if !attachments.isEmpty {
-                do {
-                    finalPaths = try repository.finalizeAttachments(
-                        at: workFolderRoot,
-                        taskID: taskID,
-                        stagedEntries: attachments.map {
-                            (path: $0.stagedRelativePath, isProjectReference: $0.isProjectReference)
-                        }
-                    )
-                } catch {
-                    lastErrorMessage = "Failed to finalize attachments: \(error.localizedDescription)"
-                    return false  // Do not submit answer without the attachments the user expects
-                }
-            }
+        guard let finalPaths = finalizeAnswerAttachments(attachments, taskID: taskID) else {
+            return false
         }
 
         // Capture whether the closure actually located the step. `mutateTask` itself
@@ -169,11 +138,6 @@ extension NTMSOrchestrator {
         var applied = false
         var answeredBannerKey: WatchtowerDismissKey?
         await mutateTask(taskID: taskID) { task in
-            // Identity FIRST, from the very value the answer is applied to: the call below
-            // appends the resolving message that turns `activeSupervisorQuestionID` nil and
-            // clears `needsSupervisorInput`, after which the step no longer knows which
-            // banner it showed. Same lookup `StepMessagingService` uses, so the key is read
-            // from the step that receives the answer.
             answeredBannerKey = task.locateStepInLatestRun(stepID: stepID)
                 .flatMap(task.step(at:))
                 .flatMap { SupervisorQuestionInbox.dismissKey(forStep: $0, taskID: taskID) }
@@ -190,57 +154,79 @@ extension NTMSOrchestrator {
             )
         }
         guard applied else {
-            guard isCurrentFolderLifecycle(lifecycle) else { return false }
-            // Race scenario: the step was restarted, removed, or rebuilt between
-            // when the composer rendered the Answer chip and when the user
-            // submitted. Set a specific `lastErrorMessage` so the Supervisor
-            // sees the cause instead of a generic "submission failed". The
-            // composer's `.answer` branch clears its draft synchronously on
-            // submit and restores it from snapshots when this returns `false`
-            // (see `TeamActivityComposer.performAnswerSubmit`), so the user
-            // can pick another recipient and retry without retyping.
-            lastErrorMessage = "This question is no longer active — the role may have been restarted. Please pick another recipient and try again."
+            if isCurrentFolderLifecycle(lifecycle) {
+                lastErrorMessage = "This question is no longer active — the role may have been restarted. Please pick another recipient and try again."
+            }
             return false
         }
 
-        // The answer is the durable "question consumed" event, so retire the
-        // persisted sidebar "read" marker HERE, not only in the view observer:
-        // `MainLayoutView`'s `onChange(of: allTaskWaitStates)` sweep exists only
-        // while the window is mounted, and an answer submitted from the Quick
-        // Capture panel with the main window closed would otherwise leave the
-        // flag standing — the NEXT question then finds the task already "seen"
-        // and the unread dot never lights for a question nobody has read. The
-        // mounted mirror (`TaskManagementState`) converges through that same
-        // observer; this write covers the unmounted window.
+        retireQuestionMarkers(workFolderID: workFolderID, taskID: taskID, bannerKey: answeredBannerKey)
+        guard isCurrentFolderLifecycle(lifecycle) else { return true }
+        noteSupervisorQuestionResolved(taskID: taskID)
+        await resumeOrNotifyAfterAnswer(
+            taskID: taskID, answerer: answerer, leavesThePauseStanding: leavesThePauseStanding
+        )
+        return true
+    }
+
+    private func resolveQuestionAnswerer(
+        origin: SupervisorAnswerOrigin,
+        explicit: ControlActor?
+    ) -> ControlActor {
+        if let explicit { return explicit }
+        return origin == .automated ? .builtInAutovisor : .person
+    }
+
+    private func taskHasStandingPause(taskID: Int) -> Bool {
+        loadedTask(taskID).flatMap { autovisorPauseReason(of: $0) } != nil
+    }
+
+    private func finalizeAnswerAttachments(
+        _ attachments: [StagedAttachment],
+        taskID: Int
+    ) -> [String]? {
+        guard let workFolderRoot = workFolderURL, !attachments.isEmpty else { return [] }
+        do {
+            return try repository.finalizeAttachments(
+                at: workFolderRoot,
+                taskID: taskID,
+                stagedEntries: attachments.map {
+                    (path: $0.stagedRelativePath, isProjectReference: $0.isProjectReference)
+                }
+            )
+        } catch {
+            lastErrorMessage = "Failed to finalize attachments: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private func retireQuestionMarkers(
+        workFolderID: UUID?,
+        taskID: Int,
+        bannerKey: WatchtowerDismissKey?
+    ) {
         if let workFolderID {
             configuration.unmarkTaskSeen(workFolderID: workFolderID, taskID: taskID)
         }
-        // Same event, same reason, for the Watchtower dismissal of THIS question — the
-        // one the sampling GC cannot reach (see `retireSupervisorInputDismissal`). Nil
-        // means the step produced no banner, so there is nothing to retire. Keyed by
-        // `workFolderID` (captured at entry, before `mutateTask` suspended), so even if a
-        // folder transition overtook the write, the origin folder's dismissal is retired.
-        if let answeredBannerKey {
-            retireSupervisorInputDismissal(key: answeredBannerKey, workFolderID: workFolderID)
+        if let bannerKey {
+            retireSupervisorInputDismissal(key: bannerKey, workFolderID: workFolderID)
         }
-        guard isCurrentFolderLifecycle(lifecycle) else { return true }
+    }
 
-        // Same reason, for the Autovisor's deliver-once ledgers: the answer is the durable
-        // "question consumed" event, and a key that outlives the question it names makes
-        // the NEXT question on this task read as already-delivered.
-        noteSupervisorQuestionResolved(taskID: taskID)
-
+    private func resumeOrNotifyAfterAnswer(
+        taskID: Int,
+        answerer: ControlActor,
+        leavesThePauseStanding: Bool
+    ) async {
         let engineState = taskEngineStates[taskID] ?? .pending
         if engineState == .paused || engineState == .needsSupervisorInput {
-            // An automated answer into a task paused in the app leaves it paused: the role
-            // continues with the answer when the person resumes it. Asked again here, after the
-            // write's suspension: a Pause the person pressed meanwhile stands too.
             let pausedMeanwhile = answerer.isAutomated && isPausedInTheApp(taskID: taskID)
-            if !leavesThePauseStanding && !pausedMeanwhile { await resumeRun(taskID: taskID, by: answerer) }
+            if !leavesThePauseStanding && !pausedMeanwhile {
+                await resumeRun(taskID: taskID, by: answerer)
+            }
         } else if engineState != .done && engineState != .failed {
             taskEngines[taskID]?.notifyExternalEvent()
         }
-        return true
     }
 
     /// Asks a parked role to re-ask its plain question as a questionnaire.
@@ -322,54 +308,43 @@ extension NTMSOrchestrator {
         // (e.g. two "Tech Lead" steps from two teams). A nil return marks the role
         // `.failed` in the engine.
         let run = task.runs[runIndex]
+        guard validateRosterForNewStep(roleID: roleID, in: run, of: task) else { return nil }
+        let taskTeam = resolvedTeam(for: task)
+        guard let step = taskTeam.makeStep(forRoleID: roleID) else { return nil }
+        let stepID = step.id
+        await mutateTask(taskID: taskID) { task in
+            task.runs[task.runs.count - 1].steps.append(step)
+        }
+        guard isCurrentFolderLifecycle(lifecycle) else { return nil }
+        return stepID
+    }
+
+    private func validateRosterForNewStep(
+        roleID: String,
+        in run: Run,
+        of task: NTMSTask
+    ) -> Bool {
         if let pinned = run.teamID {
-            // Pinned run: the role MUST belong to the pinned team, which must exist.
-            // Resolve the pinned id generatedTeam-aware — a generated team lives on
-            // `task.generatedTeam`, never in `workFolder.teams`, so a teams.json-only
-            // lookup would falsely report it "no longer exists". This is PIN-FIRST
-            // (use generatedTeam only when its id equals the pin), deliberately
-            // STRICTER than `TeamResolution.resolve` (which is generatedTeam-first):
-            // a pin that matches neither must still fail loudly "no longer exists".
-            // It nonetheless AGREES with `resolvedTeam(for:)` (used by makeStep below)
-            // in every reachable state, because `generatedTeam` is only ever set while
-            // the run is pinned to it — adopt + re-pin happen together in
-            // `applyGeneratedTeamSuccess`, and `switchTeam` clears it on a roster swap.
             let pinnedTeam = (task.generatedTeam?.id == pinned)
                 ? task.generatedTeam
                 : workFolder?.team(withID: pinned)
             guard let pinnedTeam else {
                 lastErrorMessage = "Refusing to seed role '\(roleID)' into run \(run.id): pinned team '\(pinned)' no longer exists."
-                return nil
+                return false
             }
             guard pinnedTeam.findRole(byIdentifier: roleID) != nil else {
                 lastErrorMessage = "Refusing to seed role '\(roleID)' into run \(run.id): it is not a member of pinned team '\(pinned)'. Roster swap blocked."
-                return nil
+                return false
             }
-        } else if let anchorRoleID = run.steps.first?.effectiveRoleID,
-                  // Legacy run with no pinned teamID. Generated runs always carry a pin
-                  // (createTeamRun + the runTeamGeneration re-pin), so this branch is
-                  // unreachable for them — it is generatedTeam-blind by omission, not by bug.
-                  let rosterTeam = workFolder?.teams.first(where: { $0.findRole(byIdentifier: anchorRoleID) != nil }),
-                  rosterTeam.findRole(byIdentifier: roleID) == nil {
-            // Legacy run without a pinned teamID: infer the roster from an existing
-            // step and refuse any role outside it.
+            return true
+        }
+        if let anchorRoleID = run.steps.first?.effectiveRoleID,
+           let rosterTeam = workFolder?.teams.first(where: { $0.findRole(byIdentifier: anchorRoleID) != nil }),
+           rosterTeam.findRole(byIdentifier: roleID) == nil {
             lastErrorMessage = "Refusing to seed role '\(roleID)' into run \(run.id): it is not a member of the run's team '\(rosterTeam.name)'. Roster swap blocked."
-            return nil
+            return false
         }
-
-        let taskTeam = resolvedTeam(for: task)
-        guard let step = taskTeam.makeStep(forRoleID: roleID) else { return nil }
-
-        // Supervisor task is injected by PromptBuilder.buildSupervisorTaskSection() — no need to duplicate here
-
-        let stepID = step.id
-
-        await mutateTask(taskID: taskID) { task in
-            task.runs[task.runs.count - 1].steps.append(step)
-        }
-        guard isCurrentFolderLifecycle(lifecycle) else { return nil }
-
-        return stepID
+        return true
     }
 
 }

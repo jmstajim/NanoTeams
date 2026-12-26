@@ -826,7 +826,7 @@ final class MCPClientToolsTests: XCTestCase {
         let emptyPrompt = MCPWire.promptGetResult(from: .null)
         XCTAssertNil(emptyPrompt.description)
         XCTAssertEqual(emptyPrompt.renderedText, "")
-        let descOnlyPrompt = MCPWire.promptGetResult(from: .object([
+        let descriptionOnlyPrompt = MCPWire.promptGetResult(from: .object([
             "description": .string("Fallback description"),
             "messages": .array([
                 .string("not-an-object"),
@@ -836,8 +836,8 @@ final class MCPClientToolsTests: XCTestCase {
                 .object(["role": .string(""), "content": .object(["type": .string("resource"), "resource": .object(["text": .string("body-only")])])]),
             ]),
         ]))
-        XCTAssertEqual(descOnlyPrompt.messages.map(\.role), ["user", "user"])
-        XCTAssertEqual(descOnlyPrompt.messages.map(\.text), ["file:///only-uri", "body-only"])
+        XCTAssertEqual(descriptionOnlyPrompt.messages.map(\.role), ["user", "user"])
+        XCTAssertEqual(descriptionOnlyPrompt.messages.map(\.text), ["file:///only-uri", "body-only"])
         XCTAssertEqual(
             MCPPromptGetResult(description: "Fallback", messages: []).renderedText,
             "Fallback")

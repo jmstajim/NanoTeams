@@ -63,23 +63,23 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     ) -> [LLMMessage] {
         var result: [LLMMessage] = []
 
-        for msg in step.llmConversation where msg.role != .system && msg.role != .tool {
-            let hasThinking = msg.thinking.map { !$0.isEmpty } ?? false
-            let isActivelyStreaming = streamingMessageIDs.contains(msg.id)
-            if msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasThinking && !isActivelyStreaming {
+        for message in step.llmConversation where message.role != .system && message.role != .tool {
+            let hasThinking = message.thinking.map { !$0.isEmpty } ?? false
+            let isActivelyStreaming = streamingMessageIDs.contains(message.id)
+            if message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasThinking && !isActivelyStreaming {
                 continue
             }
 
-            if !showDebug && msg.role == .user {
-                if msg.sourceRole == nil && msg.sourceContext == nil { continue }
-                if msg.sourceContext == .supervisorAnswer { continue }
+            if !showDebug && message.role == .user {
+                if message.sourceRole == nil && message.sourceContext == nil { continue }
+                if message.sourceContext == .supervisorAnswer { continue }
             }
 
-            if !showDebug && !msg.content.isEmpty && artifactContents.contains(msg.content) && !hasThinking {
+            if !showDebug && !message.content.isEmpty && artifactContents.contains(message.content) && !hasThinking {
                 continue
             }
 
-            result.append(msg)
+            result.append(message)
         }
 
         return result
@@ -132,72 +132,72 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     // MARK: - Bug 1: Supervisor Answer Messages Filtered in Non-Debug
 
     func testSupervisorAnswerMessageHiddenWhenDebugOff() {
-        let supervisorAnswerMsg = LLMMessage(
+        let supervisorAnswerMessage = LLMMessage(
             role: .user,
             content: "Supervisor answer: russian",
             sourceRole: .supervisor,
             sourceContext: .supervisorAnswer
         )
 
-        let step = makeStep(llmConversation: [supervisorAnswerMsg])
+        let step = makeStep(llmConversation: [supervisorAnswerMessage])
         let filtered = filterMessages(in: step, showDebug: false)
 
         XCTAssertTrue(filtered.isEmpty, "Supervisor answer message should be hidden when debug is off")
     }
 
     func testSupervisorAnswerMessageVisibleWhenDebugOn() {
-        let supervisorAnswerMsg = LLMMessage(
+        let supervisorAnswerMessage = LLMMessage(
             role: .user,
             content: "Supervisor answer: russian",
             sourceRole: .supervisor,
             sourceContext: .supervisorAnswer
         )
 
-        let step = makeStep(llmConversation: [supervisorAnswerMsg])
+        let step = makeStep(llmConversation: [supervisorAnswerMessage])
         let filtered = filterMessages(in: step, showDebug: true)
 
         XCTAssertEqual(filtered.count, 1, "Supervisor answer message should be visible when debug is on")
     }
 
     func testPlainUserMessageFilteredWhenDebugOff() {
-        let userMsg = LLMMessage(role: .user, content: "Some prompt input")
-        let step = makeStep(llmConversation: [userMsg])
+        let userMessage = LLMMessage(role: .user, content: "Some prompt input")
+        let step = makeStep(llmConversation: [userMessage])
         let filtered = filterMessages(in: step, showDebug: false)
 
         XCTAssertTrue(filtered.isEmpty, "Plain user message should be hidden when debug is off")
     }
 
     func testConsultationResponseVisibleWhenDebugOff() {
-        let consultationMsg = LLMMessage(
+        let consultationMessage = LLMMessage(
             role: .user,
             content: "Here is my analysis...",
             sourceRole: .techLead,
             sourceContext: .consultation
         )
 
-        let step = makeStep(llmConversation: [consultationMsg])
+        let step = makeStep(llmConversation: [consultationMessage])
         let filtered = filterMessages(in: step, showDebug: false)
 
         XCTAssertEqual(filtered.count, 1, "Consultation response should be visible when debug is off")
     }
 
     func testMeetingMessageVisibleWhenDebugOff() {
-        let meetingMsg = LLMMessage(
+        let meetingMessage = LLMMessage(
             role: .user,
             content: "Meeting conclusion...",
             sourceRole: .productManager,
             sourceContext: .meeting
         )
 
-        let step = makeStep(llmConversation: [meetingMsg])
+        let step = makeStep(llmConversation: [meetingMessage])
         let filtered = filterMessages(in: step, showDebug: false)
 
         XCTAssertEqual(filtered.count, 1, "Meeting message should be visible when debug is off")
     }
 
     func testAssistantMessageAlwaysVisible() {
-        let assistantMsg = LLMMessage(role: .assistant, content: "Here is the plan...")
-        let step = makeStep(llmConversation: [assistantMsg])
+        let assistantMessage = LLMMessage(role: .assistant, content: "Here is the plan...")
+        let step = makeStep(llmConversation: [assistantMessage])
 
         let filteredDebugOff = filterMessages(in: step, showDebug: false)
         let filteredDebugOn = filterMessages(in: step, showDebug: true)
@@ -207,9 +207,9 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     }
 
     func testSystemAndToolMessagesAlwaysFiltered() {
-        let systemMsg = LLMMessage(role: .system, content: "You are a PM")
-        let toolMsg = LLMMessage(role: .tool, content: "{\"result\": \"ok\"}")
-        let step = makeStep(llmConversation: [systemMsg, toolMsg])
+        let systemMessage = LLMMessage(role: .system, content: "You are a PM")
+        let toolMessage = LLMMessage(role: .tool, content: "{\"result\": \"ok\"}")
+        let step = makeStep(llmConversation: [systemMessage, toolMessage])
 
         let filteredDebugOn = filterMessages(in: step, showDebug: true)
         XCTAssertTrue(filteredDebugOn.isEmpty, "System and tool messages should always be filtered out")
@@ -242,38 +242,38 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     // MARK: - Bug 5: Empty Streaming Messages Not Filtered
 
     func testEmptyStreamingMessageNotFiltered() {
-        let msgID = UUID()
-        let emptyMsg = LLMMessage(id: msgID, role: .assistant, content: "")
-        let step = makeStep(llmConversation: [emptyMsg])
+        let messageID = UUID()
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        let step = makeStep(llmConversation: [emptyMessage])
 
         // Without streaming — should be filtered
         let filteredNormal = filterMessages(in: step, showDebug: false, streamingMessageIDs: [])
         XCTAssertTrue(filteredNormal.isEmpty, "Empty non-streaming message should be filtered")
 
         // With streaming — should pass through
-        let filteredStreaming = filterMessages(in: step, showDebug: false, streamingMessageIDs: [msgID])
+        let filteredStreaming = filterMessages(in: step, showDebug: false, streamingMessageIDs: [messageID])
         XCTAssertEqual(filteredStreaming.count, 1, "Empty streaming message should NOT be filtered")
     }
 
     func testEmptyMessageWithThinkingNotFiltered() {
-        let msg = LLMMessage(role: .assistant, content: "", thinking: "I'm reasoning about this...")
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: "", thinking: "I'm reasoning about this...")
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: false)
         XCTAssertEqual(filtered.count, 1, "Empty message with thinking should not be filtered")
     }
 
     func testEmptyMessageWithEmptyThinkingFiltered() {
-        let msg = LLMMessage(role: .assistant, content: "", thinking: "")
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: "", thinking: "")
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: false)
         XCTAssertTrue(filtered.isEmpty, "Empty message with empty thinking should be filtered")
     }
 
     func testWhitespaceOnlyMessageFiltered() {
-        let msg = LLMMessage(role: .assistant, content: "   \n\t  ")
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: "   \n\t  ")
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: false)
         XCTAssertTrue(filtered.isEmpty, "Whitespace-only message should be filtered")
@@ -283,8 +283,8 @@ final class TeamActivityFeedLogicTests: XCTestCase {
 
     func testArtifactContentMessageFilteredWhenDebugOff() {
         let artifactContent = "# Product Requirements\n\nThe system shall..."
-        let msg = LLMMessage(role: .assistant, content: artifactContent)
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: artifactContent)
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: false, artifactContents: [artifactContent])
         XCTAssertTrue(filtered.isEmpty, "Message whose content became an artifact should be filtered")
@@ -292,8 +292,8 @@ final class TeamActivityFeedLogicTests: XCTestCase {
 
     func testArtifactContentMessageWithThinkingNotFiltered() {
         let artifactContent = "# Product Requirements\n\nThe system shall..."
-        let msg = LLMMessage(role: .assistant, content: artifactContent, thinking: "Let me think about requirements...")
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: artifactContent, thinking: "Let me think about requirements...")
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: false, artifactContents: [artifactContent])
         XCTAssertEqual(filtered.count, 1, "Artifact message with thinking should show (thinking visible, content hidden in bubble)")
@@ -301,8 +301,8 @@ final class TeamActivityFeedLogicTests: XCTestCase {
 
     func testArtifactContentMessageVisibleWhenDebugOn() {
         let artifactContent = "# Product Requirements"
-        let msg = LLMMessage(role: .assistant, content: artifactContent)
-        let step = makeStep(llmConversation: [msg])
+        let message = LLMMessage(role: .assistant, content: artifactContent)
+        let step = makeStep(llmConversation: [message])
 
         let filtered = filterMessages(in: step, showDebug: true, artifactContents: [artifactContent])
         XCTAssertEqual(filtered.count, 1, "Artifact content message should be visible when debug is on")
@@ -318,7 +318,7 @@ final class TeamActivityFeedLogicTests: XCTestCase {
             argumentsJSON: "{\"question\":\"What color?\"}"
         )
         let answerTime = MonotonicClock.shared.now()
-        let answerMsg = LLMMessage(
+        let answerMessage = LLMMessage(
             createdAt: answerTime,
             role: .user,
             content: "Supervisor answer: Blue",
@@ -328,7 +328,7 @@ final class TeamActivityFeedLogicTests: XCTestCase {
 
         let laterTime = MonotonicClock.shared.now()
         var step = makeStep(
-            llmConversation: [answerMsg],
+            llmConversation: [answerMessage],
             toolCalls: [askCall],
             supervisorQuestion: "What color?",
             supervisorAnswer: "Blue"
@@ -1323,8 +1323,8 @@ final class TeamActivityFeedLogicTests: XCTestCase {
         streamingManager.beginStreaming(stepID: stepID, taskID: 0, messageID: messageID, role: .softwareEngineer)
 
         // Pre-created empty LLMMessage
-        let emptyMsg = LLMMessage(id: messageID, role: .assistant, content: "")
-        let step = makeStep(llmConversation: [emptyMsg])
+        let emptyMessage = LLMMessage(id: messageID, role: .assistant, content: "")
+        let step = makeStep(llmConversation: [emptyMessage])
 
         // Filter with streaming active — should pass through
         let filtered = filterMessages(in: step, showDebug: false, streamingMessageIDs: [messageID])
@@ -1363,14 +1363,14 @@ final class TeamActivityFeedLogicTests: XCTestCase {
         )
 
         // Verify LLMMessage updated
-        let llmMsg = task.runs[runIndex].steps[stepIndex].llmConversation.first(where: { $0.id == messageID })
-        XCTAssertEqual(llmMsg?.content, "Final content")
-        XCTAssertEqual(llmMsg?.thinking, "Reasoning text")
+        let llmMessage = task.runs[runIndex].steps[stepIndex].llmConversation.first(where: { $0.id == messageID })
+        XCTAssertEqual(llmMessage?.content, "Final content")
+        XCTAssertEqual(llmMessage?.thinking, "Reasoning text")
 
         // Verify StepMessage created
-        let stepMsg = task.runs[runIndex].steps[stepIndex].messages.first(where: { $0.id == messageID })
-        XCTAssertNotNil(stepMsg, "StepMessage should be created by commitStreamingContent")
-        XCTAssertEqual(stepMsg?.content, "Final content")
+        let stepMessage = task.runs[runIndex].steps[stepIndex].messages.first(where: { $0.id == messageID })
+        XCTAssertNotNil(stepMessage, "StepMessage should be created by commitStreamingContent")
+        XCTAssertEqual(stepMessage?.content, "Final content")
     }
 
     func testCommitStreamingContentEmptyContentDoesNotCreateStepMessage() {
@@ -1395,12 +1395,12 @@ final class TeamActivityFeedLogicTests: XCTestCase {
         )
 
         // LLMMessage should be updated (even with whitespace)
-        let llmMsg = task.runs[0].steps[0].llmConversation.first(where: { $0.id == messageID })
-        XCTAssertEqual(llmMsg?.content, "   ")
+        let llmMessage = task.runs[0].steps[0].llmConversation.first(where: { $0.id == messageID })
+        XCTAssertEqual(llmMessage?.content, "   ")
 
         // StepMessage should NOT be created (content is whitespace-only)
-        let stepMsg = task.runs[0].steps[0].messages.first(where: { $0.id == messageID })
-        XCTAssertNil(stepMsg, "Empty/whitespace content should not create a StepMessage")
+        let stepMessage = task.runs[0].steps[0].messages.first(where: { $0.id == messageID })
+        XCTAssertNil(stepMessage, "Empty/whitespace content should not create a StepMessage")
     }
 
     // MARK: - Bug 3+5: Full Lifecycle — Thinking Then Content
@@ -1472,7 +1472,7 @@ final class TeamActivityFeedLogicTests: XCTestCase {
         let snapshot = TeamActivityFeedView.makeStreamingSnapshot(
             manager: streamingManager, messageID: messageID, stepID: stepID, taskID: 0)
         let inputs = TeamActivityFeedView.resolveBubbleInputs(
-            msg: LLMMessage(id: messageID, role: .assistant, content: ""), streaming: snapshot)
+            message: LLMMessage(id: messageID, role: .assistant, content: ""), streaming: snapshot)
 
         XCTAssertTrue(inputs.isStreaming)
         XCTAssertEqual(inputs.contentForBubble, prose,
@@ -1720,9 +1720,9 @@ final class TeamActivityFeedLogicTests: XCTestCase {
         // The descendant loop also folds in last?.createdAt — a delegated child's
         // in-place retry-note update (same count) must still trigger a rebuild.
         func descendant(lastCreatedAt: Date) -> ActivityFeedBuilder.DescendantTask {
-            let msg = LLMMessage(createdAt: lastCreatedAt, role: .assistant,
+            let message = LLMMessage(createdAt: lastCreatedAt, role: .assistant,
                                  content: "\(LLMConstants.llmServerErrorRetryNotePrefix) 1)…")
-            let step = makeStep(llmConversation: [msg])
+            let step = makeStep(llmConversation: [message])
             let childTask = NTMSTask(id: 99, title: "Child", supervisorTask: "g",
                                      runs: [Run(id: 0, steps: [step])])
             return ActivityFeedBuilder.DescendantTask(
@@ -1788,23 +1788,23 @@ final class TeamActivityFeedLogicTests: XCTestCase {
     /// questions stay invisible until task switch (the same bug as for the
     /// active run, but in the descendant branch of the hash).
     func testComputeRunDataVersion_changesWhenDescendantNeedsSupervisorInputFlips() {
-        let descTask = NTMSTask(id: 1, title: "Child", supervisorTask: "Child task")
+        let descriptionTask = NTMSTask(id: 1, title: "Child", supervisorTask: "Child task")
         let stepOff = makeStep(needsSupervisorInput: false)
         let stepOn = makeStep(needsSupervisorInput: true)
-        let descRunOff = Run(id: 0, steps: [stepOff])
-        let descRunOn = Run(id: 0, steps: [stepOn])
+        let descriptionRunOff = Run(id: 0, steps: [stepOff])
+        let descriptionRunOn = Run(id: 0, steps: [stepOn])
 
-        let descOff = ActivityFeedBuilder.DescendantTask(
-            task: descTask, run: descRunOff, teamRoles: [],
+        let descriptionOff = ActivityFeedBuilder.DescendantTask(
+            task: descriptionTask, run: descriptionRunOff, teamRoles: [],
             teamName: "Child Team", delegationDepth: 1, delegatedFromRoleName: "Parent Role"
         )
-        let descOn = ActivityFeedBuilder.DescendantTask(
-            task: descTask, run: descRunOn, teamRoles: [],
+        let descriptionOn = ActivityFeedBuilder.DescendantTask(
+            task: descriptionTask, run: descriptionRunOn, teamRoles: [],
             teamName: "Child Team", delegationDepth: 1, delegatedFromRoleName: "Parent Role"
         )
 
-        let vOff = TeamActivityFeedView.computeRunDataVersion(run: nil, descendants: [descOff])
-        let vOn = TeamActivityFeedView.computeRunDataVersion(run: nil, descendants: [descOn])
+        let vOff = TeamActivityFeedView.computeRunDataVersion(run: nil, descendants: [descriptionOff])
+        let vOn = TeamActivityFeedView.computeRunDataVersion(run: nil, descendants: [descriptionOn])
         XCTAssertNotEqual(
             vOff, vOn,
             "Descendant step's needsSupervisorInput must contribute — otherwise child-team escalations also stay hidden until task switch."

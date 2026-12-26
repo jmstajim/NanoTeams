@@ -354,9 +354,9 @@ private final class ScriptedConsultationRetryClient: LLMClient, @unchecked Senda
         logger _: NetworkLogger?, stepID _: String?, roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         let outcome: Outcome = lock.withLock {
-            let idx = min(_callCount, outcomes.count - 1)
+            let index = min(_callCount, outcomes.count - 1)
             _callCount += 1
-            return outcomes[idx]
+            return outcomes[index]
         }
         return AsyncThrowingStream { continuation in
             switch outcome {

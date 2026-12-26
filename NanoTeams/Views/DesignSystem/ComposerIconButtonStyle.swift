@@ -97,7 +97,7 @@ extension ButtonStyle where Self == ComposerIconButtonStyle {
 }
 
 #Preview("Composer Icon Cells") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         HStack {
             Button {} label: { Image(systemName: "plus").foregroundStyle(Colors.accent) }
             Button {} label: { Text("/").foregroundStyle(Colors.accent) }

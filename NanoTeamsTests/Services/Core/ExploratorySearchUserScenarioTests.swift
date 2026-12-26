@@ -310,16 +310,16 @@ final class ExploratorySearchUserScenarioTests: NTMSOrchestratorTestBase, @unche
         await sut.openWorkFolder(tempDir)
         sut.configuration.exploratorySearchEnabled = true
         await sut.onExploratorySearchSettingChanged()
-        let firstIdx = await sut.searchIndexCoordinator?.awaitIndex()
-        XCTAssertEqual(firstIdx?.files.count, 1)
+        let firstIndex = await sut.searchIndexCoordinator?.awaitIndex()
+        XCTAssertEqual(firstIndex?.files.count, 1)
 
         // Drop a second file and force rebuild.
         let second = tempDir.appendingPathComponent("B.swift")
         try "beta gamma".write(to: second, atomically: true, encoding: .utf8)
         await sut.searchIndexCoordinator?.rebuild()
-        let secondIdx = await sut.searchIndexCoordinator?.awaitIndex()
-        XCTAssertEqual(secondIdx?.files.count, 2)
-        XCTAssertTrue(secondIdx?.vocabulary.contains("gamma") ?? false)
+        let secondIndex = await sut.searchIndexCoordinator?.awaitIndex()
+        XCTAssertEqual(secondIndex?.files.count, 2)
+        XCTAssertTrue(secondIndex?.vocabulary.contains("gamma") ?? false)
     }
 
     // MARK: - Schema stability

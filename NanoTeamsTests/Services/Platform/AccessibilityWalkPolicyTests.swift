@@ -9,7 +9,7 @@ final class AccessibilityWalkPolicyTests: XCTestCase {
     private func make(
         label: String, web: Bool = false, x: Int = 0
     ) -> AXElementInfo {
-        AXElementInfo(role: "AXButton", label: label, x: x, y: 0, w: 10, h: 10,
+        AXElementInfo(role: "AXButton", label: label, x: x, y: 0, width: 10, height: 10,
                       cx: x + 5, cy: 5, web: web)
     }
 

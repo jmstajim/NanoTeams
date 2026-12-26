@@ -164,39 +164,30 @@ nonisolated enum ContextFillPresentation {
             ].joined(separator: "\n")
 
         case .measured(let fill):
-            var parts: [String] = []
-            let measured = fill.isEstimate ? "estimated" : "reported by the server"
-            parts.append(
-                "Prompt: \(TokenCountFormat.exact(fill.promptTokens)) tokens (\(measured))")
-            // Directly under the count it is a share of, and above the thresholds: "how full is
-            // it" is the question the control is hovered to answer, and the budget and window
-            // below are what that share is measured against.
-            if let filled = filledLine(fill) { parts.append(filled) }
-            if let budget = positiveBudget(fill) {
-                // The SHARE, not just the number. A user reading "compacts at 222.8k" under
-                // "model window 262.1k" has no way to tell whether that threshold is a bug, a
-                // model limit or a setting — and it is the third:
-                // `AppDefaults.autoCompactBudgetPercent`, whose default is derived from what
-                // still has to fit AFTER the budget is crossed (one iteration's append plus the
-                // summary request, which carries the whole wire). Naming the share turns an
-                // unexplained number into one the user can go and change.
-                parts.append(
-                    "Compacts at: \(TokenCountFormat.exact(budget)) tokens"
-                        + (budgetShare(fill).map { " (\($0)% of the window, Settings → LLM)" }
-                            ?? ""))
-            }
-            if let window = positiveWindow(fill) {
-                parts.append("Model window: \(TokenCountFormat.exact(window)) tokens")
-            } else {
-                parts.append("Model window: unknown — the server did not report one")
-            }
-            if fill.compactions > 0 {
-                parts.append(
-                    "Compacted \(fill.compactions) time\(fill.compactions == 1 ? "" : "s") so far")
-            }
-            parts.append(clickLine)
-            return parts.joined(separator: "\n")
+            return measuredTooltip(fill)
         }
+    }
+
+    private static func measuredTooltip(_ fill: ContextFill) -> String {
+        var parts: [String] = []
+        let measured = fill.isEstimate ? "estimated" : "reported by the server"
+        parts.append("Prompt: \(TokenCountFormat.exact(fill.promptTokens)) tokens (\(measured))")
+        if let filled = filledLine(fill) { parts.append(filled) }
+        if let budget = positiveBudget(fill) {
+            let shareText = budgetShare(fill).map { " (\($0)% of the window, Settings → LLM)" } ?? ""
+            parts.append("Compacts at: \(TokenCountFormat.exact(budget)) tokens\(shareText)")
+        }
+        if let window = positiveWindow(fill) {
+            parts.append("Model window: \(TokenCountFormat.exact(window)) tokens")
+        } else {
+            parts.append("Model window: unknown — the server did not report one")
+        }
+        if fill.compactions > 0 {
+            let suffix = fill.compactions == 1 ? "" : "s"
+            parts.append("Compacted \(fill.compactions) time\(suffix) so far")
+        }
+        parts.append(clickLine)
+        return parts.joined(separator: "\n")
     }
 
     /// The closing line of every state the click reaches — that is, of all of them.
@@ -218,16 +209,19 @@ nonisolated enum ContextFillPresentation {
     /// ("there is no proportion") under a tooltip reading "Compacts at: 0 tokens (0% of the
     /// window, Settings → LLM)": the control contradicted itself in exactly the state where the
     /// bar cannot speak for itself.
+    private static func positive(_ value: Int?) -> Int? {
+        guard let value, value > 0 else { return nil }
+        return value
+    }
+
     private static func positiveBudget(_ fill: ContextFill) -> Int? {
-        guard let budget = fill.budget, budget > 0 else { return nil }
-        return budget
+        positive(fill.budget)
     }
 
     /// The same for the window: `window: 0` printed "Model window: 0 tokens", which reads as a
     /// measurement rather than as the absence of one.
     private static func positiveWindow(_ fill: ContextFill) -> Int? {
-        guard let window = fill.window, window > 0 else { return nil }
-        return window
+        positive(fill.window)
     }
 
     /// The budget as a whole-percent share of the window, when both are known. `nil` rather

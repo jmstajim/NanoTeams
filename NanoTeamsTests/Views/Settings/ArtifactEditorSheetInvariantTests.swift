@@ -78,9 +78,15 @@ final class ArtifactEditorSheetInvariantTests: XCTestCase {
     /// `onSave` before the awaited Save answered → an assertion below fails.
     func testSaveButton_dismissesOnlyAfterTheAwaitedSaveStoredTheArtifact() throws {
         let source = RatchetSourceScan.strippingLineComments(try artifactEditorSheetSource())
-        let button = try XCTUnwrap(RatchetSourceScan.functionBody(after: "Button(\"Save\")", in: source))
-        XCTAssertFalse(button.contains("dismiss()"), "the Save button must not dismiss on its own")
-        XCTAssertTrue(button.contains("await save()"), "the Save button must run the awaited Save")
+        let header = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private var headerBar", in: source))
+        XCTAssertTrue(header.contains("EditorSheetSaveControls("), "header must render EditorSheetSaveControls")
+        let saveWiring = try XCTUnwrap(RatchetSourceScan.functionBody(after: "onSave:", in: header))
+        XCTAssertFalse(saveWiring.contains("dismiss()"), "the Save button must not dismiss on its own")
+        XCTAssertTrue(saveWiring.contains("await save()"), "the Save button must run the awaited Save")
+        let shared = RatchetSourceScan.strippingLineComments(try self.source("NanoTeams/Views/DesignSystem/DesignSystemComponents.swift"))
+        let controls = try XCTUnwrap(RatchetSourceScan.functionBody(after: "struct EditorSheetSaveControls", in: shared))
+        XCTAssertTrue(controls.contains("Button(\"Save\", action: onSave)"), "EditorSheetSaveControls Save must delegate through onSave")
+        XCTAssertFalse(controls.contains("dismiss()"), "EditorSheetSaveControls must not dismiss on its own")
         let save = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private func save() async", in: source))
         let awaited = try XCTUnwrap(save.range(of: "await Self.save("))
         let stored = try XCTUnwrap(save.range(of: "case .saved(let artifact)"))
@@ -98,11 +104,14 @@ final class ArtifactEditorSheetInvariantTests: XCTestCase {
     /// RED: restore `Button("Cancel") { dismiss() }` → the first assertion fails.
     func testTheCancelButton_andWithItEscape_goThroughTheClosePolicy() throws {
         let source = RatchetSourceScan.strippingLineComments(try artifactEditorSheetSource())
-        let cancel = try XCTUnwrap(RatchetSourceScan.functionBody(after: "Button(\"Cancel\")", in: source))
-        XCTAssertTrue(cancel.contains("requestClose()"), "Cancel must ask before closing")
-        XCTAssertFalse(cancel.contains("dismiss()"), "Cancel must not dismiss on its own")
         let header = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private var headerBar", in: source))
-        XCTAssertTrue(header.contains(".keyboardShortcut(.cancelAction)"), "Escape must stay on Cancel")
+        XCTAssertTrue(header.contains("EditorSheetSaveControls("), "header must render EditorSheetSaveControls")
+        XCTAssertTrue(header.contains("onCancel: requestClose"), "Cancel must ask before closing")
+        XCTAssertFalse(header.contains("onCancel: { dismiss()"), "Cancel must not dismiss on its own")
+        let shared = RatchetSourceScan.strippingLineComments(try self.source("NanoTeams/Views/DesignSystem/DesignSystemComponents.swift"))
+        let controls = try XCTUnwrap(RatchetSourceScan.functionBody(after: "struct EditorSheetSaveControls", in: shared))
+        XCTAssertTrue(controls.contains("Button(\"Cancel\", action: onCancel)"), "Cancel must invoke onCancel")
+        XCTAssertTrue(controls.contains(".keyboardShortcut(.cancelAction)"), "Escape must stay on Cancel")
         let requestClose = try XCTUnwrap(RatchetSourceScan.functionBody(after: "func requestClose()", in: source))
         XCTAssertTrue(requestClose.contains("EditorSheetClosePolicy.onCancel("))
     }

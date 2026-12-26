@@ -190,6 +190,44 @@ nonisolated enum AutovisorReply {
     /// runtime-prompt
     var text: String {
         switch self {
+        case .drivenByExternalAgent, .ownTask, .taskNotFound, .tooManyRunning,
+             .creationLimitReached, .openTaskLimitReached, .creationWindowLimitReached,
+             .creationFailed:
+            return guardAndLimitText
+        case .createdNotStarted, .createdAndStarted, .createdScheduled,
+             .notWaitingForInput, .notWaitingForInputExternal, .roleNotWaiting,
+             .answered, .answeredWhilePausedInTheApp:
+            return creationAndAnswerText
+        case .answerNotDelivered, .messageNotQueued, .messageDiscardedTaskFinished,
+             .messageQueued, .messageQueuedAndResumed, .messageQueuedWhilePausedInTheApp,
+             .decisionWaitsForThePersonsResume,
+             .scheduleNotCleared, .scheduleCleared, .scheduleNotStored, .scheduled,
+             .workFolderContextUpdated, .workFolderContextChangedSinceRead:
+            return messagingText ?? scheduleAndContextText
+        case .alreadyRunning, .started, .couldNotStart, .paused, .couldNotPause,
+             .closedNotResumable, .noRunToResume, .pausedByThePerson:
+            return lifecycleStartPauseText
+        case .resumed, .stopped, .closed, .closeFailed, .deleted, .renamed,
+             .timeoutCleared, .timeoutSet:
+            return lifecycleFinishText
+        case .noSuchRole, .generationIsNotARole, .restartWouldDiscard, .restartWouldOrphanChild,
+             .restarted, .changesRequested, .correctNeedsPause, .corrected,
+             .alreadyClosed, .finishAdvisoryOnProducingRole, .noActiveRun, .accepted,
+             .acceptFailed, .acceptRejected, .finishFailed, .advisoryFinished:
+            return roleControlText ?? acceptanceText
+        case .chatRoleFinished, .chatRoleFinishedAndClosed, .chatRoleFinishedCloseFailed,
+             .noPendingGeneration, .noLongerLoaded, .generationRerun, .generationInProgress,
+             .generationFailedAgain, .generationDidNotRestart, .eventNotice:
+            return chatAndGenerationText
+        }
+    }
+
+    private var guardAndLimitText: String {
+        guardReplyText ?? limitReplyText ?? ""
+    }
+
+    private var guardReplyText: String? {
+        switch self {
         case .drivenByExternalAgent:
             return "Refused: this work folder's Autovisor is now driven by an external agent, so the manager "
                 + "can no longer act here and nothing was changed. End the pass with wait_for_events."
@@ -199,6 +237,13 @@ nonisolated enum AutovisorReply {
             return "Task #\(taskID) not found — call list_tasks for current task ids."
         case .tooManyRunning(let count):
             return "Too many tasks already running (\(count)). Wait for some to finish before creating more."
+        default:
+            return nil
+        }
+    }
+
+    private var limitReplyText: String? {
+        switch self {
         case .creationLimitReached(let limit):
             return "Per-review task-creation limit (\(limit)) reached this pass — review or finish existing tasks before creating more."
         case .openTaskLimitReached(let count, let limit):
@@ -209,6 +254,17 @@ nonisolated enum AutovisorReply {
                 + "refill this window — wait for it to pass. folder_status.limits shows created_in_window and window_minutes."
         case .creationFailed:
             return "Failed to create task."
+        default:
+            return nil
+        }
+    }
+
+    private var creationAndAnswerText: String {
+        creationReplyText ?? answerReplyText ?? ""
+    }
+
+    private var creationReplyText: String? {
+        switch self {
         case .createdNotStarted(let taskID, let title, let reason):
             return "Created task #\(taskID): \(title). It did NOT start (\(reason ?? "no run was created")) — call "
                 + "control_task start on #\(taskID)."
@@ -216,6 +272,13 @@ nonisolated enum AutovisorReply {
             return "Created and started task #\(taskID): \(title)"
         case .createdScheduled(let taskID, let title, let runAt):
             return Self.createdScheduled(for: taskID, title: title, runAt: runAt)
+        default:
+            return nil
+        }
+    }
+
+    private var answerReplyText: String? {
+        switch self {
         case .notWaitingForInput(let taskID):
             return "Task #\(taskID) is not waiting for supervisor input."
         case .notWaitingForInputExternal(let taskID):
@@ -230,6 +293,13 @@ nonisolated enum AutovisorReply {
             return "Answered task #\(taskID)."
         case .answeredWhilePausedInTheApp(let taskID):
             return "Answered task #\(taskID). The person paused this task in NanoTeams, so it stays paused: the role continues with your answer once they resume it."
+        default:
+            return nil
+        }
+    }
+
+    private var messagingText: String? {
+        switch self {
         case .answerNotDelivered(let taskID):
             return "Failed to deliver answer to task #\(taskID)."
         case .messageNotQueued(let taskID):
@@ -244,6 +314,13 @@ nonisolated enum AutovisorReply {
             return "Queued message for task #\(taskID). The person paused this task in NanoTeams, so it stays paused: the role reads your message once they resume it."
         case .decisionWaitsForThePersonsResume(let taskID):
             return "The person paused task #\(taskID) in NanoTeams, so it stays paused: the team acts on this once they resume it."
+        default:
+            return nil
+        }
+    }
+
+    private var scheduleAndContextText: String {
+        switch self {
         case .scheduleNotCleared(let taskID):
             return "Could not clear the schedule for task #\(taskID) — it still has one. Re-read it with task_status."
         case .scheduleCleared(let taskID):
@@ -257,23 +334,48 @@ nonisolated enum AutovisorReply {
         case .workFolderContextChangedSinceRead:
             return "The work folder context was replaced after you read it; nothing was written. "
                 + "Read it again and start from the text as it stands."
+        default:
+            return ""
+        }
+    }
+
+    private var lifecycleStartPauseText: String {
+        lifecycleStartReplyText ?? lifecyclePauseReplyText ?? ""
+    }
+
+    private var lifecycleStartReplyText: String? {
+        switch self {
         case .alreadyRunning(let taskID):
             return "Task #\(taskID) is already running."
         case .started(let taskID):
             return "Started task #\(taskID)."
         case .couldNotStart(let taskID):
             return "Task #\(taskID) could not start."
+        case .closedNotResumable(let taskID):
+            return "Task #\(taskID) is already closed — use manage_role restart to reopen it, or control_task delete to drop it."
+        default:
+            return nil
+        }
+    }
+
+    private var lifecyclePauseReplyText: String? {
+        switch self {
         case .paused(let taskID):
             return "Paused task #\(taskID)."
         case .couldNotPause(let taskID, let reason):
             return "Could not pause task #\(taskID) — \(reason)."
-        case .closedNotResumable(let taskID):
-            return "Task #\(taskID) is already closed — use manage_role restart to reopen it, or control_task delete to drop it."
         case .noRunToResume(let taskID):
             return "Task #\(taskID) has no run to resume — use control_task start."
         case .pausedByThePerson(let taskID):
             return "Refused: the person paused task #\(taskID) in NanoTeams, and only they can resume it. "
                 + "Nothing was changed and the task stays paused; a message_task waits in its queue until they resume it."
+        default:
+            return nil
+        }
+    }
+
+    private var lifecycleFinishText: String {
+        switch self {
         case .resumed(let taskID):
             return "Resumed task #\(taskID)."
         case .stopped(let taskID):
@@ -290,6 +392,17 @@ nonisolated enum AutovisorReply {
             return "Cleared run timeout for task #\(taskID)."
         case .timeoutSet(let taskID):
             return "Set run timeout for task #\(taskID)."
+        default:
+            return ""
+        }
+    }
+
+    private var roleControlText: String? {
+        roleControlLookupText ?? roleControlActionText
+    }
+
+    private var roleControlLookupText: String? {
+        switch self {
         case .noSuchRole(let taskID, let roleID):
             return "Task #\(taskID) has no role '\(roleID)' — call task_status for valid role_ids."
         case .generationIsNotARole(let roleID, let verb):
@@ -303,6 +416,13 @@ nonisolated enum AutovisorReply {
             return "Role \(roleID) on task #\(taskID) is not stalled — it is waiting on a delegated task (#\(childTaskID)) "
                 + "running on another team, which is why it has emitted nothing. Restarting it would leave that task "
                 + "running with nobody to receive its result. Wait for it, or control_task stop the whole task."
+        default:
+            return nil
+        }
+    }
+
+    private var roleControlActionText: String? {
+        switch self {
         case .restarted(let taskID, let roleID):
             return "Restarted role \(roleID) on task #\(taskID)."
         case .changesRequested(let taskID, let roleID):
@@ -311,6 +431,17 @@ nonisolated enum AutovisorReply {
             return "correct requires task #\(taskID) to be paused first (use control_task pause)."
         case .corrected(let taskID, let roleID):
             return "Sent correction to role \(roleID) on task #\(taskID)."
+        default:
+            return nil
+        }
+    }
+
+    private var acceptanceText: String {
+        acceptanceDecisionText ?? acceptanceFailureText ?? ""
+    }
+
+    private var acceptanceDecisionText: String? {
+        switch self {
         case .alreadyClosed(let taskID):
             return "Task #\(taskID) is already closed."
         case .finishAdvisoryOnProducingRole(let taskID, let roleID):
@@ -319,6 +450,13 @@ nonisolated enum AutovisorReply {
             return "Task #\(taskID) has no active run."
         case .accepted(let taskID, let roleID):
             return "Accepted role \(roleID) on task #\(taskID)."
+        default:
+            return nil
+        }
+    }
+
+    private var acceptanceFailureText: String? {
+        switch self {
         case .acceptFailed(let roleID):
             return "Could not accept role \(roleID)."
         case .acceptRejected(let reason, let remedy):
@@ -327,12 +465,33 @@ nonisolated enum AutovisorReply {
             return "Could not finish role \(roleID) on task #\(taskID)."
         case .advisoryFinished(let taskID, let roleID):
             return "Finished advisory role \(roleID) on task #\(taskID)."
+        default:
+            return nil
+        }
+    }
+
+    private var chatAndGenerationText: String {
+        chatRoleReplyText ?? generationReplyText ?? ""
+    }
+
+    private var chatRoleReplyText: String? {
+        switch self {
         case .chatRoleFinished(let taskID, let roleID, let stillActive):
             return "Finished role \(roleID) on chat task #\(taskID). Still active: \(stillActive.joined(separator: ", ")). A chat task never finishes on its own — use control_task close when you want to end it."
         case .chatRoleFinishedAndClosed(let taskID, let roleID):
             return "Finished role \(roleID) and closed chat task #\(taskID) — no other roles were active."
         case .chatRoleFinishedCloseFailed(let taskID, let roleID, let reason):
             return "Finished role \(roleID) on chat task #\(taskID), but closing it failed: \(reason ?? "unknown"). Retry with control_task close."
+        case .eventNotice(let items):
+            return ([MessageSourceContext.autovisorEventNoticeHeader] + items.map(Self.eventBullet))
+                .joined(separator: "\n")
+        default:
+            return nil
+        }
+    }
+
+    private var generationReplyText: String? {
+        switch self {
         case .noPendingGeneration(let taskID):
             return "Task #\(taskID) has no pending team generation — its team is already in place. "
                 + "Use manage_role on a role_id from task_status, or control_task delete "
@@ -349,9 +508,8 @@ nonisolated enum AutovisorReply {
                 ?? "Team generation for task #\(taskID) failed again."
         case .generationDidNotRestart(let taskID):
             return "Team generation for task #\(taskID) did not restart."
-        case .eventNotice(let items):
-            return ([MessageSourceContext.autovisorEventNoticeHeader] + items.map(Self.eventBullet))
-                .joined(separator: "\n")
+        default:
+            return nil
         }
     }
 

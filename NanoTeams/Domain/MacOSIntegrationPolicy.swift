@@ -320,19 +320,6 @@ nonisolated struct MacOSIntegrationRule: Codable, Hashable, Sendable {
             try c.decodeIfPresent([MacOSContainerGrant].self, forKey: .containerGrants) ?? [])
     }
 
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(read, forKey: .read)
-        try c.encode(create, forKey: .create)
-        try c.encode(modify, forKey: .modify)
-        try c.encode(delete, forKey: .delete)
-        try c.encode(execute, forKey: .execute)
-        try c.encode(allowlistScope, forKey: .allowlistScope)
-        try c.encode(allowedNames, forKey: .allowedNames)
-        try c.encode(containerGrants, forKey: .containerGrants)
-    }
-
     static func defaultRule(for kind: MacOSIntegrationKind) -> MacOSIntegrationRule {
         switch kind {
         case .calendar, .reminders:
@@ -556,17 +543,6 @@ nonisolated struct MacOSIntegrationPolicy: Codable, Hashable, Sendable {
         self.judgeOverride = try c.decodeIfPresent(LLMOverride.self, forKey: .judgeOverride)
     }
 
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(masterEnabled, forKey: .masterEnabled)
-        try c.encode(judgeEnabled, forKey: .judgeEnabled)
-        try c.encode(judgeRestrictionLevel, forKey: .judgeRestrictionLevel)
-        try c.encode(calendar, forKey: .calendar)
-        try c.encode(reminders, forKey: .reminders)
-        try c.encode(contacts, forKey: .contacts)
-        try c.encodeIfPresent(judgeOverride, forKey: .judgeOverride)
-    }
-
     func rule(for kind: MacOSIntegrationKind) -> MacOSIntegrationRule {
         switch kind {
         case .calendar: calendar
@@ -615,15 +591,19 @@ nonisolated struct MacOSIntegrationPolicy: Codable, Hashable, Sendable {
         case .contacts:
             return rule.read == .allow ? .readOnly : .custom
         case .calendar, .reminders:
-            guard rule.read == .allow, rule.delete == .off else { return .custom }
-            if rule.create == .off && rule.modify == .off {
-                return .readOnly
-            }
-            if rule.create == .ask && rule.modify == .ask {
-                return .readAndAskWrite
-            }
-            return .custom
+            return Self.quickAccessForWritableRule(rule)
         }
+    }
+
+    private static func quickAccessForWritableRule(_ rule: MacOSIntegrationRule) -> MacOSIntegrationQuickAccess {
+        guard rule.read == .allow, rule.delete == .off else { return .custom }
+        if rule.create == .off && rule.modify == .off {
+            return .readOnly
+        }
+        if rule.create == .ask && rule.modify == .ask {
+            return .readAndAskWrite
+        }
+        return .custom
     }
 
     /// Toggles `kind` on or off from the simplified Setup checklist without clobbering

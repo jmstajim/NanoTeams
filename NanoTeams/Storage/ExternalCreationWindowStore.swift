@@ -29,7 +29,7 @@ nonisolated struct ExternalCreationWindowStore {
 
     /// The retention for a folder whose window is `windowMinutes` long.
     static func retentionMinutes(forWindow windowMinutes: Int) -> Int {
-        max(windowMinutes, AutovisorConstants.maxExternalCreationWindowMinutes)
+        AutovisorCreationLedger.retentionMinutes(forWindow: windowMinutes)
     }
 
     /// The stamps worth keeping at `now`: within the retention and not in the future. A stamp

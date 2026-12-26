@@ -774,4 +774,18 @@ final class MCPSchemaProjectionTests: XCTestCase {
         let schema = try MCPSchemaProjection.project(.object(["type": .string("obj\u{200B}ect")]))
         XCTAssertEqual(schema.type, "object")
     }
+
+    func testAllOfMerge_ignoresNonObjectPropertiesAndNonArrayRequired() throws {
+        let schema = try MCPSchemaProjection.project(.object([
+            "type": .string("object"),
+            "allOf": .array([
+                .object(["properties": .object(["a": .object(["type": .string("string")])]),
+                         "required": .array([.string("a")])]),
+                .object(["properties": .string("ignored"),
+                         "required": .string("ignored")]),
+            ]),
+        ]))
+        XCTAssertEqual(schema.properties?["a"]?.type, "string")
+        XCTAssertEqual(schema.required, ["a"])
+    }
 }

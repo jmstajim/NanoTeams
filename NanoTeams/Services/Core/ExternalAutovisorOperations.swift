@@ -484,107 +484,13 @@ extension NTMSOrchestrator {
         }()
 
         let result: ToolExecutionResult
-        // An argument the published schema does not declare refuses the call before any
-        // operation reads the rest (`HostedMCPCatalog.undeclaredArgumentsRefusal`).
         if let refusal = HostedMCPCatalog.undeclaredArgumentsRefusal(toolName: name, args: args) {
             result = refusal
         } else {
-            switch name {
-            case ExternalAutovisorToolNames.folderStatus:
-                result = await handleExternalFolderStatus(args: args, agent: agent, actor: actor, now: now)
-
-            case ExternalAutovisorToolNames.listTeams:
-                result = handleExternalListTeams(args: args, within: lifecycle)
-
-            case ExternalAutovisorToolNames.listTasks:
-                result = handleExternalListTasks(args: args, agent: agent, now: now, within: lifecycle)
-
-            case ExternalAutovisorToolNames.taskStatus:
-                result = await handleExternalTaskStatus(args: args, agent: agent, now: now, within: lifecycle)
-
-            case ExternalAutovisorToolNames.createManagedTask:
-                result = await handleExternalCreateManagedTask(
-                    args: args,
-                    agent: agent,
-                    actor: actor,
-                    now: now,
-                    within: lifecycle,
-                    isCancelled: isCancelled
-                )
-
-            case ExternalAutovisorToolNames.setWorkFolderContext:
-                result = await handleExternalSetWorkFolderContext(
-                    args: args,
-                    agent: agent,
-                    actor: actor,
-                    within: lifecycle,
-                    isCancelled: isCancelled
-                )
-
-            case ExternalAutovisorToolNames.controlTask,
-                 ExternalAutovisorToolNames.manageRole,
-                 ExternalAutovisorToolNames.answerTaskQuestion,
-                 ExternalAutovisorToolNames.messageTask:
-                result = await handleExternalSharedWriteTool(
-                    name: name,
-                    args: args,
-                    agent: agent,
-                    actor: actor,
-                    within: lifecycle
-                )
-
-            case ExternalAutovisorToolNames.scheduleTask:
-                result = await handleExternalScheduleTask(
-                    args: args,
-                    agent: agent,
-                    actor: actor,
-                    within: lifecycle
-                )
-
-            case ExternalAutovisorToolNames.waitForEvents:
-                result = await handleExternalWaitForEvents(
-                    args: args,
-                    agent: agent,
-                    sessionID: sessionID
-                )
-
-            case ExternalAutovisorToolNames.taskResult:
-                result = await handleExternalTaskResult(
-                    args: args,
-                    agent: agent,
-                    within: lifecycle
-                )
-
-            case ExternalAutovisorToolNames.readArtifact:
-                result = await handleExternalReadArtifact(
-                    args: args,
-                    agent: agent,
-                    within: lifecycle
-                )
-
-            case ExternalAutovisorToolNames.taskLog:
-                result = await handleExternalTaskLog(
-                    args: args,
-                    agent: agent,
-                    within: lifecycle
-                )
-
-            case ExternalAutovisorToolNames.taskChanges:
-                result = await handleExternalTaskChanges(
-                    args: args,
-                    agent: agent,
-                    within: lifecycle
-                )
-
-            default:
-                result = makeErrorResult(
-                    toolName: name,
-                    args: args,
-                    code: .invalidArgs,
-                    message: "Unknown external Autovisor tool '\(name)'.",
-                    next: ExternalNextCall.unknownTool.hint()
-                )
-            }
+            result = await dispatchExternalAutovisorTool(
+                name: name, args: args, agent: agent, actor: actor,
+                sessionID: sessionID, now: now, within: lifecycle, isCancelled: isCancelled
+            )
         }
 
         let delivered = deliveredToExternalAgent(result, toolName: name, args: args, within: lifecycle)
@@ -758,7 +664,147 @@ extension NTMSOrchestrator {
         }
     }
 
+    private func dispatchExternalAutovisorTool(
+        name: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        sessionID: String?,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle,
+        isCancelled: @Sendable () -> Bool
+    ) async -> ToolExecutionResult {
+        if let readResult = await dispatchExternalReadTool(
+            name: name, args: args, agent: agent, actor: actor,
+            sessionID: sessionID, now: now, within: lifecycle
+        ) {
+            return readResult
+        }
+        if let writeResult = await dispatchExternalWriteTool(
+            name: name, args: args, agent: agent, actor: actor,
+            now: now, within: lifecycle, isCancelled: isCancelled
+        ) {
+            return writeResult
+        }
+        return makeErrorResult(
+            toolName: name, args: args, code: .invalidArgs,
+            message: "Unknown external Autovisor tool '\(name)'.",
+            next: ExternalNextCall.unknownTool.hint()
+        )
+    }
+
+    private func dispatchExternalReadTool(
+        name: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        sessionID: String?,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> ToolExecutionResult? {
+        if let result = await dispatchExternalFolderAndListReadTool(
+            name: name, args: args, agent: agent, actor: actor, now: now, within: lifecycle
+        ) {
+            return result
+        }
+        return await dispatchExternalTaskDetailReadTool(
+            name: name, args: args, agent: agent, sessionID: sessionID, within: lifecycle
+        )
+    }
+
+    private func dispatchExternalFolderAndListReadTool(
+        name: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> ToolExecutionResult? {
+        switch name {
+        case ExternalAutovisorToolNames.folderStatus:
+            return await handleExternalFolderStatus(args: args, agent: agent, actor: actor, now: now)
+        case ExternalAutovisorToolNames.listTeams:
+            return handleExternalListTeams(args: args, within: lifecycle)
+        case ExternalAutovisorToolNames.listTasks:
+            return handleExternalListTasks(args: args, agent: agent, now: now, within: lifecycle)
+        case ExternalAutovisorToolNames.taskStatus:
+            return await handleExternalTaskStatus(args: args, agent: agent, now: now, within: lifecycle)
+        default:
+            return nil
+        }
+    }
+
+    private func dispatchExternalTaskDetailReadTool(
+        name: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        sessionID: String?,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> ToolExecutionResult? {
+        switch name {
+        case ExternalAutovisorToolNames.waitForEvents:
+            return await handleExternalWaitForEvents(args: args, agent: agent, sessionID: sessionID)
+        case ExternalAutovisorToolNames.taskResult:
+            return await handleExternalTaskResult(args: args, agent: agent, within: lifecycle)
+        case ExternalAutovisorToolNames.readArtifact:
+            return await handleExternalReadArtifact(args: args, agent: agent, within: lifecycle)
+        case ExternalAutovisorToolNames.taskLog:
+            return await handleExternalTaskLog(args: args, agent: agent, within: lifecycle)
+        case ExternalAutovisorToolNames.taskChanges:
+            return await handleExternalTaskChanges(args: args, agent: agent, within: lifecycle)
+        default:
+            return nil
+        }
+    }
+
+    private func dispatchExternalWriteTool(
+        name: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle,
+        isCancelled: @Sendable () -> Bool
+    ) async -> ToolExecutionResult? {
+        switch name {
+        case ExternalAutovisorToolNames.createManagedTask:
+            return await handleExternalCreateManagedTask(
+                args: args, agent: agent, actor: actor, now: now, within: lifecycle, isCancelled: isCancelled
+            )
+        case ExternalAutovisorToolNames.setWorkFolderContext:
+            return await handleExternalSetWorkFolderContext(
+                args: args, agent: agent, actor: actor, within: lifecycle, isCancelled: isCancelled
+            )
+        case ExternalAutovisorToolNames.controlTask,
+             ExternalAutovisorToolNames.manageRole,
+             ExternalAutovisorToolNames.answerTaskQuestion,
+             ExternalAutovisorToolNames.messageTask:
+            return await handleExternalSharedWriteTool(
+                name: name, args: args, agent: agent, actor: actor, within: lifecycle
+            )
+        case ExternalAutovisorToolNames.scheduleTask:
+            return await handleExternalScheduleTask(
+                args: args, agent: agent, actor: actor, within: lifecycle
+            )
+        default:
+            return nil
+        }
+    }
+
     // MARK: - Write Operations
+
+    private struct CreateTaskResponse: Codable {
+        var folder_id: String
+        var status: String
+        var task_id: Int
+        var message: String
+    }
+
+    private struct ParsedCreateTaskOptions {
+        let runTimeoutSeconds: TimeInterval?
+        let recurrence: TaskRecurrence?
+        let attachments: [String]
+    }
 
     private func handleExternalCreateManagedTask(
         args: [String: Any],
@@ -772,301 +818,385 @@ extension NTMSOrchestrator {
         let folderID: String
         let snap: WorkFolderContext
         switch validateExternalWritePreconditions(toolName: toolName, args: args, within: lifecycle) {
-        case .failure(let errorResult):
-            return errorResult
-        case .success(let validated):
-            folderID = validated.folderID
-            snap = validated.snapshot
+        case .failure(let errorResult): return errorResult
+        case .success(let validated): (folderID, snap) = (validated.folderID, validated.snapshot)
         }
+        guard case .success(let decoded) = AutovisorToolDecoding.decode(
+            tool: toolName, args: args, surface: .externalMCP
+        ), case .createManagedTask(let title, let brief, let teamID) = decoded else {
+            return decodeFailureOrMismatchResult(toolName: toolName, args: args)
+        }
+        let requestKey = Self.nonEmptyRequestKey(from: args)
+        if let retryResult = idempotentCreateRetryResult(
+            toolName: toolName, args: args, agent: agent, folderID: folderID,
+            requestKey: requestKey, tasks: snap.tasksIndex.tasks
+        ) {
+            return retryResult
+        }
+        let options: ParsedCreateTaskOptions
+        switch parseCreateTaskOptions(toolName: toolName, args: args) {
+        case .failure(let errorResult): return errorResult
+        case .success(let parsed): options = parsed
+        }
+        return await executeReservedTaskCreation(
+            toolName: toolName, args: args, folderID: folderID, title: title, brief: brief,
+            teamID: teamID, options: options, agent: agent, actor: actor,
+            snapshot: snap, requestKey: requestKey, now: now, within: lifecycle, isCancelled: isCancelled
+        )
+    }
 
-        let command: AutovisorCommand
+    private func executeReservedTaskCreation(
+        toolName: String,
+        args: [String: Any],
+        folderID: String,
+        title: String,
+        brief: String,
+        teamID: String?,
+        options: ParsedCreateTaskOptions,
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        snapshot snap: WorkFolderContext,
+        requestKey: String?,
+        now: Date,
+        within lifecycle: WorkFolderLifecycle,
+        isCancelled: @Sendable () -> Bool
+    ) async -> ToolExecutionResult {
+        let reservation: AutovisorCreationLedger.Reservation
+        switch reserveCreateSlot(toolName: toolName, args: args, agent: agent, actor: actor, snapshot: snap, requestKey: requestKey, now: now) {
+        case .failure(let errorResult): return errorResult
+        case .success(let reserved): reservation = reserved
+        }
+        var slotCommitted = false
+        defer { if !slotCommitted { autovisorCreationLedger.rollback(reservation) } }
+        let resolvedTeamID: NTMSID?
+        switch await resolveCreateTeamSelection(
+            toolName: toolName, args: args, teamID: teamID, snapshot: snap, lifecycle: lifecycle, isCancelled: isCancelled
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let selectedID): resolvedTeamID = selectedID
+        }
+        let createdID: Int
+        switch await performExternalTaskCreation(
+            toolName: toolName, args: args, title: title, brief: brief, teamID: resolvedTeamID,
+            agent: agent, requestKey: requestKey, within: lifecycle
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let identifier): createdID = identifier
+        }
+        slotCommitted = true
+        commitCreation(reservation, now: now)
+        autovisorSeenTaskIDs.insert(createdID)
+        return await finalizeCreatedManagedTask(
+            toolName: toolName, args: args, folderID: folderID, createdID: createdID,
+            title: title, options: options, within: lifecycle
+        )
+    }
+
+    private func decodeFailureOrMismatchResult(toolName: String, args: [String: Any]) -> ToolExecutionResult {
         switch AutovisorToolDecoding.decode(tool: toolName, args: args, surface: .externalMCP) {
-        case .failure(let failure):
-            return failure.result
-        case .success(let decoded):
-            command = decoded
+        case .failure(let failure): return failure.result
+        case .success(let decoded): return decodedAsAnotherCommandError(toolName: toolName, args: args, command: decoded)
         }
-        guard case .createManagedTask(let title, let brief, let teamID) = command else {
-            return decodedAsAnotherCommandError(toolName: toolName, args: args, command: command)
-        }
+    }
 
-        let requestKey: String? = {
-            guard let raw = (args["request_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty
-            else { return nil }
-            return raw
-        }()
+    nonisolated private static func nonEmptyRequestKey(from args: [String: Any]) -> String? {
+        guard let raw = (args["request_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
 
-        // Idempotent retry check BEFORE reserving a slot or creating a duplicate task. The key is
-        // read off the index rows: it is stored on the task, so a retry after a relaunch or a
-        // folder switch still finds it — until 2026-11-09 only an in-memory map was read, and a
-        // retry after either created a second task. A creation still under way has no row yet:
-        // the ledger holds its key from the slot's reservation to the commit.
-        if let requestKey,
-           autovisorCreationLedger.isRequestInFlight(requestKey, for: agent.id) {
+    private func idempotentCreateRetryResult(
+        toolName: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        folderID: String,
+        requestKey: String?,
+        tasks: [TaskSummary]
+    ) -> ToolExecutionResult? {
+        guard let requestKey else { return nil }
+        if autovisorCreationLedger.isRequestInFlight(requestKey, for: agent.id) {
             return makeErrorResult(
                 toolName: toolName, args: args, code: .requestInProgress,
                 message: Self.requestInProgressMessage(requestKey: requestKey),
-                next: ExternalNextCall.requestInProgress.hint())
-        }
-        if let requestKey,
-           let existingID = Self.taskCreated(forRequestKey: requestKey, by: agent.id, in: snap.tasksIndex.tasks)
-        {
-            struct CreateResponse: Codable {
-                var folder_id: String
-                var status: String
-                var task_id: Int
-                var message: String
-            }
-            return makeSuccessResult(
-                toolName: toolName,
-                args: args,
-                data: CreateResponse(
-                    folder_id: folderID,
-                    status: "already_created",
-                    task_id: existingID,
-                    message: Self.alreadyCreatedIdempotentMessage(taskID: existingID, requestKey: requestKey)
-                )
+                next: ExternalNextCall.requestInProgress.hint()
             )
         }
-
-        // Validate optional `run_timeout_seconds`.
-        var runTimeoutSeconds: TimeInterval?
-        if let rawTimeout = args["run_timeout_seconds"] {
-            guard let seconds = optionalInt(["v": rawTimeout], "v"), seconds >= 0 else {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
-                    message: "Invalid parameter 'run_timeout_seconds': must be an integer >= 0."
-                )
-            }
-            runTimeoutSeconds = seconds > 0 ? TimeInterval(seconds) : nil
+        guard let existingID = Self.taskCreated(forRequestKey: requestKey, by: agent.id, in: tasks) else {
+            return nil
         }
+        return makeSuccessResult(
+            toolName: toolName, args: args,
+            data: CreateTaskResponse(
+                folder_id: folderID, status: "already_created", task_id: existingID,
+                message: Self.alreadyCreatedIdempotentMessage(taskID: existingID, requestKey: requestKey)
+            )
+        )
+    }
 
-        // Validate optional flat schedule fields.
+    private func parseCreateTaskOptions(
+        toolName: String,
+        args: [String: Any]
+    ) -> Result<ParsedCreateTaskOptions, ToolExecutionResult> {
+        let runTimeoutSeconds: TimeInterval?
+        switch parseCreateRunTimeoutSeconds(toolName: toolName, args: args) {
+        case .failure(let errorResult): return .failure(errorResult)
+        case .success(let timeout): runTimeoutSeconds = timeout
+        }
         let parsedRecurrence: TaskRecurrence?
-        switch Self.parseFlatSchedule(from: args, allowClearFlag: false) {
-        case .failure(let err):
-            return makeErrorResult(toolName: toolName, args: args, code: .invalidArgs, message: err.message)
-        case .success(let scheduleOp):
-            if case .set(let rec) = scheduleOp {
-                parsedRecurrence = rec
-            } else {
-                parsedRecurrence = nil
-            }
+        switch parseCreateRecurrence(toolName: toolName, args: args) {
+        case .failure(let errorResult): return .failure(errorResult)
+        case .success(let recurrence): parsedRecurrence = recurrence
         }
-
-        // Validate optional `attachments` (must stay inside workFolderRoot and outside .nanoteams/).
-        guard let rootURL = workFolderURL else { return folderChangedToolError(toolName: toolName, args: args) }
-        let validatedAttachments: [String]
+        guard let rootURL = workFolderURL else {
+            return .failure(folderChangedToolError(toolName: toolName, args: args))
+        }
         switch validateExternalAttachmentPaths(from: args, workFolderRoot: rootURL) {
-        case .failure(let err):
-            return makeErrorResult(toolName: toolName, args: args, code: .invalidArgs, message: err.message)
-        case .success(let relPaths):
-            validatedAttachments = relPaths
+        case .failure(let error):
+            return .failure(makeErrorResult(toolName: toolName, args: args, code: .invalidArgs, message: error.message))
+        case .success(let relativePaths):
+            return .success(ParsedCreateTaskOptions(
+                runTimeoutSeconds: runTimeoutSeconds, recurrence: parsedRecurrence, attachments: relativePaths
+            ))
         }
+    }
 
-        // Synchronous slot reservation BEFORE the first `await` (§10.4, M5).
+    private func parseCreateRunTimeoutSeconds(
+        toolName: String,
+        args: [String: Any]
+    ) -> Result<TimeInterval?, ToolExecutionResult> {
+        guard let rawTimeout = args["run_timeout_seconds"] else { return .success(nil) }
+        guard let seconds = optionalInt(["v": rawTimeout], "v"), seconds >= 0 else {
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .invalidArgs,
+                message: "Invalid parameter 'run_timeout_seconds': must be an integer >= 0."
+            ))
+        }
+        return .success(seconds > 0 ? TimeInterval(seconds) : nil)
+    }
+
+    private func parseCreateRecurrence(
+        toolName: String,
+        args: [String: Any]
+    ) -> Result<TaskRecurrence?, ToolExecutionResult> {
+        switch Self.parseFlatSchedule(from: args, allowsClear: false) {
+        case .failure(let error):
+            return .failure(makeErrorResult(toolName: toolName, args: args, code: .invalidArgs, message: error.message))
+        case .success(let scheduleOp):
+            if case .set(let recurrence) = scheduleOp { return .success(recurrence) }
+            return .success(nil)
+        }
+    }
+
+    private func reserveCreateSlot(
+        toolName: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        actor: AutovisorActor,
+        snapshot snap: WorkFolderContext,
+        requestKey: String?,
+        now: Date
+    ) -> Result<AutovisorCreationLedger.Reservation, ToolExecutionResult> {
         let tuning = snap.workFolder.settings.autovisorTuning
-        let reservation: AutovisorCreationLedger.Reservation
         switch autovisorCreationLedger.tryReserveSlot(
-            for: actor,
-            tuning: tuning,
-            runningCount: runningTopLevelTaskCount(for: actor),
-            openExternalCount: openExternalTaskCount(for: agent.id),
-            requestKey: requestKey,
-            now: now
+            for: actor, tuning: tuning, runningCount: runningTopLevelTaskCount(for: actor),
+            openExternalCount: openExternalTaskCount(for: agent.id), requestKey: requestKey, now: now
         ) {
         case .success(let reserved):
-            reservation = reserved
+            return .success(reserved)
         case .failure(let rejection):
-            // `LIMIT_REACHED`, and in `details` which limit, its value, and — for the sliding
-            // window, which closing a task never refills — when it next admits a creation.
-            let reply: AutovisorReply
-            var details: [String: String]
-            switch rejection {
-            case .tooManyRunning(let count, let limit):
-                reply = .tooManyRunning(count: count)
-                details = ["limit": "running", "count": "\(count)", "max": "\(limit)"]
-            case .tooManyOpenTasks(let count, let limit):
-                reply = .openTaskLimitReached(count: count, limit: limit)
-                details = ["limit": "open", "count": "\(count)", "max": "\(limit)"]
-            case .windowCreationLimitReached(let limit, let windowMinutes):
-                reply = .creationWindowLimitReached(limit: limit, windowMinutes: windowMinutes)
-                details = ["limit": "window", "max": "\(limit)", "window_minutes": "\(windowMinutes)"]
-                if let reopensAt = autovisorCreationLedger.externalWindowReopensAt(
-                    for: agent.id, windowMinutes: windowMinutes, now: now) {
-                    details["retry_at"] = JSONCoderFactory.iso8601Formatter.string(from: reopensAt)
-                }
-            // Built-in-only: the ledger raises the per-review cap on the `.builtInManager` arm
-            // alone. Kept exhaustive rather than defaulted so adding a rejection breaks here.
-            case .reviewCreationLimitReached(let limit):
-                reply = .creationLimitReached(limit: limit)
-                details = ["limit": "review", "max": "\(limit)"]
-            }
-            return makeErrorResult(
-                toolName: toolName, args: args, code: .limitReached, message: reply.text, details: details,
-                next: ExternalNextCall.limitReached.hint())
+            return .failure(creationLimitErrorResult(toolName: toolName, args: args, agent: agent, rejection: rejection, now: now))
         }
-        var slotCommitted = false
-        defer {
-            if !slotCommitted {
-                autovisorCreationLedger.rollback(reservation)
-            }
-        }
+    }
 
-        // Validate team selection policy.
+    private func creationLimitErrorResult(
+        toolName: String,
+        args: [String: Any],
+        agent: AgentIdentity,
+        rejection: AutovisorCreationLedger.RejectionReason,
+        now: Date
+    ) -> ToolExecutionResult {
+        let reply: AutovisorReply
+        var details: [String: String]
+        switch rejection {
+        case .tooManyRunning(let count, let limit):
+            reply = .tooManyRunning(count: count)
+            details = ["limit": "running", "count": "\(count)", "max": "\(limit)"]
+        case .tooManyOpenTasks(let count, let limit):
+            reply = .openTaskLimitReached(count: count, limit: limit)
+            details = ["limit": "open", "count": "\(count)", "max": "\(limit)"]
+        case .windowCreationLimitReached(let limit, let windowMinutes):
+            reply = .creationWindowLimitReached(limit: limit, windowMinutes: windowMinutes)
+            details = ["limit": "window", "max": "\(limit)", "window_minutes": "\(windowMinutes)"]
+            if let reopensAt = autovisorCreationLedger.externalWindowReopensAt(
+                for: agent.id, windowMinutes: windowMinutes, now: now
+            ) {
+                details["retry_at"] = JSONCoderFactory.iso8601Formatter.string(from: reopensAt)
+            }
+        case .reviewCreationLimitReached(let limit):
+            reply = .creationLimitReached(limit: limit)
+            details = ["limit": "review", "max": "\(limit)"]
+        }
+        return makeErrorResult(
+            toolName: toolName, args: args, code: .limitReached, message: reply.text,
+            details: details, next: ExternalNextCall.limitReached.hint()
+        )
+    }
+
+    private func resolveCreateTeamSelection(
+        toolName: String,
+        args: [String: Any],
+        teamID: String?,
+        snapshot snap: WorkFolderContext,
+        lifecycle: WorkFolderLifecycle,
+        isCancelled: @Sendable () -> Bool
+    ) async -> Result<NTMSID?, ToolExecutionResult> {
         let allTeams = snap.workFolder.teams
         let activeTeam = snap.workFolder.activeTeam
         let teamPolicy = AutovisorTeamPolicy(settings: snap.workFolder.settings)
         let resolution = teamPolicy.classify(teamID: teamID, allTeams: allTeams, activeTeam: activeTeam)
-        let omitPathIsViable = activeTeam.map {
-            !$0.isChatMode && !$0.isHiddenFromPickers && !teamPolicy.blocks(id: $0.id)
-        } ?? false
         if let message = teamPolicy.failureMessage(
             for: resolution,
             allTeams: allTeams,
-            omitPathIsViable: omitPathIsViable,
+            omitPathIsViable: Self.isOmitTeamPathViable(activeTeam: activeTeam, teamPolicy: teamPolicy),
             surface: .externalMCP
         ) {
-            return makeErrorResult(
+            return .failure(makeErrorResult(
                 toolName: toolName, args: args, code: .teamRefused, message: message,
-                next: ExternalNextCall.teams.hint())
+                next: ExternalNextCall.teams.hint()
+            ))
         }
-
-        // Pre-commit cancellation check: rolls back the reserved slot via `defer`.
         if isCancelled() {
-            return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
+            return .failure(makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args)))
         }
+        return await resolveApprovedTeamResolution(
+            resolution, toolName: toolName, args: args, lifecycle: lifecycle, isCancelled: isCancelled
+        )
+    }
 
-        let resolvedTeamID: NTMSID?
+    private func resolveApprovedTeamResolution(
+        _ resolution: AutovisorTeamPolicy.ManagedTeamResolution,
+        toolName: String,
+        args: [String: Any],
+        lifecycle: WorkFolderLifecycle,
+        isCancelled: @Sendable () -> Bool
+    ) async -> Result<NTMSID?, ToolExecutionResult> {
         switch resolution {
         case .generated:
-            resolvedTeamID = await ensureGeneratedTeamID()
-            guard isCurrentFolderLifecycle(lifecycle) else { return folderChangedToolError(toolName: toolName, args: args) }
-            if isCancelled() {
-                return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
+            let generatedID = await ensureGeneratedTeamID()
+            guard isCurrentFolderLifecycle(lifecycle) else {
+                return .failure(folderChangedToolError(toolName: toolName, args: args))
             }
+            if isCancelled() {
+                return .failure(makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args)))
+            }
+            return .success(generatedID)
         case .team(let id):
-            resolvedTeamID = id
+            return .success(id)
         default:
-            resolvedTeamID = nil
+            return .success(nil)
         }
+    }
 
+    private func performExternalTaskCreation(
+        toolName: String,
+        args: [String: Any],
+        title: String,
+        brief: String,
+        teamID: NTMSID?,
+        agent: AgentIdentity,
+        requestKey: String?,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Result<Int, ToolExecutionResult> {
         let (creation, creationError) = await surfacingError {
             await createTask(
-                title: title,
-                supervisorTask: brief,
-                preferredTeamID: resolvedTeamID,
-                makeActive: false,
-                origin: .externalAgent(agent),
-                requestKey: requestKey,
-                within: lifecycle
+                title: title, supervisorTask: brief, preferredTeamID: teamID, makeActive: false,
+                origin: .externalAgent(agent), requestKey: requestKey, within: lifecycle
             )
         }
-        let createdID: Int
         switch creation {
         case .created(let id):
-            createdID = id
+            return .success(id)
         case .folderChanged:
-            return folderChangedToolError(toolName: toolName, args: args)
+            return .failure(folderChangedToolError(toolName: toolName, args: args))
         case .notCreated:
-            let err = creationError ?? AutovisorReply.creationFailed.text
-            return makeErrorResult(toolName: toolName, args: args, code: .commandFailed, message: err)
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .commandFailed,
+                message: creationError ?? AutovisorReply.creationFailed.text
+            ))
         }
+    }
 
-        // Commit point passed: the slot counts against the window, and the request_key is the
-        // task's own (on its index row), so the ledger stops holding it.
-        slotCommitted = true
-        commitCreation(reservation, now: now)
-        autovisorSeenTaskIDs.insert(createdID)
-        // From here a folder change is reported with the task it leaves behind.
+    private func finalizeCreatedManagedTask(
+        toolName: String,
+        args: [String: Any],
+        folderID: String,
+        createdID: Int,
+        title: String,
+        options: ParsedCreateTaskOptions,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> ToolExecutionResult {
         func createdThenFolderChanged() -> ToolExecutionResult {
             ExternalAutovisorError.folderChangedAfterCreation(taskID: createdID).errorResult(toolName: toolName, args: args)
         }
-
         await ensureTaskLoaded(createdID)
         guard isCurrentFolderLifecycle(lifecycle) else { return createdThenFolderChanged() }
-
-        if !validatedAttachments.isEmpty || runTimeoutSeconds != nil || parsedRecurrence != nil {
-            await mutateTask(taskID: createdID) { task in
-                if !validatedAttachments.isEmpty {
-                    task.attachmentPaths = validatedAttachments
-                }
-                if let runTimeoutSeconds {
-                    task.runTimeoutSeconds = runTimeoutSeconds
-                }
-                if var rec = parsedRecurrence {
-                    rec.reschedule(after: Date())
-                    task.recurrence = rec
-                }
-            }
-            guard isCurrentFolderLifecycle(lifecycle) else { return createdThenFolderChanged() }
+        guard await applyCreatedTaskOptions(createdID: createdID, options: options, within: lifecycle) else {
+            return createdThenFolderChanged()
         }
-
-        let isOneShotScheduled: Bool = {
-            if let rec = parsedRecurrence, case .once = rec.rule { return true }
-            return false
-        }()
-
-        let status: String
-        let messageText: String
-
-        if isOneShotScheduled {
-            status = "created_scheduled"
-            let runAt: Date?
-            if case let .once(date)? = parsedRecurrence?.rule {
-                runAt = date
-            } else {
-                runAt = nil
-            }
-            messageText = AutovisorReply.createdScheduled(taskID: createdID, title: title, runAt: runAt).text
-        } else if let refusal = externalAutovisorReadiness.state.refusal {
-            // Readiness is asked again here, after the create and before the start: the gate at
-            // the top passed before every suspension above, and a task started into a folder whose
-            // Autovisor went off, or to the built-in driver, in between runs with nobody but a
-            // person to approve it — what 8 November's task 3 did (F6 C1). The task stays, its
-            // slot spent; the reason says what the person must do, and the reply tells the agent to
-            // start it with `control_task start` — refused by the same gate until the folder is ready.
-            status = "created_not_started"
-            messageText = AutovisorReply.createdNotStarted(
-                taskID: createdID, title: title, reason: refusal.message).text
-        } else {
-            let startError = await surfacingError { await startRun(taskID: createdID) }.error
-            guard isCurrentFolderLifecycle(lifecycle) else { return createdThenFolderChanged() }
-
-            let started = (loadedTask(createdID)?.runs.isEmpty == false) || isGeneratingTeam(taskID: createdID)
-            status = started ? "created_and_started" : "created_not_started"
-            let reply: AutovisorReply = started
-                ? .createdAndStarted(taskID: createdID, title: title)
-                : .createdNotStarted(taskID: createdID, title: title, reason: startError)
-            messageText = reply.text
-        }
-
+        let outcome = await startOrDescribeCreatedTask(
+            createdID: createdID, title: title, recurrence: options.recurrence, within: lifecycle
+        )
+        guard let (status, messageText) = outcome else { return createdThenFolderChanged() }
         var warnings: [String] = []
-        let reachability = await llmReachability()
-        if reachability.reachable == false {
+        if (await llmReachability()).reachable == false {
             warnings.append(ExternalAutovisorOperations.llmUnreachableWarning)
         }
-
-        struct CreateResponse: Codable {
-            var folder_id: String
-            var status: String
-            var task_id: Int
-            var message: String
-        }
         return makeSuccessResult(
-            toolName: toolName,
-            args: args,
-            data: CreateResponse(
-                folder_id: folderID,
-                status: status,
-                task_id: createdID,
-                message: messageText
-            ),
+            toolName: toolName, args: args,
+            data: CreateTaskResponse(folder_id: folderID, status: status, task_id: createdID, message: messageText),
             meta: ToolResultMeta(warnings: warnings)
         )
+    }
+
+    private func applyCreatedTaskOptions(
+        createdID: Int,
+        options: ParsedCreateTaskOptions,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        guard !options.attachments.isEmpty || options.runTimeoutSeconds != nil || options.recurrence != nil else {
+            return true
+        }
+        await mutateTask(taskID: createdID) { task in
+            if !options.attachments.isEmpty { task.attachmentPaths = options.attachments }
+            if let timeout = options.runTimeoutSeconds { task.runTimeoutSeconds = timeout }
+            if var recurrence = options.recurrence {
+                recurrence.reschedule(after: Date())
+                task.recurrence = recurrence
+            }
+        }
+        return isCurrentFolderLifecycle(lifecycle)
+    }
+
+    private func startOrDescribeCreatedTask(
+        createdID: Int,
+        title: String,
+        recurrence: TaskRecurrence?,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> (status: String, message: String)? {
+        if case let .once(date)? = recurrence?.rule {
+            return ("created_scheduled", AutovisorReply.createdScheduled(taskID: createdID, title: title, runAt: date).text)
+        }
+        if let refusal = externalAutovisorReadiness.state.refusal {
+            return ("created_not_started", AutovisorReply.createdNotStarted(taskID: createdID, title: title, reason: refusal.message).text)
+        }
+        let startError = await surfacingError { await startRun(taskID: createdID) }.error
+        guard isCurrentFolderLifecycle(lifecycle) else { return nil }
+        let started = (loadedTask(createdID)?.runs.isEmpty == false) || isGeneratingTeam(taskID: createdID)
+        let reply: AutovisorReply = started
+            ? .createdAndStarted(taskID: createdID, title: title)
+            : .createdNotStarted(taskID: createdID, title: title, reason: startError)
+        return (started ? "created_and_started" : "created_not_started", reply.text)
     }
 
     private func validateExternalAttachmentPaths(
@@ -1084,40 +1214,56 @@ extension NTMSOrchestrator {
 
         var result: [String] = []
         for item in rawList {
-            guard let rawPath = (item as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawPath.isEmpty
-            else {
-                return .failure(.init("Invalid parameter 'attachments': every attachment path must be a non-empty string."))
+            switch validateSingleExternalAttachment(
+                item, paths: paths, resolver: resolver,
+                resolvedRoot: resolvedRoot, resolvedNanoteams: resolvedNanoteams
+            ) {
+            case .failure(let error): return .failure(error)
+            case .success(let relativePath): result.append(relativePath)
             }
-            if rawPath.hasPrefix("/") || rawPath.hasPrefix("~") {
-                return .failure(.init(SandboxPathError.absolutePathNotAllowed(rawPath).message))
-            }
-            let candidateURL: URL
-            do {
-                candidateURL = try resolver.resolveFileURL(relativePath: rawPath)
-            } catch let error as SandboxPathError {
-                return .failure(.init(error.message))
-            } catch {
-                return .failure(.init(error.localizedDescription))
-            }
-            let symlinkResolved = candidateURL.resolvingSymlinksInPath().standardizedFileURL
-            let rel = paths.relativePathFromProjectRoot(for: symlinkResolved)
-            guard symlinkResolved != resolvedRoot,
-                  !rel.isEmpty,
-                  SandboxPathResolver.isWithin(candidate: symlinkResolved, container: resolvedRoot),
-                  !SandboxPathResolver.isWithin(candidate: symlinkResolved, container: resolvedNanoteams)
-            else {
-                return .failure(.init(SandboxPathError.outsideSandbox(rawPath).message))
-            }
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: symlinkResolved.path, isDirectory: &isDir),
-                  !isDir.boolValue
-            else {
-                return .failure(.init("Attachment file not found: \(rawPath)"))
-            }
-            result.append(rel)
         }
         return .success(result)
+    }
+
+    private func validateSingleExternalAttachment(
+        _ item: Any,
+        paths: NTMSPaths,
+        resolver: SandboxPathResolver,
+        resolvedRoot: URL,
+        resolvedNanoteams: URL
+    ) -> Result<String, ExternalAutovisorError> {
+        guard let rawPath = (item as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty
+        else {
+            return .failure(.init("Invalid parameter 'attachments': every attachment path must be a non-empty string."))
+        }
+        if rawPath.hasPrefix("/") || rawPath.hasPrefix("~") {
+            return .failure(.init(SandboxPathError.absolutePathNotAllowed(rawPath).message))
+        }
+        let candidateURL: URL
+        do {
+            candidateURL = try resolver.resolveFileURL(relativePath: rawPath)
+        } catch let error as SandboxPathError {
+            return .failure(.init(error.message))
+        } catch {
+            return .failure(.init(error.localizedDescription))
+        }
+        let symlinkResolved = candidateURL.resolvingSymlinksInPath().standardizedFileURL
+        let relative = paths.relativePathFromProjectRoot(for: symlinkResolved)
+        guard symlinkResolved != resolvedRoot,
+              !relative.isEmpty,
+              SandboxPathResolver.isWithin(candidate: symlinkResolved, container: resolvedRoot),
+              !SandboxPathResolver.isWithin(candidate: symlinkResolved, container: resolvedNanoteams)
+        else {
+            return .failure(.init(SandboxPathError.outsideSandbox(rawPath).message))
+        }
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: symlinkResolved.path, isDirectory: &isDir),
+              !isDir.boolValue
+        else {
+            return .failure(.init("Attachment file not found: \(rawPath)"))
+        }
+        return .success(relative)
     }
 
     private func handleExternalSharedWriteTool(
@@ -1154,8 +1300,8 @@ extension NTMSOrchestrator {
             agent: agent,
             within: lifecycle
         ) {
-        case .failure(let err):
-            return err.errorResult(toolName: name, args: args)
+        case .failure(let error):
+            return error.errorResult(toolName: name, args: args)
         case .success:
             break
         }
@@ -1281,57 +1427,100 @@ extension NTMSOrchestrator {
         var argsForDecode = args
         argsForDecode.removeValue(forKey: "folder_id")
         let expectedRaw = argsForDecode.removeValue(forKey: Self.expectedRevisionKey)
+        let validatedInput: (content: String, expectedRevision: String)
+        switch validateContextWriteInput(
+            toolName: toolName, args: args, argsForDecode: argsForDecode, expectedRaw: expectedRaw
+        ) {
+        case .failure(let errorResult): return errorResult
+        case .success(let input): validatedInput = input
+        }
+        if isCancelled() {
+            return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
+        }
+        let result = await performAutovisorAction(
+            .setWorkFolderContext(content: validatedInput.content, expectedRevision: validatedInput.expectedRevision),
+            as: actor, within: lifecycle
+        )
+        guard isCurrentFolderLifecycle(lifecycle) else {
+            return folderChangedToolError(toolName: toolName, args: args)
+        }
+        return formatSetWorkFolderContextResult(result, folderID: folderID, toolName: toolName, args: args)
+    }
+
+    private func validateContextWriteInput(
+        toolName: String,
+        args: [String: Any],
+        argsForDecode: [String: Any],
+        expectedRaw: Any?
+    ) -> Result<(content: String, expectedRevision: String), ToolExecutionResult> {
+        let content: String
+        switch decodeContextReplacementContent(toolName: toolName, args: args, argsForDecode: argsForDecode) {
+        case .failure(let errorResult): return .failure(errorResult)
+        case .success(let decodedContent): content = decodedContent
+        }
+        switch parseExpectedContextRevision(raw: expectedRaw, toolName: toolName, args: args) {
+        case .failure(let errorResult): return .failure(errorResult)
+        case .success(let revision): return .success((content, revision))
+        }
+    }
+
+    private func decodeContextReplacementContent(
+        toolName: String,
+        args: [String: Any],
+        argsForDecode: [String: Any]
+    ) -> Result<String, ToolExecutionResult> {
         let command: AutovisorCommand
         switch AutovisorToolDecoding.decode(tool: toolName, args: argsForDecode, surface: .externalMCP) {
         case .failure(let failure):
-            return failure.result
+            return .failure(failure.result)
         case .success(let decoded):
             command = decoded
         }
         guard case .setWorkFolderContext(let content) = command else {
-            return decodedAsAnotherCommandError(toolName: toolName, args: args, command: command)
+            return .failure(decodedAsAnotherCommandError(toolName: toolName, args: args, command: command))
         }
         if let hidden = Self.hiddenScalars(in: content) {
-            return ToolErrorHandler.envelope(
+            return .failure(ToolErrorHandler.envelope(
                 for: ToolArgumentError.invalidValue(
                     key: "content",
                     detail: Self.contextHiddenCharactersDetail(
                         count: hidden.count, first: hidden.first, position: hidden.position)),
                 toolName: toolName,
-                args: args)
+                args: args))
         }
-        // Missing, null or blank is one fault with one remedy: read the context, which publishes
-        // the revision beside the text it names.
-        let expectedRevision: String
+        return .success(content)
+    }
+
+    private func parseExpectedContextRevision(
+        raw expectedRaw: Any?,
+        toolName: String,
+        args: [String: Any]
+    ) -> Result<String, ToolExecutionResult> {
         switch expectedRaw {
         case let raw as String where !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
-            expectedRevision = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .success(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         case nil, is NSNull, is String:
-            return makeErrorResult(
+            return .failure(makeErrorResult(
                 toolName: toolName,
                 args: args,
                 code: .invalidArgs,
                 message: ToolArgumentError.missingRequired(Self.expectedRevisionKey).localizedDescription,
-                next: ExternalNextCall.currentContext.hint())
+                next: ExternalNextCall.currentContext.hint()))
         default:
-            return ToolErrorHandler.envelope(
+            return .failure(ToolErrorHandler.envelope(
                 for: ToolArgumentError.invalidValue(
                     key: Self.expectedRevisionKey, detail: Self.contextRevisionNotARevisionDetail),
                 toolName: toolName,
-                args: args)
+                args: args))
         }
-        // The last moment the call can still be withdrawn: past it the text is replaced.
-        if isCancelled() {
-            return makeCancelledResult(toolName: toolName, argumentsJSON: encodeArgsToJSON(args))
-        }
+    }
 
-        let result = await performAutovisorAction(
-            .setWorkFolderContext(content: content, expectedRevision: expectedRevision),
-            as: actor,
-            within: lifecycle)
-        guard isCurrentFolderLifecycle(lifecycle) else {
-            return folderChangedToolError(toolName: toolName, args: args)
-        }
+    private func formatSetWorkFolderContextResult(
+        _ result: AutovisorActionResult,
+        folderID: String,
+        toolName: String,
+        args: [String: Any]
+    ) -> ToolExecutionResult {
         if result.ok {
             struct ContextWriteData: Codable {
                 var folder_id: String
@@ -1376,64 +1565,81 @@ extension NTMSOrchestrator {
             )
         }
 
-        // A schedule refused for its fields points at the schedule the task has now (F6 L1: four
-        // live refusals carried no next call).
         let scheduleNext = ExternalNextCall.schedule.hint(taskID: taskID)
         let scheduleOp: FlatScheduleOperation
-        switch Self.parseFlatSchedule(from: args, allowClearFlag: true) {
-        case .failure(let err):
-            return makeErrorResult(
-                toolName: toolName, args: args, code: .invalidArgs, message: err.message, next: scheduleNext)
+        switch parseRequestedScheduleOperation(toolName: toolName, args: args, scheduleNext: scheduleNext) {
+        case .failure(let errorResult): return errorResult
+        case .success(let parsed): scheduleOp = parsed
+        }
+        switch await loadAndVerifyOwnedTask(
+            taskID: taskID, folderID: folderID, agent: agent, within: lifecycle
+        ) {
+        case .failure(let error): return error.errorResult(toolName: toolName, args: args)
+        case .success: break
+        }
+        return await applyParsedSchedule(
+            scheduleOp, taskID: taskID, folderID: folderID,
+            toolName: toolName, args: args, actor: actor,
+            within: lifecycle, scheduleNext: scheduleNext
+        )
+    }
+
+    private func parseRequestedScheduleOperation(
+        toolName: String,
+        args: [String: Any],
+        scheduleNext: NextHint
+    ) -> Result<FlatScheduleOperation, ToolExecutionResult> {
+        switch Self.parseFlatSchedule(from: args, allowsClear: true) {
+        case .failure(let error):
+            return .failure(makeErrorResult(
+                toolName: toolName, args: args, code: .invalidArgs, message: error.message, next: scheduleNext))
         case .success(let parsed):
             if case .none = parsed {
-                return makeErrorResult(
-                    toolName: toolName,
-                    args: args,
-                    code: .invalidArgs,
+                return .failure(makeErrorResult(
+                    toolName: toolName, args: args, code: .invalidArgs,
                     message: "Specify a schedule (repeat_every_minutes, repeat_daily_at, repeat_monthly_day, run_once_at) or clear: true.",
                     next: scheduleNext
-                )
+                ))
             }
-            scheduleOp = parsed
+            return .success(parsed)
         }
+    }
 
-        switch await loadAndVerifyOwnedTask(
-            taskID: taskID,
-            folderID: folderID,
-            agent: agent,
-            within: lifecycle
-        ) {
-        case .failure(let err):
-            return err.errorResult(toolName: toolName, args: args)
-        case .success:
-            break
-        }
+    private struct ScheduleData: Codable {
+        var folder_id: String
+        var status: String
+        var task_id: Int
+        var message: String
+    }
 
-        struct ScheduleData: Codable {
-            var folder_id: String
-            var status: String
-            var task_id: Int
-            var message: String
-        }
-
+    private func applyParsedSchedule(
+        _ scheduleOp: FlatScheduleOperation,
+        taskID: Int,
+        folderID: String,
+        toolName: String,
+        args: [String: Any],
+        actor: AutovisorActor,
+        within lifecycle: WorkFolderLifecycle,
+        scheduleNext: NextHint
+    ) async -> ToolExecutionResult {
         switch Self.scheduleApplication(for: scheduleOp) {
         case .refuse(let message):
             return makeErrorResult(
                 toolName: toolName, args: args, code: .invalidArgs, message: message, next: scheduleNext)
         case .setInterval(let intervalMinutes):
-            let res = await performAutovisorAction(
+            let result = await performAutovisorAction(
                 .scheduleTask(taskID: taskID, intervalMinutes: intervalMinutes),
                 as: actor,
                 within: lifecycle
             )
-            guard res.ok else {
+            guard result.ok else {
                 return makeErrorResult(
-                    toolName: toolName, args: args, code: .commandFailed, message: res.message, next: scheduleNext)
+                    toolName: toolName, args: args, code: .commandFailed, message: result.message, next: scheduleNext)
             }
             return makeSuccessResult(
                 toolName: toolName,
                 args: args,
-                data: ScheduleData(folder_id: folderID, status: "ok", task_id: taskID, message: res.message)
+                data: ScheduleData(folder_id: folderID, status: "ok", task_id: taskID, message: result.message)
             )
         case .setRecurrence(let recurrence):
             await setTaskRecurrence(taskID: taskID, recurrence: recurrence)
@@ -1497,97 +1703,154 @@ extension NTMSOrchestrator {
 
     nonisolated static func parseFlatSchedule(
         from args: [String: Any],
-        allowClearFlag: Bool
+        allowsClear: Bool
     ) -> Result<FlatScheduleOperation, ExternalAutovisorError> {
-        let hasClearFlag = allowClearFlag && optionalBool(args, "clear")
-
-        if let rawMinutes = optionalInt(args, "repeat_every_minutes") {
-            guard rawMinutes >= 1 else {
-                return .failure(.init("Schedule interval must be >= 1 minute.", code: .invalidArgs))
-            }
+        if let early = validateFlatScheduleFlags(args: args, allowsClear: allowsClear) {
+            return early
         }
-
-        let hasInterval = optionalInt(args, "repeat_every_minutes") != nil
-        let hasMonthly = optionalInt(args, "repeat_monthly_day") != nil
-        let hasDaily = extractString(args, "repeat_daily_at") != nil && !hasMonthly
-        let hasOnce = extractString(args, "run_once_at") != nil
-        let hasWeekdays = args["repeat_weekdays"] != nil && !(args["repeat_weekdays"] is NSNull)
-
-        // Clear flag cannot be combined with positive schedule fields.
-        if hasClearFlag {
-            if hasInterval || hasMonthly || hasDaily || hasOnce || hasWeekdays {
-                return .failure(.init("Conflict: 'clear' cannot be combined with schedule fields.", code: .invalidArgs))
-            }
-            return .success(.clear)
-        }
-
-        // repeat_weekdays applies strictly to repeat_daily_at (not monthly, interval, or once).
-        if hasWeekdays {
-            if hasMonthly {
-                return .failure(.init("Invalid 'repeat_weekdays': weekdays can only be specified for daily recurrence, not monthly.", code: .invalidArgs))
-            }
-            if extractString(args, "repeat_daily_at") == nil {
-                return .failure(.init("Invalid 'repeat_weekdays': weekdays can only be specified together with 'repeat_daily_at'.", code: .invalidArgs))
-            }
-        }
-
-        // Multiple schedule kinds check.
-        let kindCount = (hasInterval ? 1 : 0) + (hasMonthly ? 1 : 0) + (hasDaily ? 1 : 0) + (hasOnce ? 1 : 0)
-        if kindCount > 1 {
-            return .failure(.init("Multiple schedule kinds specified: specify only one recurrence type (interval, daily, monthly, or once) or clear: true.", code: .invalidArgs))
-        }
-
         if let minutes = optionalInt(args, "repeat_every_minutes") {
             return .success(.set(TaskRecurrence(rule: .interval(seconds: TimeInterval(minutes * 60)))))
         }
-
         if let monthlyDay = optionalInt(args, "repeat_monthly_day") {
-            guard (1...31).contains(monthlyDay) else {
-                return .failure(.init("Invalid 'repeat_monthly_day': must be in 1...31.", code: .invalidArgs))
-            }
-            let timeStr = extractString(args, "repeat_daily_at") ?? "09:00"
-            guard let (hour, minute) = parseHourMinute(timeStr) else {
-                return .failure(.init("Invalid 'repeat_daily_at': expected HH:mm in 24-hour format.", code: .invalidArgs))
-            }
-            return .success(.set(TaskRecurrence(rule: .monthlyAt(day: monthlyDay, hour: hour, minute: minute))))
+            return parseMonthlySchedule(monthlyDay: monthlyDay, args: args)
         }
-
         if let dailyAt = extractString(args, "repeat_daily_at") {
-            guard let (hour, minute) = parseHourMinute(dailyAt) else {
-                return .failure(.init("Invalid 'repeat_daily_at': expected HH:mm in 24-hour format.", code: .invalidArgs))
-            }
-            var calendarWeekdays: Set<Int> = []
-            if let rawWeekdays = args["repeat_weekdays"] {
-                guard let array = rawWeekdays as? [Any] else {
-                    return .failure(.init("Invalid 'repeat_weekdays': expected an array of integers in 1...7.", code: .invalidArgs))
-                }
-                guard !array.isEmpty else {
-                    return .failure(.init("Invalid 'repeat_weekdays': weekday array must not be empty.", code: .invalidArgs))
-                }
-                for item in array {
-                    guard let isoDay = optionalInt(["v": item], "v"), (1...7).contains(isoDay) else {
-                        return .failure(.init("Invalid 'repeat_weekdays': weekday values must be integers in 1...7.", code: .invalidArgs))
-                    }
-                    // ISO weekday: 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 7=Sun
-                    // Apple Calendar weekday: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
-                    let calDay = (isoDay % 7) + 1
-                    calendarWeekdays.insert(calDay)
-                }
-            }
-            return .success(.set(TaskRecurrence(rule: .dailyAt(hour: hour, minute: minute, weekdays: calendarWeekdays))))
+            return parseDailySchedule(dailyAt: dailyAt, args: args)
         }
-
         if let onceAt = extractString(args, "run_once_at") {
-            guard let date = parseRunOnceDate(onceAt) else {
-                return .failure(.init("Invalid 'run_once_at': expected an ISO-8601 timestamp.", code: .invalidArgs))
-            }
-            guard date > Date() else {
-                return .failure(.init("Invalid 'run_once_at': timestamp is in the past.", code: .invalidArgs))
-            }
-            return .success(.set(TaskRecurrence(rule: .once(date: date))))
+            return parseRunOnceSchedule(onceAt: onceAt)
+        }
+        return .success(.none)
+    }
+
+    nonisolated private struct FlatScheduleFlags {
+        let hasInterval: Bool
+        let hasMonthly: Bool
+        let hasDaily: Bool
+        let hasOnce: Bool
+        let hasWeekdays: Bool
+
+        var hasAnyScheduleField: Bool {
+            hasInterval || hasMonthly || hasDaily || hasOnce || hasWeekdays
         }
 
-        return .success(.none)
+        var kindCount: Int {
+            [hasInterval, hasMonthly, hasDaily, hasOnce].count(where: { $0 })
+        }
+
+        static func parse(from args: [String: Any]) -> FlatScheduleFlags {
+            let hasMonthly = optionalInt(args, "repeat_monthly_day") != nil
+            return FlatScheduleFlags(
+                hasInterval: optionalInt(args, "repeat_every_minutes") != nil,
+                hasMonthly: hasMonthly,
+                hasDaily: extractString(args, "repeat_daily_at") != nil && !hasMonthly,
+                hasOnce: extractString(args, "run_once_at") != nil,
+                hasWeekdays: args["repeat_weekdays"] != nil && !(args["repeat_weekdays"] is NSNull)
+            )
+        }
+    }
+
+    nonisolated private static func validateFlatScheduleFlags(
+        args: [String: Any],
+        allowsClear: Bool
+    ) -> Result<FlatScheduleOperation, ExternalAutovisorError>? {
+        if let rawMinutes = optionalInt(args, "repeat_every_minutes"), rawMinutes < 1 {
+            return .failure(.init("Schedule interval must be >= 1 minute.", code: .invalidArgs))
+        }
+        let flags = FlatScheduleFlags.parse(from: args)
+        if allowsClear && optionalBool(args, "clear") {
+            return flags.hasAnyScheduleField
+                ? .failure(.init("Conflict: 'clear' cannot be combined with schedule fields.", code: .invalidArgs))
+                : .success(.clear)
+        }
+        if let weekdaysError = validateWeekdaysCompatibility(
+            hasWeekdays: flags.hasWeekdays, hasMonthly: flags.hasMonthly, args: args
+        ) {
+            return .failure(weekdaysError)
+        }
+        if flags.kindCount > 1 {
+            return .failure(.init("Multiple schedule kinds specified: specify only one recurrence type (interval, daily, monthly, or once) or clear: true.", code: .invalidArgs))
+        }
+        return nil
+    }
+
+    nonisolated private static func validateWeekdaysCompatibility(
+        hasWeekdays: Bool,
+        hasMonthly: Bool,
+        args: [String: Any]
+    ) -> ExternalAutovisorError? {
+        guard hasWeekdays else { return nil }
+        if hasMonthly {
+            return .init("Invalid 'repeat_weekdays': weekdays can only be specified for daily recurrence, not monthly.", code: .invalidArgs)
+        }
+        if extractString(args, "repeat_daily_at") == nil {
+            return .init("Invalid 'repeat_weekdays': weekdays can only be specified together with 'repeat_daily_at'.", code: .invalidArgs)
+        }
+        return nil
+    }
+
+    nonisolated private static func parseMonthlySchedule(
+        monthlyDay: Int,
+        args: [String: Any]
+    ) -> Result<FlatScheduleOperation, ExternalAutovisorError> {
+        guard (1...31).contains(monthlyDay) else {
+            return .failure(.init("Invalid 'repeat_monthly_day': must be in 1...31.", code: .invalidArgs))
+        }
+        let timeString = extractString(args, "repeat_daily_at") ?? "09:00"
+        guard let (hour, minute) = parseHourMinute(timeString) else {
+            return .failure(.init("Invalid 'repeat_daily_at': expected HH:mm in 24-hour format.", code: .invalidArgs))
+        }
+        return .success(.set(TaskRecurrence(rule: .monthlyAt(day: monthlyDay, hour: hour, minute: minute))))
+    }
+
+    nonisolated private static func parseDailySchedule(
+        dailyAt: String,
+        args: [String: Any]
+    ) -> Result<FlatScheduleOperation, ExternalAutovisorError> {
+        guard let (hour, minute) = parseHourMinute(dailyAt) else {
+            return .failure(.init("Invalid 'repeat_daily_at': expected HH:mm in 24-hour format.", code: .invalidArgs))
+        }
+        let calendarWeekdays: Set<Int>
+        if let rawWeekdays = args["repeat_weekdays"] {
+            switch parseCalendarWeekdays(rawWeekdays) {
+            case .failure(let error): return .failure(error)
+            case .success(let days): calendarWeekdays = days
+            }
+        } else {
+            calendarWeekdays = []
+        }
+        return .success(.set(TaskRecurrence(rule: .dailyAt(hour: hour, minute: minute, weekdays: calendarWeekdays))))
+    }
+
+    nonisolated private static func parseCalendarWeekdays(
+        _ rawWeekdays: Any
+    ) -> Result<Set<Int>, ExternalAutovisorError> {
+        guard let array = rawWeekdays as? [Any] else {
+            return .failure(.init("Invalid 'repeat_weekdays': expected an array of integers in 1...7.", code: .invalidArgs))
+        }
+        guard !array.isEmpty else {
+            return .failure(.init("Invalid 'repeat_weekdays': weekday array must not be empty.", code: .invalidArgs))
+        }
+        var calendarWeekdays: Set<Int> = []
+        for item in array {
+            guard let isoDay = optionalInt(["v": item], "v"), (1...7).contains(isoDay) else {
+                return .failure(.init("Invalid 'repeat_weekdays': weekday values must be integers in 1...7.", code: .invalidArgs))
+            }
+            calendarWeekdays.insert((isoDay % 7) + 1)
+        }
+        return .success(calendarWeekdays)
+    }
+
+    nonisolated private static func parseRunOnceSchedule(
+        onceAt: String
+    ) -> Result<FlatScheduleOperation, ExternalAutovisorError> {
+        guard let date = parseRunOnceDate(onceAt) else {
+            return .failure(.init("Invalid 'run_once_at': expected an ISO-8601 timestamp.", code: .invalidArgs))
+        }
+        guard date > Date() else {
+            return .failure(.init("Invalid 'run_once_at': timestamp is in the past.", code: .invalidArgs))
+        }
+        return .success(.set(TaskRecurrence(rule: .once(date: date))))
     }
 
     nonisolated private static func parseRunOnceDate(_ raw: String) -> Date? {
@@ -1607,8 +1870,8 @@ extension NTMSOrchestrator {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.timeZone = TimeZone.current
-        for fmt in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
-            df.dateFormat = fmt
+        for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
+            df.dateFormat = format
             if let date = df.date(from: trimmed) { return date }
         }
         return nil

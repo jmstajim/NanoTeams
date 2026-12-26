@@ -579,22 +579,27 @@ nonisolated enum HarmonySentinelNormalizer {
         guard start < text.endIndex else { return nil }
 
         if case .truncatedCanonical = family {
-            // Whitespace only, and bounded. A `>` here is the canonical marker (which
-            // `prefixTable` has already claimed as `.canonical`, so this is unreachable
-            // rather than merely refused); any other non-whitespace character is either
-            // prose or a debris run that could carry the call's identity, and both stay
-            // refused. Running out of buffer mid-gap yields `nil` and is retried on the
-            // next delta, the same mid-stream contract as the alien family.
-            var index = start
-            var gap = 0
-            while index < text.endIndex, gap < maxTruncatedGap, text[index].isWhitespace {
-                index = text.index(after: index)
-                gap += 1
-            }
-            guard index < text.endIndex else { return nil }
-            return text[index] == "{" ? index : nil
+            return truncatedCanonicalPayloadStart(in: text, after: start)
         }
+        return alienPayloadStart(in: text, after: start)
+    }
 
+    private static func truncatedCanonicalPayloadStart(
+        in text: Substring, after start: String.Index
+    ) -> String.Index? {
+        var index = start
+        var gap = 0
+        while index < text.endIndex, gap < maxTruncatedGap, text[index].isWhitespace {
+            index = text.index(after: index)
+            gap += 1
+        }
+        guard index < text.endIndex else { return nil }
+        return text[index] == "{" ? index : nil
+    }
+
+    private static func alienPayloadStart(
+        in text: Substring, after start: String.Index
+    ) -> String.Index? {
         var index = start
         var scanned = 0
         while index < text.endIndex, scanned < maxDebrisRun {
@@ -604,7 +609,6 @@ nonisolated enum HarmonySentinelNormalizer {
             index = text.index(after: index)
             scanned += 1
         }
-        // Ran out of buffer or blew the cap.
         return nil
     }
 

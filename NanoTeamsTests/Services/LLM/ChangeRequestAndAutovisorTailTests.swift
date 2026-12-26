@@ -690,10 +690,10 @@ final class ChangeRequestHandlerFlowTests: XCTestCase {
                           "premise: the two spellings must DIFFER or this test is vacuous")
 
         var task = makeTask()
-        guard let idx = task.runs[0].steps.firstIndex(where: { $0.id == targetRoleID }) else {
+        guard let index = task.runs[0].steps.firstIndex(where: { $0.id == targetRoleID }) else {
             return XCTFail("fixture: the target step vanished")
         }
-        task.runs[0].steps[idx].id = systemID          // step keyed by the system id
+        task.runs[0].steps[index].id = systemID          // step keyed by the system id
         install(team: team, task: task)
 
         let reply = await submitChangeRequest(
@@ -1318,20 +1318,20 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
 
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
 
-        guard let mgrID = sut.autovisorTaskID else {
+        guard let managerID = sut.autovisorTaskID else {
             return XCTFail("enabling must lazily create the manager task")
         }
-        defer { sut.stopEngineForTask(mgrID) }
-        await sut.ensureTaskLoaded(mgrID)
+        defer { sut.stopEngineForTask(managerID) }
+        await sut.ensureTaskLoaded(managerID)
 
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, true,
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, true,
                        "the review recurrence must be seeded enabled — the scheduler drives the passes")
-        XCTAssertNotNil(sut.loadedTask(mgrID)?.recurrence?.nextFireAt,
+        XCTAssertNotNil(sut.loadedTask(managerID)?.recurrence?.nextFireAt,
                         "an enabled recurrence with no next slot would never fire")
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorGoal, AutovisorConstants.defaultGoal,
                        "an empty goal is seeded with the default so the first prompt has a directive")
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorMemory, AutovisorConstants.defaultMemory)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.supervisorTask, AutovisorConstants.defaultGoal,
+        XCTAssertEqual(sut.loadedTask(managerID)?.supervisorTask, AutovisorConstants.defaultGoal,
                        "the manager's brief IS its goal")
     }
 
@@ -1342,11 +1342,11 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
 
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
 
-        guard let mgrID = sut.autovisorTaskID else { return XCTFail("no manager created") }
-        defer { sut.stopEngineForTask(mgrID) }
-        XCTAssertNotEqual(sut.activeTaskID, mgrID,
+        guard let managerID = sut.autovisorTaskID else { return XCTFail("no manager created") }
+        defer { sut.stopEngineForTask(managerID) }
+        XCTAssertNotEqual(sut.activeTaskID, managerID,
                           "the manager is created with makeActive: false — it must never steal focus")
-        XCTAssertFalse(sut.allLoadedTasks.contains { $0.id == mgrID },
+        XCTAssertFalse(sut.allLoadedTasks.contains { $0.id == managerID },
                        "the manager is the automated Supervisor, never supervised work")
     }
 
@@ -1376,12 +1376,12 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
 
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
 
-        guard let mgrID = sut.autovisorTaskID else {
+        guard let managerID = sut.autovisorTaskID else {
             return XCTFail("a stale pin must be replaced by a real manager")
         }
-        defer { sut.stopEngineForTask(mgrID) }
-        XCTAssertNotEqual(mgrID, 999_999, "the dangling id must not survive")
-        XCTAssertTrue(sut.snapshot?.tasksIndex.tasks.contains { $0.id == mgrID } ?? false,
+        defer { sut.stopEngineForTask(managerID) }
+        XCTAssertNotEqual(managerID, 999_999, "the dangling id must not survive")
+        XCTAssertTrue(sut.snapshot?.tasksIndex.tasks.contains { $0.id == managerID } ?? false,
                       "the new pin must point at a task that actually exists")
     }
 
@@ -1392,24 +1392,24 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
     func testEnsure_afterDisableEnableCycle_restoresTheReviewRecurrence() async {
         await openAndEnable()
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
-        guard let mgrID = sut.autovisorTaskID else { return XCTFail("no manager created") }
-        sut.stopEngineForTask(mgrID)
+        guard let managerID = sut.autovisorTaskID else { return XCTFail("no manager created") }
+        sut.stopEngineForTask(managerID)
 
         await sut.setAutovisorEnabled(false)
-        await sut.ensureTaskLoaded(mgrID)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, false,
+        await sut.ensureTaskLoaded(managerID)
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, false,
                        "premise: disabling stops the scheduler firing the manager")
 
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = true }
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
-        await sut.ensureTaskLoaded(mgrID)
+        await sut.ensureTaskLoaded(managerID)
 
-        XCTAssertEqual(sut.autovisorTaskID, mgrID, "the same manager is reused")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, true,
+        XCTAssertEqual(sut.autovisorTaskID, managerID, "the same manager is reused")
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, true,
                        "re-enabling must restore the review recurrence, not leave a one-shot manager")
-        XCTAssertNotNil(sut.loadedTask(mgrID)?.recurrence?.nextFireAt,
+        XCTAssertNotNil(sut.loadedTask(managerID)?.recurrence?.nextFireAt,
                         "and it must be rescheduled to a future slot")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// An existing manager whose recurrence was lost entirely (older folder / manual
@@ -1417,18 +1417,18 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
     func testEnsure_existingManagerWithNoRecurrence_seedsADefaultOne() async {
         await openAndEnable()
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
-        guard let mgrID = sut.autovisorTaskID else { return XCTFail("no manager created") }
-        sut.stopEngineForTask(mgrID)
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { $0.recurrence = nil }
-        XCTAssertNil(sut.loadedTask(mgrID)?.recurrence, "premise: the recurrence is gone")
+        guard let managerID = sut.autovisorTaskID else { return XCTFail("no manager created") }
+        sut.stopEngineForTask(managerID)
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { $0.recurrence = nil }
+        XCTAssertNil(sut.loadedTask(managerID)?.recurrence, "premise: the recurrence is gone")
 
         await sut.ensureAutovisorTask(lifecycle: sut.currentFolderLifecycle)
-        await sut.ensureTaskLoaded(mgrID)
+        await sut.ensureTaskLoaded(managerID)
 
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, true,
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, true,
                        "a missing recurrence must be re-seeded, not left absent")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: autovisorRole
@@ -1458,10 +1458,10 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
     /// the folder abandoned. Sampled BEFORE the disable, because every wake guard reads
     /// the enabled flag.
     func testEvaluateAutoDisable_withPendingWork_saysTasksStillNeededIt() async {
-        let mgrID = await pinEnabledManagerWithoutStartingAPass()
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinEnabledManagerWithoutStartingAPass()
+        await sut.ensureTaskLoaded(managerID)
         await sut.setTaskRecurrence(
-            taskID: mgrID,
+            taskID: managerID,
             recurrence: TaskRecurrence(rule: .interval(seconds: 600), isEnabled: true))
         guard await makeReviewTask() != nil else { return }
         let deadline = Date()
@@ -1478,8 +1478,8 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
     /// Control for the above: with nothing needing attention the calmer copy is used.
     /// Both variants come from the same slot, so a regression collapsing them is silent.
     func testEvaluateAutoDisable_withNoPendingWork_usesTheQuietCopy() async {
-        let mgrID = await pinEnabledManagerWithoutStartingAPass()
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinEnabledManagerWithoutStartingAPass()
+        await sut.ensureTaskLoaded(managerID)
         let deadline = Date()
         sut.autovisorAutoDisableAt = deadline
 
@@ -1498,13 +1498,13 @@ final class AutovisorLifecycleTailTests: NTMSOrchestratorTestBase, @unchecked Se
     /// therefore no engine / no LM Studio) is started.
     private func pinEnabledManagerWithoutStartingAPass() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee",
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee",
                                          makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
         }
-        return mgrID
+        return managerID
     }
 
     /// A non-chat (Startup) task parked at Review — the `onTaskCompleted` trigger's

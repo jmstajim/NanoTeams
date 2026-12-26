@@ -83,7 +83,7 @@ struct ToolCallItemView: View {
                     .font(Typography.termXs.weight(.medium))
                     .foregroundStyle(model.status.color)
                     .lineLimit(1)
-                if model.isExploratorySearch && !call.isExploratorySearchDisabled {
+                if model.isExploratorySearch && call.isExploratorySearchDisabled == false {
                     Image(systemName: "binoculars")
                         .font(Typography.term2xs)
                         .foregroundStyle(Colors.textTertiary)

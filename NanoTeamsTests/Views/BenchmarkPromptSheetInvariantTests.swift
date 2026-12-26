@@ -46,8 +46,12 @@ final class BenchmarkPromptSheetInvariantTests: XCTestCase {
     /// RED: drop the shortcut → Escape stops closing the sheet and the only way out is the mouse.
     func testSheet_escapeDismissesItThroughTheVisibleDoneButton() throws {
         let source = try sheetCode()
-        XCTAssertTrue(source.contains("keyboardShortcut(.cancelAction)"), "no Escape binding")
-        XCTAssertTrue(source.contains("Button(\"Done\")"), "no visible dismiss button")
+        XCTAssertTrue(source.contains("PromptPreviewSheetHeader("), "sheet must render PromptPreviewSheetHeader")
+        let shared = try designSystemComponentsCode()
+        let header = try XCTUnwrap(
+            RatchetSourceScan.functionBody(after: "struct PromptPreviewSheetHeader", in: shared))
+        XCTAssertTrue(header.contains("keyboardShortcut(.cancelAction)"), "no Escape binding")
+        XCTAssertTrue(header.contains("Button(\"Done\""), "no visible dismiss button")
     }
 
     /// The pane must stay pure SwiftUI: an `NSScrollView`-backed representable here would re-open
@@ -55,10 +59,16 @@ final class BenchmarkPromptSheetInvariantTests: XCTestCase {
     /// RED: swap the `ScrollView { Text }` for `EditableMessageTextView` → fails.
     func testSheet_rendersThePayloadWithoutAnAppKitTextView() throws {
         let source = try sheetCode()
-        XCTAssertTrue(source.contains("ScrollView {"), "the payload pane is gone")
-        XCTAssertTrue(source.contains("textSelection(.enabled)"), "the payload is not selectable")
+        XCTAssertTrue(source.contains("PromptPreviewOutputPane("), "sheet must render PromptPreviewOutputPane")
+        let shared = try designSystemComponentsCode()
+        let pane = try XCTUnwrap(
+            RatchetSourceScan.functionBody(after: "struct PromptPreviewOutputPane", in: shared))
+        XCTAssertTrue(pane.contains("ScrollView {"), "the payload pane is gone")
+        XCTAssertTrue(pane.contains("textSelection(.enabled)"), "the payload is not selectable")
         XCTAssertFalse(source.contains("EditableMessageTextView"), source.prefix(0).description)
         XCTAssertFalse(source.contains("NSViewRepresentable"), source.prefix(0).description)
+        XCTAssertFalse(pane.contains("EditableMessageTextView"), pane.prefix(0).description)
+        XCTAssertFalse(pane.contains("NSViewRepresentable"), pane.prefix(0).description)
     }
 
     /// Source with every comment line removed.
@@ -82,5 +92,15 @@ final class BenchmarkPromptSheetInvariantTests: XCTestCase {
         let production = repoRoot
             .appendingPathComponent("NanoTeams/Views/Settings/Benchmark/BenchmarkPromptSheet.swift")
         return try String(contentsOf: production, encoding: .utf8)
+    }
+
+    private func designSystemComponentsCode() throws -> String {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let shared = repoRoot
+            .appendingPathComponent("NanoTeams/Views/DesignSystem/DesignSystemComponents.swift")
+        return RatchetSourceScan.strippingLineComments(try String(contentsOf: shared, encoding: .utf8))
     }
 }

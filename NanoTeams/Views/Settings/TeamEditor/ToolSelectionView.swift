@@ -133,6 +133,17 @@ nonisolated enum ToolSelectionLogic {
         return base.filter { $0.lowercased().contains(query) }
     }
 
+    private static let staticAutoInjectedHints: [String: String] = [
+        ToolNames.askSupervisor: "Role has no output artifacts, or holds \(ToolNames.askSupervisorForm)",
+        ToolNames.concludeMeeting: "Meeting coordinator — meeting turns only",
+        ToolNames.cancelDelegation: "Pause-and-Decide control plane",
+        ToolNames.resumeDelegation: "Pause-and-Decide control plane",
+        ToolNames.forwardToTeam: "Pause-and-Decide control plane",
+        ToolNames.macOSCalendar: "Enabled in Settings → Autovisor",
+        ToolNames.macOSReminders: "Enabled in Settings → Autovisor",
+        ToolNames.macOSContacts: "Enabled in Settings → Autovisor",
+    ]
+
     /// Per-tool hint shown inside `AutoInjectedToolsSection`.
     static func autoInjectedHint(
         for toolName: String,
@@ -145,24 +156,14 @@ nonisolated enum ToolSelectionLogic {
             return producedArtifacts.isEmpty
                 ? "Role produces artifacts"
                 : "produces: \(producedArtifacts.joined(separator: ", "))"
-        case ToolNames.askSupervisor:
-            return "Role has no output artifacts, or holds \(ToolNames.askSupervisorForm)"
         case ToolNames.askSupervisorForm:
             return isManagedSingletonRole
                 ? "Interactive chats only"
                 : "Role has no output artifacts"
-        case ToolNames.concludeMeeting:
-            return "Meeting coordinator — meeting turns only"
         case ToolNames.delegateToTeam:
             return delegationHint
-        case ToolNames.cancelDelegation, ToolNames.resumeDelegation, ToolNames.forwardToTeam:
-            return "Pause-and-Decide control plane"
-        case ToolNames.macOSCalendar, ToolNames.macOSReminders, ToolNames.macOSContacts:
-            return "Enabled in Settings → Autovisor"
         default:
-            // A future auto-injection reaches the user as a row with no copy rather
-            // than being silently dropped from the list.
-            return ""
+            return staticAutoInjectedHints[toolName] ?? ""
         }
     }
 }
@@ -335,7 +336,7 @@ struct ToolSelectionView: View {
         let autoInjected = visibleAutoInjectedTools
         VStack(spacing: 0) {
             // Toolbar
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 SearchFieldView(placeholder: "Filter tools...", text: $searchText)
 
                 Button {
@@ -374,8 +375,8 @@ struct ToolSelectionView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Colors.accent)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
 
             TerminalDivider()
 
@@ -437,8 +438,8 @@ struct ToolSelectionView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.bottom, Spacing.m)
+                    .padding(.horizontal, Spacing.medium)
+                    .padding(.bottom, Spacing.medium)
                 }
             }
         }
@@ -477,8 +478,8 @@ private struct AutoInjectedToolsSection: View {
                     .foregroundStyle(Colors.warning)
                 MonoLabel(text: "Auto-injected", accent: true)
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.top, Spacing.m)
+            .padding(.horizontal, Spacing.small)
+            .padding(.top, Spacing.medium)
             .padding(.bottom, Spacing.xs)
 
             ForEach(tools, id: \.self) { toolName in
@@ -488,7 +489,7 @@ private struct AutoInjectedToolsSection: View {
     }
 
     private func autoInjectedRow(toolName: String, hint: String) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             StatusGlyph(glyph: TerminalGlyph.done, color: Colors.success)
                 .frame(width: 16)
 
@@ -514,7 +515,7 @@ private struct AutoInjectedToolsSection: View {
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
     }
 }
@@ -534,13 +535,13 @@ private struct RequiredToolsSection: View {
                     .foregroundStyle(Colors.textSecondary)
                 MonoLabel(text: "Required")
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.top, Spacing.m)
+            .padding(.horizontal, Spacing.small)
+            .padding(.top, Spacing.medium)
             .padding(.bottom, Spacing.xs)
 
             VStack(spacing: 0) {
                 ForEach(tools, id: \.self) { tool in
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         StatusGlyph(glyph: TerminalGlyph.done, color: Colors.textTertiary)
                             .frame(width: 16)
 
@@ -562,7 +563,7 @@ private struct RequiredToolsSection: View {
                             )
                             .foregroundStyle(Colors.textSecondary)
                     }
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.vertical, 5)
                 }
             }
@@ -607,8 +608,8 @@ private struct MacOSIntegrationsToolsSection: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.top, Spacing.m)
+            .padding(.horizontal, Spacing.small)
+            .padding(.top, Spacing.medium)
             .padding(.bottom, Spacing.xs)
 
             VStack(spacing: 0) {
@@ -632,52 +633,56 @@ private struct MacOSIntegrationToolRowView: View {
     let row: MacOSIntegrationToolRow
     let description: String?
 
-    private var statusGlyph: String {
+    private struct StatusStyle {
+        let glyph: String
+        let color: Color
+        let badgeForeground: Color
+        let badgeBackground: Color
+        let badgeBorder: Color
+    }
+
+    private var style: StatusStyle {
         switch row.status {
-        case .activeAllPasses: TerminalGlyph.done
-        case .interactiveOnly: TerminalGlyph.review
-        case .disabled: TerminalGlyph.skipped
+        case .activeAllPasses:
+            StatusStyle(
+                glyph: TerminalGlyph.done,
+                color: Colors.success,
+                badgeForeground: Colors.success,
+                badgeBackground: Colors.successTint,
+                badgeBorder: Colors.borderStrong
+            )
+        case .interactiveOnly:
+            StatusStyle(
+                glyph: TerminalGlyph.review,
+                color: Colors.warning,
+                badgeForeground: Colors.warning,
+                badgeBackground: Colors.warningTint,
+                badgeBorder: Colors.borderStrong
+            )
+        case .disabled:
+            StatusStyle(
+                glyph: TerminalGlyph.skipped,
+                color: Colors.textTertiary,
+                badgeForeground: Colors.textSecondary,
+                badgeBackground: Colors.neutralTint,
+                badgeBorder: Colors.borderSubtle
+            )
         }
     }
 
-    private var statusColor: Color {
-        switch row.status {
-        case .activeAllPasses: Colors.success
-        case .interactiveOnly: Colors.warning
-        case .disabled: Colors.textTertiary
-        }
-    }
-
-    private var badgeForeground: Color {
-        switch row.status {
-        case .activeAllPasses: Colors.success
-        case .interactiveOnly: Colors.warning
-        case .disabled: Colors.textSecondary
-        }
-    }
-
-    private var badgeBackground: Color {
-        switch row.status {
-        case .activeAllPasses: Colors.successTint
-        case .interactiveOnly: Colors.warningTint
-        case .disabled: Colors.neutralTint
-        }
-    }
-
-    private var badgeBorder: Color {
-        switch row.status {
-        case .activeAllPasses, .interactiveOnly: Colors.borderStrong
-        case .disabled: Colors.borderSubtle
-        }
-    }
+    private var statusGlyph: String { style.glyph }
+    private var statusColor: Color { style.color }
+    private var badgeForeground: Color { style.badgeForeground }
+    private var badgeBackground: Color { style.badgeBackground }
+    private var badgeBorder: Color { style.badgeBorder }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             StatusGlyph(glyph: statusGlyph, color: statusColor)
                 .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     Text(row.toolName)
                         .font(Typography.termBase)
                         .foregroundStyle(row.status == .disabled ? Colors.textSecondary : Colors.textPrimary)
@@ -696,7 +701,7 @@ private struct MacOSIntegrationToolRowView: View {
                         )
                         .foregroundStyle(badgeForeground)
 
-                    Spacer(minLength: Spacing.s)
+                    Spacer(minLength: Spacing.small)
 
                     Text(row.hint)
                         .font(Typography.term2xs)
@@ -713,7 +718,7 @@ private struct MacOSIntegrationToolRowView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, 5)
         .contentShape(Rectangle())
         .help(row.hint)
@@ -785,8 +790,8 @@ private struct ToolCategorySection: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.top, Spacing.m)
+            .padding(.horizontal, Spacing.small)
+            .padding(.top, Spacing.medium)
             .padding(.bottom, Spacing.xs)
 
             // Tool rows
@@ -811,6 +816,48 @@ private struct ToolCategorySection: View {
 
 // MARK: - Tool Row
 
+struct ToolSelectionRowContent: View {
+    let name: String
+    let isOn: Bool
+    let description: String?
+    let trailingText: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+            Image(systemName: isOn ? "checkmark.square" : "square")
+                .font(Typography.termBase)
+                .foregroundStyle(isOn ? Colors.accent : Colors.textTertiary)
+                .frame(width: 16, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(Typography.termBase)
+                    .foregroundStyle(isOn ? Colors.textPrimary : Colors.textSecondary)
+
+                if let description {
+                    Text(description)
+                        .font(Typography.term2xs)
+                        .foregroundStyle(Colors.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if let trailingText {
+                Text(trailingText)
+                    .font(Typography.term2xs)
+                    .foregroundStyle(Colors.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.small)
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+    }
+}
+
 private struct ToolRow: View {
     let name: String
     @Binding var isSelected: Bool
@@ -822,38 +869,12 @@ private struct ToolRow: View {
         Button {
             isSelected.toggle()
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-                Image(systemName: isSelected ? "checkmark.square" : "square")
-                    .font(Typography.termBase)
-                    .foregroundStyle(isSelected ? Colors.accent : Colors.textTertiary)
-                    .frame(width: 16, alignment: .center)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(Typography.termBase)
-                        .foregroundStyle(isSelected ? Colors.textPrimary : Colors.textSecondary)
-
-                    if let description {
-                        Text(description)
-                            .font(Typography.term2xs)
-                            .foregroundStyle(Colors.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                if let hint {
-                    Text(hint)
-                        .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
+            ToolSelectionRowContent(
+                name: name,
+                isOn: isSelected,
+                description: description,
+                trailingText: hint
+            )
         }
         .buttonStyle(.plain)
         .background(isHovered ? Colors.surfaceHover : .clear)
@@ -1013,7 +1034,7 @@ private struct ToolRow: View {
     )
     VStack(spacing: 0) {
         MacOSIntegrationsToolsSection(rows: rows, showDescriptions: true)
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         Spacer()
     }
     .fontDesign(.monospaced)

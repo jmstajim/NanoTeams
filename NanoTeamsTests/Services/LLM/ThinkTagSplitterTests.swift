@@ -161,8 +161,8 @@ final class ThinkTagSplitterTests: XCTestCase {
         let reference = run(chunks: [text])
         // Every two-chunk split.
         for i in 0...text.count {
-            let idx = text.index(text.startIndex, offsetBy: i)
-            let out = run(chunks: [String(text[..<idx]), String(text[idx...])])
+            let index = text.index(text.startIndex, offsetBy: i)
+            let out = run(chunks: [String(text[..<index]), String(text[index...])])
             XCTAssertEqual(out, reference,
                            "two-chunk split at \(i) diverged for: \(text)",
                            file: file, line: line)

@@ -140,8 +140,8 @@ final class MacOSIntegrationPolicyTests: XCTestCase {
         XCTAssertTrue(ApprovalPresence.isAutovisorInteractiveStep(step: bgStep, hasQueuedSupervisorMessage: true))
 
         // Step with non-automated supervisor message in conversation → interactive
-        var humanMsgStep = bgStep
-        humanMsgStep.llmConversation.append(LLMMessage(
+        var humanMessageStep = bgStep
+        humanMessageStep.llmConversation.append(LLMMessage(
             role: .user,
             content: "What is on my schedule?",
             sourceRole: .supervisor,
@@ -149,11 +149,11 @@ final class MacOSIntegrationPolicyTests: XCTestCase {
             authorLabel: nil,
             isFromAutomatedSupervisor: false
         ))
-        XCTAssertTrue(ApprovalPresence.isAutovisorInteractiveStep(step: humanMsgStep, hasQueuedSupervisorMessage: false))
+        XCTAssertTrue(ApprovalPresence.isAutovisorInteractiveStep(step: humanMessageStep, hasQueuedSupervisorMessage: false))
 
         // Automated supervisor message does NOT mark pass interactive
-        var autoMsgStep = bgStep
-        autoMsgStep.llmConversation.append(LLMMessage(
+        var autoMessageStep = bgStep
+        autoMessageStep.llmConversation.append(LLMMessage(
             role: .user,
             content: "Automated event notice",
             sourceRole: .supervisor,
@@ -161,7 +161,7 @@ final class MacOSIntegrationPolicyTests: XCTestCase {
             authorLabel: nil,
             isFromAutomatedSupervisor: true
         ))
-        XCTAssertFalse(ApprovalPresence.isAutovisorInteractiveStep(step: autoMsgStep, hasQueuedSupervisorMessage: false))
+        XCTAssertFalse(ApprovalPresence.isAutovisorInteractiveStep(step: autoMessageStep, hasQueuedSupervisorMessage: false))
     }
 
     func testProjectSettings_legacyAutovisorPersonalMemoryKey_ignoredOnDecode() throws {

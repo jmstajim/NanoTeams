@@ -34,26 +34,40 @@ nonisolated enum BundledContentFingerprint {
     /// Internal so a test can fingerprint two rosters that differ in one field and prove
     /// the field is folded — `current` is a single value and cannot show that.
     static func compute(bundled teams: [Team]) -> String {
+        var hasher = FingerprintHasher()
+        let encoder = JSONCoderFactory.makePersistenceEncoder()
+
+        // Teams, sorted by templateID so array order can't move the value.
+        for team in teams.sorted(by: { ($0.templateID ?? "") < ($1.templateID ?? "") }) {
+            hasher.foldTeam(team)
+        }
+        hasher.foldTemplates()
+        hasher.foldTools(encoder: encoder)
+        return String(hasher.hash, radix: 16)
+    }
+
+    private struct FingerprintHasher {
         var hash: UInt64 = 0xcbf5_2913_1c93_1e00
 
-        func fold(_ data: Data) {
+        mutating func fold(_ data: Data) {
             for byte in data {
                 hash ^= UInt64(byte)
                 hash = hash &* 0x1000_0000_01b3
             }
         }
-        func fold(_ string: String) { fold(Data(string.utf8)) }
-        func fold(_ flag: Bool) { fold(flag ? "1" : "0") }
-        func fold(_ strings: [String]) {
+
+        mutating func fold(_ string: String) { fold(Data(string.utf8)) }
+        mutating func fold(_ isSet: Bool) { fold(isSet ? "1" : "0") }
+
+        mutating func fold(_ strings: [String]) {
             // Sorted: `toolIDs` order is not itself shipped content.
-            for s in strings.sorted() { fold(s); fold("\u{1}") }
+            for string in strings.sorted() {
+                fold(string)
+                fold("\u{1}")
+            }
         }
 
-        let encoder = JSONCoderFactory.makePersistenceEncoder()
-
-        // Teams, sorted by templateID so array order can't move the value.
-        let bundled = teams.sorted { ($0.templateID ?? "") < ($1.templateID ?? "") }
-        for team in bundled {
+        mutating func foldTeam(_ team: Team) {
             fold(team.templateID ?? "")
             fold(team.systemPromptTemplate)
             fold(team.consultationPromptTemplate)
@@ -68,16 +82,7 @@ nonisolated enum BundledContentFingerprint {
 
             // Step 1 writes these ten fields on every system role.
             for role in team.roles.sorted(by: { ($0.systemRoleID ?? "") < ($1.systemRoleID ?? "") }) {
-                fold(role.systemRoleID ?? "")
-                fold(role.prompt)
-                fold(role.meetingGuidance ?? "")
-                fold(role.toolIDs)
-                fold(role.dependencies.requiredArtifacts)
-                fold(role.dependencies.producesArtifacts)
-                fold(role.icon)
-                fold(role.iconColor)
-                fold(role.iconBackground)
-                fold(role.usePlanningPhase)
+                foldRole(role)
             }
             // Step 4 adds missing system artifacts AND refreshes the ones it has. The name is
             // the identity (`id` is its slug), but the DESCRIPTION is shipped content in its own
@@ -85,34 +90,53 @@ nonisolated enum BundledContentFingerprint {
             // Folding the name alone let a description edit ship with no version bump and reach
             // nobody — the exact silence this whole value exists to break (2026-09-12).
             for artifact in team.artifacts.filter(\.isSystemArtifact).sorted(by: { $0.id < $1.id }) {
-                fold(artifact.id)
-                fold(artifact.name)
-                fold(artifact.icon)
-                fold(artifact.mimeType)
-                fold(artifact.description)
+                foldArtifact(artifact)
             }
         }
 
-        // Step 2 resolves templates through this map for teams whose bundled
-        // counterpart may be absent, so it is shipped content in its own right.
-        for key in SystemTemplates.templateConfigs.keys.sorted() {
-            fold(key)
-            if let cfg = SystemTemplates.templateConfigs[key] {
-                fold(cfg.system)
-                fold(cfg.consultation)
-                fold(cfg.meeting)
+        private mutating func foldRole(_ role: TeamRoleDefinition) {
+            fold(role.systemRoleID ?? "")
+            fold(role.prompt)
+            fold(role.meetingGuidance ?? "")
+            fold(role.toolIDs)
+            fold(role.dependencies.requiredArtifacts)
+            fold(role.dependencies.producesArtifacts)
+            fold(role.icon)
+            fold(role.iconColor)
+            fold(role.iconBackground)
+            fold(role.usePlanningPhase)
+        }
+
+        private mutating func foldArtifact(_ artifact: TeamArtifact) {
+            fold(artifact.id)
+            fold(artifact.name)
+            fold(artifact.icon)
+            fold(artifact.mimeType)
+            fold(artifact.description)
+        }
+
+        mutating func foldTemplates() {
+            // Step 2 resolves templates through this map for teams whose bundled
+            // counterpart may be absent, so it is shipped content in its own right.
+            for key in SystemTemplates.templateConfigs.keys.sorted() {
+                fold(key)
+                if let config = SystemTemplates.templateConfigs[key] {
+                    fold(config.system)
+                    fold(config.consultation)
+                    fold(config.meeting)
+                }
             }
         }
 
-        // Step 5 merges built-in tool definitions.
-        for tool in ToolDefinitionRecord.defaultDefinitions().sorted(by: { $0.id < $1.id }) {
-            fold(tool.id)
-            fold(tool.name)
-            fold(tool.prompt)
-            fold(tool.isBuiltIn)
-            if let data = try? encoder.encode(tool.parameters) { fold(data) }
+        mutating func foldTools(encoder: JSONEncoder) {
+            // Step 5 merges built-in tool definitions.
+            for tool in ToolDefinitionRecord.defaultDefinitions().sorted(by: { $0.id < $1.id }) {
+                fold(tool.id)
+                fold(tool.name)
+                fold(tool.prompt)
+                fold(tool.isBuiltIn)
+                if let data = try? encoder.encode(tool.parameters) { fold(data) }
+            }
         }
-
-        return String(hash, radix: 16)
     }
 }

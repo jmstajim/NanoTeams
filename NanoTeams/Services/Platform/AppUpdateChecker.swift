@@ -32,52 +32,51 @@ final class AppUpdateChecker {
             guard let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty
             else { return nil }
+            let prefixes = redundantTitlePrefixes()
+            if prefixes.contains(where: { raw.compare($0, options: .caseInsensitive) == .orderedSame }) {
+                return nil
+            }
+            return Self.stripLeadingVersionPrefix(from: raw, prefixes: prefixes)
+        }
 
+        private func redundantTitlePrefixes() -> [String] {
             let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTag.isEmpty else { return [] }
             let bareTag: String
             if let first = trimmedTag.first, first == "v" || first == "V" {
                 bareTag = String(trimmedTag.dropFirst())
             } else {
                 bareTag = trimmedTag
             }
-
-            var prefixes: [String] = []
-            if !trimmedTag.isEmpty {
-                prefixes.append("NanoTeams \(trimmedTag)")
-            }
+            var prefixes: [String] = ["NanoTeams \(trimmedTag)"]
             if !bareTag.isEmpty && bareTag != trimmedTag {
                 prefixes.append("NanoTeams \(bareTag)")
             }
-            if !trimmedTag.isEmpty {
-                prefixes.append(trimmedTag)
-            }
+            prefixes.append(trimmedTag)
             if !bareTag.isEmpty && bareTag != trimmedTag {
                 prefixes.append(bareTag)
             }
+            return prefixes
+        }
 
-            for candidate in prefixes {
-                if raw.compare(candidate, options: .caseInsensitive) == .orderedSame {
-                    return nil
-                }
-            }
+        private static let titleSeparators = [" — ", " – ", " - ", ": ", " · "]
 
-            let separators = [" — ", " – ", " - ", ": ", " · "]
+        private static func stripLeadingVersionPrefix(from rawTitle: String, prefixes: [String]) -> String? {
             for candidate in prefixes {
-                for separator in separators {
+                for separator in titleSeparators {
                     let token = candidate + separator
-                    if let match = raw.range(of: token, options: [.anchored, .caseInsensitive]) {
-                        let remainder = raw[match.upperBound...]
+                    if let match = rawTitle.range(of: token, options: [.anchored, .caseInsensitive]) {
+                        let remainder = rawTitle[match.upperBound...]
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         return remainder.isEmpty ? nil : remainder
                     }
                     let bareToken = String(token.dropLast())
-                    if raw.compare(bareToken, options: .caseInsensitive) == .orderedSame {
+                    if rawTitle.compare(bareToken, options: .caseInsensitive) == .orderedSame {
                         return nil
                     }
                 }
             }
-
-            return raw
+            return rawTitle
         }
     }
 
@@ -111,12 +110,12 @@ final class AppUpdateChecker {
     }
 
     func fetchLatestRelease() async throws -> Release {
-        var req = URLRequest(url: AppURLs.githubReleasesLatestAPI)
+        var request = URLRequest(url: AppURLs.githubReleasesLatestAPI)
         // GitHub requires a User-Agent on every API request.
-        req.setValue("NanoTeams/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("NanoTeams/\(AppVersion.current)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await session.sessionData(for: req)
+        let (data, response) = try await session.sessionData(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw CheckerError.invalidResponse
         }

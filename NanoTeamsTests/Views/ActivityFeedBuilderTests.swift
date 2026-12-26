@@ -179,11 +179,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertEqual(result.count, 3)
         assertOrdered(result)
 
-        if case .llmMessage(let msg, _, _, _) = result[0].item { XCTAssertEqual(msg.content, "First") }
+        if case .llmMessage(let message, _, _, _) = result[0].item { XCTAssertEqual(message.content, "First") }
         else { XCTFail("Expected llmMessage at index 0") }
-        if case .llmMessage(let msg, _, _, _) = result[1].item { XCTAssertEqual(msg.content, "Second") }
+        if case .llmMessage(let message, _, _, _) = result[1].item { XCTAssertEqual(message.content, "Second") }
         else { XCTFail("Expected llmMessage at index 1") }
-        if case .llmMessage(let msg, _, _, _) = result[2].item { XCTAssertEqual(msg.content, "Third") }
+        if case .llmMessage(let message, _, _, _) = result[2].item { XCTAssertEqual(message.content, "Third") }
         else { XCTFail("Expected llmMessage at index 2") }
     }
 
@@ -216,18 +216,18 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertEqual(result.count, 3)
         assertOrdered(result)
 
-        if case .llmMessage(let msg, let role, _, _) = result[0].item {
-            XCTAssertEqual(msg.content, "PM first")
+        if case .llmMessage(let message, let role, _, _) = result[0].item {
+            XCTAssertEqual(message.content, "PM first")
             XCTAssertEqual(role, .productManager)
         } else { XCTFail("Expected PM message at 0") }
 
-        if case .llmMessage(let msg, let role, _, _) = result[1].item {
-            XCTAssertEqual(msg.content, "SWE second")
+        if case .llmMessage(let message, let role, _, _) = result[1].item {
+            XCTAssertEqual(message.content, "SWE second")
             XCTAssertEqual(role, .softwareEngineer)
         } else { XCTFail("Expected SWE message at 1") }
 
-        if case .llmMessage(let msg, let role, _, _) = result[2].item {
-            XCTAssertEqual(msg.content, "PM third")
+        if case .llmMessage(let message, let role, _, _) = result[2].item {
+            XCTAssertEqual(message.content, "PM third")
             XCTAssertEqual(role, .productManager)
         } else { XCTFail("Expected PM message at 2") }
     }
@@ -273,7 +273,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         assertOrdered(result)
 
         let contents = result.compactMap { item -> String? in
-            if case .llmMessage(let msg, _, _, _) = item.item { return msg.content }
+            if case .llmMessage(let message, _, _, _) = item.item { return message.content }
             return nil
         }
         XCTAssertEqual(contents, ["PM", "TL", "SWE", "TL late", "SWE late", "PM late"])
@@ -293,11 +293,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertEqual(result.count, 3)
         assertOrdered(result)
 
-        if case .llmMessage(let msg, _, _, _) = result[0].item { XCTAssertEqual(msg.content, "Before") }
+        if case .llmMessage(let message, _, _, _) = result[0].item { XCTAssertEqual(message.content, "Before") }
         else { XCTFail("Expected llmMessage at 0") }
-        if case .meetingMessage(let msg, _, _) = result[1].item { XCTAssertEqual(msg.content, "Meeting msg") }
+        if case .meetingMessage(let message, _, _) = result[1].item { XCTAssertEqual(message.content, "Meeting msg") }
         else { XCTFail("Expected meetingMessage at 1") }
-        if case .llmMessage(let msg, _, _, _) = result[2].item { XCTAssertEqual(msg.content, "After") }
+        if case .llmMessage(let message, _, _, _) = result[2].item { XCTAssertEqual(message.content, "After") }
         else { XCTFail("Expected llmMessage at 2") }
     }
 
@@ -310,7 +310,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertEqual(result.count, 2)
         assertOrdered(result)
 
-        if case .meetingMessage(let msg, _, _) = result[0].item { XCTAssertEqual(msg.content, "First") }
+        if case .meetingMessage(let message, _, _) = result[0].item { XCTAssertEqual(message.content, "First") }
         else { XCTFail("Expected First at 0") }
     }
 
@@ -328,7 +328,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         assertOrdered(result)
 
         let contents = result.compactMap { item -> String? in
-            if case .meetingMessage(let msg, _, _) = item.item { return msg.content }
+            if case .meetingMessage(let message, _, _) = item.item { return message.content }
             return nil
         }
         XCTAssertEqual(contents, ["A1", "B1", "A2", "B2"])
@@ -413,12 +413,12 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
     func testAnsweredNotificationAtAnswerTimestamp() {
         let askCall = makeToolCall(name: TN.askSupervisor, at: date(200), argumentsJSON: #"{"question":"Help?"}"#)
-        let answerMsg = makeMessage(role: .user, content: "Supervisor answer: Yes", at: date(250),
+        let answerMessage = makeMessage(role: .user, content: "Supervisor answer: Yes", at: date(250),
                                     sourceContext: .supervisorAnswer)
         let step = makeStep(
             messages: [
                 makeMessage(content: "Before", at: date(100)),
-                answerMsg,
+                answerMessage,
                 makeMessage(content: "After", at: date(300))
             ],
             toolCalls: [askCall],
@@ -501,10 +501,10 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// emitted as a card.
     func testInFlightFalsePositive_resolvedAnswerStillEmits() {
         let askCall = makeToolCall(name: TN.askSupervisor, at: date(100), argumentsJSON: #"{"question":"Resolved?"}"#)
-        let answerMsg = makeMessage(role: .user, content: "Supervisor answer: ok", at: date(150),
+        let answerMessage = makeMessage(role: .user, content: "Supervisor answer: ok", at: date(150),
                                     sourceContext: .supervisorAnswer)
         let step = makeStep(
-            messages: [answerMsg],
+            messages: [answerMessage],
             toolCalls: [askCall],
             status: .running,
             needsSupervisorInput: false,
@@ -567,10 +567,10 @@ final class ActivityFeedBuilderTests: XCTestCase {
     func testSupervisorInputNotification_carriesWasAutoAnsweredFromStep() {
         for flag in [true, false] {
             let ask = makeToolCall(name: TN.askSupervisor, at: date(100), argumentsJSON: #"{"question":"q?"}"#)
-            let answerMsg = makeMessage(role: .user, content: "Supervisor answer: a", at: date(150),
+            let answerMessage = makeMessage(role: .user, content: "Supervisor answer: a", at: date(150),
                                         sourceContext: .supervisorAnswer)
             let step = makeStep(
-                messages: [answerMsg],
+                messages: [answerMessage],
                 toolCalls: [ask],
                 status: .done,
                 supervisorAnswer: "a",
@@ -659,7 +659,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         step.revisionCommentIsFromAutomatedSupervisor = true
 
         let bubbles: [LLMMessage] = build(steps: [step]).compactMap {
-            if case let .llmMessage(msg, _, _, _) = $0.item, msg.sourceContext == .supervisorFeedback { return msg }
+            if case let .llmMessage(message, _, _, _) = $0.item, message.sourceContext == .supervisorFeedback { return message }
             return nil
         }
 
@@ -668,7 +668,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
         step.revisionCommentIsFromAutomatedSupervisor = false
         let personsBubbles = build(steps: [step]).filter {
-            if case let .llmMessage(msg, _, _, _) = $0.item { return msg.sourceContext == .supervisorFeedback }
+            if case let .llmMessage(message, _, _, _) = $0.item { return message.sourceContext == .supervisorFeedback }
             return false
         }
         XCTAssertTrue(personsBubbles.isEmpty, "the person's own pending revision draws nothing new, as before")
@@ -1366,7 +1366,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// scenario where the OLD gate would have skipped but the new one emits.
     func testFalsePositiveDiscriminator_oldCriterionWouldSkip_newCriterionEmits() {
         let ask = makeToolCall(name: TN.askSupervisor, at: date(100), argumentsJSON: #"{"question":"q?"}"#)
-        let answerMsg = makeMessage(role: .user, content: "Supervisor answer: ok", at: date(150),
+        let answerMessage = makeMessage(role: .user, content: "Supervisor answer: ok", at: date(150),
                                     sourceContext: .supervisorAnswer)
         // The discriminator: a step with the answer message committed, but
         // `step.supervisorAnswer` cleared (this only happens transiently if
@@ -1376,7 +1376,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         // `answerMessages.count(1) >= askCalls.count(1)` → emit. Both emit,
         // but for different reasons — pin both paths.
         let step = makeStep(
-            messages: [answerMsg],
+            messages: [answerMessage],
             toolCalls: [ask],
             status: .done,
             needsSupervisorInput: false,
@@ -1472,8 +1472,10 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
         var providerCalls = 0
         let timeline = ActivityFeedBuilder.buildTimeline(
-            steps: steps, run: nil,
-            stepArtifactContentCache: [:], debugModeEnabled: false,
+            input: ActivityFeedBuilder.TimelineInput(
+                steps: steps, run: nil,
+                stepArtifactContentCache: [:], debugModeEnabled: false
+            ),
             askIndex: { _, step in
                 providerCalls += 1
                 return AskCallIndex(toolCalls: step.toolCalls)
@@ -1538,8 +1540,8 @@ final class ActivityFeedBuilderTests: XCTestCase {
         var captured: String?
         var found = false
         for item in result {
-            if case .notification(_, _, .failed(let msg), _, _) = item.item {
-                captured = msg
+            if case .notification(_, _, .failed(let message), _, _) = item.item {
+                captured = message
                 found = true
             }
         }
@@ -1555,9 +1557,9 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
         var found = false
         for item in result {
-            if case .notification(_, _, .failed(let msg), _, _) = item.item {
+            if case .notification(_, _, .failed(let message), _, _) = item.item {
                 found = true
-                XCTAssertNil(msg, "No LLM-error note → errorMessage stays nil (card shows hint)")
+                XCTAssertNil(message, "No LLM-error note → errorMessage stays nil (card shows hint)")
             }
         }
         XCTAssertTrue(found)
@@ -1698,11 +1700,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertNotNil(notifIndex)
 
         // Notification always gets header (roleID == nil)
-        if let idx = notifIndex {
-            XCTAssertTrue(result[idx].showSectionHeader, "Notification should always show header")
+        if let index = notifIndex {
+            XCTAssertTrue(result[index].showSectionHeader, "Notification should always show header")
             // Item after notification should also get header (grouping broken)
-            if idx + 1 < result.count {
-                XCTAssertTrue(result[idx + 1].showSectionHeader,
+            if index + 1 < result.count {
+                XCTAssertTrue(result[index + 1].showSectionHeader,
                               "Item after notification should get header (grouping broken)")
             }
         }
@@ -1833,9 +1835,9 @@ final class ActivityFeedBuilderTests: XCTestCase {
         XCTAssertEqual(result.count, 2, "Plain user message without sourceRole should be filtered")
         assertOrdered(result)
 
-        if case .llmMessage(let msg, _, _, _) = result[0].item { XCTAssertEqual(msg.content, "Visible") }
+        if case .llmMessage(let message, _, _, _) = result[0].item { XCTAssertEqual(message.content, "Visible") }
         else { XCTFail("Expected Visible at 0") }
-        if case .llmMessage(let msg, _, _, _) = result[1].item { XCTAssertEqual(msg.content, "Also visible") }
+        if case .llmMessage(let message, _, _, _) = result[1].item { XCTAssertEqual(message.content, "Also visible") }
         else { XCTFail("Expected Also visible at 1") }
     }
 
@@ -1852,7 +1854,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         ])
         let result = build(steps: [step])
         let contents = result.compactMap { item -> String? in
-            if case .llmMessage(let msg, _, _, _) = item.item { return msg.content }
+            if case .llmMessage(let message, _, _, _) = item.item { return message.content }
             return nil
         }
         XCTAssertTrue(contents.contains("Your previous turn was discarded…"),
@@ -1874,7 +1876,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
         ])
         let result = build(steps: [step])
         let contents = result.compactMap { item -> String? in
-            if case .llmMessage(let msg, _, _, _) = item.item { return msg.content }
+            if case .llmMessage(let message, _, _, _) = item.item { return message.content }
             return nil
         }
         XCTAssertTrue(contents.contains("You replied with text but did not call a tool."),
@@ -1897,7 +1899,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
         // The message with artifact content should be filtered
         let messageContents = result.compactMap { item -> String? in
-            if case .llmMessage(let msg, _, _, _) = item.item { return msg.content }
+            if case .llmMessage(let message, _, _, _) = item.item { return message.content }
             return nil
         }
         XCTAssertFalse(messageContents.contains(artifactContent),
@@ -1921,22 +1923,22 @@ final class ActivityFeedBuilderTests: XCTestCase {
     // MARK: - 10. Streaming
 
     func testStreamingEmptyMessageKept() {
-        let streamingMsgID = UUID()
+        let streamingMessageID = UUID()
         let step = makeStep(messages: [
             makeMessage(content: "Before", at: date(100)),
-            LLMMessage(id: streamingMsgID, createdAt: date(200), role: .assistant, content: ""),
+            LLMMessage(id: streamingMessageID, createdAt: date(200), role: .assistant, content: ""),
             makeMessage(content: "After", at: date(300))
         ])
-        let result = build(steps: [step]) { id in id == streamingMsgID }
+        let result = build(steps: [step]) { id in id == streamingMessageID }
         XCTAssertEqual(result.count, 3)
-        if case .llmMessage(let msg, _, _, _) = result[0].item {
-            XCTAssertEqual(msg.content, "Before")
+        if case .llmMessage(let message, _, _, _) = result[0].item {
+            XCTAssertEqual(message.content, "Before")
         } else { XCTFail("Expected 'Before' at position 0") }
-        if case .llmMessage(let msg, _, _, _) = result[1].item {
-            XCTAssertEqual(msg.content, "After")
+        if case .llmMessage(let message, _, _, _) = result[1].item {
+            XCTAssertEqual(message.content, "After")
         } else { XCTFail("Expected 'After' at position 1") }
-        if case .llmMessage(let msg, _, _, _) = result[2].item {
-            XCTAssertEqual(msg.id, streamingMsgID,
+        if case .llmMessage(let message, _, _, _) = result[2].item {
+            XCTAssertEqual(message.id, streamingMessageID,
                            "Empty streaming preview kept AND pinned to end")
         } else { XCTFail("Expected streaming message at end") }
     }
@@ -1946,24 +1948,24 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// messages can land while the preview is still alive. The live bubble must
     /// stay at the bottom of the feed in that case, not slot back into chronology.
     func testStreamingMessagePinnedToEnd() {
-        let streamingMsgID = UUID()
+        let streamingMessageID = UUID()
         let step = makeStep(messages: [
             makeMessage(content: "First", at: date(100)),
             makeMessage(content: "Third", at: date(300)),
-            LLMMessage(id: streamingMsgID, createdAt: date(200), role: .assistant, content: "Streaming")
+            LLMMessage(id: streamingMessageID, createdAt: date(200), role: .assistant, content: "Streaming")
         ])
-        let result = build(steps: [step]) { id in id == streamingMsgID }
+        let result = build(steps: [step]) { id in id == streamingMessageID }
         XCTAssertEqual(result.count, 3)
 
-        if case .llmMessage(let msg, _, _, _) = result[0].item {
-            XCTAssertEqual(msg.content, "First")
+        if case .llmMessage(let message, _, _, _) = result[0].item {
+            XCTAssertEqual(message.content, "First")
         } else { XCTFail("Expected 'First' at position 0") }
-        if case .llmMessage(let msg, _, _, _) = result[1].item {
-            XCTAssertEqual(msg.content, "Third",
+        if case .llmMessage(let message, _, _, _) = result[1].item {
+            XCTAssertEqual(message.content, "Third",
                            "Non-streaming items keep chronological order")
         } else { XCTFail("Expected 'Third' at position 1") }
-        if case .llmMessage(let msg, _, _, _) = result[2].item {
-            XCTAssertEqual(msg.content, "Streaming",
+        if case .llmMessage(let message, _, _, _) = result[2].item {
+            XCTAssertEqual(message.content, "Streaming",
                            "Streaming message must be pinned to the end")
         } else { XCTFail("Expected streaming message at position 2 (end)") }
     }
@@ -1979,8 +1981,8 @@ final class ActivityFeedBuilderTests: XCTestCase {
         ])
         let result = build(steps: [step]) { id in id == streamingID }
         XCTAssertEqual(result.count, 3)
-        if case .llmMessage(let msg, _, _, _) = result[2].item {
-            XCTAssertEqual(msg.id, streamingID,
+        if case .llmMessage(let message, _, _, _) = result[2].item {
+            XCTAssertEqual(message.id, streamingID,
                            "Streaming preview pinned to end of feed even after newer messages land")
         } else { XCTFail("Streaming bubble should be the last item") }
     }
@@ -2003,11 +2005,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
         let result = build(steps: [stepA, stepB]) { id in id == streamingA || id == streamingB }
         XCTAssertEqual(result.count, 5)
         // Last two items must be the streaming previews, with A before B (earlier start)
-        if case .llmMessage(let msg, _, _, _) = result[3].item {
-            XCTAssertEqual(msg.id, streamingA, "Earlier-started streaming preview comes first within the pinned partition")
+        if case .llmMessage(let message, _, _, _) = result[3].item {
+            XCTAssertEqual(message.id, streamingA, "Earlier-started streaming preview comes first within the pinned partition")
         } else { XCTFail("Expected streamingA at position 3") }
-        if case .llmMessage(let msg, _, _, _) = result[4].item {
-            XCTAssertEqual(msg.id, streamingB, "Later-started streaming preview comes last")
+        if case .llmMessage(let message, _, _, _) = result[4].item {
+            XCTAssertEqual(message.id, streamingB, "Later-started streaming preview comes last")
         } else { XCTFail("Expected streamingB at position 4") }
     }
 
@@ -2025,15 +2027,15 @@ final class ActivityFeedBuilderTests: XCTestCase {
         // While streaming: pinned to end.
         let streaming = build(steps: [step]) { id in id == messageID }
         XCTAssertEqual(streaming.count, 3)
-        if case .llmMessage(let msg, _, _, _) = streaming[2].item {
-            XCTAssertEqual(msg.id, messageID, "Streaming item pinned to end")
+        if case .llmMessage(let message, _, _, _) = streaming[2].item {
+            XCTAssertEqual(message.id, messageID, "Streaming item pinned to end")
         } else { XCTFail("Expected streaming at end") }
 
         // After commit (isStreaming flips false): slots back into chronology.
         let committed = build(steps: [step]) { _ in false }
         XCTAssertEqual(committed.count, 3)
-        if case .llmMessage(let msg, _, _, _) = committed[1].item {
-            XCTAssertEqual(msg.id, messageID, "Committed item slots back to its createdAt position")
+        if case .llmMessage(let message, _, _, _) = committed[1].item {
+            XCTAssertEqual(message.id, messageID, "Committed item slots back to its createdAt position")
         } else { XCTFail("Expected committed item at chronological position 1") }
     }
 
@@ -2068,12 +2070,12 @@ final class ActivityFeedBuilderTests: XCTestCase {
         assertOrdered(result)
 
         // "After meeting" at t=200 should come before "Meeting result" at t=300
-        if case .llmMessage(let msg, _, _, _) = result[1].item {
-            XCTAssertEqual(msg.content, "After meeting")
+        if case .llmMessage(let message, _, _, _) = result[1].item {
+            XCTAssertEqual(message.content, "After meeting")
         } else { XCTFail("Expected 'After meeting' at 1") }
 
-        if case .llmMessage(let msg, let role, _, _) = result[2].item {
-            XCTAssertEqual(msg.content, "Meeting result")
+        if case .llmMessage(let message, let role, _, _) = result[2].item {
+            XCTAssertEqual(message.content, "Meeting result")
             XCTAssertEqual(role, .productManager)
         } else { XCTFail("Expected 'Meeting result' at 2") }
     }
@@ -2630,11 +2632,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
         // Both the `step.supervisorAnswer` field AND the `Supervisor answer: …`
         // LLMMessage are appended in production (see
         // `LLMExecutionService+StepLifecycle.swift:124-128`).
-        let answerMsg = makeMessage(role: .user, content: "Supervisor answer: Proceed",
+        let answerMessage = makeMessage(role: .user, content: "Supervisor answer: Proceed",
                                     at: date(110), sourceContext: .supervisorAnswer)
         let answered = makeStep(
             role: .productManager,
-            messages: [reply, answerMsg],
+            messages: [reply, answerMessage],
             toolCalls: [ask],
             status: .done,
             needsSupervisorInput: false,
@@ -2869,7 +2871,7 @@ final class ActivityFeedBuilderTests: XCTestCase {
             isStreaming: { _ in false }
         )
         let bubbleMessageIDs: Set<UUID> = Set(result.compactMap {
-            if case .llmMessage(let msg, _, _, _) = $0.item { return msg.id }
+            if case .llmMessage(let message, _, _, _) = $0.item { return message.id }
             return nil
         })
         XCTAssertTrue(bubbleMessageIDs.contains(oldReply.id),
@@ -2888,11 +2890,11 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// re-stamp's effect.
     func testCommittedReasoningTurn_groupsWithItsToolCall_despiteConcurrentRole() {
         // UX Researcher reasoning-only turn, committed at turn-END (date 100).
-        let uxMsg = makeMessage(content: "", at: date(100), thinking: "all the reasoning")
+        let uxMessage = makeMessage(content: "", at: date(100), thinking: "all the reasoning")
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                   argumentsJSON: #"{"name":"Research Report"}"#)
         let uxArtifact = makeArtifact(name: "Research Report", at: date(100.8))
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg],
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage],
                               toolCalls: [uxCall], artifacts: [uxArtifact])
 
         // Product Manager runs concurrently; its tool call lands DURING the UX turn.
@@ -2901,16 +2903,16 @@ final class ActivityFeedBuilderTests: XCTestCase {
 
         let items = build(steps: [uxStep, pmStep]).map(\.item)
 
-        guard let msgIdx = items.firstIndex(where: {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMsg.id }
+        guard let messageIndex = items.firstIndex(where: {
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMessage.id }
             return false
         }) else { return XCTFail("UX assistant turn missing from feed") }
-        guard let callIdx = items.firstIndex(where: {
+        guard let callIndex = items.firstIndex(where: {
             if case .toolCall(let c, _, _, _) = $0 { return c.id == uxCall.id }
             return false
         }) else { return XCTFail("UX create_artifact tool call missing from feed") }
 
-        XCTAssertEqual(callIdx, msgIdx + 1,
+        XCTAssertEqual(callIndex, messageIndex + 1,
                        "The committed reasoning turn must sort immediately before its own create_artifact tool call — no concurrent role's item wedged between them")
     }
 
@@ -2924,21 +2926,21 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// regression guard. The guard for the fix is the `TaskMutationServiceTests`
     /// re-stamp tests + `testCommittedReasoningTurn_*` above.
     func testReasoningTurnStampedAtTurnStart_isSplitFromItsToolCall_byConcurrentRole() {
-        let uxMsg = makeMessage(content: "", at: date(20), thinking: "reasoning")  // turn START
+        let uxMessage = makeMessage(content: "", at: date(20), thinking: "reasoning")  // turn START
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),         // turn END
                                   argumentsJSON: #"{"name":"Research Report"}"#)
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg], toolCalls: [uxCall])
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage], toolCalls: [uxCall])
         let pmCall = makeToolCall(name: TN.updateScratchpad, at: date(75))
         let pmStep = makeStep(role: .productManager, toolCalls: [pmCall])
 
         let items = build(steps: [uxStep, pmStep]).map(\.item)
-        let msgIdx = items.firstIndex {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMsg.id }; return false
+        let messageIndex = items.firstIndex {
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMessage.id }; return false
         }!
-        let callIdx = items.firstIndex {
+        let callIndex = items.firstIndex {
             if case .toolCall(let c, _, _, _) = $0 { return c.id == uxCall.id }; return false
         }!
-        XCTAssertGreaterThan(callIdx - msgIdx, 1,
+        XCTAssertGreaterThan(callIndex - messageIndex, 1,
                              "With a turn-START timestamp the concurrent PM item wedges between the bubble and its tool call — the split the commit re-stamp fixes")
     }
 
@@ -2946,28 +2948,28 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// AND the resulting artifact render as three consecutive items, even with a
     /// concurrent role emitting during the turn.
     func testCommittedReasoningTurn_message_toolCall_artifact_areContiguous() {
-        let uxMsg = makeMessage(content: "", at: date(100), thinking: "reasoning")
+        let uxMessage = makeMessage(content: "", at: date(100), thinking: "reasoning")
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                   argumentsJSON: #"{"name":"Research Report"}"#)
         let uxArtifact = makeArtifact(name: "Research Report", at: date(100.8))
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg],
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage],
                               toolCalls: [uxCall], artifacts: [uxArtifact])
         let pmCall = makeToolCall(name: TN.updateScratchpad, at: date(75))
         let pmStep = makeStep(role: .productManager, toolCalls: [pmCall])
 
         let items = build(steps: [uxStep, pmStep]).map(\.item)
-        let msgIdx = items.firstIndex {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMsg.id }; return false
+        let messageIndex = items.firstIndex {
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMessage.id }; return false
         }
-        let callIdx = items.firstIndex {
+        let callIndex = items.firstIndex {
             if case .toolCall(let c, _, _, _) = $0 { return c.id == uxCall.id }; return false
         }
-        let artIdx = items.firstIndex {
+        let artIndex = items.firstIndex {
             if case .artifact(let a, _, _, _) = $0 { return a.id == uxArtifact.id }; return false
         }
-        guard let msgIdx, let callIdx, let artIdx else { return XCTFail("UX turn items missing from feed") }
-        XCTAssertEqual(callIdx, msgIdx + 1, "tool call immediately follows the bubble")
-        XCTAssertEqual(artIdx, msgIdx + 2, "artifact immediately follows the tool call — whole turn contiguous")
+        guard let messageIndex, let callIndex, let artIndex else { return XCTFail("UX turn items missing from feed") }
+        XCTAssertEqual(callIndex, messageIndex + 1, "tool call immediately follows the bubble")
+        XCTAssertEqual(artIndex, messageIndex + 2, "artifact immediately follows the tool call — whole turn contiguous")
     }
 
     /// A content-less, thinking-less turn (e.g. a cancelled/empty commit) must NOT
@@ -2975,14 +2977,14 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// only the tool call it produced shows. Guards against the re-stamp surfacing
     /// empty placeholders.
     func testTrulyEmptyReasoningTurn_isSuppressed_notRenderedAsOrphanBubble() {
-        let emptyMsg = makeMessage(content: "", at: date(100), thinking: nil)
+        let emptyMessage = makeMessage(content: "", at: date(100), thinking: nil)
         let call = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                 argumentsJSON: #"{"name":"Research Report"}"#)
-        let step = makeStep(role: .uxResearcher, messages: [emptyMsg], toolCalls: [call])
+        let step = makeStep(role: .uxResearcher, messages: [emptyMessage], toolCalls: [call])
 
         let items = build(steps: [step]).map(\.item)
         let hasEmptyBubble = items.contains {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == emptyMsg.id }
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == emptyMessage.id }
             return false
         }
         XCTAssertFalse(hasEmptyBubble, "A content-less, thinking-less turn must be suppressed (no orphan bubble)")
@@ -2996,10 +2998,10 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// (before AND after) — guards that the fix isn't accidentally relying on the
     /// concurrent item being earlier than the turn.
     func testCommittedReasoningTurn_groupsWithItsToolCall_concurrentRoleBracketingBothSides() {
-        let uxMsg = makeMessage(content: "", at: date(100), thinking: "reasoning")
+        let uxMessage = makeMessage(content: "", at: date(100), thinking: "reasoning")
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                   argumentsJSON: #"{"name":"Research Report"}"#)
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg], toolCalls: [uxCall])
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage], toolCalls: [uxCall])
 
         // Product Manager emits both BEFORE (75) and AFTER (150) the UX turn.
         let pmBefore = makeToolCall(name: TN.updateScratchpad, at: date(75))
@@ -3007,14 +3009,14 @@ final class ActivityFeedBuilderTests: XCTestCase {
         let pmStep = makeStep(role: .productManager, toolCalls: [pmBefore, pmAfter])
 
         let items = build(steps: [uxStep, pmStep]).map(\.item)
-        let msgIdx = items.firstIndex {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMsg.id }; return false
+        let messageIndex = items.firstIndex {
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMessage.id }; return false
         }
-        let callIdx = items.firstIndex {
+        let callIndex = items.firstIndex {
             if case .toolCall(let c, _, _, _) = $0 { return c.id == uxCall.id }; return false
         }
-        guard let msgIdx, let callIdx else { return XCTFail("UX turn items missing from feed") }
-        XCTAssertEqual(callIdx, msgIdx + 1,
+        guard let messageIndex, let callIndex else { return XCTFail("UX turn items missing from feed") }
+        XCTAssertEqual(callIndex, messageIndex + 1,
                        "UX bubble and its tool call stay adjacent even with concurrent PM activity bracketing the turn on both sides")
     }
 
@@ -3022,25 +3024,25 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// bubble groups with ITS OWN tool call — the turns don't cross-contaminate
     /// after interleave, and the earlier turn fully precedes the later one.
     func testTwoConcurrentReasoningTurns_eachGroupsWithItsOwnToolCall() {
-        let tlMsg = makeMessage(content: "", at: date(90), thinking: "TL reasoning")
+        let tlMessage = makeMessage(content: "", at: date(90), thinking: "TL reasoning")
         let tlCall = makeToolCall(name: TN.createArtifact, at: date(90.4),
                                   argumentsJSON: #"{"name":"Implementation Plan"}"#)
-        let tlStep = makeStep(role: .techLead, messages: [tlMsg], toolCalls: [tlCall])
+        let tlStep = makeStep(role: .techLead, messages: [tlMessage], toolCalls: [tlCall])
 
-        let uxMsg = makeMessage(content: "", at: date(100), thinking: "UX reasoning")
+        let uxMessage = makeMessage(content: "", at: date(100), thinking: "UX reasoning")
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                   argumentsJSON: #"{"name":"Research Report"}"#)
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg], toolCalls: [uxCall])
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage], toolCalls: [uxCall])
 
         let items = build(steps: [tlStep, uxStep]).map(\.item)
-        func mIdx(_ id: UUID) -> Int? {
+        func messageIndexOf(_ id: UUID) -> Int? {
             items.firstIndex { if case .llmMessage(let m, _, _, _) = $0 { return m.id == id }; return false }
         }
-        func cIdx(_ id: UUID) -> Int? {
+        func callIndexOf(_ id: UUID) -> Int? {
             items.firstIndex { if case .toolCall(let c, _, _, _) = $0 { return c.id == id }; return false }
         }
-        guard let tlM = mIdx(tlMsg.id), let tlC = cIdx(tlCall.id),
-              let uxM = mIdx(uxMsg.id), let uxC = cIdx(uxCall.id)
+        guard let tlM = messageIndexOf(tlMessage.id), let tlC = callIndexOf(tlCall.id),
+              let uxM = messageIndexOf(uxMessage.id), let uxC = callIndexOf(uxCall.id)
         else { return XCTFail("turn items missing from feed") }
         XCTAssertEqual(tlC, tlM + 1, "Tech Lead bubble adjacent to its own tool call")
         XCTAssertEqual(uxC, uxM + 1, "UX bubble adjacent to its own tool call")
@@ -3051,22 +3053,22 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// each re-stamped at its own turn-END, render as [msg1, call1, msg2, call2] —
     /// each bubble adjacent to its own tool call, in turn order.
     func testMultipleTurnsInOneStep_eachGroupsWithItsOwnToolCall() {
-        let msg1 = makeMessage(content: "", at: date(90), thinking: "turn 1")
+        let message1 = makeMessage(content: "", at: date(90), thinking: "turn 1")
         let call1 = makeToolCall(name: TN.readFile, at: date(90.4))
-        let msg2 = makeMessage(content: "", at: date(100), thinking: "turn 2")
+        let message2 = makeMessage(content: "", at: date(100), thinking: "turn 2")
         let call2 = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                  argumentsJSON: #"{"name":"Research Report"}"#)
-        let step = makeStep(role: .uxResearcher, messages: [msg1, msg2], toolCalls: [call1, call2])
+        let step = makeStep(role: .uxResearcher, messages: [message1, message2], toolCalls: [call1, call2])
 
         let items = build(steps: [step]).map(\.item)
-        func mIdx(_ id: UUID) -> Int? {
+        func messageIndexOf(_ id: UUID) -> Int? {
             items.firstIndex { if case .llmMessage(let m, _, _, _) = $0 { return m.id == id }; return false }
         }
-        func cIdx(_ id: UUID) -> Int? {
+        func callIndexOf(_ id: UUID) -> Int? {
             items.firstIndex { if case .toolCall(let c, _, _, _) = $0 { return c.id == id }; return false }
         }
-        guard let m1 = mIdx(msg1.id), let c1 = cIdx(call1.id),
-              let m2 = mIdx(msg2.id), let c2 = cIdx(call2.id)
+        guard let m1 = messageIndexOf(message1.id), let c1 = callIndexOf(call1.id),
+              let m2 = messageIndexOf(message2.id), let c2 = callIndexOf(call2.id)
         else { return XCTFail("turn items missing from feed") }
         XCTAssertEqual([m1, c1, m2, c2], [0, 1, 2, 3],
                        "Two turns in one step render as msg1, call1, msg2, call2 — each bubble adjacent to its own tool call")
@@ -3078,22 +3080,22 @@ final class ActivityFeedBuilderTests: XCTestCase {
     /// fix narrows the split window to the turn's own commit→tool-call gap (sub-second
     /// in practice) — it does not guarantee zero interleave.
     func testForeignItemStrictlyInsideTurnGap_doesWedge_documentedLimit() {
-        let uxMsg = makeMessage(content: "", at: date(100), thinking: "reasoning")
+        let uxMessage = makeMessage(content: "", at: date(100), thinking: "reasoning")
         let uxCall = makeToolCall(name: TN.createArtifact, at: date(100.4),
                                   argumentsJSON: #"{"name":"Research Report"}"#)
-        let uxStep = makeStep(role: .uxResearcher, messages: [uxMsg], toolCalls: [uxCall])
+        let uxStep = makeStep(role: .uxResearcher, messages: [uxMessage], toolCalls: [uxCall])
         // PM item lands STRICTLY between the bubble (100) and its tool call (100.4).
         let pmCall = makeToolCall(name: TN.updateScratchpad, at: date(100.2))
         let pmStep = makeStep(role: .productManager, toolCalls: [pmCall])
 
         let items = build(steps: [uxStep, pmStep]).map(\.item)
-        let msgIdx = items.firstIndex {
-            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMsg.id }; return false
+        let messageIndex = items.firstIndex {
+            if case .llmMessage(let m, _, _, _) = $0 { return m.id == uxMessage.id }; return false
         }!
-        let callIdx = items.firstIndex {
+        let callIndex = items.firstIndex {
             if case .toolCall(let c, _, _, _) = $0 { return c.id == uxCall.id }; return false
         }!
-        XCTAssertEqual(callIdx - msgIdx, 2,
+        XCTAssertEqual(callIndex - messageIndex, 2,
                        "A foreign item inside the commit→tool-call gap still sorts between bubble and call — the fix narrows but does not eliminate interleave")
     }
 

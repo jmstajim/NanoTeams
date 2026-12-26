@@ -191,6 +191,24 @@ nonisolated enum TeamTemplateFactory {
         )
     }
 
+    private static let baseFileEditToolIDs: [String] = [
+        ToolNames.readFile, ToolNames.readLines, ToolNames.writeFile,
+        ToolNames.editFile, ToolNames.deleteFile,
+    ]
+    private static let visionAndComputerUseToolIDs: [String] = [
+        ToolNames.analyzeImage,
+        ToolNames.screenCapture, ToolNames.uiClick, ToolNames.uiType,
+        ToolNames.uiKey, ToolNames.uiScroll,
+    ]
+
+    private static func configureSingleRoleTools(
+        _ roles: inout [TeamRoleDefinition],
+        toolIDs: [String]
+    ) {
+        roles[1].toolIDs = toolIDs
+        roles[1].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
+    }
+
     static func startup() -> Team {
         buildTeam(
             name: "Startup",
@@ -203,15 +221,16 @@ nonisolated enum TeamTemplateFactory {
         ) { roles in
             typealias TN = ToolNames
             // SWE depends on Supervisor Task directly and has no teammate tools
-            roles[1].toolIDs = [
-                TN.readFile, TN.readLines, TN.writeFile, TN.editFile, TN.deleteFile,
-                TN.listFiles, TN.search, TN.updateScratchpad,
-                TN.gitAdd, TN.gitCommit,
-                TN.runXcodebuild, TN.runXcodetests,
-                TN.bash, TN.bashOutput,
-                TN.askSupervisor, TN.askSupervisorForm,
-            ]
-            roles[1].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
+            configureSingleRoleTools(
+                &roles,
+                toolIDs: baseFileEditToolIDs + [
+                    TN.listFiles, TN.search, TN.updateScratchpad,
+                    TN.gitAdd, TN.gitCommit,
+                    TN.runXcodebuild, TN.runXcodetests,
+                    TN.bash, TN.bashOutput,
+                    TN.askSupervisor, TN.askSupervisorForm,
+                ]
+            )
         }
     }
 
@@ -256,14 +275,14 @@ nonisolated enum TeamTemplateFactory {
             // Document-focused: files (read + write) + scratchpad + supervisor + vision
             // + computer use (screen control — gated per-action by the permission layer).
             // NO git, xcode, or teammate tools
-            roles[1].toolIDs = [
-                TN.readFile, TN.readLines, TN.writeFile, TN.editFile, TN.deleteFile,
-                TN.listFiles, TN.search,
-                TN.updateScratchpad,
-                TN.askSupervisor, TN.askSupervisorForm, TN.analyzeImage,
-                TN.screenCapture, TN.uiClick, TN.uiType, TN.uiKey, TN.uiScroll,
-            ]
-            roles[1].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
+            configureSingleRoleTools(
+                &roles,
+                toolIDs: baseFileEditToolIDs + [
+                    TN.listFiles, TN.search,
+                    TN.updateScratchpad,
+                    TN.askSupervisor, TN.askSupervisorForm,
+                ] + visionAndComputerUseToolIDs
+            )
         }
     }
 
@@ -312,24 +331,7 @@ nonisolated enum TeamTemplateFactory {
             coordinatorIndex: 1,
             supervisorRequires: [],
             supervisorMode: .manual
-        ) { roles in
-            typealias TN = ToolNames
-            // Full coding kit: files (read + write) + search + scratchpad + git + xcode
-            // + vision + computer use (gated per-action by the permission layer) + supervisor
-            // NO teammate tools (single-role team has no consultations)
-            roles[1].toolIDs = [
-                TN.readFile, TN.readLines, TN.writeFile, TN.editFile, TN.deleteFile,
-                TN.listFiles, TN.search, TN.updateScratchpad,
-                TN.gitStatus, TN.gitDiff, TN.gitLog, TN.gitBranchList,
-                TN.gitAdd, TN.gitCommit, TN.gitCheckout, TN.gitBranch,
-                TN.gitMerge, TN.gitPull, TN.gitStash,
-                TN.runXcodebuild, TN.runXcodetests,
-                TN.bash, TN.bashOutput,
-                TN.askSupervisor, TN.askSupervisorForm, TN.analyzeImage,
-                TN.screenCapture, TN.uiClick, TN.uiType, TN.uiKey, TN.uiScroll,
-            ]
-            roles[1].dependencies.requiredArtifacts = [SystemTemplates.supervisorTaskArtifactName]
-        }
+        )
     }
 
     /// Ids that a template team WILL claim once it is materialised, for the two templates

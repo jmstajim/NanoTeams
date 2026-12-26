@@ -268,17 +268,17 @@ final class RevisionHoldCornerTests: NTMSOrchestratorTestBase, @unchecked Sendab
         makeRoleLive(tid, "peer", engine: engine)
         makeRoleLive(tid, "req", engine: engine)
 
-        let peerMsg = UUID()
-        let reqMsg = UUID()
-        sut.streamingPreviewManager.beginStreaming(stepID: "peer", taskID: tid, messageID: peerMsg, role: .softwareEngineer)
-        sut.streamingPreviewManager.beginStreaming(stepID: "req", taskID: tid, messageID: reqMsg, role: .softwareEngineer)
+        let peerMessage = UUID()
+        let requestMessage = UUID()
+        sut.streamingPreviewManager.beginStreaming(stepID: "peer", taskID: tid, messageID: peerMessage, role: .softwareEngineer)
+        sut.streamingPreviewManager.beginStreaming(stepID: "req", taskID: tid, messageID: requestMessage, role: .softwareEngineer)
 
         await sut.holdDownstreamForRevision(
             taskID: tid, runningRoleIDs: ["peer", "req"], requesterRoleID: "req")
 
-        XCTAssertFalse(sut.streamingPreviewManager.isStreaming(messageID: peerMsg),
+        XCTAssertFalse(sut.streamingPreviewManager.isStreaming(messageID: peerMessage),
                        "Hold must clear the cancelled peer's streaming indicator (no lingering Thinking…)")
-        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: reqMsg),
+        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: requestMessage),
                       "Hold must NOT clear the requester's streaming — its step is still running")
     }
 }

@@ -39,29 +39,15 @@ struct BenchmarkPromptSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                MonoLabel(text: "Benchmark Prompt", rule: true)
+            PromptPreviewSheetHeader(
+                title: "Benchmark Prompt",
+                copyLabel: Self.copyLabel(lastCopy),
+                copyIcon: Self.copyIcon(lastCopy),
+                onCopy: copy,
+                onDone: { dismiss() }
+            )
 
-                Spacer()
-
-                Button {
-                    copy()
-                } label: {
-                    Label(Self.copyLabel(lastCopy), systemImage: Self.copyIcon(lastCopy))
-                        .font(Typography.caption)
-                }
-                .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
-            }
-            .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
-
-            TerminalDivider()
-
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 TerminalSegmentedPicker(
                     selection: $facet,
                     options: Facet.allCases.map { ($0, $0.rawValue) })
@@ -75,25 +61,15 @@ struct BenchmarkPromptSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.s)
-
-            TerminalDivider()
+            .padding(.vertical, Spacing.small)
 
             // Plain `Text` in a `ScrollView`, deliberately: read-only rules out `TextEditor`
             // (CLAUDE.md #27), and an `NSScrollView`-backed representable would drag #50's
             // offscreen-mask trap into a pane that renders 11 000 characters. Selection spans the
             // whole payload because it is one text node rather than a lazy stack of lines.
-            ScrollView {
-                Text(shownText)
-                    .font(Typography.monoCaption)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(Spacing.s)
-            }
+            PromptPreviewOutputPane(text: shownText)
         }
-        .frame(minWidth: 640, minHeight: 480)
-        .background(Colors.surfacePrimary)
-        .fontDesign(.monospaced)
+        .promptPreviewSheetFrame()
         .onChange(of: facet) {
             // The button describes the LAST copy, and after a facet switch that description is
             // about a payload no longer on screen.

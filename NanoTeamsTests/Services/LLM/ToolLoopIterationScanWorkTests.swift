@@ -282,18 +282,18 @@ final class ToolLoopIterationScanWorkTests: XCTestCase {
             RatchetSourceScan.strippingLineComments(try String(contentsOf: url, encoding: .utf8))
         }
         func assertReseedFollows(_ anchor: String, in file: String, within chars: Int) throws {
-            let src = try code(root.appendingPathComponent(file))
-            guard let site = src.range(of: anchor) else {
+            let source = try code(root.appendingPathComponent(file))
+            guard let site = source.range(of: anchor) else {
                 return XCTFail("\(file): `\(anchor)` not found — the shrink site moved; re-aim this pin")
             }
-            let end = src.index(site.upperBound, offsetBy: chars, limitedBy: src.endIndex) ?? src.endIndex
-            XCTAssertTrue(String(src[site.upperBound..<end]).contains(reseed),
+            let end = source.index(site.upperBound, offsetBy: chars, limitedBy: source.endIndex) ?? source.endIndex
+            XCTAssertTrue(String(source[site.upperBound..<end]).contains(reseed),
                           "\(file): `\(anchor)` replaces or shrinks the wire and is not followed "
                               + "by a ring reseed — the loop detector goes blind there")
         }
-        try assertReseedFollows("seedTagCounters(replaying: conversation)",
+        try assertReseedFollows("seedTagCounters(replaying: context.conversation)",
                                 in: "LLMExecutionService+StepLifecycle.swift", within: 700)
-        try assertReseedFollows("repairConversationIfNeeded(&conversation)",
+        try assertReseedFollows("repairConversationIfNeeded(&context.conversation)",
                                 in: "LLMExecutionService+StepLifecycle.swift", within: 700)
         try assertReseedFollows("resetConversationScopedState()",
                                 in: "LLMExecutionService+PlanningPhase.swift", within: 400)
@@ -304,13 +304,13 @@ final class ToolLoopIterationScanWorkTests: XCTestCase {
         // the DEBUG helper, and no reseed sitting somewhere this pin does not know about.
         var callSites = 0
         for url in RatchetSourceScan.swiftFiles(under: root) {
-            let src = try code(url)
-            let hits = src.components(separatedBy: reseed).count - 1
+            let source = try code(url)
+            let hits = source.components(separatedBy: reseed).count - 1
             switch url.lastPathComponent {
             case "LLMExecutionService+StepFlowControl.swift":
                 // The one hit is the declaration `func reseedMessageLoopRing(`, not a call.
                 XCTAssertEqual(hits, 1, "the home of `reseedMessageLoopRing` declares it once and never calls it")
-                XCTAssertEqual(src.components(separatedBy: "func " + reseed).count - 1, 1,
+                XCTAssertEqual(source.components(separatedBy: "func " + reseed).count - 1, 1,
                                "…and that one hit must be the declaration")
             case "LLMExecutionService+TestHelpers.swift":
                 XCTAssertGreaterThan(hits, 0, "the DEBUG helper must route through the production seed")

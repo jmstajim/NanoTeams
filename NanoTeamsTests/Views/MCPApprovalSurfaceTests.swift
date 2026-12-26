@@ -94,7 +94,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         let mine = request(taskID: 1)
         let theirs = request(taskID: 2, stepID: "step_2")
 
-        let shown = MCPApprovalCardList.sortedRequests(
+        let shown = ApprovalCardSupport.sortedRequests(
             for: 1, from: [key(mine): mine, key(theirs): theirs])
 
         XCTAssertEqual(shown.map(\.taskID), [1])
@@ -106,7 +106,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         let older = request(stepID: "a", createdAt: Date(timeIntervalSince1970: 10))
         let newer = request(stepID: "b", createdAt: Date(timeIntervalSince1970: 20))
 
-        let shown = MCPApprovalCardList.sortedRequests(
+        let shown = ApprovalCardSupport.sortedRequests(
             for: 1, from: [key(newer): newer, key(older): older])
 
         XCTAssertEqual(shown.map(\.stepID), ["a", "b"])
@@ -115,8 +115,8 @@ final class MCPApprovalSurfaceTests: XCTestCase {
     func testAnUnknownTaskShowsNothing() {
         let held = request()
 
-        XCTAssertTrue(MCPApprovalCardList.sortedRequests(for: 99, from: [key(held): held]).isEmpty)
-        XCTAssertTrue(MCPApprovalCardList.sortedRequests(for: 1, from: [:]).isEmpty)
+        XCTAssertTrue(ApprovalCardSupport.sortedRequests(for: 99, from: [key(held): held]).isEmpty)
+        XCTAssertTrue(ApprovalCardSupport.sortedRequests(for: 1, from: [TaskStepKey: MCPApprovalRequest]()).isEmpty)
     }
 
     /// Two calls of one tool with different arguments are two decisions, so two cards.
@@ -125,7 +125,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         let second = request(stepID: "b", arguments: #"{"nodeId":"9:9"}"#)
 
         XCTAssertEqual(
-            MCPApprovalCardList.sortedRequests(
+            ApprovalCardSupport.sortedRequests(
                 for: 1, from: [key(first): first, key(second): second]).count,
             2)
     }
@@ -436,7 +436,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         let sizes = try await badgeSizes(chips)
         XCTAssertEqual(oneLine, try XCTUnwrap(sizes.map(\.height).max()), accuracy: 1, "premise: one line is one chip tall")
 
-        for width in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.s] {
+        for width in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.small] {
             let bare = try await chipsSize(fourFalse, note: nil, offered: width)
             let noted = try await chipsSize(fourFalse, note: note, offered: width)
             XCTAssertLessThanOrEqual(bare.width, width + 0.5, "the chips row is \(bare.width) pt in \(width)")
@@ -656,7 +656,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         XCTAssertEqual(always, "Always allow")
         for (offerAlways, labels) in [(false, ["Allow", "Deny"]), (true, ["Allow", "Deny", always])] {
             let alone = try await aloneButtonSizes(labels)
-            for width: CGFloat in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.s] {
+            for width: CGFloat in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.small] {
                 let frames = await cardLayout(request(offerAlways: offerAlways), width: width)
                 let card = try XCTUnwrap(frames["card"], "the card was laid out at \(width)")
                 XCTAssertLessThanOrEqual(card.width, width + 0.5, "the card is \(card.width) pt in \(width)")
@@ -692,7 +692,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
         XCTAssertEqual(mid.allow.minY, mid.deny.minY, accuracy: 0.5, "at 320 Allow and Deny share a row")
         XCTAssertGreaterThanOrEqual(mid.always.minY, mid.allow.maxY, "and the grant goes below them")
 
-        let narrow = try await rows(at: WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.s)
+        let narrow = try await rows(at: WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.small)
         XCTAssertGreaterThanOrEqual(narrow.deny.minY, narrow.allow.maxY, "at 184 one button per line")
         XCTAssertGreaterThanOrEqual(narrow.always.minY, narrow.deny.maxY)
     }
@@ -885,7 +885,7 @@ final class MCPApprovalSurfaceTests: XCTestCase {
     /// The MCP approval card draws the "Ask AI" button inside the card at both 320 pt and 184 pt.
     func testTheMCPCardDrawsAskAIBesideAllowAndDeny() async throws {
         for offerAlways in [false, true] {
-            for width: CGFloat in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.s] {
+            for width: CGFloat in [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.small] {
                 let frames = await cardLayout(request(offerAlways: offerAlways), width: width)
                 let card = try XCTUnwrap(frames["card"], "the card was laid out at \(width)")
                 let askAI = try XCTUnwrap(

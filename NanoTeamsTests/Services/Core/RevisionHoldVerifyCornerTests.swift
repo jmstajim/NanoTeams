@@ -160,17 +160,17 @@ final class RevisionHoldVerifyCornerTests: NTMSOrchestratorTestBase, @unchecked 
 
         // A single real step, with a live streaming preview registered for it.
         await seedRun(tid, steps: [(id: "alive", status: .running)])
-        let liveMsg = UUID()
+        let liveMessage = UUID()
         sut.streamingPreviewManager.beginStreaming(
-            stepID: "alive", taskID: tid, messageID: liveMsg, role: .softwareEngineer)
-        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: liveMsg),
+            stepID: "alive", taskID: tid, messageID: liveMessage, role: .softwareEngineer)
+        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: liveMessage),
                       "Precondition: the unrelated step must be streaming")
 
         let adapter = TaskEngineStoreAdapter(orchestrator: sut, taskID: tid)
         // Reset a stepID that does NOT exist in the run.
         await adapter.resetStepForRevision(stepID: "missing")
 
-        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: liveMsg),
+        XCTAssertTrue(sut.streamingPreviewManager.isStreaming(messageID: liveMessage),
                       "resetStepForRevision on a missing stepID must not clear another step's live streaming preview")
     }
 

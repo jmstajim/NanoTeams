@@ -96,7 +96,7 @@ final class PlanningScratchpadCardTests: XCTestCase {
             resultJSON: #"{"data":{"content_length":489,"updated":true},"ok":true}"#,
             isError: false
         )
-        let thinkingMsg = LLMMessage(
+        let thinkingMessage = LLMMessage(
             createdAt: MonotonicClock.shared.now(),
             role: .assistant,
             content: "",
@@ -108,7 +108,7 @@ final class PlanningScratchpadCardTests: XCTestCase {
             title: "Code Reviewer Step",
             status: .done,
             toolCalls: [scratchpadCall],
-            llmConversation: [thinkingMsg]
+            llmConversation: [thinkingMessage]
         )
 
         let items = ActivityFeedBuilder.buildTimelineItems(
@@ -151,17 +151,17 @@ final class PlanningScratchpadCardTests: XCTestCase {
     func testActivityFeed_thinkingBubbleAndScratchpadCard_bothPresent_thinkingFirst() {
         let thinkingAt = MonotonicClock.shared.now()
         let callAt = MonotonicClock.shared.now()  // strictly later (monotonic)
-        let thinkingMsg = LLMMessage(createdAt: thinkingAt, role: .assistant, content: "",
+        let thinkingMessage = LLMMessage(createdAt: thinkingAt, role: .assistant, content: "",
                                      thinking: "I will start by creating a plan.")
         let call = StepToolCall(createdAt: callAt, name: ToolNames.updateScratchpad,
                                 argumentsJSON: #"{"content":"1. plan"}"#)
-        let items = buildTimeline(step: stepWith(toolCalls: [call], messages: [thinkingMsg]))
+        let items = buildTimeline(step: stepWith(toolCalls: [call], messages: [thinkingMessage]))
 
         var sawThinkingMessage = false
         var thinkingIndex: Int?
         var cardIndex: Int?
         for (i, tagged) in items.enumerated() {
-            if case .llmMessage(let msg, _, _, _) = tagged.item, msg.id == thinkingMsg.id {
+            if case .llmMessage(let message, _, _, _) = tagged.item, message.id == thinkingMessage.id {
                 sawThinkingMessage = true
                 thinkingIndex = i
             }

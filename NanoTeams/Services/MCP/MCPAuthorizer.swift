@@ -64,9 +64,9 @@ nonisolated struct NoAuthorizer: MCPAuthorizer {
         switch status {
         case 401:
             return .missingCredential(reason: Self.detail(
-                "This server asks for a credential and none is configured.", wwwAuthenticate))
+                "This server asks for a credential and none is configured.", challenge: wwwAuthenticate))
         case 403:
-            return .forbidden(reason: Self.detail("This server refused the request.", wwwAuthenticate))
+            return .forbidden(reason: Self.detail("This server refused the request.", challenge: wwwAuthenticate))
         default:
             return nil
         }
@@ -76,7 +76,7 @@ nonisolated struct NoAuthorizer: MCPAuthorizer {
     /// reaches the model through the error message), scrubbed of `credentials` BEFORE it is
     /// cut — a challenge can quote the very token it refused.
     static func detail(
-        _ lead: String, _ challenge: String?, credentials: MCPRedaction.Credentials = .none
+        _ lead: String, challenge: String?, credentials: MCPRedaction.Credentials = .none
     ) -> String {
         guard let challenge, !challenge.isEmpty else { return lead }
         return "\(lead) The server replied: \(credentials.excerpt(MCPTextSanitizer.singleLine(challenge), limit: 200))"
@@ -179,14 +179,14 @@ nonisolated struct StaticBearerAuthorizer: MCPAuthorizer {
         guard status == 401 else {
             return .forbidden(reason: NoAuthorizer.detail(
                 "The saved token is not allowed to do this. A read-only token cannot reach every tool.",
-                wwwAuthenticate, credentials: credentials))
+                challenge: wwwAuthenticate, credentials: credentials))
         }
         let hasCredential = bearerKey.map { nonEmptySecret(forKey: $0) != nil } ?? false
         return hasCredential
             ? .rejectedCredential(reason: NoAuthorizer.detail(
-                "The server rejected the saved token.", wwwAuthenticate, credentials: credentials))
+                "The server rejected the saved token.", challenge: wwwAuthenticate, credentials: credentials))
             : .missingCredential(reason: NoAuthorizer.detail(
-                "This server asks for a token and none is saved.", wwwAuthenticate, credentials: credentials))
+                "This server asks for a token and none is saved.", challenge: wwwAuthenticate, credentials: credentials))
     }
 }
 

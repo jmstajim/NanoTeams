@@ -61,7 +61,7 @@ struct NotificationItemView: View {
 
             content()
                 .padding(.vertical, Spacing.xsPlus)
-                .padding(.leading, Spacing.s)
+                .padding(.leading, Spacing.small)
                 .padding(.trailing, Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(

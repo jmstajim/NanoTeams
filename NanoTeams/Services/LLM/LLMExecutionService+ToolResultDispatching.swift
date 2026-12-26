@@ -68,198 +68,27 @@ extension LLMExecutionService {
     ) async -> Bool {
         let lifecycle = delegate?.currentFolderLifecycle
         let started = ContinuousClock.now
-        // The single `{"ok":…}` envelope shown to the LLM and (when reflected)
-        // the card. `cardJSON == nil` leaves the `pending` placeholder untouched
-        // (delegation success → graph layers). Attribution-bearing tools also
-        // carry `bubbleText` + `attributionRole`/`attributionContext` for the feed bubble.
-        var llmEnvelope = ""
-        var cardJSON: String?
-        var cardIsError = false
-        var attributionRole: Role?
-        var attributionContext: MessageSourceContext?
-        var bubbleText: String?
-
-        // Attribution-bearing handlers return prose + success flag; wrap into a
-        // single success/failure envelope used for BOTH the card and the LLM.
-        func reflectAttribution(_ reply: CollaborationReply, role: Role, context: MessageSourceContext) {
-            let env = reply.succeeded
-                ? buildCollaborationToolResult(toolName: result.toolName, response: reply.text)
-                : buildCollaborationErrorResult(toolName: result.toolName, message: reply.text)
-            llmEnvelope = env
-            cardJSON = env
-            cardIsError = !reply.succeeded
-            bubbleText = reply.text
-            attributionRole = role
-            attributionContext = context
-        }
-
-        // Delegation / Autovisor handlers already return a `{"ok":…}` envelope —
-        // use it directly (no double-wrap). Autovisor reflects always (its only
-        // surface); delegation reflects only on failure (success → graph layers).
-        func reflectEnvelope(_ env: String) {
-            llmEnvelope = env
-            cardJSON = env
-            cardIsError = envelopeStatus(env) == .failure
-        }
-
-        switch result.signal {
-        case .teammateConsultation(let id, let question, let context):
-            let reply = await handleTeammateConsultation(
-                stepID: stepID,
-                consultedRoleID: id,
-                question: question,
-                context: context,
-                requestingRole: roleForMessage,
-                task: task,
-                runIndex: runIndex,
-                stepIndex: stepIndex,
-                client: client,
-                config: config,
-                networkLogger: networkLogger
-            )
-            reflectAttribution(reply, role: Role.builtInRole(for: id) ?? .custom(id: id), context: .consultation)
-
-        case .teamMeeting(let topic, let participants, let context):
-            let reply = await handleTeamMeeting(
-                stepID: stepID,
-                topic: topic,
-                participantIDs: participants,
-                context: context,
-                initiatingRole: roleForMessage,
-                initiatorSeat: .speaks,
-                task: task,
-                runIndex: runIndex,
-                stepIndex: stepIndex,
-                client: client,
-                config: config,
-                networkLogger: networkLogger
-            )
-            // The meeting result is attributed to the same coordinator the runtime
-            // used for the meeting itself — the team's coordinator (the initiator
-            // stands in only for a fixture with no team).
-            let chair = effectiveCoordinator(
-                team: resolveTeam(task: task), initiator: roleForMessage,
-                requesterRoleID: stepID, seat: .speaks, targetRoleID: nil)
-            if case .chair(let chairRole) = chair {
-                reflectAttribution(reply, role: chairRole, context: .meeting)
-            }
-
-        case .changeRequest(let targetRoleID, let changes, let reasoning):
-            let reply = await handleChangeRequest(
-                stepID: stepID,
-                targetRoleID: targetRoleID,
-                changes: changes,
-                reasoning: reasoning,
-                requestingRole: roleForMessage,
-                task: task,
-                runIndex: runIndex,
-                stepIndex: stepIndex,
-                client: client,
-                config: config,
-                networkLogger: networkLogger
-            )
-            reflectAttribution(reply, role: roleForMessage, context: .changeRequest)
-
-        case .delegateToTeam(let teamID, let taskBrief):
-            reflectEnvelope(await handleDelegateToTeam(
-                stepID: stepID,
-                teamIDRaw: teamID,
-                taskBrief: taskBrief,
-                initiatingRole: roleForMessage,
-                task: task,
-                runIndex: runIndex,
-                stepIndex: stepIndex,
-                client: client,
-                config: config,
-                networkLogger: networkLogger
-            ))
-
-        case .cancelDelegation(let childTaskID, let reason):
-            reflectEnvelope(await handleCancelDelegation(
-                stepID: stepID,
-                taskID: task.id,
-                childTaskID: childTaskID,
-                reason: reason
-            ))
-
-        case .resumeDelegation(let childTaskID):
-            reflectEnvelope(await handleResumeDelegation(
-                stepID: stepID,
-                childTaskID: childTaskID,
-                initiatingRole: roleForMessage,
-                task: task,
-                client: client,
-                config: config
-            ))
-
-        case .forwardToTeam(let childTaskID, let message):
-            reflectEnvelope(await handleForwardToTeam(
-                stepID: stepID,
-                childTaskID: childTaskID,
-                message: message,
-                initiatingRole: roleForMessage,
-                task: task,
-                client: client,
-                config: config
-            ))
-
-        // MARK: Autovisor management tools (no attribution turn — the manager's
-        // own activity feed renders these; the result is a plain JSON envelope).
-        case .listTasks,
-             .taskStatus,
-             .createManagedTask,
-             .controlTask,
-             .manageRole,
-             .answerTaskQuestion,
-             .messageTask,
-             .scheduleTask,
-             .setWorkFolderContext,
-             .waitForEvents:
-            if let command = AutovisorCommand(signal: result.signal) {
-                let executor = AutovisorCommandExecutor(executionService: self, delegate: delegate)
-                reflectEnvelope(await executor.execute(
-                    command,
-                    as: .builtInManager,
-                    stepID: stepID,
-                    taskID: task.id,
-                    within: lifecycle
-                ))
-            } else {
-                // `AutovisorCommand(signal:)` maps every signal this arm lists; nil means the two
-                // drifted. Same answer as the `default:` arm below — never a blank tool result.
-                assertionFailure("AutovisorCommand(signal:) has no command for \(String(describing: result.signal))")
-                reflectEnvelope(buildCollaborationErrorResult(
-                    toolName: result.toolName, message: "Unhandled collaboration signal."))
-            }
-
-        default:
-            // Unhandled collaboration signal — `processToolResults` routed it
-            // here but no `case` matched (the routing predicate drifted from this
-            // switch). Crash in DEBUG so the missing case is loud during
-            // development; in release, fail loudly with an honest `{ok:false}`
-            // envelope (red card + clear LLM signal) instead of shipping a blank
-            // tool result.
-            assertionFailure("appendCollaborationResult missing case for \(String(describing: result.signal))")
-            reflectEnvelope(buildCollaborationErrorResult(
-                toolName: result.toolName, message: "Unhandled collaboration signal."))
-        }
-
-        // The handler's placeholder warnings — an argument the runtime renamed or ignored
-        // (`ToolArgumentVocabulary`) — ride the reply that replaces it, on the wire and in the
-        // persisted message alike.
-        llmEnvelope = Self.appendingRepairNote(
-            result.argumentRepairNote, to: carryingWarnings(from: result.outputJSON, into: llmEnvelope))
+        var outcome = await dispatchCollaborationSignal(
+            result: result,
+            roleForMessage: roleForMessage,
+            stepID: stepID,
+            task: task,
+            runIndex: runIndex,
+            stepIndex: stepIndex,
+            client: client,
+            config: config,
+            networkLogger: networkLogger,
+            lifecycle: lifecycle
+        )
+        outcome.llmEnvelope = Self.appendingRepairNote(
+            result.argumentRepairNote,
+            to: carryingWarnings(from: result.outputJSON, into: outcome.llmEnvelope))
         let wireEnvelope = WireToolOutputGuard.clampIfNeeded(
-            toolName: result.toolName, outputJSON: llmEnvelope)
+            toolName: result.toolName, outputJSON: outcome.llmEnvelope)
 
-        // In-memory tool result for THIS live iteration — unconditional so the
-        // assistant tool_call always has a matching tool result (chain protocol).
         conversationMessages.append(ChatMessage(
             role: .tool, content: wireEnvelope, toolCallID: result.providerID
         ))
-
-        // Durable persistence: card reflect + persisted tool message + attribution
-        // bubble in one atomic mutateTask, gated by the step's registration and its lifecycle.
         await commitCollaborationOutcome(
             stepID: stepID,
             taskID: task.id,
@@ -267,12 +96,12 @@ extension LLMExecutionService {
             toolCallID: toolCallID,
             toolName: result.toolName,
             argumentsJSON: result.argumentsJSON,
-            llmEnvelope: llmEnvelope,
-            cardJSON: cardJSON,
-            cardIsError: cardIsError,
-            attributionRole: attributionRole,
-            attributionContext: attributionContext,
-            bubbleText: bubbleText
+            llmEnvelope: outcome.llmEnvelope,
+            cardJSON: outcome.cardJSON,
+            cardIsError: outcome.cardIsError,
+            attributionRole: outcome.attributionRole,
+            attributionContext: outcome.attributionContext,
+            bubbleText: outcome.bubbleText
         )
         if ToolRuntime.isDeferredFinalizedSignal(result.signal) {
             let resolvedRunID = task.runs.indices.contains(runIndex)
@@ -283,12 +112,177 @@ extension LLMExecutionService {
                 runID: resolvedRunID,
                 toolName: result.toolName,
                 argumentsJSON: result.argumentsJSON,
-                resultJSON: llmEnvelope,
-                isError: cardIsError,
+                resultJSON: outcome.llmEnvelope,
+                isError: outcome.cardIsError,
                 durationMS: (ContinuousClock.now - started).milliseconds
             )
         }
-        return cardIsError
+        return outcome.cardIsError
+    }
+
+    private struct CollaborationDispatchOutcome {
+        var llmEnvelope = ""
+        var cardJSON: String?
+        var cardIsError = false
+        var attributionRole: Role?
+        var attributionContext: MessageSourceContext?
+        var bubbleText: String?
+
+        static func attribution(
+            _ reply: CollaborationReply,
+            toolName: String,
+            role: Role,
+            context: MessageSourceContext,
+            buildSuccess: (String, String) -> String,
+            buildFailure: (String, String) -> String
+        ) -> CollaborationDispatchOutcome {
+            let envelope = reply.succeeded
+                ? buildSuccess(toolName, reply.text)
+                : buildFailure(toolName, reply.text)
+            return CollaborationDispatchOutcome(
+                llmEnvelope: envelope,
+                cardJSON: envelope,
+                cardIsError: !reply.succeeded,
+                attributionRole: role,
+                attributionContext: context,
+                bubbleText: reply.text
+            )
+        }
+
+        static func envelope(_ text: String, isError: Bool) -> CollaborationDispatchOutcome {
+            CollaborationDispatchOutcome(llmEnvelope: text, cardJSON: text, cardIsError: isError)
+        }
+    }
+
+    private func dispatchCollaborationSignal(
+        result: ToolExecutionResult,
+        roleForMessage: Role,
+        stepID: String,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?,
+        lifecycle: WorkFolderLifecycle?
+    ) async -> CollaborationDispatchOutcome {
+        if let attributed = await dispatchAttributedCollaborationSignal(
+            result: result, roleForMessage: roleForMessage, stepID: stepID,
+            task: task, runIndex: runIndex, stepIndex: stepIndex,
+            client: client, config: config, networkLogger: networkLogger) {
+            return attributed
+        }
+        let envelope = await dispatchEnvelopeCollaborationSignal(
+            result: result, roleForMessage: roleForMessage, stepID: stepID,
+            task: task, runIndex: runIndex, stepIndex: stepIndex,
+            client: client, config: config, networkLogger: networkLogger,
+            lifecycle: lifecycle)
+        return .envelope(envelope, isError: envelopeStatus(envelope) == .failure)
+    }
+
+    private func dispatchAttributedCollaborationSignal(
+        result: ToolExecutionResult,
+        roleForMessage: Role,
+        stepID: String,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> CollaborationDispatchOutcome? {
+        switch result.signal {
+        case .teammateConsultation(let id, let question, let context):
+            let reply = await handleTeammateConsultation(
+                stepID: stepID, consultedRoleID: id, question: question, context: context,
+                requestingRole: roleForMessage, task: task, runIndex: runIndex, stepIndex: stepIndex,
+                client: client, config: config, networkLogger: networkLogger)
+            return .attribution(
+                reply, toolName: result.toolName,
+                role: Role.builtInRole(for: id) ?? .custom(id: id), context: .consultation,
+                buildSuccess: buildCollaborationToolResult, buildFailure: buildCollaborationErrorResult)
+        case .teamMeeting(let topic, let participants, let context):
+            let reply = await handleTeamMeeting(
+                stepID: stepID, topic: topic, participantIDs: participants, context: context,
+                initiatingRole: roleForMessage, initiatorSeat: .speaks, task: task,
+                runIndex: runIndex, stepIndex: stepIndex,
+                client: client, config: config, networkLogger: networkLogger)
+            let chair = effectiveCoordinator(
+                team: resolveTeam(task: task), initiator: roleForMessage,
+                requesterRoleID: stepID, seat: .speaks, targetRoleID: nil)
+            guard case .chair(let chairRole) = chair else {
+                return CollaborationDispatchOutcome()
+            }
+            return .attribution(
+                reply, toolName: result.toolName, role: chairRole, context: .meeting,
+                buildSuccess: buildCollaborationToolResult, buildFailure: buildCollaborationErrorResult)
+        case .changeRequest(let targetRoleID, let changes, let reasoning):
+            let reply = await handleChangeRequest(
+                stepID: stepID, targetRoleID: targetRoleID, changes: changes, reasoning: reasoning,
+                requestingRole: roleForMessage, task: task, runIndex: runIndex, stepIndex: stepIndex,
+                client: client, config: config, networkLogger: networkLogger)
+            return .attribution(
+                reply, toolName: result.toolName, role: roleForMessage, context: .changeRequest,
+                buildSuccess: buildCollaborationToolResult, buildFailure: buildCollaborationErrorResult)
+        default:
+            return nil
+        }
+    }
+
+    private func dispatchEnvelopeCollaborationSignal(
+        result: ToolExecutionResult,
+        roleForMessage: Role,
+        stepID: String,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?,
+        lifecycle: WorkFolderLifecycle?
+    ) async -> String {
+        switch result.signal {
+        case .delegateToTeam(let teamID, let taskBrief):
+            return await handleDelegateToTeam(
+                stepID: stepID, teamIDRaw: teamID, taskBrief: taskBrief,
+                initiatingRole: roleForMessage, task: task, runIndex: runIndex, stepIndex: stepIndex,
+                client: client, config: config, networkLogger: networkLogger)
+        case .cancelDelegation(let childTaskID, let reason):
+            return await handleCancelDelegation(
+                stepID: stepID, taskID: task.id, childTaskID: childTaskID, reason: reason)
+        case .resumeDelegation(let childTaskID):
+            return await handleResumeDelegation(
+                stepID: stepID, childTaskID: childTaskID, initiatingRole: roleForMessage,
+                task: task, client: client, config: config)
+        case .forwardToTeam(let childTaskID, let message):
+            return await handleForwardToTeam(
+                stepID: stepID, childTaskID: childTaskID, message: message,
+                initiatingRole: roleForMessage, task: task, client: client, config: config)
+        case .listTasks, .taskStatus, .createManagedTask, .controlTask, .manageRole,
+             .answerTaskQuestion, .messageTask, .scheduleTask, .setWorkFolderContext, .waitForEvents:
+            return await executeAutovisorSignal(
+                result: result, stepID: stepID, taskID: task.id, lifecycle: lifecycle)
+        default:
+            assertionFailure("appendCollaborationResult missing case for \(String(describing: result.signal))")
+            return buildCollaborationErrorResult(
+                toolName: result.toolName, message: "Unhandled collaboration signal.")
+        }
+    }
+
+    private func executeAutovisorSignal(
+        result: ToolExecutionResult,
+        stepID: String,
+        taskID: Int,
+        lifecycle: WorkFolderLifecycle?
+    ) async -> String {
+        guard let command = AutovisorCommand(signal: result.signal) else {
+            assertionFailure("AutovisorCommand(signal:) has no command for \(String(describing: result.signal))")
+            return buildCollaborationErrorResult(
+                toolName: result.toolName, message: "Unhandled collaboration signal.")
+        }
+        let executor = AutovisorCommandExecutor(executionService: self, delegate: delegate)
+        return await executor.execute(
+            command, as: .builtInManager, stepID: stepID, taskID: taskID, within: lifecycle)
     }
 
     /// Commits a collaboration outcome's three feed surfaces — the reflected card
@@ -326,15 +320,15 @@ extension LLMExecutionService {
         let toolCallContent = ConversationRepairService.cleanHarmonyTokens(
             TaskMutationService.toolResultComposite(
                 toolName: toolName, argumentsJSON: argumentsJSON, resultJSON: llmEnvelope))
-        let toolMsg = toolCallContent.isEmpty
+        let toolMessage = toolCallContent.isEmpty
             ? nil
             : LLMMessage(role: .tool, content: toolCallContent)
 
-        var bubbleMsg: LLMMessage?
+        var bubbleMessage: LLMMessage?
         if let attributionRole, let attributionContext, let bubbleText {
             let cleaned = ConversationRepairService.cleanHarmonyTokens(bubbleText)
             if !cleaned.isEmpty {
-                bubbleMsg = LLMMessage(
+                bubbleMessage = LLMMessage(
                     role: .user, content: cleaned,
                     sourceRole: attributionRole, sourceContext: attributionContext
                 )
@@ -352,8 +346,8 @@ extension LLMExecutionService {
                     in: &task
                 )
             }
-            if let toolMsg { TaskMutationService.appendLLMMessage(toolMsg, to: stepID, in: &task) }
-            if let bubbleMsg { TaskMutationService.appendLLMMessage(bubbleMsg, to: stepID, in: &task) }
+            if let toolMessage { TaskMutationService.appendLLMMessage(toolMessage, to: stepID, in: &task) }
+            if let bubbleMessage { TaskMutationService.appendLLMMessage(bubbleMessage, to: stepID, in: &task) }
         }
     }
 
@@ -756,48 +750,10 @@ nonisolated enum WireToolOutputGuard {
         let metaBytes = encodeJSON(meta)?.utf8.count ?? 512
         let payloadBudget = max(256, (limitBytes - metaBytes - 512) * 3 / 4)
 
-        if var dataDict = dict["data"] as? [String: Any] {
-            let stringKeys = dataDict.keys.sorted().filter { dataDict[$0] is String }
-            let totalStringBytes = stringKeys.reduce(0) {
-                $0 + ((dataDict[$1] as? String)?.utf8.count ?? 0)
-            }
-            if totalStringBytes > payloadBudget, totalStringBytes > 0 {
-                for key in stringKeys {
-                    guard let value = dataDict[key] as? String else { continue }
-                    let bytes = value.utf8.count
-                    let share = max(128, payloadBudget * bytes / totalStringBytes)
-                    if bytes > share {
-                        dataDict[key] = excerptHeadAndTail(value, maxUTF8Bytes: share)
-                    }
-                }
-                dict["data"] = dataDict
-            }
-            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
-                return encoded
-            }
-            // Non-string massive payload inside `data` (e.g. large array/object): excerpt serialized `data`.
-            if let rawDataJSON = encodeJSON(dataDict) {
-                let shrunk = excerptHeadAndTail(rawDataJSON, maxUTF8Bytes: payloadBudget)
-                dict["data"] = ["excerpt": shrunk]
-                if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
-                    return encoded
-                }
-            }
-        } else if let dataString = dict["data"] as? String {
-            dict["data"] = excerptHeadAndTail(dataString, maxUTF8Bytes: payloadBudget)
-            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
-                return encoded
-            }
-        } else if let content = dict["content"] as? String {
-            dict["content"] = excerptHeadAndTail(content, maxUTF8Bytes: payloadBudget)
-            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
-                return encoded
-            }
-        } else if let response = dict["response"] as? String {
-            dict["response"] = excerptHeadAndTail(response, maxUTF8Bytes: payloadBudget)
-            if let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes {
-                return encoded
-            }
+        if let encoded = tryClampEnvelopePayload(
+            &dict, payloadBudget: payloadBudget, limitBytes: limitBytes)
+        {
+            return encoded
         }
 
         return makeFallbackEnvelope(
@@ -805,6 +761,64 @@ nonisolated enum WireToolOutputGuard {
             rawText: originalOutput,
             warning: warning,
             limitBytes: limitBytes)
+    }
+
+    private static func tryClampEnvelopePayload(
+        _ dict: inout [String: Any], payloadBudget: Int, limitBytes: Int
+    ) -> String? {
+        if let dataDict = dict["data"] as? [String: Any] {
+            return tryClampDataDictionary(
+                dataDict, in: &dict, payloadBudget: payloadBudget, limitBytes: limitBytes)
+        }
+        for key in ["data", "content", "response"] {
+            if let text = dict[key] as? String {
+                dict[key] = excerptHeadAndTail(text, maxUTF8Bytes: payloadBudget)
+                return encodedIfWithinLimit(dict, limitBytes: limitBytes)
+            }
+        }
+        return nil
+    }
+
+    private static func tryClampDataDictionary(
+        _ initialData: [String: Any],
+        in dict: inout [String: Any],
+        payloadBudget: Int,
+        limitBytes: Int
+    ) -> String? {
+        let clampedData = clampStringFields(in: initialData, payloadBudget: payloadBudget)
+        dict["data"] = clampedData
+        if let encoded = encodedIfWithinLimit(dict, limitBytes: limitBytes) {
+            return encoded
+        }
+        // Non-string massive payload inside `data` (e.g. large array/object): excerpt serialized `data`.
+        guard let rawDataJSON = encodeJSON(clampedData) else { return nil }
+        dict["data"] = ["excerpt": excerptHeadAndTail(rawDataJSON, maxUTF8Bytes: payloadBudget)]
+        return encodedIfWithinLimit(dict, limitBytes: limitBytes)
+    }
+
+    private static func clampStringFields(
+        in dataDict: [String: Any], payloadBudget: Int
+    ) -> [String: Any] {
+        var clamped = dataDict
+        let stringKeys = clamped.keys.sorted().filter { clamped[$0] is String }
+        let totalStringBytes = stringKeys.reduce(0) {
+            $0 + ((clamped[$1] as? String)?.utf8.count ?? 0)
+        }
+        guard totalStringBytes > payloadBudget, totalStringBytes > 0 else { return clamped }
+        for key in stringKeys {
+            guard let value = clamped[key] as? String else { continue }
+            let bytes = value.utf8.count
+            let share = max(128, payloadBudget * bytes / totalStringBytes)
+            if bytes > share {
+                clamped[key] = excerptHeadAndTail(value, maxUTF8Bytes: share)
+            }
+        }
+        return clamped
+    }
+
+    private static func encodedIfWithinLimit(_ dict: [String: Any], limitBytes: Int) -> String? {
+        guard let encoded = encodeJSON(dict), encoded.utf8.count <= limitBytes else { return nil }
+        return encoded
     }
 
     private static func makeFallbackEnvelope(
@@ -880,11 +894,11 @@ nonisolated enum WireToolOutputGuard {
         var bytes = 0
         var start = text.endIndex
         while start > text.startIndex {
-            let prev = text.index(before: start)
-            let charBytes = text[prev..<start].utf8.count
+            let previous = text.index(before: start)
+            let charBytes = text[previous..<start].utf8.count
             if bytes + charBytes > maxBytes { break }
             bytes += charBytes
-            start = prev
+            start = previous
         }
         return String(text[start...])
     }

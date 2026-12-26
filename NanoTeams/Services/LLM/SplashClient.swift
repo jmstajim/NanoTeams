@@ -38,19 +38,6 @@ nonisolated struct SplashClient: LLMClient, OpenAIChatStreamPolicy {
 
     // MARK: - Chat
 
-    func streamChat(
-        config: LLMConfig,
-        messages: [ChatMessage],
-        tools: [ToolSchema],
-        logger: NetworkLogger? = nil,
-        stepID: String? = nil,
-        roleName: String? = nil
-    ) -> AsyncThrowingStream<StreamEvent, Error> {
-        OpenAIChatStreamRunner.stream(
-            policy: self, config: config, messages: messages, tools: tools,
-            logger: logger, stepID: stepID, roleName: roleName)
-    }
-
     /// The request this client sends, on the wire the request calls for.
     static func buildRequest(
         config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
@@ -88,12 +75,6 @@ nonisolated struct SplashClient: LLMClient, OpenAIChatStreamPolicy {
         }
         config.modelName = model.suggestedName
         return nil
-    }
-
-    func chatRequest(
-        config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
-    ) -> OpenAIChatWire.ChatCompletionRequest {
-        Self.buildRequest(config: config, messages: messages, tools: tools)
     }
 
     func error(forHTTP failure: OpenAIChatHTTPFailure, config: LLMConfig) async -> Error {

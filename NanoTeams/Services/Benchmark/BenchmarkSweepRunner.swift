@@ -412,50 +412,20 @@ final class BenchmarkSweepRunner {
     // MARK: - The loop
 
     private func runLoop(resolveServedModel: Bool) async {
-        /// Addresses that stopped answering. Entered only on POSITIVE evidence — a question that
-        /// went out and came back with nothing — never on a measurement failure alone, since a
-        /// model can fail for its own reasons on a perfectly healthy server (CLAUDE.md #92).
         var silentServers: Set<String> = []
-        /// Counted over the SELECTED entries only, so "measuring 3 of 12" agrees with the button
-        /// that said "Run 12 models" rather than with however many rows happen to be on screen.
         let planned = entries.count(where: \.isSelected)
         var position = 0
 
         for index in entries.indices {
             if Task.isCancelled { break }
-
-            // Left at `.pending` rather than marked skipped: the user did not ask for this one, and
-            // "not measured" is a statement about a sweep that tried and could not.
             guard entries[index].isSelected else { continue }
-
-            // Between targets, not mid-stream: the run in flight when a task starts is already
-            // handled per-sample by the runner's own `isBusy` check, which voids the contaminated
-            // samples. What this prevents is the next fifteen models being measured against a busy
-            // machine and quietly producing fifteen useless rows.
             if isBusy() {
                 settle(.taskStartedRunning)
                 return
             }
-
             let target = entries[index].target
-            // Already settled — this is a resumed sweep walking past what the last one measured.
             if entries[index].state.isSettled { continue }
-
-            let address = target.baseURLString.normalizedBaseURL
-            // One cheap GET before committing to minutes of streaming. A server that has stopped
-            // answering costs `repeats + 1` requests that each wait out the full request timeout,
-            // and it costs that on every remaining model — so the governor is asked per target,
-            // not once per server. Written as two statements because `await` cannot live inside
-            // `||`'s short-circuiting autoclosure; the ordering is the point either way, since a
-            // server already known silent must not be asked again.
-            var isSilent = silentServers.contains(address)
-            if !isSilent {
-                isSilent = await !discovery.isAnswering(target.server)
-            }
-            if isSilent {
-                silentServers.insert(address)
-                entries[index].state = .skipped
-                settledCount += 1
+            if await skipIfTargetSilent(target, at: index, silentServers: &silentServers) {
                 continue
             }
 
@@ -469,26 +439,50 @@ final class BenchmarkSweepRunner {
                 otherServers: otherServers(excluding: target.server),
                 resolveServedModel: resolveServedModel,
                 onServedModelResolved: { [weak self] served, baseURL, provider in
-                    guard let self else { return }
-                    if self.entries.indices.contains(index) {
-                        self.entries[index].target.modelName = served.resolvedModelName(
-                            for: self.entries[index].target.modelName)
-                    }
-                    self.settings.adoptBenchmarkServedModel(served, baseURL: baseURL, provider: provider)
+                    self?.adoptResolvedModel(served, baseURL: baseURL, provider: provider, at: index)
                 })
-
-            if let failure = outcome.failure {
-                entries[index].state = .failed(failure)
-            } else if let recorded = outcome.recorded {
-                entries[index].state = .measured(recorded.summary)
-            } else {
-                // Cancelled, or refused because something else was measuring. Nothing was recorded
-                // and nothing was learned about the model, so this is not a failure of it.
-                entries[index].state = .skipped
-            }
-            settledCount += 1
+            recordRunOutcome(outcome, at: index)
         }
+        finishLoop()
+    }
 
+    private func skipIfTargetSilent(
+        _ target: BenchmarkTarget, at index: Int, silentServers: inout Set<String>
+    ) async -> Bool {
+        let address = target.baseURLString.normalizedBaseURL
+        var isSilent = silentServers.contains(address)
+        if !isSilent {
+            isSilent = await !discovery.isAnswering(target.server)
+        }
+        guard isSilent else { return false }
+        silentServers.insert(address)
+        entries[index].state = .skipped
+        settledCount += 1
+        return true
+    }
+
+    private func adoptResolvedModel(
+        _ served: ServedModel, baseURL: String, provider: LLMProvider, at index: Int
+    ) {
+        if entries.indices.contains(index) {
+            entries[index].target.modelName = served.resolvedModelName(
+                for: entries[index].target.modelName)
+        }
+        settings.adoptBenchmarkServedModel(served, baseURL: baseURL, provider: provider)
+    }
+
+    private func recordRunOutcome(_ outcome: BenchmarkRunOutcome, at index: Int) {
+        if let failure = outcome.failure {
+            entries[index].state = .failed(failure)
+        } else if let recorded = outcome.recorded {
+            entries[index].state = .measured(recorded.summary)
+        } else {
+            entries[index].state = .skipped
+        }
+        settledCount += 1
+    }
+
+    private func finishLoop() {
         if Task.isCancelled {
             settle(.cancelled)
         } else {

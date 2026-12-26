@@ -62,7 +62,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     func testCreateArtifact_fileShapedHTMLName_rejected() async throws {
         // Realistic context: the role has a declared deliverable (`create_artifact`
         // is auto-injected only for roles with non-empty producesArtifacts).
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Implementation Notes"]
         )
@@ -70,7 +70,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             name: "create_artifact",
             argumentsJSON: "{\"name\":\"index.html\",\"content\":\"<html></html>\"}"
         )
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
         XCTAssertTrue(results[0].isError, "index.html must be rejected as file-shaped")
         let out = results[0].outputJSON
         XCTAssertTrue(out.contains("looks like a filename"), "Error must explain the rejection: \(out)")
@@ -79,7 +79,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     }
 
     func testCreateArtifact_fileShapedSwiftName_rejected() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Code Review"]
         )
@@ -87,7 +87,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             name: "create_artifact",
             argumentsJSON: "{\"name\":\"Calculator.swift\",\"content\":\"struct C {}\"}"
         )
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
         XCTAssertTrue(results[0].isError)
         XCTAssertTrue(results[0].outputJSON.contains("Code Review"))
     }
@@ -134,7 +134,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// generic "retry with correct arguments" suffix (which doesn't help — the
     /// args aren't the cause; the tool itself shouldn't be in the schema).
     func testCreateArtifact_fileShapedNameWithEmptyExpected_surfacesConfigError() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "misconfigured_role",
             expectedArtifacts: []
         )
@@ -142,7 +142,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             name: "create_artifact",
             argumentsJSON: "{\"name\":\"index.html\",\"content\":\"<html></html>\"}"
         )
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
         XCTAssertTrue(results[0].isError)
         let out = results[0].outputJSON
         XCTAssertTrue(
@@ -166,7 +166,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// envelope here would route to "Retry the tool call with the correct
     /// arguments" — actively misleading because args aren't the cause.
     func testCreateArtifact_emptyExpected_emitsToolNotAuthorizedShape() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "misconfigured_role",
             expectedArtifacts: []
         )
@@ -174,7 +174,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             name: "create_artifact",
             argumentsJSON: "{\"name\":\"index.html\",\"content\":\"<html></html>\"}"
         )
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
         XCTAssertTrue(results[0].isError)
         let out = results[0].outputJSON
         XCTAssertTrue(
@@ -440,7 +440,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// RED: restore `let content = resolveContentString(...) ?? ""` without the guard →
     /// `isError` is false and the artifact is persisted.
     func testCreateArtifact_contentOmitted_isRejectedRatherThanSilentlyEmpty() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Release Notes"]
         )
@@ -449,7 +449,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             argumentsJSON: "{\"name\":\"Release Notes\"}"
         )
 
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
 
         XCTAssertTrue(results[0].isError, "got: \(results[0].outputJSON)")
         let out = results[0].outputJSON
@@ -474,7 +474,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// ok:true with the format string as the deliverable.
     func testCreateArtifact_formatWithoutContent_isStillRejected() async throws {
         for format in ["markdown", "pdf", "docx"] {
-            let ctx = ToolExecutionContext(
+            let context = ToolExecutionContext(
                 workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
                 expectedArtifacts: ["Release Notes"]
             )
@@ -483,7 +483,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
                 argumentsJSON: "{\"name\":\"Release Notes\",\"format\":\"\(format)\"}"
             )
 
-            let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+            let results = await runtime.executeAll(context: context, toolCalls: [call])
 
             XCTAssertTrue(
                 results[0].isError,
@@ -500,7 +500,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// RED: revert the `format` exclusion → two candidates survive, content resolves to
     /// nil, and this real body is rejected with "no content".
     func testCreateArtifact_aliasedBodyBesideAFormat_isAccepted() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Release Notes"]
         )
@@ -510,7 +510,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             "{\"name\":\"Release Notes\",\"markdown\":\"# Real body\",\"format\":\"markdown\"}"
         )
 
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
 
         XCTAssertFalse(results[0].isError, "got: \(results[0].outputJSON)")
     }
@@ -521,7 +521,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// `null` is a `content` not sent, which the empty-content guard refuses.
     func testCreateArtifact_nonStringContentBesideAFormat_isRejected() async throws {
         for (body, says) in [("null", "has no content"), ("[\"a\",\"b\"]", "`content` must be text")] {
-            let ctx = ToolExecutionContext(
+            let context = ToolExecutionContext(
                 workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
                 expectedArtifacts: ["Release Notes"]
             )
@@ -531,7 +531,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
                 "{\"name\":\"Release Notes\",\"content\":\(body),\"format\":\"pdf\"}"
             )
 
-            let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+            let results = await runtime.executeAll(context: context, toolCalls: [call])
 
             XCTAssertTrue(results[0].isError,
                           "content=\(body): \(results[0].outputJSON)")
@@ -545,7 +545,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     ///
     /// RED: change the guard to `content.isEmpty` → this passes the empty check and succeeds.
     func testCreateArtifact_whitespaceOnlyContent_isRejectedToo() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Release Notes"]
         )
@@ -554,7 +554,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             argumentsJSON: "{\"name\":\"Release Notes\",\"content\":\"  \\n\\t \"}"
         )
 
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
 
         XCTAssertTrue(results[0].isError, "got: \(results[0].outputJSON)")
     }
@@ -566,7 +566,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
     /// RED: same mutation as the two above, inverted — a guard that rejects non-empty content
     /// fails here.
     func testCreateArtifact_minimalNonEmptyContent_stillSucceeds() async throws {
-        let ctx = ToolExecutionContext(
+        let context = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 0, runID: 0, roleID: "test_role",
             expectedArtifacts: ["Release Notes"]
         )
@@ -575,7 +575,7 @@ final class CreateArtifactFormatValidationTests: XCTestCase {
             argumentsJSON: "{\"name\":\"Release Notes\",\"content\":\"x\"}"
         )
 
-        let results = await runtime.executeAll(context: ctx, toolCalls: [call])
+        let results = await runtime.executeAll(context: context, toolCalls: [call])
 
         XCTAssertFalse(results[0].isError, "got: \(results[0].outputJSON)")
     }

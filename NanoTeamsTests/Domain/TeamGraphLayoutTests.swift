@@ -28,12 +28,12 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
     }
 
     /// Get X position for role in layout.
-    private func xPos(_ layout: TeamGraphLayout, _ roleID: String) -> CGFloat? {
+    private func xPosition(_ layout: TeamGraphLayout, _ roleID: String) -> CGFloat? {
         layout.position(for: roleID)?.x
     }
 
     /// Get Y position for role in layout.
-    private func yPos(_ layout: TeamGraphLayout, _ roleID: String) -> CGFloat? {
+    private func yPosition(_ layout: TeamGraphLayout, _ roleID: String) -> CGFloat? {
         layout.position(for: roleID)?.y
     }
 
@@ -53,14 +53,14 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // Supervisor (level 0) and Quest Master (last level) should stay at centerX=300
-        XCTAssertEqual(xPos(layout, "supervisor"), 300)
-        XCTAssertEqual(xPos(layout, "quest"), 300)
+        XCTAssertEqual(xPosition(layout, "supervisor"), 300)
+        XCTAssertEqual(xPosition(layout, "quest"), 300)
 
         // Intermediate single-node levels with skip connections should zigzag
-        let loreX = xPos(layout, "lore")!
-        let npcX = xPos(layout, "npc")!
-        let encounterX = xPos(layout, "encounter")!
-        let rulesX = xPos(layout, "rules")!
+        let loreX = xPosition(layout, "lore")!
+        let npcX = xPosition(layout, "npc")!
+        let encounterX = xPosition(layout, "encounter")!
+        let rulesX = xPosition(layout, "rules")!
 
         // Lore Master has skip-level connection to Encounter (depth 1→3) → should be offset
         XCTAssertNotEqual(loreX, 300, "Lore Master should be zigzag-offset")
@@ -88,10 +88,10 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // No skip-level connections, so all should stay at centerX=300
-        XCTAssertEqual(xPos(layout, "supervisor"), 300)
-        XCTAssertEqual(xPos(layout, "a"), 300)
-        XCTAssertEqual(xPos(layout, "b"), 300)
-        XCTAssertEqual(xPos(layout, "c"), 300)
+        XCTAssertEqual(xPosition(layout, "supervisor"), 300)
+        XCTAssertEqual(xPosition(layout, "a"), 300)
+        XCTAssertEqual(xPosition(layout, "b"), 300)
+        XCTAssertEqual(xPosition(layout, "c"), 300)
     }
 
     func testAutoLayout_LinearChainWithOneSkip_NoZigzag() {
@@ -108,11 +108,11 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // All single-node levels should stay at centerX=300 (< 3 skip pairs)
-        XCTAssertEqual(xPos(layout, "supervisor"), 300)
-        XCTAssertEqual(xPos(layout, "a"), 300)
-        XCTAssertEqual(xPos(layout, "b"), 300)
-        XCTAssertEqual(xPos(layout, "c"), 300)
-        XCTAssertEqual(xPos(layout, "d"), 300)
+        XCTAssertEqual(xPosition(layout, "supervisor"), 300)
+        XCTAssertEqual(xPosition(layout, "a"), 300)
+        XCTAssertEqual(xPosition(layout, "b"), 300)
+        XCTAssertEqual(xPosition(layout, "c"), 300)
+        XCTAssertEqual(xPosition(layout, "d"), 300)
     }
 
     func testAutoLayout_Startup_NoZigzag() {
@@ -125,8 +125,8 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // 2 levels, SWE is last level → stays centered
-        XCTAssertEqual(xPos(layout, "supervisor"), 300)
-        XCTAssertEqual(xPos(layout, "swe"), 300)
+        XCTAssertEqual(xPosition(layout, "supervisor"), 300)
+        XCTAssertEqual(xPosition(layout, "swe"), 300)
     }
 
     func testAutoLayout_MultiNodeLevels_StaySpread() {
@@ -139,8 +139,8 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
 
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
-        let ax = xPos(layout, "a")!
-        let bx = xPos(layout, "b")!
+        let ax = xPosition(layout, "a")!
+        let bx = xPosition(layout, "b")!
         // Multi-node level: spread horizontally (not zigzag)
         XCTAssertNotEqual(ax, bx, "Two roles at same depth should have different X")
         // They should be symmetrically spread around center
@@ -159,7 +159,7 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // C is last level → should stay at centerX
-        XCTAssertEqual(xPos(layout, "c"), 300)
+        XCTAssertEqual(xPosition(layout, "c"), 300)
     }
 
     func testAutoLayout_BootstrapQuestPartyTeam_HasZigzag() {
@@ -189,10 +189,10 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
 
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
-        let supY = yPos(layout, "supervisor")!
-        let aY = yPos(layout, "a")!
-        let bY = yPos(layout, "b")!
-        let cY = yPos(layout, "c")!
+        let supY = yPosition(layout, "supervisor")!
+        let aY = yPosition(layout, "a")!
+        let bY = yPosition(layout, "b")!
+        let cY = yPosition(layout, "c")!
 
         // Y should increase with depth
         XCTAssertLessThan(supY, aY)
@@ -208,8 +208,8 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
                 producerID: "a",
                 consumerID: "b",
                 artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "b", x: 300, y: 200)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "b", x: 300, y: 200)
             ),
         ]
 
@@ -229,15 +229,15 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
                 producerID: "a",
                 consumerID: "b",
                 artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "b", x: 300, y: 200)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "b", x: 300, y: 200)
             ),
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a",
                 consumerID: "c",
                 artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "c", x: 300, y: 400)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "c", x: 300, y: 400)
             ),
         ]
 
@@ -259,15 +259,15 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
                 producerID: "a",
                 consumerID: "c",
                 artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "c", x: 300, y: 400)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "c", x: 300, y: 400)
             ),
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "b",
                 consumerID: "c",
                 artifactName: "Y",
-                fromPos: TeamNodePosition(roleID: "b", x: 300, y: 200),
-                toPos: TeamNodePosition(roleID: "c", x: 300, y: 400)
+                fromPosition: TeamNodePosition(roleID: "b", x: 300, y: 200),
+                toPosition: TeamNodePosition(roleID: "c", x: 300, y: 400)
             ),
         ]
 
@@ -288,18 +288,18 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let connections = [
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a", consumerID: "d", artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "d", x: 360, y: 400)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "d", x: 360, y: 400)
             ),
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a", consumerID: "b", artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "b", x: 240, y: 200)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "b", x: 240, y: 200)
             ),
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a", consumerID: "c", artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "c", x: 300, y: 300)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "c", x: 300, y: 300)
             ),
         ]
 
@@ -320,13 +320,13 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let connections = [
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a", consumerID: "b", artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "b", x: 300, y: 200)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "b", x: 300, y: 200)
             ),
             TeamGraphCanvasGeometry.ConnectionInfo(
                 producerID: "a", consumerID: "c", artifactName: "X",
-                fromPos: TeamNodePosition(roleID: "a", x: 300, y: 100),
-                toPos: TeamNodePosition(roleID: "c", x: 300, y: 300)
+                fromPosition: TeamNodePosition(roleID: "a", x: 300, y: 100),
+                toPosition: TeamNodePosition(roleID: "c", x: 300, y: 300)
             ),
         ]
 
@@ -361,9 +361,9 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
 
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
-        let workerY = yPos(layout, "worker")!
-        let obs1Y = yPos(layout, "obs1")!
-        let obs2Y = yPos(layout, "obs2")!
+        let workerY = yPosition(layout, "worker")!
+        let obs1Y = yPosition(layout, "obs1")!
+        let obs2Y = yPosition(layout, "obs2")!
 
         // Observers should be below all active roles
         XCTAssertGreaterThan(obs1Y, workerY, "Observer 1 should be below active roles")
@@ -382,8 +382,8 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // Single observer should be centered (same X as centerX=300)
-        XCTAssertEqual(xPos(layout, "obs1"), 300, "Single observer should be centered")
-        XCTAssertGreaterThan(yPos(layout, "obs1")!, yPos(layout, "worker")!)
+        XCTAssertEqual(xPosition(layout, "obs1"), 300, "Single observer should be centered")
+        XCTAssertGreaterThan(yPosition(layout, "obs1")!, yPosition(layout, "worker")!)
     }
 
     func testAutoLayout_ThreeObservers_TwoRowsSecondCentered() {
@@ -397,15 +397,15 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
 
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
-        let obs1Y = yPos(layout, "obs1")!
-        let obs2Y = yPos(layout, "obs2")!
-        let obs3Y = yPos(layout, "obs3")!
+        let obs1Y = yPosition(layout, "obs1")!
+        let obs2Y = yPosition(layout, "obs2")!
+        let obs3Y = yPosition(layout, "obs3")!
 
         // First row: obs1, obs2 (same Y)
         XCTAssertEqual(obs1Y, obs2Y, "First row should have 2 observers")
         // Second row: obs3 (different Y, centered)
         XCTAssertGreaterThan(obs3Y, obs1Y, "Third observer should be on a second row")
-        XCTAssertEqual(xPos(layout, "obs3"), 300, "Single observer in last row should be centered")
+        XCTAssertEqual(xPosition(layout, "obs3"), 300, "Single observer in last row should be centered")
     }
 
     func testAutoLayout_ObserversExcludedFromDepthComputation() {
@@ -423,18 +423,18 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // Active roles should be at depths 0, 1, 2
-        let supY = yPos(layout, "sup")!
-        let pmY = yPos(layout, "pm")!
-        let engY = yPos(layout, "eng")!
+        let supY = yPosition(layout, "sup")!
+        let pmY = yPosition(layout, "pm")!
+        let engY = yPosition(layout, "eng")!
 
         XCTAssertLessThan(supY, pmY)
         XCTAssertLessThan(pmY, engY)
 
         // 4 observers → 2 rows of 2
-        let obs1Y = yPos(layout, "obs1")!
-        let obs2Y = yPos(layout, "obs2")!
-        let obs3Y = yPos(layout, "obs3")!
-        let obs4Y = yPos(layout, "obs4")!
+        let obs1Y = yPosition(layout, "obs1")!
+        let obs2Y = yPosition(layout, "obs2")!
+        let obs3Y = yPosition(layout, "obs3")!
+        let obs4Y = yPosition(layout, "obs4")!
 
         XCTAssertGreaterThan(obs1Y, engY, "Observers below active roles")
         XCTAssertEqual(obs1Y, obs2Y, "Row 1: two observers")
@@ -455,7 +455,7 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         ]
         let layout = TeamGraphLayout.autoLayout(for: roles)
         XCTAssertEqual(layout.nodePositions.count, 1)
-        XCTAssertEqual(xPos(layout, "sup"), 300)
+        XCTAssertEqual(xPosition(layout, "sup"), 300)
     }
 
     func testAutoLayout_roleWithMultipleProducers_depthIsMaxPlusOne() {
@@ -470,9 +470,9 @@ final class TeamGraphAutoLayoutTests: XCTestCase {
         let layout = TeamGraphLayout.autoLayout(for: roles)
 
         // Depths: sup=0, a=1, b=2, c=3 (max of depth(a)=1, depth(b)=2 → +1 = 3)
-        let aY = yPos(layout, "a")!
-        let bY = yPos(layout, "b")!
-        let cY = yPos(layout, "c")!
+        let aY = yPosition(layout, "a")!
+        let bY = yPosition(layout, "b")!
+        let cY = yPosition(layout, "c")!
         XCTAssertLessThan(aY, bY)
         XCTAssertLessThan(bY, cY)
     }

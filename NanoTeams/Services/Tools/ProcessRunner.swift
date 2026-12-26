@@ -70,31 +70,17 @@ nonisolated struct ProcessRunner {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-
-        if let dir = currentDirectory {
-            process.currentDirectoryURL = dir
+        if let directory = currentDirectory {
+            process.currentDirectoryURL = directory
         }
-
-        var processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(
-            from: ProcessInfo.processInfo.environment
-        )
-        if let env = environment {
-            for (key, value) in env {
-                processEnv[key] = value
-            }
-            processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(from: processEnv)
-        }
-        process.environment = processEnv
+        process.environment = makeEnvironment(overrides: environment)
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        // `terminationHandler` MUST be set before `process.run()` — Apple's docs
-        // guarantee delivery only if it was set before the process exited. A
-        // short-lived child (e.g. `git rev-parse HEAD`) can race the post-run
-        // handler installation.
+        // `terminationHandler` must be installed before `process.run()` so short-lived children cannot race it.
         let exitSemaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exitSemaphore.signal() }
 
@@ -106,18 +92,57 @@ nonisolated struct ProcessRunner {
         let group = reapsProcessGroup ? CommandProcessGroup(leading: process) : nil
         onLaunch?(process, group)
 
-        // Read pipes concurrently BEFORE the wait loop to prevent deadlock.
-        // If the child process fills the pipe buffer (~64KB), it blocks on write.
-        // Waiting before draining the pipes would deadlock.
-        // Use a class wrapper instead of `var Data` so Swift 6's strict checker
-        // can prove the assignment is safe inside the dispatch closure — the
-        // happens-before edge is `dispatch.async { box.data = … }` → `pipeGroup.wait()`,
-        // which the compiler can't see; `@unchecked Sendable` documents the
-        // invariant we enforce by `pipeGroup.wait()`.
         let stdoutBox = DataBox()
         let stderrBox = DataBox()
-        let pipeGroup = DispatchGroup()
+        let pipeGroup = startPipeReaders(
+            stdoutPipe: stdoutPipe,
+            stderrPipe: stderrPipe,
+            stdoutBox: stdoutBox,
+            stderrBox: stderrBox
+        )
 
+        let waitOutcome = waitForExit(
+            process: process,
+            group: group,
+            exitSemaphore: exitSemaphore,
+            timeout: timeout
+        )
+        group?.signal(SIGKILL)
+        drainPipes(stdoutPipe: stdoutPipe, stderrPipe: stderrPipe, pipeGroup: pipeGroup)
+
+        let stdout = String(decoding: stdoutBox.data, as: UTF8.self)
+        let stderr = String(decoding: stderrBox.data, as: UTF8.self)
+        if waitOutcome.didCancel {
+            throw ProcessRunnerError.cancelled
+        }
+        if waitOutcome.didTimeOut {
+            throw ProcessRunnerError.timeout(timeout, stdout: stdout, stderr: stderr)
+        }
+        return Result(
+            exitCode: process.terminationStatus,
+            stdout: stdout,
+            stderr: stderr
+        )
+    }
+
+    private static func makeEnvironment(overrides: [String: String]?) -> [String: String] {
+        var processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(
+            from: ProcessInfo.processInfo.environment
+        )
+        guard let overrides else { return processEnv }
+        for (key, value) in overrides {
+            processEnv[key] = value
+        }
+        return HostedMCPEnvironment.scrubbingHostedMCPVariables(from: processEnv)
+    }
+
+    private static func startPipeReaders(
+        stdoutPipe: Pipe,
+        stderrPipe: Pipe,
+        stdoutBox: DataBox,
+        stderrBox: DataBox
+    ) -> DispatchGroup {
+        let pipeGroup = DispatchGroup()
         pipeGroup.enter()
         DispatchQueue.global().async {
             stdoutBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
@@ -128,94 +153,64 @@ nonisolated struct ProcessRunner {
             stderrBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             pipeGroup.leave()
         }
+        return pipeGroup
+    }
 
-        // Polling wait so a single semaphore covers BOTH timeout and
-        // `Task.isCancelled` — a blocking `process.waitUntilExit()` would
-        // ignore Swift task cancellation and leave a paused run unable to
-        // stop a long subprocess.
+    private static func waitForExit(
+        process: Process,
+        group: CommandProcessGroup?,
+        exitSemaphore: DispatchSemaphore,
+        timeout: TimeInterval
+    ) -> (didTimeOut: Bool, didCancel: Bool) {
         let deadline = DispatchTime.now() + .nanoseconds(Int(timeout * 1_000_000_000))
-        var didTimeOut = false
-        var didCancel = false
-        // SIGTERM, then — after a 2 s grace to flush and exit — SIGKILL; to the whole group AND
-        // the leader when the caller asked for a group (`CommandProcessGroup.stop`), since an
-        // unconfined leader can leave the group recorded at its spawn. Until 2026-11-08 a TIMEOUT
-        // sent SIGTERM and then waited with no bound, so a child that ignored SIGTERM hung the
-        // call; only cancellation escalated. The final wait is bounded too: a SIGKILL nothing
-        // received (the child was reaped meanwhile) must not hold the caller for ever — the
-        // process is gone either way, and `isRunning` says which.
-        func stopChild() {
-            if group != nil {
-                CommandProcessGroup.stop(SIGTERM, group: group, process: process)
-            } else if process.isRunning {
-                process.terminate()
+        while true {
+            let nextTick = min(DispatchTime.now() + .milliseconds(100), deadline)
+            if exitSemaphore.wait(timeout: nextTick) == .success {
+                return (false, false)
             }
-            if exitSemaphore.wait(timeout: .now() + .seconds(2)) == .timedOut {
-                if group != nil {
-                    CommandProcessGroup.stop(SIGKILL, group: group, process: process)
-                } else {
-                    let pid = process.processIdentifier
-                    if pid > 0, process.isRunning { kill(pid, SIGKILL) }
-                }
-                _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
+            if DispatchTime.now() >= deadline {
+                stopChild(process: process, group: group, exitSemaphore: exitSemaphore)
+                return (true, false)
+            }
+            if Task.isCancelled {
+                stopChild(process: process, group: group, exitSemaphore: exitSemaphore)
+                return (false, true)
             }
         }
-        waitLoop: while true {
-            // 100 ms tick: cancellation observed within one frame, poll adds
-            // < 1 % CPU.
-            let now = DispatchTime.now()
-            let nextTick = min(now + .milliseconds(100), deadline)
-            switch exitSemaphore.wait(timeout: nextTick) {
-            case .success:
-                break waitLoop
-            case .timedOut:
-                if DispatchTime.now() >= deadline {
-                    didTimeOut = true
-                    stopChild()
-                    break waitLoop
-                }
-                if Task.isCancelled {
-                    didCancel = true
-                    stopChild()
-                    break waitLoop
-                }
-            }
-        }
-        // What the command left running dies with it — before the pipes are drained, since a
-        // backgrounded child still holds them open. The leader is gone by now, so this is the
-        // group alone, at the one moment its leftovers are certainly still in it.
-        group?.signal(SIGKILL)
+    }
 
-        // Bounded pipe drain. `readDataToEndOfFile()` blocks until the LAST
-        // writer closes the pipe — and a SIGKILLed parent (e.g. `xcodebuild`)
-        // can leave grandchildren (compilers, linkers) holding the writer FD
-        // open. Without the timeout, a cancelled run can hang the cooperative
-        // thread pool waiting for them to clean up.
+    private static func stopChild(
+        process: Process,
+        group: CommandProcessGroup?,
+        exitSemaphore: DispatchSemaphore
+    ) {
+        signalChild(SIGTERM, process: process, group: group)
+        if exitSemaphore.wait(timeout: .now() + .seconds(2)) == .timedOut {
+            signalChild(SIGKILL, process: process, group: group)
+            _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
+        }
+    }
+
+    private static func signalChild(_ signal: Int32, process: Process, group: CommandProcessGroup?) {
+        if group != nil {
+            CommandProcessGroup.stop(signal, group: group, process: process)
+            return
+        }
+        guard process.isRunning else { return }
+        if signal == SIGTERM {
+            process.terminate()
+            return
+        }
+        let pid = process.processIdentifier
+        if pid > 0 { kill(pid, signal) }
+    }
+
+    private static func drainPipes(stdoutPipe: Pipe, stderrPipe: Pipe, pipeGroup: DispatchGroup) {
         if pipeGroup.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            // Force the readers to unwind by closing the pipes ourselves.
-            // The dispatch closures will resume with whatever bytes already
-            // flushed; `stdoutBox.data` / `stderrBox.data` may be truncated.
             try? stdoutPipe.fileHandleForReading.close()
             try? stderrPipe.fileHandleForReading.close()
             _ = pipeGroup.wait(timeout: .now() + .seconds(1))
         }
-
-        // Decode the drained pipes BEFORE the throws so a timeout can carry the
-        // partial output captured before the deadline.
-        let stdout = String(decoding: stdoutBox.data, as: UTF8.self)
-        let stderr = String(decoding: stderrBox.data, as: UTF8.self)
-
-        if didCancel {
-            throw ProcessRunnerError.cancelled
-        }
-        if didTimeOut {
-            throw ProcessRunnerError.timeout(timeout, stdout: stdout, stderr: stderr)
-        }
-
-        return Result(
-            exitCode: process.terminationStatus,
-            stdout: stdout,
-            stderr: stderr
-        )
     }
 
     /// Classifies a `Process.run()` spawn failure. Shared by `run` and
@@ -314,21 +309,11 @@ nonisolated struct ProcessRunner {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-
-        if let dir = currentDirectory {
-            process.currentDirectoryURL = dir
+        if let directory = currentDirectory {
+            process.currentDirectoryURL = directory
         }
-
-        var processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(
-            from: inheritsEnvironment ? ProcessInfo.processInfo.environment : [:]
-        )
-        if let env = environment {
-            for (key, value) in env {
-                processEnv[key] = value
-            }
-            processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(from: processEnv)
-        }
-        process.environment = processEnv
+        process.environment = makeAsyncEnvironment(
+            overrides: environment, inheritsEnvironment: inheritsEnvironment)
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -336,64 +321,70 @@ nonisolated struct ProcessRunner {
         process.standardError = stderrPipe
 
         let state = AsyncProcessState(process: process, timeout: timeout)
-        // Before `run()`, as `run` does: delivery is guaranteed only for a handler set before the
-        // child exits, and a short git call can exit before the line after `run()`.
         process.terminationHandler = { [weak state] proc in
             state?.handleTermination(status: proc.terminationStatus)
         }
+        try launchAsyncProcess(
+            process, executable: executable, stdoutPipe: stdoutPipe, stderrPipe: stderrPipe)
 
-        do {
-            try process.run()
-        } catch {
-            // Nothing reads the pipes yet, and their write ends are still the parent's: closed
-            // here, so no reader is left waiting for an EOF no child will send (N6, F6
-            // 2026-11-12 — the readers used to start before `run()` and hung the throw).
-            process.terminationHandler = nil
-            Self.closePipes(stdoutPipe, stderrPipe)
-            throw Self.launchError(executable: executable, underlying: error)
-        }
-
-        // The readers start once there is a child to read from, on GCD threads — never a
-        // cooperative one — and right away, so a child that fills a pipe's buffer is not blocked.
         let drain = PipeDrain(stdout: stdoutPipe, stderr: stderrPipe)
-
         let processGroup = reapsProcessGroup ? CommandProcessGroup(leading: process) : nil
         state.setGroup(processGroup)
         onLaunch?(process, processGroup)
-
         state.armTimeout()
 
-        let exitStatus: Int32
-        var caughtError: Error?
+        let (exitStatus, caughtError) = await waitForAsyncExit(state: state)
+        processGroup?.signal(SIGKILL)
+        let (stdoutData, stderrData) = await drain.collect()
+        if let caughtError {
+            throw enrichAsyncError(caughtError, timeout: timeout, stdoutData: stdoutData, stderrData: stderrData)
+        }
+        return RawResult(exitCode: exitStatus, stdoutData: stdoutData, stderrData: stderrData)
+    }
+
+    private static func makeAsyncEnvironment(
+        overrides: [String: String]?, inheritsEnvironment: Bool
+    ) -> [String: String] {
+        var processEnv = HostedMCPEnvironment.scrubbingHostedMCPVariables(
+            from: inheritsEnvironment ? ProcessInfo.processInfo.environment : [:])
+        guard let overrides else { return processEnv }
+        for (key, value) in overrides { processEnv[key] = value }
+        return HostedMCPEnvironment.scrubbingHostedMCPVariables(from: processEnv)
+    }
+
+    private static func launchAsyncProcess(
+        _ process: Process, executable: String, stdoutPipe: Pipe, stderrPipe: Pipe
+    ) throws {
         do {
-            exitStatus = try await withTaskCancellationHandler {
+            try process.run()
+        } catch {
+            process.terminationHandler = nil
+            closePipes(stdoutPipe, stderrPipe)
+            throw launchError(executable: executable, underlying: error)
+        }
+    }
+
+    private static func waitForAsyncExit(state: AsyncProcessState) async -> (Int32, Error?) {
+        do {
+            let status = try await withTaskCancellationHandler {
                 try await state.waitForExit()
             } onCancel: {
                 state.cancel()
             }
+            return (status, nil)
         } catch {
-            caughtError = error
-            exitStatus = -1
+            return (-1, error)
         }
+    }
 
-        // What the command left running dies with it, as in `run`.
-        processGroup?.signal(SIGKILL)
-        let (stdoutData, stderrData) = await drain.collect()
-
-        if let caughtError {
-            if case ProcessRunnerError.timeout = caughtError {
-                let outStr = String(decoding: stdoutData, as: UTF8.self)
-                let errStr = String(decoding: stderrData, as: UTF8.self)
-                throw ProcessRunnerError.timeout(timeout, stdout: outStr, stderr: errStr)
-            }
-            throw caughtError
-        }
-
-        return RawResult(
-            exitCode: exitStatus,
-            stdoutData: stdoutData,
-            stderrData: stderrData
-        )
+    private static func enrichAsyncError(
+        _ error: Error, timeout: TimeInterval, stdoutData: Data, stderrData: Data
+    ) -> Error {
+        guard case ProcessRunnerError.timeout = error else { return error }
+        return ProcessRunnerError.timeout(
+            timeout,
+            stdout: String(decoding: stdoutData, as: UTF8.self),
+            stderr: String(decoding: stderrData, as: UTF8.self))
     }
 
     /// Closes both ends of each pipe — what a failed spawn leaves the parent holding.

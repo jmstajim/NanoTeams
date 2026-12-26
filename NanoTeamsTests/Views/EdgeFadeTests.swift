@@ -206,7 +206,7 @@ final class EdgeFadeTests: XCTestCase {
     /// confusion this type exists to end.
     func testStandardBand_isAPointLength_notAFraction() {
         XCTAssertGreaterThan(EdgeFade.standard, 1)
-        XCTAssertEqual(EdgeFade.standard, Spacing.l,
+        XCTAssertEqual(EdgeFade.standard, Spacing.large,
                        "the band matches the timeline fade in TeamActivityFeedView")
     }
 

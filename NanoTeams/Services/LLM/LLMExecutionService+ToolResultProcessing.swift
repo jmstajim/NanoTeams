@@ -166,36 +166,19 @@ extension LLMExecutionService {
             )
         }
 
-        for (idx, executed) in results.enumerated() {
+        for (index, executed) in results.enumerated() {
             // The parser's repair note rides the result into whichever branch builds this
             // call's tool turn — each one splices it (`ToolExecutionResult.argumentRepairNote`).
             var result = executed
-            result.argumentRepairNote = resolvedToolCalls[idx].argumentRepairNote
+            result.argumentRepairNote = resolvedToolCalls[index].argumentRepairNote
             // Collaboration / delegation / manager signals run their real
             // side-effects in the deferred handler. Gated by the single-source
             // predicate so a new signal can't silently fall through to the
             // regular path (see `isCollaborationDeferredSignal`).
             if Self.isCollaborationDeferredSignal(result.signal) {
-                // Each handler is awaited in turn and can suspend for seconds, and the step can
-                // be stopped meanwhile — Pause cancels its task, a folder transition cancels every
-                // step's task at its first line. The gate is the step's OWN task, an identity:
-                // `isExecutionLive` reads `executionStates[TaskStepKey]`, and a `TaskStepKey`
-                // collides across folders (ids are per folder, template role ids deterministic),
-                // so after a transition it can answer for the next folder's step. A call the
-                // stopped step never reached is answered "not run" in the model's turn — keeping
-                // every call paired with one result — and nowhere else.
-                guard !Task.isCancelled else {
-                    effectiveResults[idx].isError = true
-                    conversationMessages.append(ChatMessage(
-                        role: .tool,
-                        content: buildCollaborationErrorResult(
-                            toolName: result.toolName, message: DeferredCallReplies.notRun),
-                        toolCallID: result.providerID))
-                    continue
-                }
-                effectiveResults[idx].isError = await appendCollaborationResult(
+                effectiveResults[index].isError = await processDeferredCollaborationResult(
                     result: result,
-                    toolCallID: resolvedToolCalls[idx].id,
+                    toolCallID: resolvedToolCalls[index].id,
                     roleForMessage: roleForMessage,
                     stepID: stepID,
                     task: task,
@@ -208,82 +191,107 @@ extension LLMExecutionService {
                 )
                 continue
             }
-            switch result.signal {
-            case .visionAnalysis:
-                let toolCallID = resolvedToolCalls[idx].id
-                effectiveResults[idx].isError = await appendVisionResult(
-                    result: result,
-                    toolCallID: toolCallID,
-                    stepID: stepID,
-                    taskID: task.id,
-                    allowedToolNames: allowedToolNames,
-                    client: client,
-                    config: config,
-                    networkLogger: networkLogger,
-                    conversationMessages: &conversationMessages,
-                    tracker: tracker
-                )
-            case .exploratorySearch:
-                let toolCallID = resolvedToolCalls[idx].id
-                effectiveResults[idx].isError = await appendExploratorySearchResult(
-                    result: result,
-                    toolCallID: toolCallID,
-                    stepID: stepID,
-                    taskID: task.id,
-                    conversationMessages: &conversationMessages,
-                    tracker: tracker
-                )
-            case .computerUse:
-                let toolCallID = resolvedToolCalls[idx].id
-                effectiveResults[idx].isError = await appendComputerUseResult(
-                    result: result,
-                    toolCallID: toolCallID,
-                    stepID: stepID,
-                    taskID: task.id,
-                    allowedToolNames: allowedToolNames,
-                    client: client,
-                    config: config,
-                    networkLogger: networkLogger,
-                    conversationMessages: &conversationMessages,
-                    tracker: tracker
-                )
-            case .teamCreation:
-                // create_team is invoked exclusively by TeamGenerationService, not via
-                // the runtime. Filtered out of role schemas via `availableToRoles=false`,
-                // so reaching this branch means a misconfigured role attempted to call
-                // it — process as a regular result and let the model see the success
-                // envelope, but do NOT install the team (that path belongs to
-                // `runTeamGeneration`).
-                await processRegularToolResult(
-                    result: result,
-                    argumentRepairNote: resolvedToolCalls[idx].argumentRepairNote,
-                    stepID: stepID,
-                    taskID: task.id,
-                    memoryStore: memoryStore,
-                    wireIsMidPlanning: wireIsMidPlanning,
-                    allowedToolNames: allowedToolNames,
-                    dynamicSchemas: dynamicSchemas,
-                    conversationMessages: &conversationMessages,
-                    outcome: &outcome
-                )
-            default:
-                await processRegularToolResult(
-                    result: result,
-                    argumentRepairNote: resolvedToolCalls[idx].argumentRepairNote,
-                    stepID: stepID,
-                    taskID: task.id,
-                    memoryStore: memoryStore,
-                    wireIsMidPlanning: wireIsMidPlanning,
-                    allowedToolNames: allowedToolNames,
-                    dynamicSchemas: dynamicSchemas,
-                    conversationMessages: &conversationMessages,
-                    outcome: &outcome
-                )
-            }
+            let errorFlag = await dispatchNonDeferredToolResult(
+                result: result,
+                toolCall: resolvedToolCalls[index],
+                stepID: stepID,
+                taskID: task.id,
+                memoryStore: memoryStore,
+                wireIsMidPlanning: wireIsMidPlanning,
+                allowedToolNames: allowedToolNames,
+                dynamicSchemas: dynamicSchemas,
+                client: client,
+                config: config,
+                tracker: tracker,
+                networkLogger: networkLogger,
+                conversationMessages: &conversationMessages,
+                outcome: &outcome
+            )
+            if let errorFlag { effectiveResults[index].isError = errorFlag }
         }
 
         outcome.effectiveResults = effectiveResults
         return outcome
+    }
+
+    private func processDeferredCollaborationResult(
+        result: ToolExecutionResult,
+        toolCallID: UUID,
+        roleForMessage: Role,
+        stepID: String,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?,
+        conversationMessages: inout [ChatMessage]
+    ) async -> Bool {
+        guard !Task.isCancelled else {
+            conversationMessages.append(ChatMessage(
+                role: .tool,
+                content: buildCollaborationErrorResult(
+                    toolName: result.toolName, message: DeferredCallReplies.notRun),
+                toolCallID: result.providerID))
+            return true
+        }
+        return await appendCollaborationResult(
+            result: result,
+            toolCallID: toolCallID,
+            roleForMessage: roleForMessage,
+            stepID: stepID,
+            task: task,
+            runIndex: runIndex,
+            stepIndex: stepIndex,
+            client: client,
+            config: config,
+            networkLogger: networkLogger,
+            conversationMessages: &conversationMessages
+        )
+    }
+
+    private func dispatchNonDeferredToolResult(
+        result: ToolExecutionResult,
+        toolCall: StepToolCall,
+        stepID: String,
+        taskID: Int,
+        memoryStore: MemoryTagStore,
+        wireIsMidPlanning: Bool,
+        allowedToolNames: Set<String>,
+        dynamicSchemas: [ToolSchema],
+        client: any LLMClient,
+        config: LLMConfig,
+        tracker: ToolCallTracker,
+        networkLogger: NetworkLogger?,
+        conversationMessages: inout [ChatMessage],
+        outcome: inout ToolResultsOutcome
+    ) async -> Bool? {
+        switch result.signal {
+        case .visionAnalysis:
+            return await appendVisionResult(
+                result: result, toolCallID: toolCall.id, stepID: stepID, taskID: taskID,
+                allowedToolNames: allowedToolNames, client: client, config: config,
+                networkLogger: networkLogger, conversationMessages: &conversationMessages,
+                tracker: tracker)
+        case .exploratorySearch:
+            return await appendExploratorySearchResult(
+                result: result, toolCallID: toolCall.id, stepID: stepID, taskID: taskID,
+                conversationMessages: &conversationMessages, tracker: tracker)
+        case .computerUse:
+            return await appendComputerUseResult(
+                result: result, toolCallID: toolCall.id, stepID: stepID, taskID: taskID,
+                allowedToolNames: allowedToolNames, client: client, config: config,
+                networkLogger: networkLogger, conversationMessages: &conversationMessages,
+                tracker: tracker)
+        default:
+            await processRegularToolResult(
+                result: result, argumentRepairNote: toolCall.argumentRepairNote,
+                stepID: stepID, taskID: taskID, memoryStore: memoryStore,
+                wireIsMidPlanning: wireIsMidPlanning, allowedToolNames: allowedToolNames,
+                dynamicSchemas: dynamicSchemas, conversationMessages: &conversationMessages,
+                outcome: &outcome)
+            return nil
+        }
     }
 
     /// Concludes calls a terminal stopped before they ran: each gets the unified `CANCELLED`

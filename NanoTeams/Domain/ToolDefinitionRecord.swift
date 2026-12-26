@@ -42,6 +42,28 @@ nonisolated struct ToolDefinitionRecord: Codable, Identifiable, Hashable {
     }
 }
 
+/// Inversion-of-control seam so `Domain/` and `Storage/` can read the built-in tool schemas
+/// without depending on `Services/Tools/ToolHandlerRegistry`. Registered at process start by
+/// `NanoTeamsApp.init()` and `TestBundlePrincipal.init()`.
+nonisolated enum DefaultToolSchemasProvider {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var provider: (@Sendable () -> [ToolSchema])?
+
+    static func register(_ provider: @escaping @Sendable () -> [ToolSchema]) {
+        lock.withLock { self.provider = provider }
+    }
+
+    static func schemas() -> [ToolSchema] {
+        guard let registered = lock.withLock({ provider }) else {
+            preconditionFailure(
+                "DefaultToolSchemasProvider was read before ToolHandlerRegistry registration. "
+                    + "Call ToolDefinitionRecord.registerDefaultSchemas() at process startup."
+            )
+        }
+        return registered()
+    }
+}
+
 nonisolated extension ToolDefinitionRecord {
     static func fromToolDefinition(_ tool: ToolSchema, isBuiltIn: Bool) -> ToolDefinitionRecord {
         ToolDefinitionRecord(
@@ -62,8 +84,8 @@ nonisolated extension ToolDefinitionRecord {
     }
 
     static func defaultDefinitions() -> [ToolDefinitionRecord] {
-        ToolHandlerRegistry
-            .allSchemas
+        DefaultToolSchemasProvider
+            .schemas()
             .map { ToolDefinitionRecord.fromToolDefinition($0, isBuiltIn: true) }
     }
 

@@ -18,7 +18,7 @@ struct RoleConsultationsPanel: View {
                     consultationRow(consultation)
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.bottom, Spacing.xs)
         }
     }
@@ -61,27 +61,25 @@ struct RoleConsultationsPanel: View {
         .padding(.vertical, Spacing.xs)
     }
 
-    static func responseTint(for status: ConsultationStatus) -> Color {
+    private static func statusPresentation(
+        for status: ConsultationStatus
+    ) -> (responseTint: Color, iconTint: Color, glyph: String) {
         switch status {
-        case .completed: return Colors.successTint
-        case .failed: return Colors.errorTint
-        default: return Colors.neutralTint
+        case .completed: (Colors.successTint, Colors.success, TerminalGlyph.done)
+        case .failed: (Colors.errorTint, Colors.error, TerminalGlyph.failed)
+        default: (Colors.neutralTint, Colors.warning, TerminalGlyph.working)
         }
+    }
+
+    static func responseTint(for status: ConsultationStatus) -> Color {
+        statusPresentation(for: status).responseTint
     }
 
     static func iconTint(for status: ConsultationStatus) -> Color {
-        switch status {
-        case .completed: return Colors.success
-        case .failed: return Colors.error
-        default: return Colors.warning
-        }
+        statusPresentation(for: status).iconTint
     }
 
     static func statusGlyph(for status: ConsultationStatus) -> String {
-        switch status {
-        case .completed: return TerminalGlyph.done
-        case .failed: return TerminalGlyph.failed
-        default: return TerminalGlyph.working
-        }
+        statusPresentation(for: status).glyph
     }
 }

@@ -41,7 +41,7 @@ struct RolePipelineStrip: View {
                     pipelineNode(for: roleDef)
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
         }
         .scrollIndicators(.never)
@@ -220,7 +220,7 @@ struct RoleContextBanner: View {
                 consultationCount: consultations.count,
                 hasScratchpad: !(scratchpad ?? "").isEmpty
             )
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
 
             if hasSecondary && showDetails {
@@ -228,7 +228,7 @@ struct RoleContextBanner: View {
 
                 if !artifacts.isEmpty {
                     RoleArtifactBadges(artifacts: artifacts)
-                        .padding(.horizontal, Spacing.s)
+                        .padding(.horizontal, Spacing.small)
                         .padding(.vertical, Spacing.xs)
                 }
 
@@ -299,7 +299,7 @@ struct RoleContextBanner: View {
         )
 
         return VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 ActivityFeedRoleAvatar(role: resolvedRole, roleDefinition: roleDef, size: 16)
 
                 Text(roleName)
@@ -328,7 +328,7 @@ struct RoleContextBanner: View {
             }
 
             if stacksMetadata {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     statusPill
                         .fixedSize(horizontal: bannerWidth >= 330, vertical: false)
 
@@ -343,7 +343,7 @@ struct RoleContextBanner: View {
                         Spacer(minLength: 0)
                     }
                 }
-                .padding(.leading, bannerWidth >= 360 ? 16 + Spacing.s : 0)
+                .padding(.leading, bannerWidth >= 360 ? 16 + Spacing.small : 0)
             }
         }
         .accessibilityElement(children: .contain)
@@ -386,7 +386,7 @@ struct RoleContextBanner: View {
     }
 
     private func actionButtons(canCorrect: Bool, canRestart: Bool) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             if !isReadOnly, onCorrect != nil, canCorrect {
                 Button {
                     isShowingCorrectSheet = true

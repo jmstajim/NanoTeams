@@ -122,7 +122,10 @@ actor XcodeBuildGate {
 
         let id = UUID()
         let started = ContinuousClock.now
-        if let key { waiting.insert(key); notify() }
+        if let key {
+            waiting.insert(key)
+            notify()
+        }
         live.insert(id)
         defer {
             live.remove(id)

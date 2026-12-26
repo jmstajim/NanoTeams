@@ -45,8 +45,8 @@ struct WatchtowerSetupSection: View {
                             tipCard(for: tip)
                         }
                     }
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.s)
+                    .padding(.horizontal, Spacing.medium)
+                    .padding(.vertical, Spacing.small)
                     .background(Colors.surfacePrimary)
                 }
             }
@@ -80,7 +80,7 @@ struct WatchtowerSetupSection: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
 
             Button {
                 withAnimation(reduceMotion ? nil : Animations.quick) {
@@ -114,7 +114,7 @@ struct WatchtowerSetupSection: View {
             .accessibilityLabel("Dismiss all setup tips")
             .trackHover($isDismissAllHovered)
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .frame(height: 30)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)
@@ -249,7 +249,7 @@ struct WatchtowerSetupSection: View {
         .environment(store)
         .environment(config)
         .environment(monitor)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 720)
         .background(Colors.surfacePrimary)
 }

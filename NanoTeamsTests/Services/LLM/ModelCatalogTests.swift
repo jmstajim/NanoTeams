@@ -53,7 +53,7 @@ final class ModelCatalogTests: XCTestCase {
             if fetchDelayNanos > 0 {
                 try? await Task.sleep(for: .nanoseconds(fetchDelayNanos))
             }
-            if let err = errorToThrow { throw err }
+            if let error = errorToThrow { throw error }
             return visionOnly ? visionModelsToReturn : modelsToReturn
         }
 

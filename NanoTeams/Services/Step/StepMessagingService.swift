@@ -66,97 +66,108 @@ nonisolated enum StepMessagingService {
         // arm a delivery that has nothing to deliver.
         task.runs[location.runIndex].steps[location.stepIndex].supervisorAnswerPendingDelivery =
             StepExecution.inferPendingDelivery(answer: clean, attachmentPaths: attachmentPaths)
-        let trimmedAuthor = author?.trimmingCharacters(in: .whitespacesAndNewlines)
-        task.runs[location.runIndex].steps[location.stepIndex].supervisorAnswerAuthor =
-            (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
+        let trimmedAuthor = nonEmptyTrimmedAuthor(author)
+        task.runs[location.runIndex].steps[location.stepIndex].supervisorAnswerAuthor = trimmedAuthor
         task.runs[location.runIndex].steps[location.stepIndex].needsSupervisorInput = false
-        // The structure the prose above was rendered from — what the feed re-renders the
-        // answered card from, and the record of which answers were decisions and which were
-        // assumptions. Written after the delivery flag, not between it and the answer: the
-        // two of those are one decision and `SupervisorAnswerDeliveryPinTests` reads their
-        // adjacency as the evidence. Left untouched (rather than nil'd) when there was no
-        // questionnaire — a plain answer says nothing about a form.
+        // Written after the delivery flag, not between it and the answer:
+        // `SupervisorAnswerDeliveryPinTests` reads their adjacency as evidence.
         if let structured = composed.answer {
             task.runs[location.runIndex].steps[location.stepIndex].supervisorInquiryAnswer = structured
         }
 
-        // Append the resolving turn to llmConversation in the SAME mutation
-        // that clears `needsSupervisorInput`. `StepExecution.hasActiveSupervisorInput`
-        // reads "answered" as "a turn whose context `resolvesSupervisorAsk` landed AFTER the
-        // trailing ask call", so this append IS the durable record that the question was
-        // resolved — skipping it for any DELIVERED answer would leave the step
-        // reading as waiting forever (the chat-shows-as-unanswered class). An
-        // attachments-only answer is delivered (`supervisorAnswerPendingDelivery`
-        // arms on it), so it must leave the same record; its recorded text is the
-        // attachment section `effectiveSupervisorAnswer` composes — the same framing
-        // the wire replay sends. Only a truly empty answer (no text, no attachments,
-        // nothing delivered) skips the append.
         if task.runs[location.runIndex].steps[location.stepIndex].supervisorAnswerPendingDelivery {
             let currentStep = task.runs[location.runIndex].steps[location.stepIndex]
-            // An Autovisor `wait_for_events` idle park is NOT a question the model asked:
-            // continuing from it is a direct Supervisor utterance (`.supervisorMessage`, or
-            // `.supervisorFeedback` when routed from `correctRole` Branch A). Recording it as
-            // `.supervisorMessage` keeps its feed rendering, transcript label, information
-            // boundary, and pairing with later `ask_supervisor_form` calls identical to a
-            // mid-run queued message. The `activeSupervisorQuestionID == nil` guard ensures a
-            // genuine unanswered ask always receives a `resolvesSupervisorAsk` turn.
-            let isIdlePark = origin != .questionnaireRequest
-                && currentStep.supervisorQuestion?
-                .trimmingCharacters(in: .whitespacesAndNewlines) == AutovisorConstants.idleParkQuestion
-                && currentStep.supervisorInquiry == nil
-                && currentStep.activeSupervisorQuestionID == nil
-            // For idle parks, record `effectiveSupervisorAnswer` even when text is non-empty so
-            // any structured `attachmentPaths` are preserved inside the bubble (no escalation
-            // card merges `supervisorAnswerAttachmentPaths` for idle parks).
-            let recorded = (clean.isEmpty || isIdlePark)
-                ? (currentStep.effectiveSupervisorAnswer ?? "")
-                : clean
-            let messageContext: MessageSourceContext
-            let messageContent: String
-            if isIdlePark && isFeedback && attachmentPaths.isEmpty {
-                messageContext = .supervisorFeedback
-                messageContent = "\(MessageSourceContext.supervisorFeedbackPrefix)\(MessageSourceContext.rawFeedback(recorded))"
-            } else if isIdlePark {
-                messageContext = .supervisorMessage
-                let body = isFeedback ? MessageSourceContext.rawFeedback(recorded) : recorded
-                messageContent = "\(MessageSourceContext.supervisorMessagePrefix)\(body)"
-            } else {
-                messageContext = origin.messageContext
-                messageContent = "\(origin.messageContentPrefix)\(recorded)"
-            }
-            // `role` stays `.user` for every origin, the app's own directive included: the
-            // feed drops `.system` turns unconditionally (`ActivityFeedBuilder`, debug mode
-            // too), so "system" is carried by the CONTEXT here, never by the wire role — a
-            // `.system` turn would render nowhere at all.
-            let answerMessage = LLMMessage(
-                role: .user,
-                content: messageContent,
-                sourceRole: origin.messageSourceRole,
-                sourceContext: messageContext,
-                authorLabel: (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil,
-                // On the turn, not only on the step: the step's flag is overwritten by the
-                // next answer, and a step's cards and `task_log` read each answer by its own.
-                isFromAutomatedSupervisor: origin.turnIsFromAutomatedSupervisor
+            let answerMessage = makeAnswerConversationMessage(
+                for: currentStep,
+                clean: clean,
+                attachmentPaths: attachmentPaths,
+                origin: origin,
+                authorLabel: trimmedAuthor,
+                isFeedback: isFeedback
             )
             task.runs[location.runIndex].steps[location.stepIndex].llmConversation.append(answerMessage)
         }
 
-        // Normal flow: status was .needsSupervisorInput → .pending so the engine's
-        // reconcileAfterPause picks it up. After app restart, StatusRecoveryService has
-        // already flipped .needsSupervisorInput → .paused, but the user can still answer
-        // (the Answer chip surfaces while `needsSupervisorInput` flag is true). Treat
-        // .paused identically here so resumeRun's continuation path is invariant.
-        //
-        // Except under a pause that stands (`keepingPause` — the task is paused, for any reason):
-        // the step stays `.paused` with the answer in its conversation, the shape `resumeRun`
-        // restarts — at once when the answer resumes the task, or when the person resumes it if
-        // an automated answer leaves their Pause standing. `.pending` beside a paused engine
-        // would read as live work while nothing runs, and would lift the pause before the
-        // Resume that records it could see it.
-        let s = task.runs[location.runIndex].steps[location.stepIndex].status
-        if s.acceptsSupervisorAnswer, !(keepingPause && s == .paused) {
+        let stepStatus = task.runs[location.runIndex].steps[location.stepIndex].status
+        if shouldResetStepToPending(stepStatus: stepStatus, keepingPause: keepingPause) {
             task.runs[location.runIndex].steps[location.stepIndex].status = .pending
         }
         return true
+    }
+
+    private static func nonEmptyTrimmedAuthor(_ author: String?) -> String? {
+        guard let trimmed = author?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static func shouldResetStepToPending(
+        stepStatus: StepStatus,
+        keepingPause: Bool
+    ) -> Bool {
+        stepStatus.acceptsSupervisorAnswer && !(keepingPause && stepStatus == .paused)
+    }
+
+    private static func isIdleParkAnswer(
+        for step: StepExecution,
+        origin: SupervisorAnswerOrigin
+    ) -> Bool {
+        guard origin != .questionnaireRequest else { return false }
+        let isIdleQuestion = step.supervisorQuestion?
+            .trimmingCharacters(in: .whitespacesAndNewlines) == AutovisorConstants.idleParkQuestion
+        return isIdleQuestion
+            && step.supervisorInquiry == nil
+            && step.activeSupervisorQuestionID == nil
+    }
+
+    private static func makeAnswerConversationMessage(
+        for currentStep: StepExecution,
+        clean: String,
+        attachmentPaths: [String],
+        origin: SupervisorAnswerOrigin,
+        authorLabel: String?,
+        isFeedback: Bool
+    ) -> LLMMessage {
+        let isIdlePark = isIdleParkAnswer(for: currentStep, origin: origin)
+        // For idle parks, record `effectiveSupervisorAnswer` even when text is non-empty so
+        // any structured `attachmentPaths` are preserved inside the bubble.
+        let recorded = (clean.isEmpty || isIdlePark)
+            ? (currentStep.effectiveSupervisorAnswer ?? "")
+            : clean
+        let (messageContext, messageContent) = resolveAnswerMessagePayload(
+            recorded: recorded,
+            isIdlePark: isIdlePark,
+            isFeedback: isFeedback,
+            hasAttachments: !attachmentPaths.isEmpty,
+            origin: origin
+        )
+        return LLMMessage(
+            role: .user,
+            content: messageContent,
+            sourceRole: origin.messageSourceRole,
+            sourceContext: messageContext,
+            authorLabel: authorLabel,
+            isFromAutomatedSupervisor: origin.turnIsFromAutomatedSupervisor
+        )
+    }
+
+    private static func resolveAnswerMessagePayload(
+        recorded: String,
+        isIdlePark: Bool,
+        isFeedback: Bool,
+        hasAttachments: Bool,
+        origin: SupervisorAnswerOrigin
+    ) -> (context: MessageSourceContext, content: String) {
+        if isIdlePark && isFeedback && !hasAttachments {
+            return (
+                .supervisorFeedback,
+                "\(MessageSourceContext.supervisorFeedbackPrefix)\(MessageSourceContext.rawFeedback(recorded))"
+            )
+        }
+        if isIdlePark {
+            let body = isFeedback ? MessageSourceContext.rawFeedback(recorded) : recorded
+            return (.supervisorMessage, "\(MessageSourceContext.supervisorMessagePrefix)\(body)")
+        }
+        return (origin.messageContext, "\(origin.messageContentPrefix)\(recorded)")
     }
 }

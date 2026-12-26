@@ -93,64 +93,75 @@ nonisolated struct TaskHeartbeatSummary: Codable, Hashable, Sendable {
 
 extension RoundSummaryDTO {
     static func build(for run: Run) -> RoundSummaryDTO {
-        let round = run.round
-        let roundStartedAt = run.roundStartedAt
-
-        // All steps' tool calls belonging to this round
-        var roundCalls: [StepToolCall] = []
-        for step in run.steps {
-            for call in step.toolCalls {
-                if round == 1 || call.createdAt >= roundStartedAt {
-                    roundCalls.append(call)
-                }
-            }
-        }
-
+        let roundCalls = collectRoundCalls(from: run)
         var bashRuns: [BashRunSummaryDTO] = []
         var toolErrorCount = 0
         var toolErrors: [String: Int] = [:]
 
         for call in roundCalls {
-            let isErr = call.isError == true
+            let isError = call.isError == true
             if call.name == ToolNames.bash {
-                let parsedArgs = ToolCallDataUtils.parseJSON(call.argumentsJSON)
-                let cmdRaw = parsedArgs?["command"] as? String ?? ToolCallSummarizer.cardSummary(
-                    toolName: call.name,
-                    argumentsJSON: call.argumentsJSON,
-                    resultJSON: call.resultJSON,
-                    isError: isErr
-                )
-                let command = MCPTextSanitizer.singleLine(cmdRaw)
-
-                let parsedResult = call.resultJSON.flatMap { ToolCallDataUtils.parseJSON($0) }
-                let resultData = (parsedResult?["data"] as? [String: Any]) ?? parsedResult
-                let exitCode = resultData?["exit_code"] as? Int
-                let timedOut = resultData?["timed_out"] as? Bool == true
-
-                let rawOutcome = ToolCallSummarizer.outcomeSummary(toolName: ToolNames.bash, resultJSON: call.resultJSON ?? "")
-                    ?? (isErr ? "failed" : (exitCode == 0 ? "exit 0" : (exitCode != nil ? "failed: exit \(exitCode!)" : "ok")))
-                let outcome = MCPTextSanitizer.singleLine(rawOutcome == "ok" && exitCode == 0 ? "exit 0" : rawOutcome)
-
-                bashRuns.append(BashRunSummaryDTO(command: command, exit_code: exitCode, outcome: outcome))
-
-                let bashFailed = (exitCode != nil && exitCode != 0) || timedOut || isErr
-                if bashFailed {
+                let summary = summarizeBashCall(call, isError: isError)
+                bashRuns.append(summary.run)
+                if summary.failed {
                     toolErrorCount += 1
                     toolErrors[call.name, default: 0] += 1
                 }
-            } else {
-                if isErr {
-                    toolErrorCount += 1
-                    toolErrors[call.name, default: 0] += 1
-                }
+            } else if isError {
+                toolErrorCount += 1
+                toolErrors[call.name, default: 0] += 1
             }
         }
 
         return RoundSummaryDTO(
-            round: round,
+            round: run.round,
             bash_runs: bashRuns,
             tool_error_count: toolErrorCount,
             tool_errors: toolErrors.isEmpty ? nil : toolErrors
         )
+    }
+
+    private static func collectRoundCalls(from run: Run) -> [StepToolCall] {
+        var roundCalls: [StepToolCall] = []
+        for step in run.steps {
+            for call in step.toolCalls where run.round == 1 || call.createdAt >= run.roundStartedAt {
+                roundCalls.append(call)
+            }
+        }
+        return roundCalls
+    }
+
+    private static func summarizeBashCall(
+        _ call: StepToolCall,
+        isError: Bool
+    ) -> (run: BashRunSummaryDTO, failed: Bool) {
+        let parsedArgs = ToolCallDataUtils.parseJSON(call.argumentsJSON)
+        let commandRaw = parsedArgs?["command"] as? String ?? ToolCallSummarizer.cardSummary(
+            toolName: call.name,
+            argumentsJSON: call.argumentsJSON,
+            resultJSON: call.resultJSON,
+            isError: isError
+        )
+        let command = MCPTextSanitizer.singleLine(commandRaw)
+        let parsedResult = call.resultJSON.flatMap { ToolCallDataUtils.parseJSON($0) }
+        let resultData = (parsedResult?["data"] as? [String: Any]) ?? parsedResult
+        let exitCode = resultData?["exit_code"] as? Int
+        let timedOut = resultData?["timed_out"] as? Bool == true
+        let fallbackOutcome = bashFallbackOutcome(isError: isError, exitCode: exitCode)
+        let rawOutcome = ToolCallSummarizer.outcomeSummary(toolName: ToolNames.bash, resultJSON: call.resultJSON ?? "")
+            ?? fallbackOutcome
+        let normalizedOutcome = rawOutcome == "ok" && exitCode == 0 ? "exit 0" : rawOutcome
+        let failed = (exitCode != nil && exitCode != 0) || timedOut || isError
+        return (
+            BashRunSummaryDTO(command: command, exit_code: exitCode, outcome: MCPTextSanitizer.singleLine(normalizedOutcome)),
+            failed
+        )
+    }
+
+    private static func bashFallbackOutcome(isError: Bool, exitCode: Int?) -> String {
+        if isError { return "failed" }
+        if exitCode == 0 { return "exit 0" }
+        if let exitCode { return "failed: exit \(exitCode)" }
+        return "ok"
     }
 }

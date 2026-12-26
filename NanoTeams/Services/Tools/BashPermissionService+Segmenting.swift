@@ -22,61 +22,94 @@ nonisolated extension BashPermissionService {
     /// `redirectAware: false` (every `&` splits), which is what they always saw — so the
     /// redirect reading can only narrow the ALLOW tier's segments, never hide one from a deny.
     static func splitSegments(_ command: String, redirectAware: Bool = true) -> [String] {
+        var splitter = SegmentSplitter(command: command, redirectAware: redirectAware)
+        return splitter.run()
+    }
+
+    private struct SegmentSplitter {
+        let command: String
+        let characters: [Character]
+        let redirectAware: Bool
         var segments: [String] = []
         var current = ""
         var quote: Character?
         var escaped = false
-        // The previous character when it was an unquoted, unescaped operator candidate —
-        // what decides whether an `&` closes a `>&` / `<&` / `&&`.
         var previousBare: Character?
-        let chars = Array(command)
-        for (index, ch) in chars.enumerated() {
+
+        init(command: String, redirectAware: Bool) {
+            self.command = command
+            self.characters = Array(command)
+            self.redirectAware = redirectAware
+        }
+
+        mutating func run() -> [String] {
+            for (index, character) in characters.enumerated() {
+                consume(character: character, at: index)
+            }
+            flushCurrent()
+            return segments.isEmpty ? [command.trimmingCharacters(in: .whitespaces)] : segments
+        }
+
+        private mutating func consume(character: Character, at index: Int) {
+            if consumeEscapedOrQuoted(character) { return }
+            if redirectAware, isRedirectAmpersand(character: character, at: index) {
+                current.append(character)
+                previousBare = nil
+                return
+            }
+            previousBare = character
+            if BashConstants.segmentSeparators.contains(character) {
+                flushCurrent()
+                return
+            }
+            current.append(character)
+        }
+
+        private mutating func consumeEscapedOrQuoted(_ character: Character) -> Bool {
             if escaped {
-                current.append(ch)
+                current.append(character)
                 escaped = false
                 previousBare = nil
-                continue
+                return true
             }
-            if ch == "\\" {
-                current.append(ch)
+            if character == "\\" {
+                current.append(character)
                 escaped = true
                 previousBare = nil
-                continue
+                return true
             }
-            if let q = quote {
-                current.append(ch)
-                if ch == q { quote = nil }
-                previousBare = nil
-                continue
-            }
-            if ch == "'" || ch == "\"" {
-                quote = ch
-                current.append(ch)
-                previousBare = nil
-                continue
-            }
-            if redirectAware, ch == "&" {
-                let next: Character? = index + 1 < chars.count ? chars[index + 1] : nil
-                let closesDup = previousBare == ">" || previousBare == "<"
-                let opensRedirect = next == ">" && previousBare != "&"
-                if closesDup || opensRedirect {
-                    current.append(ch)
-                    previousBare = nil
-                    continue
-                }
-            }
-            previousBare = ch
-            if BashConstants.segmentSeparators.contains(ch) {
-                let t = current.trimmingCharacters(in: .whitespaces)
-                if !t.isEmpty { segments.append(t) }
-                current = ""
-                continue
-            }
-            current.append(ch)
+            return consumeQuoteState(character)
         }
-        let t = current.trimmingCharacters(in: .whitespaces)
-        if !t.isEmpty { segments.append(t) }
-        return segments.isEmpty ? [command.trimmingCharacters(in: .whitespaces)] : segments
+
+        private mutating func consumeQuoteState(_ character: Character) -> Bool {
+            if let activeQuote = quote {
+                current.append(character)
+                if character == activeQuote { quote = nil }
+                previousBare = nil
+                return true
+            }
+            if character == "'" || character == "\"" {
+                quote = character
+                current.append(character)
+                previousBare = nil
+                return true
+            }
+            return false
+        }
+
+        private func isRedirectAmpersand(character: Character, at index: Int) -> Bool {
+            guard character == "&" else { return false }
+            let next: Character? = index + 1 < characters.count ? characters[index + 1] : nil
+            let closesDup = previousBare == ">" || previousBare == "<"
+            let opensRedirect = next == ">" && previousBare != "&"
+            return closesDup || opensRedirect
+        }
+
+        private mutating func flushCurrent() {
+            let trimmed = current.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { segments.append(trimmed) }
+            current = ""
+        }
     }
 
     /// The segments the DENY and ASK tiers match against: the redirect-aware split plus every
@@ -181,37 +214,66 @@ nonisolated extension BashPermissionService {
             && (name.first?.isNumber == false)
     }
 
-    static func stripQuotes(_ s: String) -> String {
-        guard s.count >= 2 else { return s }
-        let first = s.first!
-        let last = s.last!
+    static func stripQuotes(_ text: String) -> String {
+        guard text.count >= 2 else { return text }
+        let first = text.first!
+        let last = text.last!
         if (first == "\"" && last == "\"") || (first == "'" && last == "'") {
-            return String(s.dropFirst().dropLast())
+            return String(text.dropFirst().dropLast())
         }
-        return s
+        return text
     }
 
     /// Whitespace tokenizer that respects single/double quotes.
-    static func tokenize(_ s: String) -> [String] {
+    static func tokenize(_ text: String) -> [String] {
+        var tokenizer = SimpleTokenizer()
+        for character in text {
+            tokenizer.consume(character)
+        }
+        tokenizer.flush()
+        return tokenizer.tokens
+    }
+
+    private struct SimpleTokenizer {
         var tokens: [String] = []
         var current = ""
         var quote: Character?
         var escaped = false
-        for ch in s {
-            if escaped { current.append(ch); escaped = false; continue }
-            if ch == "\\" { escaped = true; continue }
-            if let q = quote {
-                if ch == q { quote = nil } else { current.append(ch) }
-                continue
+
+        mutating func consume(_ character: Character) {
+            if consumeQuotedOrEscaped(character) { return }
+            if character == " " || character == "\t" {
+                flush()
+                return
             }
-            if ch == "'" || ch == "\"" { quote = ch; continue }
-            if ch == " " || ch == "\t" {
-                if !current.isEmpty { tokens.append(current); current = "" }
-                continue
-            }
-            current.append(ch)
+            current.append(character)
         }
-        if !current.isEmpty { tokens.append(current) }
-        return tokens
+
+        private mutating func consumeQuotedOrEscaped(_ character: Character) -> Bool {
+            if escaped {
+                current.append(character)
+                escaped = false
+                return true
+            }
+            if character == "\\" {
+                escaped = true
+                return true
+            }
+            if let activeQuote = quote {
+                if character == activeQuote { quote = nil } else { current.append(character) }
+                return true
+            }
+            if character == "'" || character == "\"" {
+                quote = character
+                return true
+            }
+            return false
+        }
+
+        mutating func flush() {
+            guard !current.isEmpty else { return }
+            tokens.append(current)
+            current = ""
+        }
     }
 }

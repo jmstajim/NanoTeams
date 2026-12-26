@@ -38,74 +38,94 @@ nonisolated enum FilenameMatcher {
         regexes: [NSRegularExpression?]? = nil
     ) -> [FilenameMatch] {
         guard limit > 0 else { return [] }
-
-        // Prepare each query ONCE, keeping index alignment with `regexes`.
-        var prepared: [PreparedQuery] = []
-        prepared.reserveCapacity(queries.count)
-        for (idx, rawQuery) in queries.enumerated() {
-            let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if mode == .regex {
-                if let regexes {
-                    if idx < regexes.count, let rx = regexes[idx] {
-                        prepared.append(PreparedQuery(regex: rx, original: trimmed))
-                    } else {
-                        prepared.append(PreparedQuery(trimmed))
-                    }
-                } else if let rx = try? NSRegularExpression(pattern: rawQuery, options: [.caseInsensitive]) {
-                    prepared.append(PreparedQuery(regex: rx, original: trimmed))
-                }
-            } else {
-                prepared.append(PreparedQuery(trimmed))
-            }
-        }
+        let prepared = prepareQueries(queries, mode: mode, regexes: regexes)
         guard !prepared.isEmpty else { return [] }
         let asciiFoldOK = LineScanner.asciiFoldMatchesLocale
 
         var seen: Set<String> = []
         var basenameHits: [FilenameMatch] = []
         var pathHits: [FilenameMatch] = []
-
-        for path in candidates {
-            guard !seen.contains(path) else { continue }
-
-            // The basename is a contiguous suffix of the path, so its byte offset is enough —
-            // no `NSString` bridge and no substring allocation.
-            let basenameOffset = path.utf8.lastIndex(of: UInt8(ascii: "/"))
-                .map { path.utf8.index(after: $0) } ?? path.utf8.startIndex
-            let basenameStart = path.utf8.distance(from: path.utf8.startIndex, to: basenameOffset)
-
-            var basenameMatched = false
-            var pathMatched = false
-            for query in prepared {
-                if query.matches(path: path, fromByteOffset: basenameStart, asciiFoldOK: asciiFoldOK) {
-                    basenameMatched = true
-                    break
-                }
-                if !pathMatched,
-                   query.matches(path: path, fromByteOffset: 0, asciiFoldOK: asciiFoldOK) {
-                    pathMatched = true
-                }
+        for path in candidates where seen.insert(path).inserted {
+            guard let hit = matchCandidate(path: path, prepared: prepared, asciiFoldOK: asciiFoldOK) else {
+                continue
             }
-
-            if basenameMatched {
-                basenameHits.append(FilenameMatch(path: path, matched_on: .basename))
-                seen.insert(path)
-            } else if pathMatched {
-                pathHits.append(FilenameMatch(path: path, matched_on: .path))
-                seen.insert(path)
+            if hit.matched_on == .basename {
+                basenameHits.append(hit)
+            } else {
+                pathHits.append(hit)
             }
         }
 
         basenameHits.sort { $0.path < $1.path }
         pathHits.sort { $0.path < $1.path }
-
         var combined = basenameHits
         combined.append(contentsOf: pathHits)
         if combined.count > limit {
             combined.removeLast(combined.count - limit)
         }
         return combined
+    }
+
+    private static func prepareQueries(
+        _ queries: [String],
+        mode: SearchMode,
+        regexes: [NSRegularExpression?]?
+    ) -> [PreparedQuery] {
+        var prepared: [PreparedQuery] = []
+        prepared.reserveCapacity(queries.count)
+        for (index, rawQuery) in queries.enumerated() {
+            if let query = prepareSingleQuery(
+                rawQuery: rawQuery, index: index, mode: mode, regexes: regexes
+            ) {
+                prepared.append(query)
+            }
+        }
+        return prepared
+    }
+
+    private static func prepareSingleQuery(
+        rawQuery: String,
+        index: Int,
+        mode: SearchMode,
+        regexes: [NSRegularExpression?]?
+    ) -> PreparedQuery? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard mode == .regex else { return PreparedQuery(trimmed) }
+        if let regexes {
+            if index < regexes.count, let regex = regexes[index] {
+                return PreparedQuery(regex: regex, original: trimmed)
+            }
+            return PreparedQuery(trimmed)
+        }
+        guard let regex = try? NSRegularExpression(pattern: rawQuery, options: [.caseInsensitive]) else {
+            return nil
+        }
+        return PreparedQuery(regex: regex, original: trimmed)
+    }
+
+    private static func basenameByteOffset(in path: String) -> Int {
+        let offsetIndex = path.utf8.lastIndex(of: UInt8(ascii: "/"))
+            .map { path.utf8.index(after: $0) } ?? path.utf8.startIndex
+        return path.utf8.distance(from: path.utf8.startIndex, to: offsetIndex)
+    }
+
+    private static func matchCandidate(
+        path: String,
+        prepared: [PreparedQuery],
+        asciiFoldOK: Bool
+    ) -> FilenameMatch? {
+        let basenameStart = basenameByteOffset(in: path)
+        var pathMatched = false
+        for query in prepared {
+            if query.matches(path: path, fromByteOffset: basenameStart, asciiFoldOK: asciiFoldOK) {
+                return FilenameMatch(path: path, matched_on: .basename)
+            }
+            if !pathMatched, query.matches(path: path, fromByteOffset: 0, asciiFoldOK: asciiFoldOK) {
+                pathMatched = true
+            }
+        }
+        return pathMatched ? FilenameMatch(path: path, matched_on: .path) : nil
     }
 
     /// Roster mode: return every candidate (deduped, lexicographically sorted,
@@ -181,49 +201,50 @@ nonisolated enum FilenameMatcher {
         /// `e`+combining-acute as a single non-`e` grapheme.
         func matches(path: String, fromByteOffset byteOffset: Int, asciiFoldOK: Bool) -> Bool {
             if let regex {
-                let candidate = byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
+                let candidate = candidateSlice(path: path, fromByteOffset: byteOffset)
                 return regex.firstMatch(
                     in: candidate, options: [], range: NSRange(candidate.startIndex..., in: candidate)
                 ) != nil
             }
             if failedGlob { return false }
             if let glob {
-                // Globs stay on the regex path — anchoring makes a byte scan inapplicable.
-                let candidate = byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
-                return glob.matches(candidate)
+                return glob.matches(candidateSlice(path: path, fromByteOffset: byteOffset))
             }
             if needle.isEmpty { return false }
-
-            if needle.isASCII, asciiFoldOK {
-                var matched: Bool?
-                path.utf8.withContiguousStorageIfAvailable { buf in
-                    guard let base = buf.baseAddress, byteOffset <= buf.count else { return }
-                    // Non-ASCII anywhere in the compared region ⇒ defer to ICU. Asked through
-                    // `LineScanner`, so the rule for "which bytes force ICU" has ONE owner and
-                    // cannot drift from the content scanner's copy of the same decision.
-                    var i = byteOffset
-                    while i < buf.count {
-                        if LineScanner.leadByteNeedsICU(base[i]) { return }
-                        i += 1
-                    }
-                    matched = needle.foldedBytes.withUnsafeBufferPointer { nb in
-                        LineScanner.asciiContains(
-                            haystack: base + byteOffset, count: buf.count - byteOffset,
-                            needle: nb.baseAddress!, needleCount: nb.count)
-                    }
-                }
-                if let matched { return matched }
+            if needle.isASCII, asciiFoldOK, let matched = matchASCII(path: path, fromByteOffset: byteOffset) {
+                return matched
             }
+            return candidateSlice(path: path, fromByteOffset: byteOffset)
+                .localizedCaseInsensitiveContains(original)
+        }
 
-            let candidate = byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
-            return candidate.localizedCaseInsensitiveContains(original)
+        private func candidateSlice(path: String, fromByteOffset byteOffset: Int) -> String {
+            byteOffset == 0 ? path : String(suffixBytes(of: path, from: byteOffset))
+        }
+
+        private func matchASCII(path: String, fromByteOffset byteOffset: Int) -> Bool? {
+            var matched: Bool?
+            path.utf8.withContiguousStorageIfAvailable { buffer in
+                guard let base = buffer.baseAddress, byteOffset <= buffer.count else { return }
+                var byteIndex = byteOffset
+                while byteIndex < buffer.count {
+                    if LineScanner.leadByteNeedsICU(base[byteIndex]) { return }
+                    byteIndex += 1
+                }
+                matched = needle.foldedBytes.withUnsafeBufferPointer { needleBuffer in
+                    LineScanner.asciiContains(
+                        haystack: base + byteOffset, count: buffer.count - byteOffset,
+                        needle: needleBuffer.baseAddress!, needleCount: needleBuffer.count)
+                }
+            }
+            return matched
         }
 
         /// A path is always valid UTF-8 and `byteOffset` always lands just after a `/`, so the
         /// suffix is a well-formed scalar boundary.
         private func suffixBytes(of path: String, from byteOffset: Int) -> Substring {
-            let idx = path.utf8.index(path.utf8.startIndex, offsetBy: byteOffset)
-            return Substring(path.utf8[idx...])
+            let index = path.utf8.index(path.utf8.startIndex, offsetBy: byteOffset)
+            return Substring(path.utf8[index...])
         }
     }
 }
@@ -292,42 +313,53 @@ nonisolated struct CompiledGlob {
         ) throws -> (regex: String, alternatives: Int) {
             var out = ""
             var alternatives = 1
-
             while index < chars.count {
-                let ch = chars[index]
-                if stopAtBraceClose && (ch == "," || ch == "}") {
-                    break
+                let character = chars[index]
+                if stopAtBraceClose && (character == "," || character == "}") { break }
+                if character == "{" {
+                    let group = try parseValidatedBraceGroup(
+                        currentAlternatives: alternatives, braceDepth: braceDepth + 1)
+                    alternatives = group.alternatives
+                    out += group.regex
+                    continue
                 }
-                switch ch {
-                case "*":
-                    index += 1
-                    out += ".*"
-                case "?":
-                    index += 1
-                    out += "."
-                case "[":
-                    out += try parseCharacterClass()
-                case "{":
-                    let (groupRegex, groupAlts) = try parseBraceGroup(braceDepth: braceDepth + 1)
-                    let (product, overflow) = alternatives.multipliedReportingOverflow(by: groupAlts)
-                    guard !overflow, product <= CompiledGlob.maxExpandedAlternatives else {
-                        throw SearchExecutorError.invalidFileGlob(
-                            pattern: glob,
-                            message: "brace expansion exceeds \(CompiledGlob.maxExpandedAlternatives) alternatives"
-                        )
-                    }
-                    alternatives = product
-                    out += groupRegex
-                case "}":
-                    throw SearchExecutorError.invalidFileGlob(
-                        pattern: glob, message: "unmatched closing brace '}'"
-                    )
-                default:
-                    index += 1
-                    out += Self.escapeRegexChar(ch)
-                }
+                out += try parseSequenceAtom(character)
             }
             return (out, alternatives)
+        }
+
+        private mutating func parseValidatedBraceGroup(
+            currentAlternatives: Int, braceDepth: Int
+        ) throws -> (regex: String, alternatives: Int) {
+            let (groupRegex, groupAlternatives) = try parseBraceGroup(braceDepth: braceDepth)
+            let (product, overflow) = currentAlternatives.multipliedReportingOverflow(by: groupAlternatives)
+            guard !overflow, product <= CompiledGlob.maxExpandedAlternatives else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob,
+                    message: "brace expansion exceeds \(CompiledGlob.maxExpandedAlternatives) alternatives"
+                )
+            }
+            return (groupRegex, product)
+        }
+
+        private mutating func parseSequenceAtom(_ character: Character) throws -> String {
+            switch character {
+            case "*":
+                index += 1
+                return ".*"
+            case "?":
+                index += 1
+                return "."
+            case "[":
+                return try parseCharacterClass()
+            case "}":
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "unmatched closing brace '}'"
+                )
+            default:
+                index += 1
+                return Self.escapeRegexChar(character)
+            }
         }
 
         private mutating func parseBraceGroup(
@@ -374,11 +406,39 @@ nonisolated struct CompiledGlob {
         }
 
         private mutating func parseCharacterClass() throws -> String {
-            index += 1 // consume '['
-            guard index < chars.count else {
+            var out = try openCharacterClass()
+            var hasContent = false
+            var closed = false
+            while index < chars.count {
+                let character = chars[index]
+                if character == "]" {
+                    let result = try consumeClosingBracket(hasContent: hasContent, into: &out)
+                    if result == .closed {
+                        closed = true
+                        break
+                    }
+                    hasContent = true
+                    continue
+                }
+                hasContent = true
+                appendEscapedClassCharacter(character, into: &out)
+                index += 1
+            }
+            guard closed else {
                 throw SearchExecutorError.invalidFileGlob(
                     pattern: glob, message: "unclosed character class '['"
                 )
+            }
+            return out + "]"
+        }
+
+        private enum BracketOutcome { case closed, literal }
+
+        private mutating func openCharacterClass() throws -> String {
+            index += 1
+            guard index < chars.count else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "unclosed character class '['")
             }
             var out = "["
             if chars[index] == "!" || chars[index] == "^" {
@@ -387,46 +447,35 @@ nonisolated struct CompiledGlob {
             }
             guard index < chars.count else {
                 throw SearchExecutorError.invalidFileGlob(
-                    pattern: glob, message: "unclosed character class '['"
-                )
+                    pattern: glob, message: "unclosed character class '['")
             }
-            var hasContent = false
-            var closed = false
-            while index < chars.count {
-                let ch = chars[index]
-                if ch == "]" && hasContent {
-                    index += 1
-                    closed = true
-                    break
-                }
-                if ch == "]" && !hasContent {
-                    if chars[(index + 1)...].contains("]") {
-                        out += "\\]"
-                        hasContent = true
-                        index += 1
-                        continue
-                    }
-                    throw SearchExecutorError.invalidFileGlob(
-                        pattern: glob, message: "empty character class '[]'"
-                    )
-                }
-                hasContent = true
-                switch ch {
-                case "\\", "[", "&", "^":
-                    out += "\\"
-                    out.append(ch)
-                default:
-                    out.append(ch)
-                }
-                index += 1
-            }
-            guard closed else {
-                throw SearchExecutorError.invalidFileGlob(
-                    pattern: glob, message: "unclosed character class '['"
-                )
-            }
-            out += "]"
             return out
+        }
+
+        private mutating func consumeClosingBracket(
+            hasContent: Bool, into out: inout String
+        ) throws -> BracketOutcome {
+            if hasContent {
+                index += 1
+                return .closed
+            }
+            guard chars[(index + 1)...].contains("]") else {
+                throw SearchExecutorError.invalidFileGlob(
+                    pattern: glob, message: "empty character class '[]'")
+            }
+            out += "\\]"
+            index += 1
+            return .literal
+        }
+
+        private func appendEscapedClassCharacter(_ character: Character, into out: inout String) {
+            switch character {
+            case "\\", "[", "&", "^":
+                out += "\\"
+                out.append(character)
+            default:
+                out.append(character)
+            }
         }
 
         private static func escapeRegexChar(_ ch: Character) -> String {

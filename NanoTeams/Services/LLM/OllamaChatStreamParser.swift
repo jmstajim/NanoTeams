@@ -100,47 +100,46 @@ nonisolated struct OllamaChatStreamParser {
             events.append(contentsOf: route(splitter.feed(content)))
         }
         if let calls = chunk.message?.toolCalls, !calls.isEmpty {
-            let base = nextToolCallIndex
-            // The renderer path numbers calls; the llama-server path does not, and a missing
-            // index would fold every call of a batch onto slot 0.
-            let indices = calls.enumerated().map { offset, call in call.function.index ?? (base + offset) }
-            let deltas = zip(calls, indices).map { call, index in
-                StreamEvent.ToolCallDelta(
-                    index: index,
-                    id: call.id,
-                    name: call.function.name,
-                    // The whole arguments object as one delta, in the app's stable spelling.
-                    argumentsDelta: (call.function.arguments ?? .object([:])).stableString)
-            }
-            nextToolCallIndex = indices.reduce(base + calls.count) { max($0, $1 + 1) }
-            events.append(.toolCallDeltas(deltas))
+            events.append(.toolCallDeltas(consumeToolCalls(calls)))
         }
         if chunk.done == true {
-            // Drain any held-back partial tag prefix BEFORE the end event so
-            // no trailing text is lost on the final line.
-            events.append(contentsOf: route(splitter.flush()))
-            let usage: TokenUsage?
-            if chunk.promptEvalCount != nil || chunk.evalCount != nil {
-                usage = TokenUsage(
-                    inputTokens: chunk.promptEvalCount ?? 0,
-                    outputTokens: chunk.evalCount ?? 0)
-            } else {
-                usage = nil
-            }
-            // Ollama is the provider that CAN answer "did you actually re-prefill":
-            // `prompt_eval_duration` is server-measured and excludes decode.
-            let prefill = ServerPrefillReport(
-                modelLoadMs: chunk.loadDurationNs.map { $0 / 1_000_000 },
-                prefillNs: chunk.promptEvalDurationNs,
-                promptTokens: chunk.promptEvalCount,
-                cachedPromptTokens: chunk.promptEvalCachedCount)
-            events.append(.chatEnd(TerminalReport(
-                usage: usage,
-                prefill: prefill.isEmpty ? nil : prefill,
-                generationNs: chunk.evalDurationNs,
-                totalNs: chunk.totalDurationNs,
-                doneReason: chunk.doneReason)))
+            events.append(contentsOf: parseChatEnd(chunk))
         }
+        return events
+    }
+
+    private mutating func consumeToolCalls(
+        _ calls: [OllamaClient.ChatChunk.ToolCallChunk]
+    ) -> [StreamEvent.ToolCallDelta] {
+        let base = nextToolCallIndex
+        let indices = calls.enumerated().map { offset, call in call.function.index ?? (base + offset) }
+        let deltas = zip(calls, indices).map { call, index in
+            StreamEvent.ToolCallDelta(
+                index: index,
+                id: call.id,
+                name: call.function.name,
+                argumentsDelta: (call.function.arguments ?? .object([:])).stableString)
+        }
+        nextToolCallIndex = indices.reduce(base + calls.count) { max($0, $1 + 1) }
+        return deltas
+    }
+
+    private mutating func parseChatEnd(_ chunk: OllamaClient.ChatChunk) -> [ParsedEvent] {
+        var events = route(splitter.flush())
+        let usage: TokenUsage? = (chunk.promptEvalCount != nil || chunk.evalCount != nil)
+            ? TokenUsage(inputTokens: chunk.promptEvalCount ?? 0, outputTokens: chunk.evalCount ?? 0)
+            : nil
+        let prefill = ServerPrefillReport(
+            modelLoadMs: chunk.loadDurationNs.map { $0 / 1_000_000 },
+            prefillNs: chunk.promptEvalDurationNs,
+            promptTokens: chunk.promptEvalCount,
+            cachedPromptTokens: chunk.promptEvalCachedCount)
+        events.append(.chatEnd(TerminalReport(
+            usage: usage,
+            prefill: prefill.isEmpty ? nil : prefill,
+            generationNs: chunk.evalDurationNs,
+            totalNs: chunk.totalDurationNs,
+            doneReason: chunk.doneReason)))
         return events
     }
 
@@ -152,9 +151,6 @@ nonisolated struct OllamaChatStreamParser {
     }
 
     private func route(_ split: ThinkTagSplitter.Output) -> [ParsedEvent] {
-        var events: [ParsedEvent] = []
-        if !split.thinking.isEmpty { events.append(.thinkingDelta(split.thinking)) }
-        if !split.content.isEmpty { events.append(.contentDelta(split.content)) }
-        return events
+        split.routeEvents(thinking: ParsedEvent.thinkingDelta, content: ParsedEvent.contentDelta)
     }
 }

@@ -283,8 +283,8 @@ final class QuickCaptureAutovisorTests: XCTestCase {
         controller.formState.clearQueuedMessages(for: managerID)
         controller.formState.answerClippedTexts = [Clip(text: "Clipped snippet")]
         XCTAssertTrue(controller.submitAutovisorMessage())
-        let clipMsg = try XCTUnwrap(controller.formState.queuedMessages(for: managerID).first)
-        XCTAssertEqual(clipMsg.clippedTexts, ["Clipped snippet"])
+        let clipMessage = try XCTUnwrap(controller.formState.queuedMessages(for: managerID).first)
+        XCTAssertEqual(clipMessage.clippedTexts, ["Clipped snippet"])
     }
 
     func testSelectTarget_clearsIsSubmittingAnswerAndIsolatesDrafts() async throws {
@@ -363,9 +363,9 @@ final class QuickCaptureAutovisorTests: XCTestCase {
         store.refreshBackgroundTaskInMemory(task)
 
         let idleMode = controller.resolveMode()
-        if case .autovisorReady(let tid, let lastMsg) = idleMode {
+        if case .autovisorReady(let tid, let lastMessage) = idleMode {
             XCTAssertEqual(tid, managerID)
-            XCTAssertEqual(lastMsg, "All done for tonight.")
+            XCTAssertEqual(lastMessage, "All done for tonight.")
         } else {
             XCTFail("Expected .autovisorReady on idle park, got \(idleMode)")
         }
@@ -452,12 +452,12 @@ final class QuickCaptureAutovisorTests: XCTestCase {
 
         // 10. Running Autovisor step whose role ID does not match any role in team exercises fallbacks.
         await store.ensureTaskLoaded(managerID)
-        if var mgrTask = store.loadedTask(managerID) {
+        if var managerTask = store.loadedTask(managerID) {
             let unknownRoleStep = StepExecution(
                 id: "unknown_role_id", role: .autovisor, title: "Fallback",
                 expectedArtifacts: [], status: .running)
-            mgrTask.runs = [Run(id: 0, steps: [unknownRoleStep], roleStatuses: ["unknown_role_id": .working], teamID: team.id)]
-            store.refreshBackgroundTaskInMemory(mgrTask)
+            managerTask.runs = [Run(id: 0, steps: [unknownRoleStep], roleStatuses: ["unknown_role_id": .working], teamID: team.id)]
+            store.refreshBackgroundTaskInMemory(managerTask)
             store.engineState[managerID] = .running
             let fbWorking = controller.resolveMode()
             if case .taskWorking(let name, _) = fbWorking {
@@ -470,8 +470,8 @@ final class QuickCaptureAutovisorTests: XCTestCase {
                 id: "unknown_q_id", role: .autovisor, title: "Fallback",
                 expectedArtifacts: [], status: .needsSupervisorInput,
                 needsSupervisorInput: true, supervisorQuestion: "Need input?")
-            mgrTask.runs = [Run(id: 0, steps: [unknownQStep], roleStatuses: ["unknown_q_id": .working], teamID: team.id)]
-            store.refreshBackgroundTaskInMemory(mgrTask)
+            managerTask.runs = [Run(id: 0, steps: [unknownQStep], roleStatuses: ["unknown_q_id": .working], teamID: team.id)]
+            store.refreshBackgroundTaskInMemory(managerTask)
             store.engineState[managerID] = .paused
             let unknownQMode = controller.resolveMode()
             if case .supervisorAnswer(let session) = unknownQMode {

@@ -385,18 +385,18 @@ enum FirstPromptRenderer {
         let inputChars: Int
         if let s = wireDict["input"] as? String {
             inputChars = s.count
-        } else if let arr = wireDict["input"] as? [[String: Any]] {
+        } else if let parts = wireDict["input"] as? [[String: Any]] {
             // Multimodal — text parts contribute by char count; image parts
             // contribute by base64 payload length (which is also the byte
             // cost on the wire). This keeps `input_chars` consistent with
             // what actually ships, not just the text we can see.
-            inputChars = arr.reduce(into: 0) { acc, part in
+            inputChars = parts.reduce(into: 0) { acc, part in
                 if let text = part["content"] as? String { acc += text.count }
                 if let dataURL = part["data_url"] as? String { acc += dataURL.count }
             }
-        } else if let msgs = wireDict["messages"] as? [[String: Any]] {
+        } else if let messages = wireDict["messages"] as? [[String: Any]] {
             // The OpenAI shape: every non-system message is the input.
-            inputChars = msgs.filter { $0["role"] as? String != "system" }.reduce(into: 0) { acc, m in
+            inputChars = messages.filter { $0["role"] as? String != "system" }.reduce(into: 0) { acc, m in
                 if let text = m["content"] as? String { acc += text.count }
                 if let parts = m["content"] as? [[String: Any]] {
                     for part in parts {

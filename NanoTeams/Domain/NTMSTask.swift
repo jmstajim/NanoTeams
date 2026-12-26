@@ -68,20 +68,14 @@ nonisolated struct NTMSTask: Codable, Identifiable, Hashable {
     /// means this is a top-level Supervisor task. Child tasks are hidden
     /// from the sidebar/watchtower — they exist only as internal state of
     /// the parent's tool call.
-    var parentTaskID: Int? {
-        if case let .delegated(parentTaskID, _, _) = lineage { return parentTaskID }
-        return nil
-    }
+    var parentTaskID: Int? { lineage.parentTaskID }
 
     /// Role within the parent task that called `delegate_to_team`. The
     /// canonical `TeamRoleDefinition.id` (same shape as `StepExecution.id`)
     /// — the escalation path looks up the parent step via
     /// `step.id == parentRoleID`, so identifier shape must match.
     /// `nil` iff `parentTaskID` is `nil`.
-    var parentRoleID: String? {
-        if case let .delegated(_, parentRoleID, _) = lineage { return parentRoleID }
-        return nil
-    }
+    var parentRoleID: String? { lineage.parentRoleID }
 
     /// Depth in the delegation chain. `0` for top-level Supervisor tasks;
     /// child = parent + 1. Hard-capped at
@@ -164,7 +158,9 @@ nonisolated struct NTMSTask: Codable, Identifiable, Hashable {
         generatedTeam: Team? = nil,
         parentTaskID: Int? = nil,
         parentRoleID: String? = nil,
-        delegationDepth: Int = 0
+        delegationDepth: Int = 0,
+        origin: TaskOrigin? = nil,
+        requestKey: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -183,7 +179,8 @@ nonisolated struct NTMSTask: Codable, Identifiable, Hashable {
         self.runTimeoutSeconds = runTimeoutSeconds
         self.storedIsChatMode = isChatMode
         self.generatedTeam = generatedTeam
-        self.origin = nil
+        self.origin = origin
+        self.requestKey = requestKey
         // Aggregate the three legacy parentage parameters into the typed
         // enum. The factory enforces the invariant
         // `(parent==nil)↔(role==nil)↔(depth==0)` AND clamps depth to
@@ -196,56 +193,6 @@ nonisolated struct NTMSTask: Codable, Identifiable, Hashable {
             parentRoleID: parentRoleID,
             depth: delegationDepth
         )
-    }
-
-    init(
-        id: Int,
-        title: String,
-        supervisorTask: String,
-        clippedTexts: [Clip] = [],
-        status: TaskStatus = .running,
-        createdAt: Date = MonotonicClock.shared.now(),
-        updatedAt: Date = MonotonicClock.shared.now(),
-        runs: [Run] = [],
-        closedAt: Date? = nil,
-        acceptanceMode: AcceptanceMode? = nil,
-        acceptanceCheckpoints: Set<String>? = nil,
-        preferredTeamID: NTMSID? = nil,
-        attachmentPaths: [String] = [],
-        recurrence: TaskRecurrence? = nil,
-        runTimeoutSeconds: TimeInterval? = nil,
-        isChatMode: Bool = false,
-        generatedTeam: Team? = nil,
-        parentTaskID: Int? = nil,
-        parentRoleID: String? = nil,
-        delegationDepth: Int = 0,
-        origin: TaskOrigin?,
-        requestKey: String? = nil
-    ) {
-        self.init(
-            id: id,
-            title: title,
-            supervisorTask: supervisorTask,
-            clippedTexts: clippedTexts,
-            status: status,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            runs: runs,
-            closedAt: closedAt,
-            acceptanceMode: acceptanceMode,
-            acceptanceCheckpoints: acceptanceCheckpoints,
-            preferredTeamID: preferredTeamID,
-            attachmentPaths: attachmentPaths,
-            recurrence: recurrence,
-            runTimeoutSeconds: runTimeoutSeconds,
-            isChatMode: isChatMode,
-            generatedTeam: generatedTeam,
-            parentTaskID: parentTaskID,
-            parentRoleID: parentRoleID,
-            delegationDepth: delegationDepth
-        )
-        self.origin = origin
-        self.requestKey = requestKey
     }
 
     enum CodingKeys: String, CodingKey {
@@ -407,6 +354,16 @@ nonisolated enum TaskLineage: Codable, Hashable {
         if case let .delegated(_, _, depth) = self { return depth }
         return 0
     }
+
+    private var delegatedParent: (taskID: Int, roleID: String)? {
+        if case let .delegated(parentTaskID, parentRoleID, _) = self {
+            return (parentTaskID, parentRoleID)
+        }
+        return nil
+    }
+
+    var parentTaskID: Int? { delegatedParent?.taskID }
+    var parentRoleID: String? { delegatedParent?.roleID }
 
     var isRoot: Bool {
         if case .root = self { return true }
@@ -943,7 +900,7 @@ nonisolated extension NTMSTask {
 
         // Shared with AnswerTextBuilder.build so skill + clip section formatting
         // stays identical across the live-submit and persisted-task paths.
-        sections.append(contentsOf: AnswerTextBuilder.clipSections(from: clippedTexts.texts))
+        sections.append(contentsOf: Clip.sections(from: clippedTexts.texts))
 
         if !attachmentPaths.isEmpty {
             let pathList = attachmentPaths
@@ -957,62 +914,40 @@ nonisolated extension NTMSTask {
 
     /// Derived status from the active run's step summary, with task-level overrides.
     func derivedStatusFromActiveRun() -> TaskStatus {
-        // A task closed before it ever created a run is still terminal — closing is
-        // the Supervisor's explicit "done", regardless of the stored `status`.
-        //
-        // A scheduled task that never ran is NOT `.waiting` here: that is the external agent's
-        // word (`NTMSOrchestrator.externalTaskStatus`, read off `TaskSummary.hasRuns`). F4 put it
-        // here, which changed the sidebar, the built-in manager's `list_tasks` and the engine
-        // seeding after a restart as well — none of which it meant to (F6 C6, 2026-11-12).
         guard let run = runs.last else { return closedAt != nil ? .done : status }
         guard !run.steps.isEmpty else {
-            // A Supervisor-closed run that never created steps is still terminal.
-            // Safe: createNewRun clears closedAt before a fresh (empty) run exists.
             return closedAt != nil ? .done : .running
         }
 
-        let s = run.stepStatusSummary()
-
-        // A Supervisor-closed task is terminal once nothing is actively executing.
-        // `closedAt` is set only by closeTask (which also stops the engine) and is
-        // cleared by createNewRun / restartRole *before* a run can become active,
-        // so under normal flow a closed task never has a running step. Gating on
-        // `!hasRunning` is defense-in-depth: resumeRun has no closedAt guard, so
-        // even if some path resumed a closed task, a live run still surfaces its
-        // true status instead of a false "Done". This covers every leftover shape
-        // closeTask doesn't normalize — pending / needsApproval steps, idle / ready
-        // downstream roles that never ran — which would otherwise read as .running.
-        if closedAt != nil && !s.hasRunning {
-            return s.hasFailed ? .failed : .done
+        let summary = run.stepStatusSummary()
+        if closedAt != nil && !summary.hasRunning {
+            return summary.hasFailed ? .failed : .done
         }
+        return overrideStatus(for: summary.derivedTaskStatus(), summary: summary, in: run)
+    }
 
-        let base = s.derivedTaskStatus()
-
-        // Task-level overrides on top of base priority. Past the guard above,
-        // `base == .done` implies `allDone ⇒ !hasRunning`, so `closedAt` is provably
-        // nil in every `.done` branch below — the closed-task cases collapse to the
-        // open-task result.
+    private func overrideStatus(
+        for base: TaskStatus,
+        summary: Run.StepStatusSummary,
+        in run: Run
+    ) -> TaskStatus {
         switch base {
-        // `status` here is the recovery LATCH, not a live status — see
-        // `clearRecoveryPauseLatch()`. It exists so a recovered run whose remaining
-        // steps are all `.pending` (no `.paused` step to trip the summary's own
-        // `hasPaused` arm) reads "Paused" rather than "Working".
-        case .running where status == .paused && !s.hasRunning:
+        case .running where status == .paused && !summary.hasRunning:
             return .paused
         case .done where isChatMode:
             return .running
         case .done:
-            if !run.roleStatuses.isEmpty {
-                let allRolesComplete = run.roleStatuses.values.allSatisfy { $0.isComplete }
-                if !allRolesComplete {
-                    // Distinguish "roles still working" from "roles waiting for acceptance"
-                    return run.everyRoleIsCompleteOrAwaitingAcceptance ? .needsSupervisorAcceptance : .running
-                }
-            }
-            return .needsSupervisorAcceptance
+            return statusForDoneRun(run)
         default:
             return base
         }
+    }
+
+    private func statusForDoneRun(_ run: Run) -> TaskStatus {
+        guard !run.roleStatuses.isEmpty else { return .needsSupervisorAcceptance }
+        let allRolesComplete = run.roleStatuses.values.allSatisfy { $0.isComplete }
+        guard !allRolesComplete else { return .needsSupervisorAcceptance }
+        return run.everyRoleIsCompleteOrAwaitingAcceptance ? .needsSupervisorAcceptance : .running
     }
 
     /// Clears the recovery pause latch.
@@ -1064,7 +999,7 @@ nonisolated extension NTMSTask {
     /// `finalizeRoleStatusesForClose` already clears the level on close.
     var hasRolesAwaitingAcceptance: Bool {
         guard closedAt == nil, let run = runs.last else { return false }
-        return AcceptanceService.hasAcceptanceGate(run: run)
+        return run.hasAcceptanceGate
     }
 
     func toSummary() -> TaskSummary {

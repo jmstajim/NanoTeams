@@ -144,7 +144,7 @@ private struct RoleFeedFilterBar: View {
             .help("Clear role filter")
             .accessibilityLabel("Clear filter for \(roleName)")
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .frame(height: Spacing.barHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceCard)

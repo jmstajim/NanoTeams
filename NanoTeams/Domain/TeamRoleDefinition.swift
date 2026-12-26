@@ -9,7 +9,7 @@ import Foundation
 
 /// A role definition that belongs to a specific team.
 /// Each team has its own set of roles with customized prompts, tools, and dependencies.
-nonisolated struct TeamRoleDefinition: Codable, Identifiable {
+nonisolated struct TeamRoleDefinition: Codable, Identifiable, Timestamped {
     /// Unique identifier within the team
     var id: String
 
@@ -252,13 +252,6 @@ nonisolated enum RoleCompletionType: String, Codable {
 // MARK: - Helper Methods
 
 nonisolated extension TeamRoleDefinition {
-    /// Returns a copy of this role with updated timestamp
-    func withUpdatedTimestamp() -> TeamRoleDefinition {
-        var copy = self
-        copy.updatedAt = MonotonicClock.shared.now()
-        return copy
-    }
-
     /// True if this role represents the Supervisor (user-controlled, not LLM-driven).
     var isSupervisor: Bool {
         systemRoleID == "supervisor"

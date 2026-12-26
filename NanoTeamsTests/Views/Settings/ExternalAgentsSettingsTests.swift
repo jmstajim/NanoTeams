@@ -1242,11 +1242,11 @@ final class ExternalAgentsSettingsTests: XCTestCase {
             .keychainFailure("keychain_write_failed"),
             .storageWriteFailed("agents_file_write_failed")
         ]
-        for err in errors {
-            let asError: any Error = err
+        for error in errors {
+            let asError: any Error = error
             XCTAssertEqual(
                 asError.localizedDescription,
-                err.message,
+                error.message,
                 "HostedMCPAgentStoreError must conform to LocalizedError so UI error banners display err.message"
             )
             XCTAssertFalse(

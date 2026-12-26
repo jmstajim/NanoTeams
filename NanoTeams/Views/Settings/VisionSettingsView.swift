@@ -20,7 +20,7 @@ struct VisionSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 LLMVisionCard(
                     config: config,
                     apiToken: $apiToken,
@@ -32,7 +32,7 @@ struct VisionSettingsView: View {
                     }
                 )
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

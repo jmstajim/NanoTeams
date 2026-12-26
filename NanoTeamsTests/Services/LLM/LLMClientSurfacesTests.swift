@@ -1168,7 +1168,7 @@ final class LLMClientSurfacesTests: XCTestCase {
 
     func testParseShowResponse_parametersNotAString_ignoresNumCtx() {
         let parsed = OllamaClient.parseShowResponse(Data(#"{"parameters":4096}"#.utf8))
-        XCTAssertNil(parsed.modelfileNumCtx)
+        XCTAssertNil(parsed.modelfileContextLength)
     }
 
     func testParseShowResponse_modelInfoNotAnObject_ignoresArchitectureMax() {

@@ -15,7 +15,7 @@ struct ArtifactDependencyEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             // Required Artifacts
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     Text("↓").font(Typography.termSm).foregroundStyle(Colors.info)
                     MonoLabel(text: "Required Artifacts")
@@ -32,7 +32,7 @@ struct ArtifactDependencyEditor: View {
             TerminalDivider()
 
             // Produced Artifacts
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     Text("↑").font(Typography.termSm).foregroundStyle(Colors.artifact)
                     MonoLabel(text: "Produced Artifacts")
@@ -63,16 +63,16 @@ struct ArtifactSelectorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // Selected artifacts (with remove button)
             if selected.isEmpty {
                 Text(placeholder)
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
                     .italic()
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
             } else {
-                TerminalFlowLayout(spacing: Spacing.s, lineSpacing: Spacing.s) {
+                TerminalFlowLayout(spacing: Spacing.small, lineSpacing: Spacing.small) {
                     ForEach(selected, id: \.self) { artifact in
                         HStack(spacing: Spacing.xs) {
                             Text(artifact)
@@ -90,7 +90,7 @@ struct ArtifactSelectorView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("Remove \(artifact)")
                         }
-                        .padding(.horizontal, Spacing.s)
+                        .padding(.horizontal, Spacing.small)
                         .padding(.vertical, Spacing.xs)
                         .background(Colors.surfaceCard)
                         .overlay(
@@ -121,30 +121,14 @@ struct ArtifactSelectorView: View {
                     }
                 }
             } label: {
-                HStack(spacing: Spacing.xs) {
-                    Image(systemName: "plus")
-                        .font(Typography.caption)
-                    Text("Add Artifact")
-                        .font(Typography.caption)
-                    Image(systemName: "chevron.down")
-                        .font(Typography.term2xs)
-                        .foregroundStyle(Colors.textSecondary)
-                }
-                .foregroundStyle(Colors.textPrimary)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xxs)
-                .background(Colors.surfaceElevated)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-                )
+                TerminalMenuTriggerLabel(title: "Add Artifact")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .disabled(remaining.isEmpty && onCreateNew == nil)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .background(Colors.surfacePrimary)
         .overlay(
             Rectangle()

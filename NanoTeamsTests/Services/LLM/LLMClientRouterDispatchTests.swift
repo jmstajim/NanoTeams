@@ -171,13 +171,13 @@ final class LLMClientRouterDispatchTests: XCTestCase {
     func testModelProbes_dispatchPerProvider() async {
         let nativeVision = await router.modelSupportsVision(config: config(.lmStudio))
         let ollamaVision = await router.modelSupportsVision(config: config(.ollama))
-        let nativeCtx = await router.modelContextLength(config: config(.lmStudio))
-        let ollamaCtx = await router.modelContextLength(config: config(.ollama))
+        let nativeContext = await router.modelContextLength(config: config(.lmStudio))
+        let ollamaContext = await router.modelContextLength(config: config(.ollama))
         let ollamaDetails = await router.modelLoadDetails(config: config(.ollama))
         XCTAssertEqual(nativeVision, true)
         XCTAssertEqual(ollamaVision, false)
-        XCTAssertEqual(nativeCtx, 1234)
-        XCTAssertEqual(ollamaCtx, 11434)
+        XCTAssertEqual(nativeContext, 1234)
+        XCTAssertEqual(ollamaContext, 11434)
         XCTAssertEqual(ollamaDetails?.fields.first?.value, "ollama")
     }
 
@@ -369,17 +369,17 @@ final class LLMClientRouterDispatchTests: XCTestCase {
     }
 
     func testSplash_wholeModelSurface_reachesTheSplashClient() async throws {
-        let cfg = config(.splash, mode: .native)
-        _ = try await router.fetchModels(config: cfg, visionOnly: false)
-        _ = try await router.fetchEmbeddingModels(config: cfg)
+        let llmConfig = config(.splash, mode: .native)
+        _ = try await router.fetchModels(config: llmConfig, visionOnly: false)
+        _ = try await router.fetchEmbeddingModels(config: llmConfig)
         _ = try await router.loadModel(provider: .splash, modelName: "m", baseURLString: "http://x:1")
         try await router.unloadModel(provider: .splash, instanceID: "m", baseURLString: "http://x:1")
         _ = try await router.listLoadedInstances(provider: .splash, baseURLString: "http://x:1")
-        _ = await router.modelSupportsVision(config: cfg)
-        _ = await router.modelContextLength(config: cfg)
-        _ = await router.modelLoadDetails(config: cfg)
-        _ = await router.toolCallingSupport(config: cfg)
-        let served = await router.servedModel(config: cfg)
+        _ = await router.modelSupportsVision(config: llmConfig)
+        _ = await router.modelContextLength(config: llmConfig)
+        _ = await router.modelLoadDetails(config: llmConfig)
+        _ = await router.toolCallingSupport(config: llmConfig)
+        let served = await router.servedModel(config: llmConfig)
         XCTAssertEqual(served.model?.names, ["splash"])
         XCTAssertEqual(splash.calls, [
             "fetchModels", "fetchEmbeddingModels", "loadModel", "unloadModel", "listLoadedInstances",
@@ -438,10 +438,10 @@ final class LLMClientRouterDispatchTests: XCTestCase {
     /// The one failure `JSONEncoder` has: a non-finite temperature.
     func testChatRequestBody_nonFiniteTemperature_throws() {
         for provider in LLMProvider.allCases {
-            var cfg = config(provider, mode: .promptTaught)
-            cfg.temperature = .infinity
+            var llmConfig = config(provider, mode: .promptTaught)
+            llmConfig.temperature = .infinity
             XCTAssertThrowsError(try LLMClientRouter.chatRequestBody(
-                config: cfg, messages: [ChatMessage(role: .user, content: "Hi")], tools: []), "\(provider)")
+                config: llmConfig, messages: [ChatMessage(role: .user, content: "Hi")], tools: []), "\(provider)")
         }
     }
 }

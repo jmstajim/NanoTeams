@@ -43,10 +43,10 @@ nonisolated enum DictationTextInserter {
 
         let drifted = clampedAnchor != anchor || clampedOldEnd != rawOldEnd
 
-        let startIdx = text.index(text.startIndex, offsetBy: clampedAnchor)
-        let endIdx = text.index(text.startIndex, offsetBy: clampedOldEnd)
+        let startIndex = text.index(text.startIndex, offsetBy: clampedAnchor)
+        let endIndex = text.index(text.startIndex, offsetBy: clampedOldEnd)
         var newText = text
-        newText.replaceSubrange(startIdx..<endIdx, with: partial)
+        newText.replaceSubrange(startIndex..<endIndex, with: partial)
 
         return Outcome(newText: newText, newLength: partial.count, drifted: drifted)
     }

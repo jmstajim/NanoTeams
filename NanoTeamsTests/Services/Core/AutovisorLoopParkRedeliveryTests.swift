@@ -16,15 +16,15 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
 
     private func pinManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
-        return mgrID
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
+        return managerID
     }
 
     /// Parks the manager with the question the loop terminal produces.
-    private func parkManagerWithLoopQuestion(_ mgrID: Int) async {
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+    private func parkManagerWithLoopQuestion(_ managerID: Int) async {
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             var step = StepExecution(id: "autovisor_autovisor", role: .autovisor,
                                      title: "Autovisor", status: .paused)
             step.needsSupervisorInput = true
@@ -36,9 +36,9 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     }
 
     /// Parks the manager the HEALTHY way — `wait_for_events`.
-    private func parkManagerIdle(_ mgrID: Int) async {
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+    private func parkManagerIdle(_ managerID: Int) async {
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             var step = StepExecution(id: "autovisor_autovisor", role: .autovisor,
                                      title: "Autovisor", status: .paused)
             step.needsSupervisorInput = true
@@ -59,8 +59,8 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     }
 
     func testLedger_forgetsAResolvedQuestion_soANewOneGetsItsRollback() async {
-        let mgrID = await pinManager()
-        await parkManagerWithLoopQuestion(mgrID)
+        let managerID = await pinManager()
+        await parkManagerWithLoopQuestion(managerID)
         let chatID = await sut.createTask(title: "Chat", supervisorTask: "help", makeActive: false)!
         await sut.ensureTaskLoaded(chatID)
         await sut.mutateTask(taskID: chatID) { task in
@@ -73,7 +73,7 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
 
         // Episode 1: baselined, rolled back once, recorded as spent.
         sut.autovisorLastPassAttentionKeys = [nsKey(chatID)]
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
         XCTAssertTrue(sut.autovisorLoopParkRedelivered.contains(nsKey(chatID)), "premise")
 
         // The question is answered — episode 1 is over.
@@ -87,15 +87,15 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     func testLedger_standingCondition_boundStillHolds() async {
         // The bound exists for a STANDING condition, and a standing condition never leaves
         // the ledger: a manager that loops every pass still rolls back only once.
-        let mgrID = await pinManager()
-        await parkManagerWithLoopQuestion(mgrID)
+        let managerID = await pinManager()
+        await parkManagerWithLoopQuestion(managerID)
         sut.autovisorLastPassAttentionKeys = [key(42)]
 
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
         XCTAssertTrue(sut.autovisorLoopParkRedelivered.contains(key(42)))
 
         sut.autovisorLastPassAttentionKeys = [key(42)]   // the next pass re-baselines it
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
 
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(key(42)),
                       "the second loop park must roll back nothing — one extra pass per key per episode")
@@ -104,11 +104,11 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     // MARK: - The rollback
 
     func testLoopPark_rollsBackBaseline_soTheConditionIsFreshAgain() async {
-        let mgrID = await pinManager()
-        await parkManagerWithLoopQuestion(mgrID)
+        let managerID = await pinManager()
+        await parkManagerWithLoopQuestion(managerID)
         sut.autovisorLastPassAttentionKeys = [key(42)]
 
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
 
         XCTAssertFalse(sut.autovisorLastPassAttentionKeys.contains(key(42)),
                        "a pass that died mid-thought reviewed nothing — its baseline must not claim otherwise")
@@ -120,13 +120,13 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     /// must not roll back its own baseline forever — that would restart it every poll,
     /// which is precisely the tight wake loop deliver-once exists to prevent.
     func testLoopPark_rollBackIsOncePerKey_secondParkDoesNotReDeliver() async {
-        let mgrID = await pinManager()
-        await parkManagerWithLoopQuestion(mgrID)
+        let managerID = await pinManager()
+        await parkManagerWithLoopQuestion(managerID)
         sut.autovisorLastPassAttentionKeys = [key(42)]
 
-        sut.noteAutovisorLoopPark(mgrID)                    // episode 1 — spends the key
+        sut.noteAutovisorLoopPark(managerID)                    // episode 1 — spends the key
         sut.autovisorLastPassAttentionKeys = [key(42)]      // next pass re-baselines it
-        sut.noteAutovisorLoopPark(mgrID)                    // episode 2 — must be a no-op
+        sut.noteAutovisorLoopPark(managerID)                    // episode 2 — must be a no-op
 
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(key(42)),
                       "the second consecutive loop park must re-deliver nothing and fall through to the recurrence")
@@ -135,17 +135,17 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     /// A healthy terminal means a pass really completed, so the one free re-delivery
     /// is re-armed for any future episode.
     func testHealthyTerminal_clearsTheLedger_reArmingOneRedelivery() async {
-        let mgrID = await pinManager()
-        await parkManagerWithLoopQuestion(mgrID)
+        let managerID = await pinManager()
+        await parkManagerWithLoopQuestion(managerID)
         sut.autovisorLastPassAttentionKeys = [key(42)]
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
         XCTAssertFalse(sut.autovisorLoopParkRedelivered.isEmpty)
 
-        sut.clearAutovisorLoopParkLedger(mgrID)
+        sut.clearAutovisorLoopParkLedger(managerID)
         XCTAssertTrue(sut.autovisorLoopParkRedelivered.isEmpty)
 
         sut.autovisorLastPassAttentionKeys = [key(42)]
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
         XCTAssertFalse(sut.autovisorLastPassAttentionKeys.contains(key(42)),
                        "after a completed pass the next loop park gets its re-delivery back")
     }
@@ -156,11 +156,11 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     /// genuinely reviewed the conditions it baselined. Rolling those back would
     /// re-wake it for work it already handled.
     func testIdlePark_doesNotRollBackBaseline() async {
-        let mgrID = await pinManager()
-        await parkManagerIdle(mgrID)
+        let managerID = await pinManager()
+        await parkManagerIdle(managerID)
         sut.autovisorLastPassAttentionKeys = [key(42)]
 
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
 
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(key(42)),
                       "an idle park reviewed its conditions — the baseline is honest and must stand")
@@ -183,9 +183,9 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     /// A manager parked on a real `ask_supervisor` question (not a loop) is also a
     /// healthy state — the marker match must not be a loose "any park".
     func testOrdinaryQuestionPark_doesNotRollBackBaseline() async {
-        let mgrID = await pinManager()
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        let managerID = await pinManager()
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             var step = StepExecution(id: "autovisor_autovisor", role: .autovisor,
                                      title: "Autovisor", status: .paused)
             step.needsSupervisorInput = true
@@ -194,7 +194,7 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
         }
         sut.autovisorLastPassAttentionKeys = [key(42)]
 
-        sut.noteAutovisorLoopPark(mgrID)
+        sut.noteAutovisorLoopPark(managerID)
 
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(key(42)))
     }
@@ -204,15 +204,15 @@ final class AutovisorLoopParkRedeliveryTests: NTMSOrchestratorTestBase, @uncheck
     /// `taskHasLoopParkStep` and `taskHasIdleParkStep` must be mutually exclusive —
     /// they select opposite recovery behaviours off the same field.
     func testParkPredicates_areMutuallyExclusive() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
 
-        await parkManagerWithLoopQuestion(mgrID)
-        var task = sut.loadedTask(mgrID)
+        await parkManagerWithLoopQuestion(managerID)
+        var task = sut.loadedTask(managerID)
         XCTAssertTrue(NTMSOrchestrator.taskHasLoopParkStep(task))
         XCTAssertFalse(NTMSOrchestrator.taskHasIdleParkStep(task))
 
-        await parkManagerIdle(mgrID)
-        task = sut.loadedTask(mgrID)
+        await parkManagerIdle(managerID)
+        task = sut.loadedTask(managerID)
         XCTAssertFalse(NTMSOrchestrator.taskHasLoopParkStep(task))
         XCTAssertTrue(NTMSOrchestrator.taskHasIdleParkStep(task))
     }

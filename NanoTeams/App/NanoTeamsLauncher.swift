@@ -17,7 +17,7 @@ enum NanoTeamsLauncher {
         case mcpStdio(port: UInt16, token: String?, tokenProblem: String? = nil)
     }
 
-    nonisolated static let mcpStdioFlag = "--mcp-stdio"
+    nonisolated static let mcpStdioFlag = HostedMCPConstants.mcpStdioFlag
 
     nonisolated static func resolveLaunchMode(
         arguments: [String],
@@ -40,7 +40,10 @@ enum NanoTeamsLauncher {
     /// whole session, most likely, by an instruction this app gave until 2026-11-08. Scrubbed
     /// here at once; Settings → External Agents says so, because every other program started in
     /// that session still carries it where a role's `bash` can read it (#375).
-    nonisolated(unsafe) static var inheritedTokenAtLaunch = false
+    nonisolated(unsafe) static var inheritedTokenAtLaunch: Bool {
+        get { HostedMCPStdioRelay.inheritedTokenAtLaunch }
+        set { HostedMCPStdioRelay.inheritedTokenAtLaunch = newValue }
+    }
 
     /// Removes `name` from the process environment, and first overwrites its value where the
     /// kernel keeps it. `unsetenv` alone only unlinks the entry from `environ`: the bytes stay in

@@ -57,6 +57,15 @@ nonisolated enum ControlVerb: Hashable {
         }
     }
 
+    private static let arglessVerbs: [String: (verb: ControlVerb, name: String)] = [
+        "start": (.start, "start"),
+        "pause": (.pause, "pause"),
+        "resume": (.resume, "resume"),
+        "stop": (.stop, "stop"),
+        "close": (.close, "close"),
+        "delete": (.delete, "delete"),
+    ]
+
     /// Decode a tool `action` + optional `arg` into a verb. `.failure` carries a
     /// human-readable reason (unknown action, or `rename` with an empty title).
     static func parse(
@@ -67,61 +76,83 @@ nonisolated enum ControlVerb: Hashable {
         surface: AutovisorSurface = .inApp
     ) -> Result<ControlVerb, AutovisorVerbError> {
         let stray = (arg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasTimeoutArg = timeoutSeconds != nil || (rawTimeout != nil && !(rawTimeout is NSNull))
-        if action.lowercased() != "set_timeout", hasTimeoutArg {
+        let lowered = action.lowercased()
+        if lowered != "set_timeout", hasTimeoutArgument(timeoutSeconds: timeoutSeconds, rawTimeout: rawTimeout) {
             return .failure(.init(message: refusalMessage(.actionNotSetTimeout)))
         }
-        func withoutArg(_ verb: ControlVerb, _ name: String) -> Result<ControlVerb, AutovisorVerbError> {
-            guard stray.isEmpty else {
-                let allowed = surface == .externalMCP
-                    ? "`arg` applies only with `action: \"rename\"`"
-                    : "`arg` applies only with `action: \"rename\"` or `action: \"set_timeout\"`"
-                return .failure(.init(
-                    message: "\(allowed). It was ignored here, so `\(name)` would not have done what this call asked for — drop `arg` or pick the verb it belongs to."))
-            }
-            return .success(verb)
+        if let entry = arglessVerbs[lowered] {
+            return validateNoArgument(entry.verb, name: entry.name, stray: stray, surface: surface)
         }
-        switch action.lowercased() {
-        case "start": return withoutArg(.start, "start")
-        case "pause": return withoutArg(.pause, "pause")
-        case "resume": return withoutArg(.resume, "resume")
-        case "stop": return withoutArg(.stop, "stop")
-        case "close": return withoutArg(.close, "close")
-        case "delete": return withoutArg(.delete, "delete")
+        switch lowered {
         case "rename":
-            let title = (arg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else {
-                return .failure(.init(message: "rename requires a non-empty title in `arg`."))
-            }
-            return .success(.rename(title: title))
+            return parseRename(title: stray)
         case "set_timeout":
-            if surface == .externalMCP && !stray.isEmpty {
-                return .failure(.init(message: refusalMessage(.argWithSetTimeout)))
-            }
-            if let seconds = timeoutSeconds {
-                guard seconds >= 0 else {
-                    return .failure(.init(message: refusalMessage(.negativeTimeout)))
-                }
-                return .success(.setTimeout(seconds: seconds > 0 ? TimeInterval(seconds) : nil))
-            }
-            if let raw = rawTimeout, !(raw is NSNull) {
-                let rawStr = String(describing: raw)
-                return .failure(.init(message: refusalMessage(.invalidValue(rawStr))))
-            }
-            if surface == .externalMCP {
-                return .failure(.init(message: refusalMessage(.missingValue)))
-            }
-            let raw = stray
-            guard !raw.isEmpty else { return .success(.setTimeout(seconds: nil)) }
-            guard let seconds = Double(raw), seconds.isFinite, seconds >= 0 else {
-                return .failure(.init(
-                    message: "set_timeout needs a number of SECONDS in `arg` (or omit it / pass \"0\" to clear). Got '\(raw)'."
-                ))
-            }
-            return .success(.setTimeout(seconds: seconds > 0 ? seconds : nil))
+            return parseSetTimeout(stray: stray, timeoutSeconds: timeoutSeconds, rawTimeout: rawTimeout, surface: surface)
         default:
             return .failure(.init(message: "action must be one of: \(actionNames.joined(separator: ", "))."))
         }
+    }
+
+    private static func hasTimeoutArgument(timeoutSeconds: Int?, rawTimeout: Any?) -> Bool {
+        timeoutSeconds != nil || (rawTimeout != nil && !(rawTimeout is NSNull))
+    }
+
+    private static func validateNoArgument(
+        _ verb: ControlVerb,
+        name: String,
+        stray: String,
+        surface: AutovisorSurface
+    ) -> Result<ControlVerb, AutovisorVerbError> {
+        guard stray.isEmpty else {
+            let allowed = surface == .externalMCP
+                ? "`arg` applies only with `action: \"rename\"`"
+                : "`arg` applies only with `action: \"rename\"` or `action: \"set_timeout\"`"
+            return .failure(.init(
+                message: "\(allowed). It was ignored here, so `\(name)` would not have done what this call asked for — drop `arg` or pick the verb it belongs to."))
+        }
+        return .success(verb)
+    }
+
+    private static func parseRename(title: String) -> Result<ControlVerb, AutovisorVerbError> {
+        guard !title.isEmpty else {
+            return .failure(.init(message: "rename requires a non-empty title in `arg`."))
+        }
+        return .success(.rename(title: title))
+    }
+
+    private static func parseSetTimeout(
+        stray: String,
+        timeoutSeconds: Int?,
+        rawTimeout: Any?,
+        surface: AutovisorSurface
+    ) -> Result<ControlVerb, AutovisorVerbError> {
+        if surface == .externalMCP && !stray.isEmpty {
+            return .failure(.init(message: refusalMessage(.argWithSetTimeout)))
+        }
+        if let seconds = timeoutSeconds {
+            guard seconds >= 0 else {
+                return .failure(.init(message: refusalMessage(.negativeTimeout)))
+            }
+            return .success(.setTimeout(seconds: seconds > 0 ? TimeInterval(seconds) : nil))
+        }
+        if let raw = rawTimeout, !(raw is NSNull) {
+            let rawString = String(describing: raw)
+            return .failure(.init(message: refusalMessage(.invalidValue(rawString))))
+        }
+        if surface == .externalMCP {
+            return .failure(.init(message: refusalMessage(.missingValue)))
+        }
+        return parseInAppTimeout(stray)
+    }
+
+    private static func parseInAppTimeout(_ raw: String) -> Result<ControlVerb, AutovisorVerbError> {
+        guard !raw.isEmpty else { return .success(.setTimeout(seconds: nil)) }
+        guard let seconds = Double(raw), seconds.isFinite, seconds >= 0 else {
+            return .failure(.init(
+                message: "set_timeout needs a number of SECONDS in `arg` (or omit it / pass \"0\" to clear). Got '\(raw)'."
+            ))
+        }
+        return .success(.setTimeout(seconds: seconds > 0 ? seconds : nil))
     }
 }
 
@@ -164,25 +195,34 @@ nonisolated enum RoleVerb: Hashable {
     }
 
     static func parse(action: String, comment: String?) -> Result<RoleVerb, AutovisorVerbError> {
-        let trimmed = comment?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmpty = (trimmed?.isEmpty == false) ? trimmed : nil
+        let nonEmpty = comment.nonEmptyTrimmed
         switch action.lowercased() {
         case Wire.restart: return .success(.restart(comment: nonEmpty))
         case Wire.accept: return .success(.accept)
         case Wire.requestChanges:
-            guard let c = nonEmpty else {
-                return .failure(.init(message: "\(Wire.requestChanges) requires `comment` describing what to change."))
+            return requireComment(nonEmpty, verb: Wire.requestChanges, suffix: "describing what to change.") {
+                .requestChanges(comment: $0)
             }
-            return .success(.requestChanges(comment: c))
         case Wire.correct:
-            guard let c = nonEmpty else {
-                return .failure(.init(message: "\(Wire.correct) requires `comment` with the correction."))
+            return requireComment(nonEmpty, verb: Wire.correct, suffix: "with the correction.") {
+                .correct(comment: $0)
             }
-            return .success(.correct(comment: c))
         case Wire.finishAdvisory: return .success(.finishAdvisory)
         default:
             return .failure(.init(message: "action must be one of: \(actionNames.joined(separator: ", "))."))
         }
+    }
+
+    private static func requireComment(
+        _ comment: String?,
+        verb: String,
+        suffix: String,
+        make: (String) -> RoleVerb
+    ) -> Result<RoleVerb, AutovisorVerbError> {
+        guard let comment else {
+            return .failure(.init(message: "\(verb) requires `comment` \(suffix)"))
+        }
+        return .success(make(comment))
     }
 }
 
@@ -554,83 +594,93 @@ nonisolated enum AutovisorStatus {
         taskID: Int,
         roleID: String
     ) -> AcceptRejectionAdvice? {
-        /// `task_status` for this task — the fallback next call for every arm whose
-        /// remedy is "go look", and the one call that is always safe to suggest.
-        func statusHint(_ reason: String) -> NextHint {
-            NextHint(
-                suggested_cmd: ToolNames.taskStatus,
-                suggested_args: ["task_id": .int(taskID)],
-                reason: reason
-            )
-        }
-        /// `manage_role restart` for this role. `comment` is deliberately absent — the
-        /// guidance is the manager's to write, and a filled-in placeholder would be
-        /// copied verbatim by exactly the models this hint exists for.
-        func restartHint(_ reason: String) -> NextHint {
-            NextHint(
-                suggested_cmd: ToolNames.manageRole,
-                suggested_args: [
-                    "task_id": .int(taskID), "role_id": .string(roleID), "action": .string("restart"),
-                ],
-                reason: reason
-            )
-        }
-
         guard let roleStatus else {
             return .init(
                 prose: "call task_status for each role's current status",
-                next: statusHint("No status entry for this role — read the per-role view first."))
+                next: statusHint(taskID: taskID, reason: "No status entry for this role — read the per-role view first."))
         }
         switch roleStatus {
         case .needsAcceptance:
             return nil
         case .done, .accepted:
-            // Deliberately does NOT repeat the table facts ("already completed" /
-            // "already accepted"): the composed message would read the fact twice, and
-            // the duplicate substring let the replace-not-append mutation slip past the
-            // existing `failsWithSpecificReason` pin (its needle matched the advice alone).
-            if taskReadyToClose {
-                return .init(
-                    prose: "nothing further awaits per-role acceptance; finalize with control_task close (\(closeAcceptsEverything))",
-                    next: closeTaskHint(
-                        taskID: taskID,
-                        reason: "Nothing further awaits per-role acceptance; \(closeAcceptsEverything)."))
-            }
-            if isChatModeTask {
-                return .init(
-                    prose: "nothing awaits acceptance on it; a chat task runs until control_task close ends it",
-                    next: closeTaskHint(
-                        taskID: taskID,
-                        reason: "A chat task never finishes on its own; \(closeAcceptsEverything)."))
-            }
-            return .init(
-                prose: "no acceptance is pending for it; other roles may still be active — check task_status",
-                next: statusHint("Other roles may still be active — see what remains."))
+            return doneOrAcceptedAdvice(
+                isChatModeTask: isChatModeTask, taskReadyToClose: taskReadyToClose, taskID: taskID)
         case .working:
             return .init(
                 prose: "wait for it to finish, or steer it with message_task",
-                next: statusHint("The role is still working — check its progress before steering it."))
+                next: statusHint(taskID: taskID, reason: "The role is still working — check its progress before steering it."))
         case .failed:
             // Names the RECOVERABLE verbs only — `delete` is an irreversible cascade
             // (removes delegated children too) and must not ride an error string a
             // small model may obey verbatim; the prompt's Failed triage owns that call.
             return .init(
                 prose: "restart it with manage_role restart plus guidance, or control_task stop if the task no longer serves the goal",
-                next: restartHint("The role failed — restart it with a comment saying what to do differently."))
+                next: restartHint(taskID: taskID, roleID: roleID, reason: "The role failed — restart it with a comment saying what to do differently."))
         case .revisionRequested:
             return .init(
                 prose: "a revision is already in flight; check task_status for its progress",
-                next: statusHint("A revision is already in flight — check its progress."))
+                next: statusHint(taskID: taskID, reason: "A revision is already in flight — check its progress."))
         case .idle, .ready:
             return .init(
                 prose: "it has not produced work to accept yet; task_status shows its progress",
-                next: statusHint("The role has produced nothing to accept yet."))
+                next: statusHint(taskID: taskID, reason: "The role has produced nothing to accept yet."))
         case .skipped:
             // Restart is not free: it cascades. Say so, so the manager weighs it against
             // downstream roles whose accepted work the reset would discard.
             return .init(
                 prose: "it was skipped; manage_role restart re-runs it and resets its downstream roles",
-                next: restartHint("The role was skipped — restarting it also resets its downstream roles."))
+                next: restartHint(taskID: taskID, roleID: roleID, reason: "The role was skipped — restarting it also resets its downstream roles."))
         }
+    }
+
+    private static func doneOrAcceptedAdvice(
+        isChatModeTask: Bool,
+        taskReadyToClose: Bool,
+        taskID: Int
+    ) -> AcceptRejectionAdvice {
+        // Deliberately does NOT repeat the table facts ("already completed" /
+        // "already accepted"): the composed message would read the fact twice, and
+        // the duplicate substring let the replace-not-append mutation slip past the
+        // existing `failsWithSpecificReason` pin (its needle matched the advice alone).
+        if taskReadyToClose {
+            return .init(
+                prose: "nothing further awaits per-role acceptance; finalize with control_task close (\(closeAcceptsEverything))",
+                next: closeTaskHint(
+                    taskID: taskID,
+                    reason: "Nothing further awaits per-role acceptance; \(closeAcceptsEverything)."))
+        }
+        if isChatModeTask {
+            return .init(
+                prose: "nothing awaits acceptance on it; a chat task runs until control_task close ends it",
+                next: closeTaskHint(
+                    taskID: taskID,
+                    reason: "A chat task never finishes on its own; \(closeAcceptsEverything)."))
+        }
+        return .init(
+            prose: "no acceptance is pending for it; other roles may still be active — check task_status",
+            next: statusHint(taskID: taskID, reason: "Other roles may still be active — see what remains."))
+    }
+
+    /// `task_status` for this task — the fallback next call for every arm whose
+    /// remedy is "go look", and the one call that is always safe to suggest.
+    private static func statusHint(taskID: Int, reason: String) -> NextHint {
+        NextHint(
+            suggested_cmd: ToolNames.taskStatus,
+            suggested_args: ["task_id": .int(taskID)],
+            reason: reason
+        )
+    }
+
+    /// `manage_role restart` for this role. `comment` is deliberately absent — the
+    /// guidance is the manager's to write, and a filled-in placeholder would be
+    /// copied verbatim by exactly the models this hint exists for.
+    private static func restartHint(taskID: Int, roleID: String, reason: String) -> NextHint {
+        NextHint(
+            suggested_cmd: ToolNames.manageRole,
+            suggested_args: [
+                "task_id": .int(taskID), "role_id": .string(roleID), "action": .string("restart"),
+            ],
+            reason: reason
+        )
     }
 }

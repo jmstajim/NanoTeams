@@ -57,9 +57,9 @@ final class ToolCallAccumulatorTests: XCTestCase {
         return false
     }
 
-    private func delta(_ idx: Int, id: String? = nil, name: String? = nil,
+    private func delta(_ index: Int, id: String? = nil, name: String? = nil,
                        args: String? = nil) -> StreamEvent.ToolCallDelta {
-        StreamEvent.ToolCallDelta(index: idx, id: id, name: name, argumentsDelta: args)
+        StreamEvent.ToolCallDelta(index: index, id: id, name: name, argumentsDelta: args)
     }
 
     /// Two byte-identical calls, framed differently (one whole, one split across
@@ -198,11 +198,11 @@ final class ToolCallAccumulatorTests: XCTestCase {
         // The second clause is the native-provider guard (2026-09-13): after a duplicate is
         // seen the branch stops absorbing rather than breaking the stream, so the terminal
         // usage chunk still lands. The probes below live inside it either way.
-        guard let branchStart = source.range(of: "if !event.toolCallDeltas.isEmpty, !duplicateNativeCallsSeen {") else {
-            return XCTFail("toolCallDeltas branch not found — the pin's subject moved")
+        guard let branchStart = source.range(of: "private func handleToolCallDeltas(") else {
+            return XCTFail("handleToolCallDeltas helper not found — the pin's subject moved")
         }
-        // The branch ends where the usage-capture lines resume.
-        guard let branchEnd = source.range(of: "if let u = event.tokenUsage",
+        // The branch ends at the next helper (`captureStreamMetadata`).
+        guard let branchEnd = source.range(of: "private func captureStreamMetadata(",
                                            range: branchStart.upperBound..<source.endIndex) else {
             return XCTFail("end anchor not found — the pin's subject moved")
         }

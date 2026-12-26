@@ -8,7 +8,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
 
     private let t0 = Date(timeIntervalSince1970: 1_000_000)
 
-    private func msg(
+    private func message(
         _ context: MessageSourceContext?,
         at offset: TimeInterval,
         role: LLMRole = .user
@@ -32,7 +32,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// never rescue.
     func testContextlessTurns_haveNoBoundary() {
         let conversation = [
-            msg(nil, at: 0),
+            message(nil, at: 0),
             LLMMessage(createdAt: t0.addingTimeInterval(1), role: .assistant, content: "working"),
         ]
         XCTAssertNil(ConversationInformationBoundary.lastArrival(in: conversation))
@@ -43,9 +43,9 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// floor forward past the run it just flagged.
     func testAppSteeringTurnsAlone_haveNoBoundary() {
         let conversation = [
-            msg(.retryNudge, at: 1),
-            msg(.loopCorrection, at: 2),
-            msg(.serverError, at: 3),
+            message(.retryNudge, at: 1),
+            message(.loopCorrection, at: 2),
+            message(.serverError, at: 3),
         ]
         XCTAssertNil(
             ConversationInformationBoundary.lastArrival(in: conversation),
@@ -56,7 +56,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     // MARK: - Selection
 
     func testSupervisorMessage_opensABoundaryAtItsOwnTimestamp() {
-        let conversation = [msg(nil, at: 0), msg(.supervisorMessage, at: 7)]
+        let conversation = [message(nil, at: 0), message(.supervisorMessage, at: 7)]
         XCTAssertEqual(
             ConversationInformationBoundary.lastArrival(in: conversation),
             t0.addingTimeInterval(7)
@@ -67,10 +67,10 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// after the SECOND arrival stays countable against calls made before it.
     func testMultipleArrivals_takesTheMostRecent() {
         let conversation = [
-            msg(.supervisorMessage, at: 2),
-            msg(.retryNudge, at: 5),
-            msg(.supervisorMessage, at: 9),
-            msg(nil, at: 11),
+            message(.supervisorMessage, at: 2),
+            message(.retryNudge, at: 5),
+            message(.supervisorMessage, at: 9),
+            message(nil, at: 11),
         ]
         XCTAssertEqual(
             ConversationInformationBoundary.lastArrival(in: conversation),
@@ -85,8 +85,8 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// RED: replace `.max()` with `.last(where:)` → the shuffled case returns t0+2.
     func testOutOfOrderInput_stillReturnsTheLatestArrival() {
         let conversation = [
-            msg(.supervisorMessage, at: 9),
-            msg(.supervisorMessage, at: 2),
+            message(.supervisorMessage, at: 9),
+            message(.supervisorMessage, at: 2),
         ]
         XCTAssertEqual(
             ConversationInformationBoundary.lastArrival(in: conversation),
@@ -98,7 +98,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// the question is where the content came from, and a role check would silently drop a
     /// future producer that files the same arrival differently.
     func testRoleIsNotTheDiscriminator() {
-        let conversation = [msg(.supervisorMessage, at: 4, role: .assistant)]
+        let conversation = [message(.supervisorMessage, at: 4, role: .assistant)]
         XCTAssertEqual(
             ConversationInformationBoundary.lastArrival(in: conversation),
             t0.addingTimeInterval(4)
@@ -119,7 +119,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
             .consultation, .meeting, .changeRequest, .supervisorAnswer,
         ] {
             XCTAssertNil(
-                ConversationInformationBoundary.lastArrival(in: [msg(context, at: 3)]),
+                ConversationInformationBoundary.lastArrival(in: [message(context, at: 3)]),
                 "\(context.rawValue) is solicited — it must not move the detector's floor"
             )
         }
@@ -139,12 +139,12 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// fails, and a manager stuck in a request-changes cycle stops being scored as stuck.
     func testRevisionFeedback_opensNoBoundary() {
         XCTAssertNil(
-            ConversationInformationBoundary.lastArrival(in: [msg(.supervisorFeedback, at: 3)]),
+            ConversationInformationBoundary.lastArrival(in: [message(.supervisorFeedback, at: 3)]),
             "a Supervisor correction is not news the role failed to ask for — it is the "
                 + "answer to the role's own finished work"
         )
         XCTAssertNotNil(
-            ConversationInformationBoundary.lastArrival(in: [msg(.supervisorMessage, at: 3)]),
+            ConversationInformationBoundary.lastArrival(in: [message(.supervisorMessage, at: 3)]),
             "anti-vacuity: the queued Supervisor context still DOES open one, so this pin "
                 + "cannot pass against a helper that returned nil for everything"
         )
@@ -155,7 +155,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     func testDelegationChatter_opensNoBoundary() {
         for context: MessageSourceContext in [.delegatedQuestion, .delegationEscalation] {
             XCTAssertNil(
-                ConversationInformationBoundary.lastArrival(in: [msg(context, at: 3)]),
+                ConversationInformationBoundary.lastArrival(in: [message(context, at: 3)]),
                 "\(context.rawValue) arrives on the child's schedule, not as news for this role"
             )
         }
@@ -166,7 +166,7 @@ final class ConversationInformationBoundaryTests: XCTestCase {
     /// `false`.
     func testTheBoundaryContext_isPickable() {
         XCTAssertEqual(
-            ConversationInformationBoundary.lastArrival(in: [msg(.supervisorMessage, at: 3)]),
+            ConversationInformationBoundary.lastArrival(in: [message(.supervisorMessage, at: 3)]),
             t0.addingTimeInterval(3)
         )
     }

@@ -34,13 +34,13 @@ final class AutovisorPendingHumanGuardTests: NTMSOrchestratorTestBase, @unchecke
     @discardableResult
     private func parkedManager(answer: String? = nil, answerWasAuto: Bool = false) async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
         }
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "r", role: .softwareEngineer, title: "Mgr",
                 status: answer == nil ? .needsSupervisorInput : .pending,
@@ -51,8 +51,8 @@ final class AutovisorPendingHumanGuardTests: NTMSOrchestratorTestBase, @unchecke
             )
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .working])]
         }
-        sut.engineState[mgrID] = .needsSupervisorInput
-        return mgrID
+        sut.engineState[managerID] = .needsSupervisorInput
+        return managerID
     }
 
     /// A failed Startup task → the (default-on) `onTaskFailed` trigger matches, so
@@ -77,15 +77,15 @@ final class AutovisorPendingHumanGuardTests: NTMSOrchestratorTestBase, @unchecke
     // MARK: - Event-wake guard fires (no supersede)
 
     func testEventWake_pendingHumanAnswer_doesNotSupersede() async {
-        let mgrID = await parkedManager(answer: "qwen3.5 default")
+        let managerID = await parkedManager(answer: "qwen3.5 default")
         await makeFailedStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "must not create a fresh run while a human answer is pending on the parked step")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.runs.last?.steps.first?.supervisorAnswer, "qwen3.5 default",
+        XCTAssertEqual(sut.loadedTask(managerID)?.runs.last?.steps.first?.supervisorAnswer, "qwen3.5 default",
                        "the human answer is preserved on the current run")
         XCTAssertNil(sut.autovisorLastWakeAt, "deferral must NOT stamp the wake debounce")
     }
@@ -93,113 +93,113 @@ final class AutovisorPendingHumanGuardTests: NTMSOrchestratorTestBase, @unchecke
     func testEventWake_queuedHumanMessage_doesNotSupersede() async {
         // Finding #1's window: the message is still QUEUED (flush not yet run, answer
         // nil). The answer-only guard would miss this; the queue check must catch it.
-        let mgrID = await parkedManager()
-        let msg = QuickCaptureFormState.QueuedChatMessage(
+        let managerID = await parkedManager()
+        let message = QuickCaptureFormState.QueuedChatMessage(
             text: "qwen3.5 default", attachments: [], clippedTexts: [], targetRoleID: nil)!
-        formState.appendQueuedMessage(msg, for: mgrID)
+        formState.appendQueuedMessage(message, for: managerID)
         await makeFailedStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "a queued (not-yet-flushed) human message must also block the supersede")
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1, "the queued message is preserved")
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1, "the queued message is preserved")
         XCTAssertNil(sut.autovisorLastWakeAt)
     }
 
     // MARK: - Event-wake guard does NOT fire (supersede still works)
 
     func testEventWake_noPendingHumanInput_supersedes() async {
-        let mgrID = await parkedManager()   // genuine idle park, no human input
+        let managerID = await parkedManager()   // genuine idle park, no human input
         await makeFailedStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "an idle park with no human input is superseded by the event")
-        sut.stopEngineForTask(mgrID)   // tidy the spawned run
+        sut.stopEngineForTask(managerID)   // tidy the spawned run
     }
 
     func testEventWake_automatedQueuedMessage_doesNotBlockSupersede() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let auto = QuickCaptureFormState.QueuedChatMessage(
             text: "Event update", attachments: [], clippedTexts: [],
             targetRoleID: nil, isFromAutomatedSupervisor: true,
             kind: .autovisorEventNotice)!
-        formState.appendQueuedMessage(auto, for: mgrID)
+        formState.appendQueuedMessage(auto, for: managerID)
         await makeFailedStartupTask()
-        let before = runCount(mgrID)
+        let before = runCount(managerID)
 
         await sut.wakeAutovisorForEvents()
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "an automated queue entry (event notice) must not block a fresh pass")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - Recurrence supersede guard
 
     func testFireRecurrence_pendingHumanAnswer_defers() async {
-        let mgrID = await parkedManager(answer: "qwen3.5 default")
+        let managerID = await parkedManager(answer: "qwen3.5 default")
         await sut.setTaskRecurrence(
-            taskID: mgrID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
-        let before = runCount(mgrID)
+            taskID: managerID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
+        let before = runCount(managerID)
 
         // A slot well past the seeded one is due.
         await sut.evaluateDueRecurrences(now: Date().addingTimeInterval(600))
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "recurrence must defer (reschedule only) while a human answer is pending")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.runs.last?.steps.first?.supervisorAnswer, "qwen3.5 default")
+        XCTAssertEqual(sut.loadedTask(managerID)?.runs.last?.steps.first?.supervisorAnswer, "qwen3.5 default")
     }
 
     func testFireRecurrence_noPendingHumanInput_supersedes() async {
-        let mgrID = await parkedManager()   // parked, no human input
+        let managerID = await parkedManager()   // parked, no human input
         await sut.setTaskRecurrence(
-            taskID: mgrID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
-        let before = runCount(mgrID)
+            taskID: managerID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
+        let before = runCount(managerID)
 
         await sut.evaluateDueRecurrences(now: Date().addingTimeInterval(600))
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "a parked manager with no human input is superseded on its schedule")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testFireRecurrence_queuedHumanMessage_defers() async {
-        let mgrID = await parkedManager()   // no written answer; message only queued
-        let msg = QuickCaptureFormState.QueuedChatMessage(
+        let managerID = await parkedManager()   // no written answer; message only queued
+        let message = QuickCaptureFormState.QueuedChatMessage(
             text: "qwen3.5 default", attachments: [], clippedTexts: [], targetRoleID: nil)!
-        formState.appendQueuedMessage(msg, for: mgrID)
+        formState.appendQueuedMessage(message, for: managerID)
         await sut.setTaskRecurrence(
-            taskID: mgrID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
-        let before = runCount(mgrID)
+            taskID: managerID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
+        let before = runCount(managerID)
 
         await sut.evaluateDueRecurrences(now: Date().addingTimeInterval(600))
 
-        XCTAssertEqual(runCount(mgrID), before,
+        XCTAssertEqual(runCount(managerID), before,
                        "a still-queued human message defers the recurrence (keeps session continuity)")
-        XCTAssertEqual(formState.queuedMessages(for: mgrID).count, 1)
+        XCTAssertEqual(formState.queuedMessages(for: managerID).count, 1)
     }
 
     func testFireRecurrence_automatedQueuedMessage_supersedes() async {
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         let auto = QuickCaptureFormState.QueuedChatMessage(
             text: "Event update", attachments: [], clippedTexts: [],
             targetRoleID: nil, isFromAutomatedSupervisor: true,
             kind: .autovisorEventNotice)!
-        formState.appendQueuedMessage(auto, for: mgrID)
+        formState.appendQueuedMessage(auto, for: managerID)
         await sut.setTaskRecurrence(
-            taskID: mgrID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
-        let before = runCount(mgrID)
+            taskID: managerID, recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true))
+        let before = runCount(managerID)
 
         await sut.evaluateDueRecurrences(now: Date().addingTimeInterval(600))
 
-        XCTAssertGreaterThan(runCount(mgrID), before,
+        XCTAssertGreaterThan(runCount(managerID), before,
                              "an automated queued message must not defer the schedule")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     // MARK: - autovisorHasPendingHumanContinuation queue semantics (direct)
@@ -207,23 +207,23 @@ final class AutovisorPendingHumanGuardTests: NTMSOrchestratorTestBase, @unchecke
     func testHasPendingHumanContinuation_mixedHumanAndAutomatedQueue_true() async {
         // `.contains { !isFromAutomatedSupervisor }` — ANY human entry in a mixed
         // batch makes the whole queue a human continuation.
-        let mgrID = await parkedManager()
+        let managerID = await parkedManager()
         formState.appendQueuedMessage(
             .init(text: "auto", attachments: [], clippedTexts: [],
-                  targetRoleID: nil, isFromAutomatedSupervisor: true)!, for: mgrID)
+                  targetRoleID: nil, isFromAutomatedSupervisor: true)!, for: managerID)
         formState.appendQueuedMessage(
-            .init(text: "human", attachments: [], clippedTexts: [], targetRoleID: nil)!, for: mgrID)
+            .init(text: "human", attachments: [], clippedTexts: [], targetRoleID: nil)!, for: managerID)
 
-        XCTAssertTrue(sut.autovisorHasPendingHumanContinuation(mgrID))
+        XCTAssertTrue(sut.autovisorHasPendingHumanContinuation(managerID))
     }
 
     func testHasPendingHumanContinuation_onlyAutomatedQueue_false() async {
-        let mgrID = await parkedManager()   // no written answer
+        let managerID = await parkedManager()   // no written answer
         formState.appendQueuedMessage(
             .init(text: "auto", attachments: [], clippedTexts: [],
-                  targetRoleID: nil, isFromAutomatedSupervisor: true)!, for: mgrID)
+                  targetRoleID: nil, isFromAutomatedSupervisor: true)!, for: managerID)
 
-        XCTAssertFalse(sut.autovisorHasPendingHumanContinuation(mgrID))
+        XCTAssertFalse(sut.autovisorHasPendingHumanContinuation(managerID))
     }
 
     // MARK: - Deferral leaves the event re-deliverable

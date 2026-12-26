@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// Renders a **flat chronological transcript of what the user actually sees** in the
 /// activity feed — the displayed side of the audit pair whose wire side is
@@ -96,62 +96,21 @@ nonisolated enum ConversationTranscriptRenderer {
     ) {
         switch item {
         case let .supervisorTask(brief, taskCreatedAt, supervisorTask, clippedTexts, attachmentPaths, _, _, authorLabel):
-            let supervisorRoleName: String = {
-                if let authorLabel, !authorLabel.isEmpty {
-                    return "Supervisor (\(authorLabel))"
-                }
-                return "Supervisor"
-            }()
-            let anchor = makeAnchor(time: taskCreatedAt, roleName: supervisorRoleName, stepID: nil)
-            lines.append("\(anchor) Task")
-            let body = supervisorTask.isEmpty ? brief : supervisorTask
-            lines.append(quote(body))
-            appendAttachments(paths: attachmentPaths, clips: clippedTexts, into: &lines)
-            lines.append("")
+            renderSupervisorTask(
+                brief: brief,
+                taskCreatedAt: taskCreatedAt,
+                supervisorTask: supervisorTask,
+                clippedTexts: clippedTexts,
+                attachmentPaths: attachmentPaths,
+                authorLabel: authorLabel,
+                into: &lines
+            )
 
         case let .llmMessage(message, role, stepID, _):
-            // `role` is already the DISPLAY role (sourceRole ?? .supervisor for Supervisor
-            // utterances ?? step role) set by the builder.
-            let name = roleName(
-                for: stepID,
-                fallback: role,
-                teamRoles: teamRoles,
-                preferRole: message.sourceRole != nil || message.sourceContext?.rendersAsSupervisorUtterance == true
-            )
-            let label = message.sourceContextDisplayLabel.map { " (\($0))" } ?? ""
-            let anchor = makeAnchor(time: message.createdAt, roleName: name + label, stepID: stepID)
-            lines.append(anchor)
-            // Same transform the bubble applies (`MessageBubbleView`): strip the
-            // attribution prefix (`displayContent`), then — for the contexts that can
-            // actually compose them — pull out attached-file / clip sections. Both
-            // questions are answered by the value, so this file and the feed cannot
-            // drift; this one used to omit `.supervisorAnswer`, which put raw marker
-            // text on disk for a turn the feed rendered as cards.
-            let inputs = ActivityFeedBuilder.bubbleDisplayInputs(
-                raw: message.displayContent,
-                isSupervisorMessage: message.sourceContext?.mayEmbedAttachmentMarkers == true
-            )
-            lines.append(quote(inputs.text))
-            appendAttachments(paths: inputs.paths, clips: inputs.clippedTexts, into: &lines)
-            lines.append("")
+            renderLLMMessage(message, role: role, stepID: stepID, teamRoles: teamRoles, into: &lines)
 
         case let .toolCall(call, role, stepID, _):
-            let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
-            let anchor = makeAnchor(time: call.createdAt, roleName: name, stepID: stepID)
-            let canonical = ToolRegistry.resolveToolName(call.name)
-            // `cardSummary`, not `summarizeArguments`: this file's header promises the same
-            // one-line summary the card shows, and a successful `edit_file` shows where it
-            // landed rather than what it searched for.
-            let summary = ToolCallSummarizer.cardSummary(
-                toolName: canonical,
-                argumentsJSON: call.argumentsJSON,
-                resultJSON: call.resultJSON,
-                isError: call.isError == true,
-                resolveRoleName: { teamRoles.roleName(for: $0) }
-            )
-            let summaryStr = summary.isEmpty ? "" : "  \(summary)"
-            lines.append("\(anchor) [tool] \(canonical) \(toolStatus(call))\(summaryStr)")
-            lines.append("")
+            renderToolCall(call, role: role, stepID: stepID, teamRoles: teamRoles, into: &lines)
 
         case let .artifact(artifact, role, stepID, _):
             let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
@@ -172,46 +131,174 @@ nonisolated enum ConversationTranscriptRenderer {
             lines.append("")
 
         case let .notification(stepID, role, type, createdAt, _):
-            let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
-            let anchor = makeAnchor(time: createdAt, roleName: name, stepID: stepID)
-            switch type {
-            case let .supervisorInput(question, answer, answerAttachmentPaths, answerClippedTexts, _, _, wasAutoAnswered, inquiry, answerAuthor):
-                lines.append("\(anchor) \(type.title(for: role, isChatMode: isChatMode))")
-                lines.append(quote(question))
-                if let inquiry {
-                    // A questionnaire's answer is N decisions, and `singleLine` would hand the
-                    // audit log one 200-character line with the rest cut off — the first three
-                    // questions and an ellipsis where the fourth answer was. One line per pair
-                    // instead, from the same renderer the model reads.
-                    appendInquiry(inquiry, wasAutoAnswered: wasAutoAnswered, answerAuthor: answerAuthor, into: &lines)
-                    appendAttachments(paths: answerAttachmentPaths, clips: answerClippedTexts, into: &lines)
-                } else if let answer, !answer.isEmpty {
-                    let who: String = {
-                        if let answerAuthor = answerAuthor?.trimmingCharacters(in: .whitespacesAndNewlines), !answerAuthor.isEmpty {
-                            return "answer (by \(answerAuthor))"
-                        }
-                        return wasAutoAnswered ? "answer (\(LLMMessage.automatedSupervisorLabel))" : "answer"
-                    }()
-                    lines.append("  \(who): \(singleLine(answer))")
-                    appendAttachments(paths: answerAttachmentPaths, clips: answerClippedTexts, into: &lines)
-                }
-            case let .supervisorEvent(event, roleName):
-                lines.append("\(anchor) ✓ \(event.summaryText(roleName: roleName))")
-            case let .failed(errorMessage):
-                lines.append("\(anchor) [error]")
-                if let errorMessage, !errorMessage.isEmpty {
-                    lines.append(quote(errorMessage))
-                }
-            }
-            lines.append("")
+            renderNotification(
+                stepID: stepID,
+                role: role,
+                type: type,
+                createdAt: createdAt,
+                teamRoles: teamRoles,
+                isChatMode: isChatMode,
+                into: &lines
+            )
         }
+    }
+
+    private static func renderSupervisorTask(
+        brief: String,
+        taskCreatedAt: Date,
+        supervisorTask: String,
+        clippedTexts: [String],
+        attachmentPaths: [String],
+        authorLabel: String?,
+        into lines: inout [String]
+    ) {
+        let supervisorRoleName = if let authorLabel, !authorLabel.isEmpty {
+            "Supervisor (\(authorLabel))"
+        } else {
+            "Supervisor"
+        }
+        let anchor = makeAnchor(time: taskCreatedAt, roleName: supervisorRoleName, stepID: nil)
+        lines.append("\(anchor) Task")
+        let body = supervisorTask.isEmpty ? brief : supervisorTask
+        lines.append(quote(body))
+        appendAttachments(paths: attachmentPaths, clips: clippedTexts, into: &lines)
+        lines.append("")
+    }
+
+    private static func renderLLMMessage(
+        _ message: LLMMessage,
+        role: Role,
+        stepID: String,
+        teamRoles: [TeamRoleDefinition],
+        into lines: inout [String]
+    ) {
+        // `role` is already the DISPLAY role (sourceRole ?? .supervisor for Supervisor
+        // utterances ?? step role) set by the builder.
+        let name = roleName(
+            for: stepID,
+            fallback: role,
+            teamRoles: teamRoles,
+            preferRole: message.sourceRole != nil || message.sourceContext?.rendersAsSupervisorUtterance == true
+        )
+        let label = message.sourceContextDisplayLabel.map { " (\($0))" } ?? ""
+        let anchor = makeAnchor(time: message.createdAt, roleName: name + label, stepID: stepID)
+        lines.append(anchor)
+        // Same transform the bubble applies (`MessageBubbleView`): strip the
+        // attribution prefix (`displayContent`), then — for the contexts that can
+        // actually compose them — pull out attached-file / clip sections. Both
+        // questions are answered by the value, so this file and the feed cannot
+        // drift; this one used to omit `.supervisorAnswer`, which put raw marker
+        // text on disk for a turn the feed rendered as cards.
+        let inputs = ActivityFeedBuilder.bubbleDisplayInputs(
+            raw: message.displayContent,
+            isSupervisorMessage: message.sourceContext?.mayEmbedAttachmentMarkers == true
+        )
+        lines.append(quote(inputs.text))
+        appendAttachments(paths: inputs.paths, clips: inputs.clippedTexts, into: &lines)
+        lines.append("")
+    }
+
+    private static func renderToolCall(
+        _ call: StepToolCall,
+        role: Role,
+        stepID: String,
+        teamRoles: [TeamRoleDefinition],
+        into lines: inout [String]
+    ) {
+        let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
+        let anchor = makeAnchor(time: call.createdAt, roleName: name, stepID: stepID)
+        let canonical = ToolRegistry.resolveToolName(call.name)
+        // `cardSummary`, not `summarizeArguments`: this file's header promises the same
+        // one-line summary the card shows, and a successful `edit_file` shows where it
+        // landed rather than what it searched for.
+        let summary = ToolCallSummarizer.cardSummary(
+            toolName: canonical,
+            argumentsJSON: call.argumentsJSON,
+            resultJSON: call.resultJSON,
+            isError: call.isError == true,
+            resolveRoleName: { teamRoles.roleName(for: $0) }
+        )
+        let summaryString = summary.isEmpty ? "" : "  \(summary)"
+        lines.append("\(anchor) [tool] \(canonical) \(toolStatus(call))\(summaryString)")
+        lines.append("")
+    }
+
+    private static func renderNotification(
+        stepID: String,
+        role: Role,
+        type: ActivityNotificationType,
+        createdAt: Date,
+        teamRoles: [TeamRoleDefinition],
+        isChatMode: Bool,
+        into lines: inout [String]
+    ) {
+        let name = roleName(for: stepID, fallback: role, teamRoles: teamRoles)
+        let anchor = makeAnchor(time: createdAt, roleName: name, stepID: stepID)
+        switch type {
+        case let .supervisorInput(question, answer, answerAttachmentPaths, answerClippedTexts, _, _, wasAutoAnswered, inquiry, answerAuthor):
+            renderSupervisorInputNotification(
+                anchor: anchor,
+                title: type.title(for: role, isChatMode: isChatMode),
+                question: question,
+                answer: answer,
+                answerAttachmentPaths: answerAttachmentPaths,
+                answerClippedTexts: answerClippedTexts,
+                wasAutoAnswered: wasAutoAnswered,
+                inquiry: inquiry,
+                answerAuthor: answerAuthor,
+                into: &lines
+            )
+        case let .supervisorEvent(event, roleName):
+            lines.append("\(anchor) ✓ \(event.summaryText(roleName: roleName))")
+        case let .failed(errorMessage):
+            lines.append("\(anchor) [error]")
+            if let errorMessage, !errorMessage.isEmpty {
+                lines.append(quote(errorMessage))
+            }
+        }
+        lines.append("")
+    }
+
+    private static func renderSupervisorInputNotification(
+        anchor: String,
+        title: String,
+        question: String,
+        answer: String?,
+        answerAttachmentPaths: [String],
+        answerClippedTexts: [String],
+        wasAutoAnswered: Bool,
+        inquiry: AnsweredInquiry?,
+        answerAuthor: String?,
+        into lines: inout [String]
+    ) {
+        lines.append("\(anchor) \(title)")
+        lines.append(quote(question))
+        if let inquiry {
+            // A questionnaire's answer is N decisions, and `singleLine` would hand the
+            // audit log one 200-character line with the rest cut off — the first three
+            // questions and an ellipsis where the fourth answer was. One line per pair
+            // instead, from the same renderer the model reads.
+            appendInquiry(inquiry, wasAutoAnswered: wasAutoAnswered, answerAuthor: answerAuthor, into: &lines)
+            appendAttachments(paths: answerAttachmentPaths, clips: answerClippedTexts, into: &lines)
+        } else if let answer, !answer.isEmpty {
+            let who = answerAttributionLabel(answerAuthor: answerAuthor, wasAutoAnswered: wasAutoAnswered)
+            lines.append("  \(who): \(singleLine(answer))")
+            appendAttachments(paths: answerAttachmentPaths, clips: answerClippedTexts, into: &lines)
+        }
+    }
+
+    private static func answerAttributionLabel(answerAuthor: String?, wasAutoAnswered: Bool) -> String {
+        if let author = answerAuthor?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+            return "answer (by \(author))"
+        }
+        return wasAutoAnswered ? "answer (\(LLMMessage.automatedSupervisorLabel))" : "answer"
     }
 
     // MARK: - Helpers
 
     private static func makeAnchor(time: Date, roleName: String, stepID: String?) -> String {
-        let stepStr = stepID.map { " · step \($0)" } ?? ""
-        return "**[\(isoFormatter.string(from: time)) · \(roleName)\(stepStr)]**"
+        let stepString = stepID.map { " · step \($0)" } ?? ""
+        return "**[\(isoFormatter.string(from: time)) · \(roleName)\(stepString)]**"
     }
 
     /// `preferRole` forces the `Role` fallback (used for consultation bubbles whose
@@ -253,12 +340,7 @@ nonisolated enum ConversationTranscriptRenderer {
         // suffix. What the asking role was told to DO about those absences
         // (`SupervisorInquiryRenderer.unansweredDirection`) is wire text and is not repeated
         // here: this loop calls `renderAnswer` per row, never `render`.
-        let answerHeading: String = {
-            if let answerAuthor = answerAuthor?.trimmingCharacters(in: .whitespacesAndNewlines), !answerAuthor.isEmpty {
-                return "answer (by \(answerAuthor))"
-            }
-            return wasAutoAnswered ? "answer (\(LLMMessage.automatedSupervisorLabel))" : "answer"
-        }()
+        let answerHeading = answerAttributionLabel(answerAuthor: answerAuthor, wasAutoAnswered: wasAutoAnswered)
         lines.append(inquiry.answer == nil
             ? "  asked:"
             : "  \(answerHeading):")

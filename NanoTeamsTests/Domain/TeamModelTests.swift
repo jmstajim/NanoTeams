@@ -217,11 +217,26 @@ final class TeamModelTests: XCTestCase {
         )
         team.addRole(role)
 
+        let beforeUpdate = team.updatedAt
         var updated = role
         updated.name = "Updated Name"
         team.updateRole(updated)
 
         XCTAssertEqual(team.roles.first?.name, "Updated Name")
+        XCTAssertGreaterThan(team.updatedAt, beforeUpdate)
+
+        let missingRole = TeamRoleDefinition(
+            id: "missing-id",
+            name: "Ghost",
+            prompt: "",
+            toolIDs: [],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: [])
+        )
+        let afterUpdate = team.updatedAt
+        team.updateRole(missingRole)
+        XCTAssertEqual(team.roles.count, 1)
+        XCTAssertEqual(team.updatedAt, afterUpdate)
     }
 
     // MARK: - Hierarchy Mutation Tests
@@ -350,11 +365,25 @@ final class TeamModelTests: XCTestCase {
         )
         team.addArtifact(artifact)
 
+        let beforeUpdate = team.updatedAt
         var updated = artifact
         updated.name = "Updated Name"
         team.updateArtifact(updated)
 
         XCTAssertEqual(team.artifacts.first?.name, "Updated Name")
+        XCTAssertGreaterThan(team.updatedAt, beforeUpdate)
+
+        let missingArtifact = TeamArtifact(
+            id: "missing-id",
+            name: "Ghost",
+            icon: "doc",
+            mimeType: "text/plain",
+            description: ""
+        )
+        let afterUpdate = team.updatedAt
+        team.updateArtifact(missingArtifact)
+        XCTAssertEqual(team.artifacts.count, 1)
+        XCTAssertEqual(team.updatedAt, afterUpdate)
     }
 
     // MARK: - Mutation Tests

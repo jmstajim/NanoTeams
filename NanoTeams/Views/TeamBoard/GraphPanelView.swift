@@ -150,7 +150,7 @@ struct GraphPanelView: View {
             }
 
             if isGeneratingTeam {
-                VStack(spacing: Spacing.m) {
+                VStack(spacing: Spacing.medium) {
                     NTMSLoader(.large)
                     Text("Generating team…")
                         .font(Typography.termSm.weight(.semibold))
@@ -237,7 +237,7 @@ struct GraphPanelView: View {
             Spacer()
             statusPill(for: layer)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .background(Colors.purpleTint)
         .overlay(alignment: .top) {
@@ -279,7 +279,7 @@ struct GraphPanelView: View {
     }
 
     private var generationFailureOverlay: some View {
-        VStack(spacing: Spacing.m) {
+        VStack(spacing: Spacing.medium) {
             Image(systemName: "exclamationmark.triangle")
                 .font(Typography.term3xl)
                 .foregroundStyle(Colors.error)
@@ -291,7 +291,7 @@ struct GraphPanelView: View {
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, Spacing.m)
+                    .padding(.horizontal, Spacing.medium)
             }
             if let onRetryGeneration {
                 Button("Retry", action: onRetryGeneration)
@@ -367,7 +367,7 @@ struct RoleInspectorPanel: View {
                     // Role Status section
                     VStack(alignment: .leading, spacing: Spacing.xs) {
                         inspectorHeader("ROLE STATUS")
-                        HStack(spacing: Spacing.s) {
+                        HStack(spacing: Spacing.small) {
                             Image(systemName: roleDef.icon)
                                 .font(Typography.termBase.weight(.semibold))
                                 .foregroundStyle(roleDef.resolvedTintColor)
@@ -400,7 +400,7 @@ struct RoleInspectorPanel: View {
                             }
                         }
 
-                        HStack(spacing: Spacing.s) {
+                        HStack(spacing: Spacing.small) {
                             Text("ctx:")
                                 .font(Typography.termXs)
                                 .foregroundStyle(Colors.textSecondary)
@@ -416,7 +416,7 @@ struct RoleInspectorPanel: View {
                         }
                         .help(ContextFillPresentation.tooltip(fillState))
                     }
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
 
                     TerminalDivider()
 
@@ -447,7 +447,7 @@ struct RoleInspectorPanel: View {
                             }
                         }
                     }
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
 
                     TerminalDivider()
 
@@ -474,7 +474,7 @@ struct RoleInspectorPanel: View {
                                 }
                             }
                         }
-                        .padding(Spacing.s)
+                        .padding(Spacing.small)
 
                         TerminalDivider()
                     }
@@ -494,7 +494,7 @@ struct RoleInspectorPanel: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
 
                     TerminalDivider()
 
@@ -533,7 +533,7 @@ struct RoleInspectorPanel: View {
                             }
                         }
                     }
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
                 }
             }
             .background(Colors.surfacePrimary)
@@ -577,7 +577,7 @@ struct RoleInspectorPanel: View {
                     .accessibilityAddTraits(active ? [.isSelected] : [])
                 }
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
         }
         .scrollIndicators(.never)

@@ -23,7 +23,7 @@ struct LLMServerConfigCard: View {
             header: "Server",
             info: "Requires a running \(config.llmProvider.displayName) server."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 // A newer build's server setup kept on this slot: said before the first change —
                 // to the provider, the address or the model — replaces it.
                 UnreadableSettingNoticeRow(keptProvider: config.unreadableGlobalSlot?.providerRawValue)
@@ -33,7 +33,7 @@ struct LLMServerConfigCard: View {
                 // which also drives the residency hook: the orphaned LM Studio
                 // instance is reconciled away, and no explicit load is
                 // attempted against a provider that manages its own residency.
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     Text("Provider")
                         .font(Typography.caption)
                         .foregroundStyle(Colors.textSecondary)
@@ -50,7 +50,7 @@ struct LLMServerConfigCard: View {
                 // was; the two explicit values override the report in either direction. Takes
                 // effect on the next step that starts — the mode is pinned per step with its
                 // transcript, so a running role never switches protocol mid-conversation.
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     HStack(spacing: Spacing.xs) {
                         Text("Tool calling")
                             .font(Typography.caption)
@@ -104,8 +104,8 @@ struct LLMServerConfigCard: View {
     }
 
     private var effectiveMessage: String {
-        if connectionStatus == .idle, let err = modelFetchError {
-            return err
+        if connectionStatus == .idle, let error = modelFetchError {
+            return error
         }
         return statusMessage
     }

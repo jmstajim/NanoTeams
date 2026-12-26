@@ -18,6 +18,10 @@ enum ImportExportPanelHelper {
         panel.message = message
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        try writeExportData(data, to: url)
+    }
+
+    nonisolated static func writeExportData(_ data: Data, to url: URL) throws(ImportExportError) {
         do {
             try data.write(to: url)
         } catch {

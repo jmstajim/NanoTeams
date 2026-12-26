@@ -214,14 +214,20 @@ extension NTMSOrchestrator {
         let globalMatches = configuration.unreadableGlobalSlot == nil
             && configuration.llmProvider == provider
             && configuration.llmBaseURLString.normalizedBaseURL == normalized
-        if let model = current.modelName {
-            guard !served.answers(to: model) else { return }
-            await setAutovisorLLMOverride(
-                baseURL: current.baseURLString, model: served.suggestedName, provider: current.provider)
-        } else if !globalMatches || !served.answers(to: configuration.llmModelName) {
-            await setAutovisorLLMOverride(
-                baseURL: current.baseURLString, model: served.suggestedName, provider: current.provider)
+        guard overrideNeedsServedModel(current, served: served, globalMatches: globalMatches) else { return }
+        await setAutovisorLLMOverride(
+            baseURL: current.baseURLString, model: served.suggestedName, provider: current.provider)
+    }
+
+    private func overrideNeedsServedModel(
+        _ override: LLMOverride,
+        served: ServedModel,
+        globalMatches: Bool
+    ) -> Bool {
+        if let model = override.modelName {
+            return !served.answers(to: model)
         }
+        return !globalMatches || !served.answers(to: configuration.llmModelName)
     }
 
     /// Wakes the manager when a folder task needs it, per the activation triggers.
@@ -252,156 +258,72 @@ extension NTMSOrchestrator {
         now: Date = MonotonicClock.shared.now(), includeStuck: Bool = false,
         within lifecycle: WorkFolderLifecycle
     ) async {
-        guard isCurrentFolderLifecycle(lifecycle),
-              hasRealWorkFolder else { return }
-
+        guard isCurrentFolderLifecycle(lifecycle), hasRealWorkFolder else { return }
         if includeStuck {
             let feedWatchable = autovisorWatchableTasks(excluding: autovisorTaskID)
-            let feedStuck = computeStuckTaskIDs(watchable: feedWatchable, now: now)
-            autovisorEventFeed.recordStuckTasks(feedStuck, now: now)
+            autovisorEventFeed.recordStuckTasks(computeStuckTaskIDs(watchable: feedWatchable, now: now), now: now)
         }
-
         guard let settings = snapshot?.workFolder.settings,
               settings.autovisorEnabled,
               settings.autovisorDriver == .builtInModel,
               let managerID = autovisorTaskID else { return }
 
-        let act = settings.autovisorActivation
         let watchable = autovisorWatchableTasks(excluding: managerID)
-        let stuckEvaluated = includeStuck && act.onTaskStuck
+        let items = collectAndPruneAttentionItems(
+            watchable: watchable, activation: settings.autovisorActivation, includeStuck: includeStuck, now: now
+        )
+        guard !items.isEmpty else { return }
+        if taskEngineStates[managerID] == .running {
+            injectMidReviewAutovisorNotice(items, for: managerID)
+            return
+        }
+        if shouldDeferAutovisorWakeForPendingHuman(managerID: managerID) { return }
+        guard items.contains(where: { !autovisorLastPassAttentionKeys.contains($0.key) }) else { return }
+        autovisorLastPassAttentionKeys = Set(items.map(\.key))
+        autovisorSeenTaskIDs = Set(watchable.map(\.id))
+        await startAutovisorPass(taskID: managerID)
+    }
+
+    private func collectAndPruneAttentionItems(
+        watchable: [TaskSummary],
+        activation: AutovisorActivation,
+        includeStuck: Bool,
+        now: Date
+    ) -> [AutovisorAttentionItem] {
+        let stuckEvaluated = includeStuck && activation.onTaskStuck
         let stuck = stuckEvaluated ? computeStuckTaskIDs(watchable: watchable, now: now) : []
-        let timedOut = act.onTaskFailed ? computeTimedOutTaskIDs(watchable: watchable) : []
+        let timedOut = activation.onTaskFailed ? computeTimedOutTaskIDs(watchable: watchable) : []
         let items = Self.autovisorAttentionItems(
-            watchable: watchable, engineStates: taskEngineStates, activation: act,
+            watchable: watchable, engineStates: taskEngineStates, activation: activation,
             seen: autovisorSeenTaskIDs, stuck: stuck, timedOut: timedOut
         )
-        // Prune the mid-review dedup set to still-matching conditions so one that
-        // went quiet re-notifies if it later re-fires. `.stuck` is the one trigger
-        // that can go unevaluated between wakes (the hot observer path never
-        // computes it), so only its keys are exempt while unevaluated — there,
-        // "absent from items" means "not looked at", not "cleared"; evicting them
-        // would make every poll tick re-inject the same still-hung condition.
-        // Known bounded corner: a `.stuck` condition that clears AND re-fires
-        // entirely while `onTaskStuck` is disabled keeps its stale key, so the
-        // re-fire stays suppressed for the rest of the CURRENT pass — the next
-        // pass start reseeds (erasing the key) and the condition delivers then.
         let stillMatchingKeys = Set(items.map(\.key))
         autovisorNotifiedAttentionKeys = autovisorNotifiedAttentionKeys.filter {
             stillMatchingKeys.contains($0) || ($0.trigger == .stuck && !stuckEvaluated)
         }
-        // Retire spent `.levelSample` keys from the deliver-once baseline too, so
-        // "delivered once" means once per QUESTION rather than once per task for the life
-        // of the process. `answerSupervisorQuestion` retires a key the moment it resolves
-        // one (`noteSupervisorQuestionResolved`); this covers the clearing paths that carry
-        // no answer — `manage_role restart`, `control_task stop`, a superseded run.
-        //
-        // ABOVE the `items.isEmpty` return on purpose: the wake that observes a question go
-        // quiet is usually the one carrying NO items at all (the manager answered the task
-        // and it resumed to `.running`), and that is the only moment this can be learned.
-        //
-        // The population is DERIVED from `AutovisorAttentionTrigger.keyRetirement`, never
-        // listed here (CLAUDE.md #143) — read that property for the per-member arguments.
-        // This prune serves exactly the triggers whose level ORs in a representation no
-        // index write observes, so only a sample can learn their clear. `.completed` is NOT
-        // one of them: its level is `summary.status` alone, every write of which passes
-        // through `upsertTaskSummary`, so it is retired on that EDGE by
-        // `noteDerivedStatusTransition` and must not be sampled here — a sampling GC expires
-        // on absence of evidence, and the clear-plus-re-fire between two samples is exactly
-        // the reported bug. Until 2026-08-30 this filter named `.needsSupervisor` directly
-        // and justified the exemption for every other trigger from `.failed`'s case alone;
-        // that argued-once-inherited-by-all shape is what hid the defect (#119).
-        //
-        // Cannot weaken the concurrent-wake serialization below, and the argument is per
-        // key: `hasFreshCondition` only ever tests keys that ARE in `items`, and any such
-        // key is in `stillMatchingKeys`, so it survives. A key this drops is one the
-        // freshness gate would not have looked at.
         autovisorLastPassAttentionKeys = autovisorLastPassAttentionKeys.filter {
             $0.trigger.keyRetirement != .levelSample || stillMatchingKeys.contains($0)
         }
-        guard !items.isEmpty else { return }
+        return items
+    }
 
-        // Already reviewing → deliver the event into the LIVE conversation (queued
-        // supervisor message, drained on the next tool-loop iteration) instead of
-        // waiting for the pass to end. Deduped per (task, trigger) — each distinct
-        // condition notifies once while it persists; a condition the manager fails to
-        // address mid-pass still gets the normal fresh-pass wake once the pass ends.
-        // This branch is fully synchronous (no `await`), so a concurrent observer/poll
-        // call can't double-inject.
-        if taskEngineStates[managerID] == .running {
-            let fresh = items.filter { !autovisorNotifiedAttentionKeys.contains($0.key) }
-            // The form-state guard must precede ALL bookkeeping: when it isn't
-            // wired (headless), marking notified/seen without delivery would
-            // permanently silence `created` (seen IS its level-clear) and mute the
-            // others for the whole pass. Skipping everything keeps the levels live
-            // so the fresh-pass wake delivers after the pass ends — degraded,
-            // never lost. A pass that parks/finishes before the next iteration is
-            // also safe: the queue backstops flush into the parked conversation or
-            // a fresh run's iteration 1.
-            guard !fresh.isEmpty,
-                  let formState = messageQueue.activeFormState,
-                  let message = QuickCaptureFormState.QueuedChatMessage(
-                      text: Self.composeAutovisorEventNotice(fresh),
-                      attachments: [], clippedTexts: [],
-                      targetRoleID: autovisorRole?.id,
-                      // Both axes, and they are not the same fact: `isFromAutomatedSupervisor`
-                      // says WHO (it feeds the auto-answer badge and the pending-human guard),
-                      // `kind` says WHAT — the drain reads it to persist `.autovisorEvent` and
-                      // to ship the turn unmarked. `message_task` is automated speech and takes
-                      // only the first.
-                      isFromAutomatedSupervisor: true,
-                      kind: .autovisorEventNotice
-                  ) else { return }
-            formState.appendQueuedMessage(message, for: managerID)
-            autovisorNotifiedAttentionKeys.formUnion(fresh.map(\.key))
-            // `created` has no state transition that clears its level — mark the
-            // notified tasks seen so the condition goes quiet once delivered.
-            autovisorSeenTaskIDs.formUnion(fresh.filter { $0.trigger == .created }.map(\.taskID))
-            return
-        }
+    private func injectMidReviewAutovisorNotice(_ items: [AutovisorAttentionItem], for managerID: Int) {
+        let fresh = items.filter { !autovisorNotifiedAttentionKeys.contains($0.key) }
+        guard !fresh.isEmpty,
+              let formState = messageQueue.activeFormState,
+              let message = QuickCaptureFormState.QueuedChatMessage(
+                  text: Self.composeAutovisorEventNotice(fresh),
+                  attachments: [], clippedTexts: [], targetRoleID: autovisorRole?.id,
+                  isFromAutomatedSupervisor: true, kind: .autovisorEventNotice
+              ) else { return }
+        formState.appendQueuedMessage(message, for: managerID)
+        autovisorNotifiedAttentionKeys.formUnion(fresh.map(\.key))
+        autovisorSeenTaskIDs.formUnion(fresh.filter { $0.trigger == .created }.map(\.taskID))
+    }
 
-        // A human message/answer is pending to the parked step (queued or already
-        // written; resume is imminent). Superseding now would `createNewRun` and
-        // orphan it on the old run (data loss). Defer to the resume — it continues
-        // the SAME run; the event stays live (level-triggered) and injects once the
-        // manager hits `.running` (the observer re-fires on that transition). No
-        // freshness-snapshot / seen update here so the event remains deliverable.
-        if taskEngineStates[managerID] == .needsSupervisorInput,
-           autovisorHasPendingHumanContinuation(managerID) || taskHasPendingHumanInquiry(managerID) {
-            return
-        }
-
-        // NO THROTTLE: a "fresh" condition — one NOT present at the manager's last pass
-        // start (`autovisorLastPassAttentionKeys`) — wakes the manager immediately. A
-        // condition it has ALREADY seen AND THAT IS STILL STANDING is not re-delivered
-        // (deliver-once — the prune above retires a question that went quiet); the periodic
-        // recurrence sweep re-reviews any it didn't resolve, so a standing unresolved
-        // condition can't tight-loop. The baseline is recomputed at pass start INCLUDING
-        // stuck (`seedAutovisorNotifiedKeysForPassStart`) — one of the baseline's FOUR
-        // maintainers, beside this method's prune+record and the single-key retirements in
-        // `noteSupervisorQuestionResolved` and `noteDerivedStatusTransition` — so a stuck task is delivered
-        // ONCE (not every poll tick) and a no-longer-stuck one is dropped (a fresh stuck
-        // episode re-wakes). Fixes the wedge where a task the manager CREATED mid-pass
-        // produced its artifact / called ask_supervisor AFTER it parked: never in the
-        // snapshot → wakes promptly. (A burst is naturally bounded: the first event flips
-        // the manager to `.running`, so the rest take the mid-review injection branch
-        // above instead of new passes.)
-        let hasFreshCondition = items.contains { !autovisorLastPassAttentionKeys.contains($0.key) }
-        guard hasFreshCondition else { return }
-        // Record what THIS pass reviews as the new deliver-once baseline — SYNCHRONOUSLY,
-        // before the `await startAutovisorPass` below — so a concurrent observer/poll wake
-        // for the same conditions sees them as not-fresh and bails. This synchronous record
-        // is now the SOLE serialization between the two callers (the debounce that used to
-        // provide it was removed); without it both would `createNewRun`. The pass-start
-        // seed re-sets it once the run is live.
-        autovisorLastPassAttentionKeys = Set(items.map(\.key))
-        // Mark every current top-level task as seen so `onTaskCreated` doesn't
-        // re-trigger for the same ones next tick (the other triggers are
-        // level-based and re-evaluate correctly).
-        autovisorSeenTaskIDs = Set(watchable.map(\.id))
-        // Event wakes get a FRESH review pass — a parked (`wait_for_events`)
-        // engine is superseded, not continued (only human messages continue
-        // the parked conversation).
-        await startAutovisorPass(taskID: managerID)
+    private func shouldDeferAutovisorWakeForPendingHuman(managerID: Int) -> Bool {
+        taskEngineStates[managerID] == .needsSupervisorInput
+            && (autovisorHasPendingHumanContinuation(managerID) || taskHasPendingHumanInquiry(managerID))
     }
 
     /// Seeds the mid-review dedup set with every condition matching RIGHT NOW —

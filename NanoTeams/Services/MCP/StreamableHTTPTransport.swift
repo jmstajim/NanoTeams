@@ -270,13 +270,27 @@ actor StreamableHTTPTransport: MCPTransport {
             throw malformedFrame("the server's reply was not an HTTP response")
         }
         captureSessionID(from: http)
+        if let earlyOutcome = try await handlePerformStatus(
+            http: http, request: request, bytes: bytes, awaiting: requestID
+        ) {
+            return earlyOutcome
+        }
+        return try await deliverPerformBody(
+            http: http, bytes: bytes, awaiting: requestID, hints: hints)
+    }
 
+    private func handlePerformStatus(
+        http: HTTPURLResponse,
+        request: URLRequest,
+        bytes: URLSession.AsyncBytes,
+        awaiting requestID: JSONRPCID?
+    ) async throws -> MCPSendOutcome? {
         switch http.statusCode {
         case 202:
             await Self.drain(bytes)
             return .accepted
         case 200, 201:
-            break
+            return nil
         case 300...399:
             await Self.drain(bytes)
             throw refusedRedirect(of: request, answeredWith: http)
@@ -287,38 +301,38 @@ actor StreamableHTTPTransport: MCPTransport {
             await Self.drain(bytes)
             throw MCPTransportError.unauthorized(status: http.statusCode, challenge: challenge?.reason)
         case 404 where era == .legacy && sessionID != nil:
-            // The server forgot the session — usually, it restarted. This request fails; the
-            // event tells whoever owns the connection to start a new session, so the NEXT
-            // call does not fail the same way.
             await Self.drain(bytes)
             sessionID = nil
             continuation?.yield(.sessionLost)
             throw MCPTransportError.sessionLost
         case 400...499:
-            // A JSON-RPC ERROR answering THIS request is the server's answer, whatever the status
-            // it came under: the 2026-07-28 revision has a modern server refuse with `400 Bad
-            // Request` and a JSON-RPC error — `HeaderMismatch` (-32020), an unsupported protocol
-            // version (-32022), a missing capability ("Server Validation") — and with `404` and
-            // `-32601` for a method it lacks, and tells the client to read the body ("Backward
-            // Compatibility": "the client SHOULD inspect the response body"). Delivered as the
-            // frame it is, the caller reads the error by its code. Anything else stays the HTTP
-            // failure it was — and a POST that awaits no answer is answered by nothing: a
-            // notification's refusal, or a refusal of this client's reply to a server's request,
-            // whose echoed id is the server's own. Until 2026-10-28 every 4xx was an HTTP
-            // failure, and a HeaderMismatch answered the spec's way never re-read the tool list.
-            let body = (try? await Self.take(bytes, limit: frameLimit)) ?? Data()
-            if let requestID, let answer = Self.errorAnswer(in: body, to: requestID) {
-                continuation?.yield(.frame(.response(answer)))
-                return .answered
-            }
-            throw MCPTransportError.httpStatus(
-                code: http.statusCode,
-                body: messageText(String(data: body.prefix(Self.excerptLimit), encoding: .utf8) ?? ""))
+            return try await handleClientErrorResponse(
+                statusCode: http.statusCode, bytes: bytes, awaiting: requestID)
         default:
             throw MCPTransportError.httpStatus(
                 code: http.statusCode, body: messageText(await Self.collectExcerpt(bytes)))
         }
+    }
 
+    private func handleClientErrorResponse(
+        statusCode: Int, bytes: URLSession.AsyncBytes, awaiting requestID: JSONRPCID?
+    ) async throws -> MCPSendOutcome {
+        let body = (try? await Self.take(bytes, limit: frameLimit)) ?? Data()
+        if let requestID, let answer = Self.errorAnswer(in: body, to: requestID) {
+            continuation?.yield(.frame(.response(answer)))
+            return .answered
+        }
+        throw MCPTransportError.httpStatus(
+            code: statusCode,
+            body: messageText(String(data: body.prefix(Self.excerptLimit), encoding: .utf8) ?? ""))
+    }
+
+    private func deliverPerformBody(
+        http: HTTPURLResponse,
+        bytes: URLSession.AsyncBytes,
+        awaiting requestID: JSONRPCID?,
+        hints: MCPSendHints
+    ) async throws -> MCPSendOutcome {
         let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if contentType.contains("text/event-stream") {
             startStreamReader(
@@ -521,49 +535,88 @@ actor StreamableHTTPTransport: MCPTransport {
         initialEventID: String? = nil
     ) async -> StreamOutcome {
         var parser = SSEFrameParser(byteLimit: frameLimit, lastEventID: initialEventID)
-        var pending: [UInt8] = []
         var answered = false
-        func deliver(_ frame: SSEFrameParser.Frame?) throws {
-            guard let frame, let incoming = try decode(frame, awaiting: requestID) else { return }
-            if case .response(let response) = incoming {
-                if dropsReplies { return }
-                if response.id == requestID { answered = true }
-            }
-            continuation?.yield(.frame(incoming))
-        }
         do {
-            for try await byte in bytes {
-                if Task.isCancelled { break }
-                guard byte != Self.newline else {
-                    try deliver(parser.consume(line: Self.take(&pending)))
-                    continue
-                }
-                pending.append(byte)
-                // The parser's ceiling counts completed `data:` lines. A server that never
-                // sends a newline at all would otherwise grow this buffer without limit.
-                guard pending.count <= frameLimit else {
-                    throw SSEFrameParser.Failure.frameTooLarge(
-                        bytes: pending.count, limit: frameLimit)
-                }
-            }
-            if !Task.isCancelled {
-                if !pending.isEmpty { try deliver(parser.consume(line: Self.take(&pending))) }
-                try deliver(parser.finish())
-            }
-        } catch let failure as SSEFrameParser.Failure {
-            switch failure {
-            case .frameTooLarge(let bytes, let limit):
-                return answered ? .answered : .failed(.frameTooLarge(bytes: bytes, limit: limit))
-            }
-        } catch let failure as MCPTransportError {
-            return answered ? .answered : .failed(failure)
+            try await consumeStreamBytes(
+                bytes,
+                parser: &parser,
+                awaiting: requestID,
+                dropsReplies: dropsReplies,
+                answered: &answered
+            )
         } catch {
-            if Task.isCancelled { return .cancelled }
-            return answered ? .answered : .failed(Self.classify(error))
+            return classifyStreamOutcome(error: error, answered: answered)
         }
         if Task.isCancelled { return .cancelled }
         let eventID = (parser.lastEventID?.isEmpty == false) ? parser.lastEventID : nil
         return answered ? .answered : .ended(lastEventID: eventID)
+    }
+
+    private func consumeStreamBytes(
+        _ bytes: URLSession.AsyncBytes,
+        parser: inout SSEFrameParser,
+        awaiting requestID: JSONRPCID?,
+        dropsReplies: Bool,
+        answered: inout Bool
+    ) async throws {
+        var pending: [UInt8] = []
+        for try await byte in bytes {
+            if Task.isCancelled { return }
+            guard byte != Self.newline else {
+                try deliverStreamFrame(
+                    parser.consume(line: Self.take(&pending)),
+                    awaiting: requestID,
+                    dropsReplies: dropsReplies,
+                    answered: &answered
+                )
+                continue
+            }
+            pending.append(byte)
+            guard pending.count <= frameLimit else {
+                throw SSEFrameParser.Failure.frameTooLarge(
+                    bytes: pending.count, limit: frameLimit)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        if !pending.isEmpty {
+            try deliverStreamFrame(
+                parser.consume(line: Self.take(&pending)),
+                awaiting: requestID,
+                dropsReplies: dropsReplies,
+                answered: &answered
+            )
+        }
+        try deliverStreamFrame(
+            parser.finish(),
+            awaiting: requestID,
+            dropsReplies: dropsReplies,
+            answered: &answered
+        )
+    }
+
+    private func deliverStreamFrame(
+        _ frame: SSEFrameParser.Frame?,
+        awaiting requestID: JSONRPCID?,
+        dropsReplies: Bool,
+        answered: inout Bool
+    ) throws {
+        guard let frame, let incoming = try decode(frame, awaiting: requestID) else { return }
+        if case .response(let response) = incoming {
+            if dropsReplies { return }
+            if response.id == requestID { answered = true }
+        }
+        continuation?.yield(.frame(incoming))
+    }
+
+    private func classifyStreamOutcome(error: Error, answered: Bool) -> StreamOutcome {
+        if case let SSEFrameParser.Failure.frameTooLarge(bytes, limit) = error {
+            return answered ? .answered : .failed(.frameTooLarge(bytes: bytes, limit: limit))
+        }
+        if let failure = error as? MCPTransportError {
+            return answered ? .answered : .failed(failure)
+        }
+        if Task.isCancelled { return .cancelled }
+        return answered ? .answered : .failed(Self.classify(error))
     }
 
     /// An SSE frame whose `data` is not a JSON-RPC message ends the stream with a reported
@@ -703,42 +756,72 @@ actor StreamableHTTPTransport: MCPTransport {
     /// arriving and a rewritten tool went unnoticed until the next reconnect.
     private func keepLegacyServerStreamOpen() async {
         var quickEnds = 0
-        // The digest of the last credential the server refused on this channel, if any.
         var refusedCredential: String?
         while !isClosed, !Task.isCancelled, era == .legacy, let sessionID, let endpoint {
             let opened = clock.now()
+            let shouldContinue: Bool
             switch await readLegacyServerStreamOnce(
                 endpoint: endpoint, sessionID: sessionID, unlessCarrying: refusedCredential) {
-            case .notOffered:
-                return
-            case .sessionLost:
-                guard !isClosed, !Task.isCancelled else { return }
-                // Only the session the 404 was about: a POST may have captured a rotated id
-                // meanwhile, and that one is not known to be gone.
-                if self.sessionID == sessionID { self.sessionID = nil }
-                continuation?.yield(.sessionLost)
-                return
-            case .refused(let failure):
-                if !isClosed, !Task.isCancelled { continuation?.yield(.streamLost(failure)) }
-                return
-            case .credentialRefused(let failure, let credential):
-                guard !isClosed, !Task.isCancelled else { return }
-                // One line per refused credential: a tick that would carry it again sends
-                // nothing and records nothing (`credentialUnchanged`).
-                refusedCredential = credential
-                continuation?.yield(.streamLost(failure))
-            case .credentialUnchanged:
-                break
-            case .ended(let failure):
-                guard !isClosed, !Task.isCancelled else { return }
-                // A quiet server lets the idle ceiling end the GET; that is the stream doing
-                // its job, not a failure worth a log line.
-                if let failure, failure != .timedOut { continuation?.yield(.streamLost(failure)) }
+            case let end:
+                shouldContinue = handleLegacyStreamEnd(
+                    end, sessionID: sessionID, refusedCredential: &refusedCredential)
             }
+            guard shouldContinue else { return }
             quickEnds = clock.now().timeIntervalSince(opened) >= MCPConstants.pushStreamHealthyAfter ? 0 : quickEnds + 1
             let delay = pushStreamRetryDelays[min(quickEnds, pushStreamRetryDelays.count - 1)]
             await clock.sleep(until: clock.now().addingTimeInterval(delay))
         }
+    }
+
+    private func handleLegacyStreamEnd(
+        _ end: PushStreamEnd,
+        sessionID: String,
+        refusedCredential: inout String?
+    ) -> Bool {
+        switch end {
+        case .notOffered:
+            return false
+        case .credentialUnchanged:
+            return true
+        case .sessionLost:
+            return handleLegacySessionLost(sessionID)
+        case .refused(let failure):
+            return handleLegacyStreamRefused(failure)
+        case .credentialRefused(let failure, let credential):
+            return handleLegacyCredentialRefused(
+                failure: failure, credential: credential, refusedCredential: &refusedCredential)
+        case .ended(let failure):
+            return handleLegacyStreamClosed(failure: failure)
+        }
+    }
+
+    private func handleLegacySessionLost(_ sessionID: String) -> Bool {
+        guard !isClosed, !Task.isCancelled else { return false }
+        if self.sessionID == sessionID { self.sessionID = nil }
+        continuation?.yield(.sessionLost)
+        return false
+    }
+
+    private func handleLegacyStreamRefused(_ failure: MCPTransportError) -> Bool {
+        if !isClosed, !Task.isCancelled { continuation?.yield(.streamLost(failure)) }
+        return false
+    }
+
+    private func handleLegacyCredentialRefused(
+        failure: MCPTransportError,
+        credential: String,
+        refusedCredential: inout String?
+    ) -> Bool {
+        guard !isClosed, !Task.isCancelled else { return false }
+        refusedCredential = credential
+        continuation?.yield(.streamLost(failure))
+        return true
+    }
+
+    private func handleLegacyStreamClosed(failure: MCPTransportError?) -> Bool {
+        guard !isClosed, !Task.isCancelled else { return false }
+        if let failure, failure != .timedOut { continuation?.yield(.streamLost(failure)) }
+        return true
     }
 
     /// One GET on the push channel — built through the authorizer first, and not sent at all
@@ -746,14 +829,7 @@ actor StreamableHTTPTransport: MCPTransport {
     private func readLegacyServerStreamOnce(
         endpoint: URL, sessionID: String, unlessCarrying refusedCredential: String?
     ) async -> PushStreamEnd {
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "GET"
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = timeouts.requestAbsolute
-        request.setValue(protocolVersion, forHTTPHeaderField: MCPConstants.protocolVersionHeader)
-        request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
-        applyConfiguredHeaders(to: &request)
-
+        let request = makeLegacyStreamRequest(endpoint: endpoint, sessionID: sessionID)
         let credential: String
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -763,13 +839,42 @@ actor StreamableHTTPTransport: MCPTransport {
             guard credential != refusedCredential else { return .credentialUnchanged }
             (bytes, response) = try await session.sessionBytes(for: authorized)
         } catch {
-            // A failure retrying cannot repair — the address refused, a redirect off the origin —
-            // refuses the channel; anything else — the network — ends this one GET. (No
-            // production authorizer throws: a Keychain that cannot be read gives no token, and
-            // the GET goes out bare and comes back 401 — a refused credential, below.)
             let failure = Self.classify(error)
             return failure.isRetryable ? .ended(failure) : .refused(failure)
         }
+        if let earlyEnd = await classifyLegacyStreamResponse(
+            request: request,
+            response: response,
+            bytes: bytes,
+            sessionID: sessionID,
+            credential: credential
+        ) {
+            return earlyEnd
+        }
+        switch await readStream(bytes, awaiting: nil) {
+        case .failed(let error): return .ended(error)
+        case .cancelled, .answered, .ended: return .ended(nil)
+        }
+    }
+
+    private func makeLegacyStreamRequest(endpoint: URL, sessionID: String) -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = timeouts.requestAbsolute
+        request.setValue(protocolVersion, forHTTPHeaderField: MCPConstants.protocolVersionHeader)
+        request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+        applyConfiguredHeaders(to: &request)
+        return request
+    }
+
+    private func classifyLegacyStreamResponse(
+        request: URLRequest,
+        response: URLResponse,
+        bytes: URLSession.AsyncBytes,
+        sessionID: String,
+        credential: String
+    ) async -> PushStreamEnd? {
         guard let http = response as? HTTPURLResponse else {
             await Self.drain(bytes)
             return .ended(malformedFrame("the server's reply was not an HTTP response"))
@@ -782,6 +887,7 @@ actor StreamableHTTPTransport: MCPTransport {
                 return .notOffered
             }
             sessionWithPushStream = sessionID
+            return nil
         case 404:
             await Self.drain(bytes)
             return sessionWithPushStream == sessionID ? .sessionLost : .notOffered
@@ -791,18 +897,24 @@ actor StreamableHTTPTransport: MCPTransport {
         case 300...399:
             await Self.drain(bytes)
             return .refused(refusedRedirect(of: request, answeredWith: http))
-        case 401, 403:
-            return .credentialRefused(
-                .httpStatus(code: http.statusCode, body: messageText(await Self.collectExcerpt(bytes))),
-                credential: credential)
-        case 408, 425, 429, 500...:
-            return .ended(.httpStatus(code: http.statusCode, body: messageText(await Self.collectExcerpt(bytes))))
         default:
-            return .refused(.httpStatus(code: http.statusCode, body: messageText(await Self.collectExcerpt(bytes))))
+            return await classifyLegacyStreamErrorStatus(
+                code: http.statusCode, bytes: bytes, credential: credential)
         }
-        switch await readStream(bytes, awaiting: nil) {
-        case .failed(let error): return .ended(error)
-        case .cancelled, .answered, .ended: return .ended(nil)
+    }
+
+    private func classifyLegacyStreamErrorStatus(
+        code: Int, bytes: URLSession.AsyncBytes, credential: String
+    ) async -> PushStreamEnd {
+        let body = messageText(await Self.collectExcerpt(bytes))
+        let error: MCPTransportError = .httpStatus(code: code, body: body)
+        switch code {
+        case 401, 403:
+            return .credentialRefused(error, credential: credential)
+        case 408, 425, 429, 500...:
+            return .ended(error)
+        default:
+            return .refused(error)
         }
     }
 
@@ -903,18 +1015,26 @@ actor StreamableHTTPTransport: MCPTransport {
         if let transport = error as? MCPTransportError { return transport }
         if error is CancellationError { return .closed }
         guard let urlError = error as? URLError else { return .network("the request failed") }
-        switch urlError.code {
-        case .timedOut: return .timedOut
-        case .cannotFindHost, .dnsLookupFailed: return .network("the hostname could not be resolved")
-        case .cannotConnectToHost: return .network("the connection was refused")
-        case .networkConnectionLost: return .network("the connection was lost")
-        case .notConnectedToInternet: return .network("this machine is offline")
-        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
-             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
-            return .network("the TLS connection could not be established")
-        case .httpTooManyRedirects: return .network("the server redirected too many times")
-        case .cancelled: return .closed
-        default: return .network("the request failed")
-        }
+        return classifyURLErrorCode(urlError.code)
+    }
+
+    private static let urlErrorNetworkMessages: [URLError.Code: String] = [
+        .cannotFindHost: "the hostname could not be resolved",
+        .dnsLookupFailed: "the hostname could not be resolved",
+        .cannotConnectToHost: "the connection was refused",
+        .networkConnectionLost: "the connection was lost",
+        .notConnectedToInternet: "this machine is offline",
+        .secureConnectionFailed: "the TLS connection could not be established",
+        .serverCertificateUntrusted: "the TLS connection could not be established",
+        .serverCertificateHasBadDate: "the TLS connection could not be established",
+        .serverCertificateNotYetValid: "the TLS connection could not be established",
+        .serverCertificateHasUnknownRoot: "the TLS connection could not be established",
+        .httpTooManyRedirects: "the server redirected too many times",
+    ]
+
+    private static func classifyURLErrorCode(_ code: URLError.Code) -> MCPTransportError {
+        if code == .timedOut { return .timedOut }
+        if code == .cancelled { return .closed }
+        return .network(urlErrorNetworkMessages[code] ?? "the request failed")
     }
 }

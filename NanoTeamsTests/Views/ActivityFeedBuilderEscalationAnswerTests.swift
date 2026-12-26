@@ -250,9 +250,9 @@ final class ActivityFeedBuilderEscalationAnswerTests: XCTestCase {
         XCTAssertTrue(supervisorNotifications(in: items).isEmpty,
                       "idle park is not a question — must not synthesize an escalation Q&A card")
         let supervisorBubbles: [LLMMessage] = items.compactMap {
-            if case let .llmMessage(msg, _, _, _) = $0.item,
-               msg.sourceContext?.rendersAsSupervisorUtterance == true {
-                return msg
+            if case let .llmMessage(message, _, _, _) = $0.item,
+               message.sourceContext?.rendersAsSupervisorUtterance == true {
+                return message
             }
             return nil
         }
@@ -314,9 +314,9 @@ final class ActivityFeedBuilderEscalationAnswerTests: XCTestCase {
         XCTAssertEqual(notifications.first?.answer, "Рабочий",
                        "idle-park chat message must not steal the later ask_supervisor_form answer slot")
         let chatBubbles: [String] = items.compactMap {
-            if case let .llmMessage(msg, _, _, _) = $0.item,
-               msg.sourceContext == .supervisorMessage {
-                return msg.displayContent
+            if case let .llmMessage(message, _, _, _) = $0.item,
+               message.sourceContext == .supervisorMessage {
+                return message.displayContent
             }
             return nil
         }
@@ -430,7 +430,7 @@ final class ActivityFeedBuilderEscalationAnswerTests: XCTestCase {
         let items = build([step])
 
         let roles: [Role] = items.compactMap {
-            if case let .llmMessage(msg, role, _, _) = $0.item, msg.id == legacyNilRole.id {
+            if case let .llmMessage(message, role, _, _) = $0.item, message.id == legacyNilRole.id {
                 return role
             }
             return nil
@@ -501,7 +501,7 @@ final class ActivityFeedBuilderEscalationAnswerTests: XCTestCase {
 
         // When a newer `.supervisorMessage` round already owns the attachment paths,
         // the earlier legacy `.supervisorAnswer` must NOT inherit them.
-        let newerMsg = makeMessage(
+        let newerMessage = makeMessage(
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix
                 + "Новый скрин\n\n## Attached Files\n- .nanoteams/tasks/1/attachments/new.png",
@@ -510,7 +510,7 @@ final class ActivityFeedBuilderEscalationAnswerTests: XCTestCase {
             sourceContext: .supervisorMessage
         )
         var mixedStep = makeStep(
-            messages: [legacyAnswer, newerMsg],
+            messages: [legacyAnswer, newerMessage],
             toolCalls: [],
             status: .running,
             needsSupervisorInput: false,

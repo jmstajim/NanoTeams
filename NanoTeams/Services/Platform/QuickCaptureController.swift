@@ -1,5 +1,26 @@
 import SwiftUI
 
+// MARK: - Quick Capture Panel Content Request
+
+/// Inputs passed to the injected view-layer content factory so
+/// `QuickCaptureController` never names `QuickCaptureFormView` or
+/// `QuickCapturePanelThemeHost`.
+struct QuickCapturePanelContentRequest {
+    let mode: QuickCaptureMode
+    let formState: QuickCaptureFormState
+    let selectedTarget: QuickCaptureTarget
+    let targetTaskID: Int?
+    let store: NTMSOrchestrator
+    let dictation: DictationService
+    let onSelectTarget: @MainActor @Sendable (QuickCaptureTarget) -> Void
+    let onSubmit: @MainActor @Sendable () -> Void
+    let onCancel: @MainActor @Sendable () -> Void
+    let onSelectQuestion: @MainActor @Sendable (String) -> Void
+    let onRequestQuestionnaire: @MainActor @Sendable () -> Void
+}
+
+typealias QuickCapturePanelContentBuilder = @MainActor (QuickCapturePanelContentRequest) -> AnyView
+
 // MARK: - Quick Capture Controller
 
 /// Coordinator for Quick Capture — owns the floating panel lifecycle and the
@@ -47,8 +68,11 @@ final class QuickCaptureController {
 
     /// NSPanel hosts its own SwiftUI tree; the main WindowGroup's
     /// `.environment(...)` chain does not reach it, so the canonical
-    /// `DictationService` is injected here and re-applied in `buildFormView`.
+    /// `DictationService` is injected here and passed to `panelContentBuilder`.
     @ObservationIgnored weak var dictation: DictationService?
+
+    /// View-layer factory installed by `AppDependencyWiring.wire(...)`.
+    @ObservationIgnored var panelContentBuilder: QuickCapturePanelContentBuilder?
 
     /// `internal` (not `private`) because `+Hotkeys` registers through it.
     @ObservationIgnored let hotkeyManager: any HotkeyManager
@@ -156,13 +180,15 @@ final class QuickCaptureController {
         modeCoordinator: (any QuickCaptureModeCoordinator)? = nil,
         formState: QuickCaptureFormState? = nil,
         selectionCapturer: (any SelectionCapturing)? = nil,
-        storage: (any ConfigurationStorage)? = nil
+        storage: (any ConfigurationStorage)? = nil,
+        panelContentBuilder: QuickCapturePanelContentBuilder? = nil
     ) {
         self.storage = storage ?? UserDefaults.standard
         self.hotkeyManager = hotkeyManager ?? InertHotkeyManager()
         self.modeCoordinator = modeCoordinator ?? DefaultQuickCaptureModeCoordinator()
         self.formState = formState ?? QuickCaptureFormState()
         self.selectionCapturer = selectionCapturer ?? InertSelectionCapturer()
+        self.panelContentBuilder = panelContentBuilder
         let key = UserDefaultsKeys.quickCaptureKeepOpenInChat
         let store = storage ?? UserDefaults.standard
         self.keepOpenInChat = store.object(forKey: key) != nil
@@ -458,45 +484,14 @@ final class QuickCaptureController {
         }
         let managerTask = store.loadedTask(managerID)
         let managerTeam = store.resolvedTeam(for: managerTask)
-        let fallbackRoleName = store.autovisorRole?.name ?? "Autovisor"
-        if let managerTask {
-            let waiting = SupervisorQuestionInbox.pending(in: managerTask).map { question in
-                SupervisorAnswerPayload(
-                    stepID: question.stepID,
-                    taskID: managerTask.id,
-                    role: question.role,
-                    roleDefinition: managerTeam.findRole(byIdentifier: question.stepID) ?? store.autovisorRole,
-                    question: question.headline,
-                    inquiry: question.inquiry,
-                    askCallID: question.askCallID,
-                    messageContent: question.paired?.content,
-                    thinking: question.paired?.thinking,
-                    isChatMode: true
-                )
-            }
-            // Idle park (`wait_for_events`) with no open `ask_supervisor_form` questionnaire
-            // renders as ready-to-chat rather than as a blocking question card.
-            if waiting.count == 1,
-               waiting[0].question == AutovisorConstants.idleParkQuestion,
-               waiting[0].inquiry == nil {
-                let lastReply = waiting[0].messageContent ?? Self.latestAssistantContent(in: managerTask)
-                return .autovisorReady(taskID: managerID, lastMessage: lastReply)
-            }
-            if let session = SupervisorAnswerSession(questions: waiting, selectedStepID: nil) {
-                return QuickCapturePresentationPolicy.aiming(
-                    .supervisorAnswer(session: session), at: formState.aimedQuestion)
-            }
+        if let managerTask,
+           let pendingMode = resolvePendingAutovisorMode(
+               managerTask: managerTask, managerTeam: managerTeam, managerID: managerID, store: store) {
+            return pendingMode
         }
         if store.taskEngineStates[managerID] == .running {
-            let roleName: String
-            if let managerTask,
-               let workingRoleID = Self.firstRunningStepRoleID(in: managerTask) {
-                let step = managerTask.runs.last?.steps.first { $0.effectiveRoleID == workingRoleID }
-                roleName = managerTeam.findRole(byIdentifier: workingRoleID)?.name
-                    ?? step?.role.displayName ?? fallbackRoleName
-            } else {
-                roleName = fallbackRoleName
-            }
+            let roleName = runningAutovisorRoleName(
+                managerTask: managerTask, managerTeam: managerTeam, store: store)
             return .taskWorking(roleName: roleName, isChatMode: true)
         }
         if store.engineState.isInitializingRun(managerID) {
@@ -504,8 +499,52 @@ final class QuickCaptureController {
         }
         return .autovisorReady(
             taskID: managerID,
-            lastMessage: managerTask.flatMap(Self.latestAssistantContent(in:))
-        )
+            lastMessage: managerTask.flatMap(Self.latestAssistantContent(in:)))
+    }
+
+    private func resolvePendingAutovisorMode(
+        managerTask: NTMSTask,
+        managerTeam: Team,
+        managerID: Int,
+        store: NTMSOrchestrator
+    ) -> QuickCaptureMode? {
+        let waiting = SupervisorQuestionInbox.pending(in: managerTask).map { question in
+            SupervisorAnswerPayload(
+                stepID: question.stepID,
+                taskID: managerTask.id,
+                role: question.role,
+                roleDefinition: managerTeam.findRole(byIdentifier: question.stepID) ?? store.autovisorRole,
+                question: question.headline,
+                inquiry: question.inquiry,
+                askCallID: question.askCallID,
+                messageContent: question.paired?.content,
+                thinking: question.paired?.thinking,
+                isChatMode: true
+            )
+        }
+        if waiting.count == 1,
+           waiting[0].question == AutovisorConstants.idleParkQuestion,
+           waiting[0].inquiry == nil {
+            let lastReply = waiting[0].messageContent ?? Self.latestAssistantContent(in: managerTask)
+            return .autovisorReady(taskID: managerID, lastMessage: lastReply)
+        }
+        guard let session = SupervisorAnswerSession(questions: waiting, selectedStepID: nil) else {
+            return nil
+        }
+        return QuickCapturePresentationPolicy.aiming(
+            .supervisorAnswer(session: session), at: formState.aimedQuestion)
+    }
+
+    private func runningAutovisorRoleName(
+        managerTask: NTMSTask?, managerTeam: Team, store: NTMSOrchestrator
+    ) -> String {
+        let fallbackRoleName = store.autovisorRole?.name ?? "Autovisor"
+        guard let managerTask, let workingRoleID = Self.firstRunningStepRoleID(in: managerTask) else {
+            return fallbackRoleName
+        }
+        let step = managerTask.runs.last?.steps.first { $0.effectiveRoleID == workingRoleID }
+        return managerTeam.findRole(byIdentifier: workingRoleID)?.name
+            ?? step?.role.displayName ?? fallbackRoleName
     }
 
     private static func latestAssistantContent(in task: NTMSTask) -> String? {
@@ -548,51 +587,65 @@ final class QuickCaptureController {
         needsAnswerMode: Bool,
         resolvedMode: QuickCaptureMode
     ) {
-        // The aim records what is ON SCREEN, written where the mode is APPLIED rather than
-        // where it is resolved. Without this a pick that stopped resolving — its question
-        // answered from another surface — stays in the field dormant, and resurrects the moment
-        // that role asks again, yanking the panel off whatever the Supervisor was typing into.
-        // Resolution already decided which question wins; recording it is what makes that
-        // decision durable instead of re-derivable from a stale preference.
         if case .supervisorAnswer(let session) = resolvedMode {
             formState.aimedQuestion = TaskStepKey(
                 taskID: session.selected.taskID, stepID: session.selected.stepID)
         }
         let targetTaskID = resolvedTargetTaskID(for: resolvedMode)
-        let isChatComposerMode: Bool = {
-            if resolvedMode.liveTaskChatMode == true { return true }
-            if case .autovisorReady = resolvedMode { return true }
-            return false
-        }()
+        let isChatComposerMode = Self.isChatComposerMode(resolvedMode)
+        updateAnswerModeState(
+            needsAnswerMode: needsAnswerMode,
+            resolvedMode: resolvedMode,
+            isChatComposerMode: isChatComposerMode,
+            targetTaskID: targetTaskID
+        )
+        if isChatComposerMode, let taskID = targetTaskID {
+            syncChatComposerDraftOwner(taskID: taskID)
+        }
+    }
+
+    private static func isChatComposerMode(_ resolvedMode: QuickCaptureMode) -> Bool {
+        if resolvedMode.liveTaskChatMode == true { return true }
+        if case .autovisorReady = resolvedMode { return true }
+        return false
+    }
+
+    private func updateAnswerModeState(
+        needsAnswerMode: Bool,
+        resolvedMode: QuickCaptureMode,
+        isChatComposerMode: Bool,
+        targetTaskID: Int?
+    ) {
         if needsAnswerMode && !formState.isInAnswerMode {
             if case .supervisorAnswer(let session) = resolvedMode {
-                let payload = session.selected
-                formState.enterAnswerMode(payload: payload)
+                formState.enterAnswerMode(payload: session.selected)
             }
         } else if !needsAnswerMode && formState.isInAnswerMode {
-            if isChatComposerMode, let taskID = targetTaskID {
-                formState.leaveAnswerMode(handingFieldsTo: .taskChat(taskID))
-            } else {
-                formState.exitAnswerMode()
-            }
+            leaveAnswerMode(isChatComposerMode: isChatComposerMode, targetTaskID: targetTaskID)
         } else if needsAnswerMode, case .supervisorAnswer(let session) = resolvedMode {
-            let payload = session.selected
-            formState.updateAnswerPayload(payload)
-        } else if case .reassign(_, let to) = QuickCapturePresentationPolicy
+            formState.updateAnswerPayload(session.selected)
+        } else if case .reassign(_, let destination) = QuickCapturePresentationPolicy
             .chatComposerHandoff(
                 liveFieldsOwnerKey: formState.answerFieldsOwnerKey,
                 resolvedMode: resolvedMode,
-                newTaskID: targetTaskID)
-        {
-            formState.handOffLiveAnswerFields(to: to)
+                newTaskID: targetTaskID) {
+            formState.handOffLiveAnswerFields(to: destination)
         }
+    }
 
+    private func leaveAnswerMode(isChatComposerMode: Bool, targetTaskID: Int?) {
         if isChatComposerMode, let taskID = targetTaskID {
-            if formState.answerFieldsOwnerKey == nil {
-                formState.restoreAnswerDraftToLiveFields(for: .taskChat(taskID))
-            } else {
-                formState.claimAnswerFields(for: .taskChat(taskID))
-            }
+            formState.leaveAnswerMode(handingFieldsTo: .taskChat(taskID))
+        } else {
+            formState.exitAnswerMode()
+        }
+    }
+
+    private func syncChatComposerDraftOwner(taskID: Int) {
+        if formState.answerFieldsOwnerKey == nil {
+            formState.restoreAnswerDraftToLiveFields(for: .taskChat(taskID))
+        } else {
+            formState.claimAnswerFields(for: .taskChat(taskID))
         }
     }
 
@@ -650,7 +703,7 @@ final class QuickCaptureController {
         // In production `setup(store:dictation:)` sets all three at launch, so this
         // never skips; an async `showPanel` Task firing before setup would crash
         // here purely as a test artifact.
-        guard let panel, let store, let dictation else { return }
+        guard let panel, let store, let dictation, let panelContentBuilder else { return }
 
         // Always the resolved mode. Until 2026-08-27 a `pendingWorkingMode` flag
         // forced `.taskWorking(roleName: "")` for exactly ONE rebuild after a submit,
@@ -660,29 +713,23 @@ final class QuickCaptureController {
         // nothing left to stand in for.
         let currentMode = resolveMode()
         let currentTargetTaskID = resolvedTargetTaskID(for: currentMode)
+        let request = QuickCapturePanelContentRequest(
+            mode: currentMode,
+            formState: formState,
+            selectedTarget: selectedTarget,
+            targetTaskID: currentTargetTaskID,
+            store: store,
+            dictation: dictation,
+            onSelectTarget: { [weak self] target in self?.selectTarget(target) },
+            onSubmit: submitAction(for: currentMode),
+            onCancel: { [weak self] in self?.cancelDraft() },
+            onSelectQuestion: { [weak self] stepID in self?.selectPendingQuestion(stepID) },
+            onRequestQuestionnaire: { [weak self] in
+                Task { @MainActor in await self?.requestQuestionnaire() }
+            }
+        )
 
-        let formView = QuickCapturePanelThemeHost {
-            QuickCaptureFormView(
-                mode: currentMode,
-                formState: formState,
-                selectedTarget: selectedTarget,
-                targetTaskID: currentTargetTaskID,
-                onSelectTarget: { [weak self] target in self?.selectTarget(target) },
-                onSubmit: submitAction(for: currentMode),
-                onCancel: { [weak self] in self?.cancelDraft() },
-                onSelectQuestion: { [weak self] stepID in self?.selectPendingQuestion(stepID) },
-                onRequestQuestionnaire: { [weak self] in
-                    Task { @MainActor in await self?.requestQuestionnaire() }
-                }
-            )
-        }
-        .environment(store)
-        .environment(store.configuration)
-        .environment(store.streamingPreviewManager)
-        .environment(store.contextFill)
-        .environment(dictation)
-
-        panel.setContent(formView, paintsSurface: false)
+        panel.setContent(panelContentBuilder(request))
         lastRenderedIdentity = panelRenderIdentity(for: currentMode)
 
         // `setContent` builds a NEW `NSHostingView` and assigns it to `contentView`, which
@@ -791,6 +838,7 @@ final class QuickCaptureController {
         fallbackQueue._testReset()
         store = nil
         dictation = nil
+        panelContentBuilder = nil
         formState._testReset()
     }
     #endif

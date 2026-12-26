@@ -572,4 +572,40 @@ final class ToolCallLoopDetectorTests: XCTestCase {
         XCTAssertEqual(count, ToolCallLoopDetector.windowSize,
                        "the planning arm counts the whole window, not back to a boundary")
     }
+
+    func testDetectPersistentToolError_comparesTopLevelStringErrorMessages() {
+        let calls: [ToolCallTracker.TrackedCall] = [
+            ToolCallTracker.TrackedCall(
+                toolName: TN.readFile,
+                argumentsSummary: "a",
+                argumentsIdentity: ToolCallTracker.argumentsIdentity(toolName: TN.readFile, forJSON: #"{"path":"a"}"#),
+                resultSummary: "err",
+                resultJSON: #"{"error":"approval_unavailable","message":"first reason"}"#,
+                wasSuccessful: false,
+                informationEpoch: 0),
+            ToolCallTracker.TrackedCall(
+                toolName: TN.readFile,
+                argumentsSummary: "b",
+                argumentsIdentity: ToolCallTracker.argumentsIdentity(toolName: TN.readFile, forJSON: #"{"path":"b"}"#),
+                resultSummary: "err",
+                resultJSON: #"{"error":"approval_unavailable","message":"first reason"}"#,
+                wasSuccessful: false,
+                informationEpoch: 0),
+            ToolCallTracker.TrackedCall(
+                toolName: TN.readFile,
+                argumentsSummary: "c",
+                argumentsIdentity: ToolCallTracker.argumentsIdentity(toolName: TN.readFile, forJSON: #"{"path":"c"}"#),
+                resultSummary: "err",
+                resultJSON: #"{"error":"approval_unavailable","message":"second reason"}"#,
+                wasSuccessful: false,
+                informationEpoch: 0),
+        ]
+        guard case .persistentToolError(let tool, let count, let code, let messagesIdentical)? =
+            ToolCallLoopDetector.detectPersistentToolError(in: calls)
+        else { return XCTFail("expected persistentToolError for repeated top-level string error") }
+        XCTAssertEqual(tool, TN.readFile)
+        XCTAssertEqual(count, 3)
+        XCTAssertEqual(code, "approval_unavailable")
+        XCTAssertFalse(messagesIdentical)
+    }
 }

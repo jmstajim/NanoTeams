@@ -1171,8 +1171,8 @@ final class MCPGateTests: XCTestCase {
         }
         var capturedRequest: MCPApprovalRequest?
         for _ in 0..<500 {
-            if let req = delegate.mcpApprovalBeganRequests.first {
-                capturedRequest = req
+            if let request = delegate.mcpApprovalBeganRequests.first {
+                capturedRequest = request
                 break
             }
             try? await Task.sleep(for: .milliseconds(2))
@@ -1530,9 +1530,9 @@ private final class GateStubJudgeClient: LLMClient, @unchecked Sendable {
         roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         let step: Step = lock.withLock {
-            let idx = min(_requestCount, steps.count - 1)
+            let index = min(_requestCount, steps.count - 1)
             _requestCount += 1
-            return steps[idx]
+            return steps[index]
         }
         return AsyncThrowingStream { continuation in
             switch step {

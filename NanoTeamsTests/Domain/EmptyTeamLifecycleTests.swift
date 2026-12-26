@@ -142,9 +142,9 @@ final class EmptyTeamLifecycleTests: XCTestCase {
     /// on the next launch.
     func testUserEditedStarterRole_isNotRewrittenByTheSystemRoleSync() {
         var team = makeStarter()
-        let idx = try! XCTUnwrap(team.roles.firstIndex { !$0.isSupervisor })
-        team.roles[idx].dependencies.producesArtifacts = ["My Deliverable"]
-        team.roles[idx].toolIDs = [ToolNames.readFile]
+        let index = try! XCTUnwrap(team.roles.firstIndex { !$0.isSupervisor })
+        team.roles[index].dependencies.producesArtifacts = ["My Deliverable"]
+        team.roles[index].toolIDs = [ToolNames.readFile]
 
         let changed = TeamManagementService.syncSystemRoleDependencies(
             team: &team,
@@ -153,8 +153,44 @@ final class EmptyTeamLifecycleTests: XCTestCase {
         )
 
         XCTAssertFalse(changed, "a custom role must be invisible to the system-role sync")
-        XCTAssertEqual(team.roles[idx].dependencies.producesArtifacts, ["My Deliverable"])
-        XCTAssertEqual(team.roles[idx].toolIDs, [ToolNames.readFile])
+        XCTAssertEqual(team.roles[index].dependencies.producesArtifacts, ["My Deliverable"])
+        XCTAssertEqual(team.roles[index].toolIDs, [ToolNames.readFile])
+    }
+
+    func testSystemRoleSync_skipsSupervisorEvenWhenTemplateMatches() throws {
+        var team = makeStarter()
+        let supervisorIndex = try XCTUnwrap(team.roles.firstIndex(where: \.isSupervisor))
+        team.roles[supervisorIndex].isSystemRole = true
+        team.roles[supervisorIndex].dependencies.producesArtifacts = ["Supervisor Custom"]
+        let supervisorSystemID = try XCTUnwrap(team.roles[supervisorIndex].systemRoleID)
+        var template = try XCTUnwrap(SystemTemplates.roles[supervisorSystemID])
+        template.dependencies.producesArtifacts = ["Template Override"]
+
+        let changed = team.syncSystemRoleDependencies(
+            templates: [supervisorSystemID: template],
+            teamProducers: []
+        )
+
+        XCTAssertFalse(changed)
+        XCTAssertEqual(team.roles[supervisorIndex].dependencies.producesArtifacts, ["Supervisor Custom"])
+    }
+
+    func testSystemRoleSync_reportsChangedAndUpdatesTeamTimestamp() throws {
+        var team = TeamTemplateFactory.faang()
+        let engineerIndex = try XCTUnwrap(team.roles.firstIndex { $0.isSystemRole && !$0.isSupervisor })
+        let systemID = try XCTUnwrap(team.roles[engineerIndex].systemRoleID)
+        let template = try XCTUnwrap(SystemTemplates.roles[systemID])
+        team.roles[engineerIndex].dependencies.producesArtifacts = ["Stale Deliverable"]
+        let previousUpdatedAt = team.updatedAt
+
+        let changed = team.syncSystemRoleDependencies(
+            templates: [systemID: template],
+            teamProducers: Set(team.roles.flatMap(\.dependencies.producesArtifacts))
+        )
+
+        XCTAssertTrue(changed)
+        XCTAssertEqual(team.roles[engineerIndex].dependencies.producesArtifacts, template.dependencies.producesArtifacts)
+        XCTAssertGreaterThan(team.updatedAt, previousUpdatedAt)
     }
 
     // MARK: - Copy paths (Duplicate / Export+Import)

@@ -167,8 +167,8 @@ final class EndToEndPromptPipelineTests: XCTestCase {
         XCTAssertNotNil(scratchpad)
         XCTAssertTrue(scratchpad!.description.contains("persistent memory or working scratchpad"),
                       "update_scratchpad description should explain persistent memory or working scratchpad")
-        let contentDesc = scratchpad!.parameters.properties?["content"]?.description ?? ""
-        XCTAssertTrue(contentDesc.contains("replaces the stored note") && contentDesc.contains("merge"),
+        let contentDescription = scratchpad!.parameters.properties?["content"]?.description ?? ""
+        XCTAssertTrue(contentDescription.contains("replaces the stored note") && contentDescription.contains("merge"),
                       "update_scratchpad.content should document merge-preserving replace semantics")
 
         let meeting = schemas.first { $0.name == "request_team_meeting" }

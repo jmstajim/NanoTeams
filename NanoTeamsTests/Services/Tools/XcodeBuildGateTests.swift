@@ -95,11 +95,11 @@ final class XcodeBuildGateTests: XCTestCase {
     func testTwoBuildsInTheSameProcessNeverOverlap() async {
         let runner = OverlapDetectingRunner()
         let tool = RunXcodebuildTool(workFolderRoot: rootA, runner: runner)
-        let ctxA = context(rootA, task: 1, role: "architect")
-        let ctxB = context(rootA, task: 2, role: "critic")
+        let contextA = context(rootA, task: 1, role: "architect")
+        let contextB = context(rootA, task: 2, role: "critic")
 
-        async let first = tool.handle(context: ctxA, args: [:])
-        async let second = tool.handle(context: ctxB, args: [:])
+        async let first = tool.handle(context: contextA, args: [:])
+        async let second = tool.handle(context: contextB, args: [:])
         _ = await [first, second]
 
         XCTAssertEqual(runner.maxConcurrent, 1,
@@ -115,11 +115,11 @@ final class XcodeBuildGateTests: XCTestCase {
         let runner = OverlapDetectingRunner()
         let build = RunXcodebuildTool(workFolderRoot: rootA, runner: runner)
         let tests = RunXcodetestsTool(workFolderRoot: rootB, runner: runner)
-        let ctxA = context(rootA, task: 1, role: "engineer")
-        let ctxB = context(rootB, task: 2, role: "verifier")
+        let contextA = context(rootA, task: 1, role: "engineer")
+        let contextB = context(rootB, task: 2, role: "verifier")
 
-        async let first = build.handle(context: ctxA, args: [:])
-        async let second = tests.handle(context: ctxB, args: [:])
+        async let first = build.handle(context: contextA, args: [:])
+        async let second = tests.handle(context: contextB, args: [:])
         _ = await [first, second]
 
         XCTAssertEqual(runner.maxConcurrent, 1)
@@ -299,11 +299,11 @@ final class XcodeBuildGateTests: XCTestCase {
         let runner = OverlapDetectingRunner(hold: 0.4)
         let tool = RunXcodebuildTool(workFolderRoot: rootA, runner: runner)
 
-        let ctxA = context(rootA, task: 1, role: "a")
-        let ctxB = context(rootA, task: 2, role: "b")
-        async let first = tool.handle(context: ctxA, args: [:])
+        let contextA = context(rootA, task: 1, role: "a")
+        let contextB = context(rootA, task: 2, role: "b")
+        async let first = tool.handle(context: contextA, args: [:])
         try? await Task.sleep(for: .milliseconds(100))
-        async let second = tool.handle(context: ctxB, args: [:])
+        async let second = tool.handle(context: contextB, args: [:])
         let results = await [first, second]
 
         let queued = results.compactMap(\.queuedMS)

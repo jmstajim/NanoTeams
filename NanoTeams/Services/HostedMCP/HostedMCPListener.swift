@@ -99,15 +99,11 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
     private var isStopped: Bool = true
 
     var state: HostedMCPListenerState {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return _state
+        stateLock.withLock { _state }
     }
 
     var boundPort: UInt16? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return _boundPort
+        stateLock.withLock { _boundPort }
     }
 
     /// True while the listener holds a `ProcessInfo` `.userInitiatedAllowingIdleSystemSleep`
@@ -116,9 +112,7 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
     /// dispatched `POST /mcp` request is in flight. An idle listener holds none, and `stop()`,
     /// a failed `start` (which stops first) and `deinit` end it.
     var hasActiveAppNapActivity: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return _appNapActivity != nil
+        stateLock.withLock { _appNapActivity != nil }
     }
 
     #if DEBUG
@@ -177,15 +171,32 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
             }
             await cancelListenerAndWait(v4Pair.0)
         }
-        let err = HostedMCPListenerError.portInUse(lastPort)
-        setState(.failed(err), boundPort: nil)
-        throw err
+        let error = HostedMCPListenerError.portInUse(lastPort)
+        setState(.failed(error), boundPort: nil)
+        throw error
     }
 
     /// Stops both listeners, allows any woken in-flight responses up to `gracePeriod` to flush,
     /// and then cancels remaining dispatcher requests and connections.
     func stop(gracePeriod: Duration = .milliseconds(250)) async {
-        let (oldV4, oldV6, hasDrainingWork): (NWListener?, NWListener?, Bool) = await withCheckedContinuation { continuation in
+        let stopSnapshot = await beginStoppingListeners()
+        if let oldV4 = stopSnapshot.v4Listener { await cancelListenerAndWait(oldV4) }
+        if let oldV6 = stopSnapshot.v6Listener { await cancelListenerAndWait(oldV6) }
+        if stopSnapshot.hasDrainingWork && gracePeriod > .zero {
+            await waitForGracefulDrain(gracePeriod: gracePeriod)
+        }
+        dispatcher.cancelAllRequests()
+        for connection in await drainRemainingConnections() {
+            connection.dispatchTask?.cancel()
+            connection.nwConnection.forceCancel()
+        }
+        setState(.stopped, boundPort: nil)
+    }
+
+    private func beginStoppingListeners() async -> (
+        v4Listener: NWListener?, v6Listener: NWListener?, hasDrainingWork: Bool
+    ) {
+        await withCheckedContinuation { continuation in
             queue.async {
                 self.isStopped = true
                 let v4 = self.v4Listener
@@ -195,53 +206,38 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
                 let headerOnlyIDs = self.connections.values
                     .filter { $0.driver.isReadingHead }
                     .map(\.id)
-                for id in headerOnlyIDs {
-                    self.evictConnection(id: id)
-                }
+                for id in headerOnlyIDs { self.evictConnection(id: id) }
                 let needsDrain = !self.connections.isEmpty || self.pendingGracefulCloseCount > 0
                 continuation.resume(returning: (v4, v6, needsDrain))
             }
         }
+    }
 
-        if let oldV4 {
-            await cancelListenerAndWait(oldV4)
-        }
-        if let oldV6 {
-            await cancelListenerAndWait(oldV6)
-        }
-
-        if hasDrainingWork && gracePeriod > .zero {
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: gracePeriod)
-            while clock.now < deadline {
-                let drained: Bool = await withCheckedContinuation { continuation in
-                    queue.async {
-                        continuation.resume(
-                            returning: self.connections.isEmpty && self.pendingGracefulCloseCount == 0
-                        )
-                    }
+    private func waitForGracefulDrain(gracePeriod: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: gracePeriod)
+        while clock.now < deadline {
+            let drained: Bool = await withCheckedContinuation { continuation in
+                queue.async {
+                    continuation.resume(
+                        returning: self.connections.isEmpty && self.pendingGracefulCloseCount == 0
+                    )
                 }
-                if drained { break }
-                try? await Task.sleep(for: .milliseconds(10))
             }
+            if drained { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
+    }
 
-        dispatcher.cancelAllRequests()
-
-        let remainingConns: [ActiveConnection] = await withCheckedContinuation { continuation in
+    private func drainRemainingConnections() async -> [ActiveConnection] {
+        await withCheckedContinuation { continuation in
             queue.async {
-                let conns = Array(self.connections.values)
+                let remaining = Array(self.connections.values)
                 self.connections.removeAll()
                 self.abandonInFlightRequests()
-                continuation.resume(returning: conns)
+                continuation.resume(returning: remaining)
             }
         }
-
-        for conn in remainingConns {
-            conn.dispatchTask?.cancel()
-            conn.nwConnection.forceCancel()
-        }
-        setState(.stopped, boundPort: nil)
     }
 
     // MARK: - Private Listener Setup
@@ -343,17 +339,17 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
             guard fd >= 0 else { return false }
             defer { Darwin.close(fd) }
             _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuseAddress, socklen_t(MemoryLayout<Int32>.size))
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = port.bigEndian
-            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-            let res = withUnsafePointer(to: &addr) {
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            return res == 0
+            return result == 0
         }
         let fd = Darwin.socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else { return false }
@@ -361,17 +357,17 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuseAddress, socklen_t(MemoryLayout<Int32>.size))
         var v6Only: Int32 = 1
         _ = Darwin.setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in6()
-        addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        addr.sin6_family = sa_family_t(AF_INET6)
-        addr.sin6_port = port.bigEndian
-        addr.sin6_addr = in6addr_loopback
-        let res = withUnsafePointer(to: &addr) {
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_port = port.bigEndian
+        address.sin6_addr = in6addr_loopback
+        let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
             }
         }
-        return res == 0
+        return result == 0
     }
 
     private func startSingleListener(host: NWEndpoint.Host, port: UInt16) async throws -> (NWListener, UInt16) {
@@ -528,22 +524,33 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
         driver: HostedMCPHTTPConnectionDriver
     ) {
         nwConn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] content, _, isComplete, error in
-            guard let self else { return }
-            dispatchPrecondition(condition: .onQueue(self.queue))
-            guard self.connections[connID] != nil else { return }
+            self?.handleReceivedChunk(
+                connID: connID, nwConn: nwConn, driver: driver,
+                content: content, isComplete: isComplete, error: error
+            )
+        }
+    }
 
-            if let content, !content.isEmpty {
-                driver.receive(content)
-            }
-
-            if error != nil || (isComplete && (driver.isReadingHead || content == nil || content?.isEmpty == true)) {
-                self.closeAndRemoveConnection(id: connID, graceful: false)
-                return
-            }
-
-            if !isComplete, self.connections[connID] != nil {
-                self.receiveNextChunk(connID: connID, nwConn: nwConn, driver: driver)
-            }
+    private func handleReceivedChunk(
+        connID: UUID,
+        nwConn: NWConnection,
+        driver: HostedMCPHTTPConnectionDriver,
+        content: Data?,
+        isComplete: Bool,
+        error: NWError?
+    ) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard connections[connID] != nil else { return }
+        if let content, !content.isEmpty {
+            driver.receive(content)
+        }
+        let emptyComplete = isComplete && (driver.isReadingHead || content == nil || content?.isEmpty == true)
+        if error != nil || emptyComplete {
+            closeAndRemoveConnection(id: connID, graceful: false)
+            return
+        }
+        if !isComplete, connections[connID] != nil {
+            receiveNextChunk(connID: connID, nwConn: nwConn, driver: driver)
         }
     }
 
@@ -649,144 +656,189 @@ nonisolated final class HostedMCPListener: @unchecked Sendable {
     ) {
         dispatchPrecondition(condition: .onQueue(queue))
         let startTime = Date()
-
         switch route {
         case .identify(let shortID, let nonceHex):
-            let result = agentStore.identify(shortID: shortID, nonceHex: nonceHex)
-            let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
-            let (response, refusalReason): (HostedMCPHTTPResponse, String?)
-            switch result {
-            case .success(let payload):
-                let body = (try? JSONEncoder().encode(payload)) ?? Data("{}".utf8)
-                response = .json(statusCode: 200, body: body)
-                refusalReason = nil
-            case .invalidNonce:
-                response = .empty(statusCode: 400)
-                refusalReason = "invalid_nonce"
-            case .agentNotFound:
-                response = .empty(statusCode: 404)
-                refusalReason = "agent_not_found"
-            case .storageFailure(let detail):
-                response = .empty(
-                    statusCode: 503,
-                    headers: [("Retry-After", "\(HostedMCPConstants.busyRetryAfterSeconds)")]
-                )
-                refusalReason = "keychain_unavailable:\(detail)"
+            handleIdentifyRequest(shortID: shortID, nonceHex: nonceHex, startTime: startTime, respond: respond)
+        case .mcp(let agent):
+            handleMCPRequest(connID: connID, agent: agent, request: request, startTime: startTime, respond: respond)
+        }
+    }
+
+    private func handleIdentifyRequest(
+        shortID: String,
+        nonceHex: String,
+        startTime: Date,
+        respond: @escaping @Sendable (HostedMCPHTTPResponse) -> Void
+    ) {
+        let (response, refusalReason) = makeIdentifyResponse(shortID: shortID, nonceHex: nonceHex)
+        let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
+        frameLog.record(
+            timestamp: startTime,
+            agent: nil,
+            method: "GET /identify",
+            tool: nil,
+            statusCode: response.statusCode,
+            durationMs: durationMs,
+            refusalReason: refusalReason,
+            agentTextVersion: dispatcher.agentTextVersion
+        )
+        respond(response)
+    }
+
+    private func makeIdentifyResponse(
+        shortID: String,
+        nonceHex: String
+    ) -> (HostedMCPHTTPResponse, String?) {
+        switch agentStore.identify(shortID: shortID, nonceHex: nonceHex) {
+        case .success(let payload):
+            let body = (try? JSONEncoder().encode(payload)) ?? Data("{}".utf8)
+            return (.json(statusCode: 200, body: body), nil)
+        case .invalidNonce:
+            return (.empty(statusCode: 400), "invalid_nonce")
+        case .agentNotFound:
+            return (.empty(statusCode: 404), "agent_not_found")
+        case .storageFailure(let detail):
+            return (
+                .empty(statusCode: 503, headers: [("Retry-After", "\(HostedMCPConstants.busyRetryAfterSeconds)")]),
+                "keychain_unavailable:\(detail)"
+            )
+        }
+    }
+
+    private func handleMCPRequest(
+        connID: UUID,
+        agent: AgentIdentity,
+        request: HostedMCPHTTPRequest,
+        startTime: Date,
+        respond: @escaping @Sendable (HostedMCPHTTPResponse) -> Void
+    ) {
+        if isFolderTransitionGateActive() {
+            recordAndRespondServiceUnavailable(
+                agent: agent,
+                method: "POST /mcp",
+                tool: nil,
+                startTime: startTime,
+                refusalReason: "folder_transition_in_progress",
+                retryAfter: HostedMCPConstants.folderTransitionRetryAfterSeconds,
+                body: Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32018,"message":"folder_transition_in_progress"}}"#.utf8),
+                respond: respond
+            )
+            return
+        }
+
+        let (rpcMethod, toolName) = Self.extractMethodAndTool(from: request.body)
+        let isWaitRequest = rpcMethod == "tools/call" && toolName == ExternalAutovisorToolNames.waitForEvents
+        let maxConcurrentWaits = max(1, configuration.maxOpenConnections - configuration.reservedNonWaitConnections)
+        if isWaitRequest, activeWaitCount >= maxConcurrentWaits {
+            recordAndRespondServiceUnavailable(
+                agent: agent,
+                method: rpcMethod,
+                tool: toolName,
+                startTime: startTime,
+                refusalReason: "wait_slots_exhausted",
+                retryAfter: HostedMCPConstants.busyRetryAfterSeconds,
+                body: Data(#"{"error":"wait_slots_exhausted","message":"All wait_for_events slots are currently in use."}"#.utf8),
+                respond: respond
+            )
+            return
+        }
+
+        let requestSequence = beginInFlightRequest(holdingWaitSlot: isWaitRequest)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.queue.async { self.endInFlightRequest(requestSequence) }
             }
+            let outcome = await self.dispatcher.dispatch(
+                request: request,
+                agent: agent,
+                onSSEHead: { [weak self] headBytes in
+                    guard let self else { return }
+                    self.queue.async { [weak self] in
+                        self?.connections[connID]?.driver.sendStreamChunk(headBytes)
+                    }
+                },
+                onSSEChunk: { [weak self] chunk in
+                    guard let self else { return }
+                    self.queue.async { [weak self] in
+                        self?.connections[connID]?.driver.sendStreamChunk(chunk)
+                    }
+                }
+            )
+            self.finishMCPOutcome(
+                outcome,
+                connID: connID,
+                agent: agent,
+                rpcMethod: rpcMethod,
+                toolName: toolName,
+                startTime: startTime,
+                respond: respond
+            )
+        }
+        connections[connID]?.dispatchTask = task
+    }
+
+    private func recordAndRespondServiceUnavailable(
+        agent: AgentIdentity,
+        method: String,
+        tool: String?,
+        startTime: Date,
+        refusalReason: String,
+        retryAfter: Int,
+        body: Data,
+        respond: @escaping @Sendable (HostedMCPHTTPResponse) -> Void
+    ) {
+        let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
+        frameLog.record(
+            timestamp: startTime,
+            agent: agent,
+            method: method,
+            tool: tool,
+            statusCode: 503,
+            durationMs: durationMs,
+            refusalReason: refusalReason,
+            agentTextVersion: dispatcher.agentTextVersion
+        )
+        respond(.json(statusCode: 503, headers: [("Retry-After", "\(retryAfter)")], body: body))
+    }
+
+    private func finishMCPOutcome(
+        _ outcome: HostedMCPDispatchOutcome,
+        connID: UUID,
+        agent: AgentIdentity,
+        rpcMethod: String,
+        toolName: String?,
+        startTime: Date,
+        respond: @escaping @Sendable (HostedMCPHTTPResponse) -> Void
+    ) {
+        let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
+        switch outcome {
+        case .httpResponse(let response):
             frameLog.record(
                 timestamp: startTime,
-                agent: nil,
-                method: "GET /identify",
-                tool: nil,
+                agent: agent,
+                method: rpcMethod,
+                tool: toolName,
                 statusCode: response.statusCode,
                 durationMs: durationMs,
-                refusalReason: refusalReason,
+                refusalReason: response.statusCode >= 400 ? "http_\(response.statusCode)" : nil,
                 agentTextVersion: dispatcher.agentTextVersion
             )
             respond(response)
-
-        case .mcp(let agent):
-            if isFolderTransitionGateActive() {
-                let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
-                frameLog.record(
-                    timestamp: startTime,
-                    agent: agent,
-                    method: "POST /mcp",
-                    tool: nil,
-                    statusCode: 503,
-                    durationMs: durationMs,
-                    refusalReason: "folder_transition_in_progress",
-                    agentTextVersion: dispatcher.agentTextVersion
-                )
-                respond(.json(
-                    statusCode: 503,
-                    headers: [("Retry-After", "\(HostedMCPConstants.folderTransitionRetryAfterSeconds)")],
-                    body: Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32018,"message":"folder_transition_in_progress"}}"#.utf8)
-                ))
-                return
+        case .sse:
+            frameLog.record(
+                timestamp: startTime,
+                agent: agent,
+                method: rpcMethod,
+                tool: toolName,
+                statusCode: 200,
+                durationMs: durationMs,
+                refusalReason: nil,
+                agentTextVersion: dispatcher.agentTextVersion
+            )
+            queue.async {
+                self.connections[connID]?.driver.finishStream()
             }
-
-            let (rpcMethod, toolName) = Self.extractMethodAndTool(from: request.body)
-            let isWaitRequest = (rpcMethod == "tools/call" && toolName == ExternalAutovisorToolNames.waitForEvents)
-            let maxConcurrentWaits = max(1, configuration.maxOpenConnections - configuration.reservedNonWaitConnections)
-
-            if isWaitRequest, activeWaitCount >= maxConcurrentWaits {
-                let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
-                frameLog.record(
-                    timestamp: startTime,
-                    agent: agent,
-                    method: rpcMethod,
-                    tool: toolName,
-                    statusCode: 503,
-                    durationMs: durationMs,
-                    refusalReason: "wait_slots_exhausted",
-                    agentTextVersion: dispatcher.agentTextVersion
-                )
-                respond(.json(
-                    statusCode: 503,
-                    headers: [("Retry-After", "\(HostedMCPConstants.busyRetryAfterSeconds)")],
-                    body: Data(#"{"error":"wait_slots_exhausted","message":"All wait_for_events slots are currently in use."}"#.utf8)
-                ))
-                return
-            }
-            let requestSequence = beginInFlightRequest(holdingWaitSlot: isWaitRequest)
-
-            let task = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.queue.async {
-                        self.endInFlightRequest(requestSequence)
-                    }
-                }
-
-                let outcome = await self.dispatcher.dispatch(
-                    request: request,
-                    agent: agent,
-                    onSSEHead: { [weak self] headBytes in
-                        guard let self else { return }
-                        self.queue.async {
-                            self.connections[connID]?.driver.sendStreamChunk(headBytes)
-                        }
-                    },
-                    onSSEChunk: { [weak self] chunk in
-                        guard let self else { return }
-                        self.queue.async {
-                            self.connections[connID]?.driver.sendStreamChunk(chunk)
-                        }
-                    }
-                )
-
-                let durationMs = Int(Date().timeIntervalSince(startTime) * 1000)
-                switch outcome {
-                case .httpResponse(let response):
-                    self.frameLog.record(
-                        timestamp: startTime,
-                        agent: agent,
-                        method: rpcMethod,
-                        tool: toolName,
-                        statusCode: response.statusCode,
-                        durationMs: durationMs,
-                        refusalReason: response.statusCode >= 400 ? "http_\(response.statusCode)" : nil,
-                        agentTextVersion: self.dispatcher.agentTextVersion
-                    )
-                    respond(response)
-                case .sse:
-                    self.frameLog.record(
-                        timestamp: startTime,
-                        agent: agent,
-                        method: rpcMethod,
-                        tool: toolName,
-                        statusCode: 200,
-                        durationMs: durationMs,
-                        refusalReason: nil,
-                        agentTextVersion: self.dispatcher.agentTextVersion
-                    )
-                    self.queue.async {
-                        self.connections[connID]?.driver.finishStream()
-                    }
-                }
-            }
-            connections[connID]?.dispatchTask = task
         }
     }
 

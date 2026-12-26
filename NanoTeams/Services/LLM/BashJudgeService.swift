@@ -40,45 +40,65 @@ nonisolated enum BashJudgeService {
         guard policy.sandboxEnabled else {
             return "No filesystem sandbox is active — commands run unconfined with your user permissions."
         }
-        let p = policy.sandboxPermissions
-        let writeClause: String
-        if p.everythingElseWrite {
+        let permissions = policy.sandboxPermissions
+        let writeClause = describeWriteConfinement(permissions)
+        let readClause = describeReadConfinement(permissions)
+        return "\(writeClause); \(readClause)."
+    }
+
+    private static func describeWriteConfinement(_ permissions: BashSandboxPermissions) -> String {
+        if permissions.everythingElseWrite {
             var protected = ["credential stores"]
-            if !p.homeWrite {
+            if !permissions.homeWrite {
                 // The work folder lives inside home and is re-allowed when its own write
                 // grant is on, so it stays writable — don't claim the whole home is protected.
-                protected.insert(p.workFolderWrite ? "your home folder (except the project work folder)" : "your home folder", at: 0)
+                protected.insert(
+                    permissions.workFolderWrite
+                        ? "your home folder (except the project work folder)"
+                        : "your home folder",
+                    at: 0)
             }
-            if !p.workFolderWrite { protected.append("the project work folder") }
-            if !p.tempWrite { protected.append("temp directories") }
-            writeClause = "Writes are BROAD — the command may write almost anywhere on disk (\(protected.joined(separator: " and ")) stay protected)"
-        } else {
-            var targets: [String] = []
-            if p.workFolderWrite { targets.append("the project work folder") }
-            if p.tempWrite { targets.append("temp directories") }
-            if p.homeWrite { targets.append("your home folder") }
-            writeClause = targets.isEmpty
-                ? "Writes are blocked everywhere (read-only)"
-                : "Writes are confined to \(targets.joined(separator: " and "))"
+            if !permissions.workFolderWrite { protected.append("the project work folder") }
+            if !permissions.tempWrite { protected.append("temp directories") }
+            return "Writes are BROAD — the command may write almost anywhere on disk (\(protected.joined(separator: " and ")) stay protected)"
         }
-        let readClause: String
-        if p.everythingElseRead {
-            var base = p.credentialRead
+        let targets = allowedTargets(
+            workFolder: permissions.workFolderWrite,
+            temp: permissions.tempWrite,
+            home: permissions.homeWrite,
+            credentials: false)
+        return targets.isEmpty
+            ? "Writes are blocked everywhere (read-only)"
+            : "Writes are confined to \(targets.joined(separator: " and "))"
+    }
+
+    private static func describeReadConfinement(_ permissions: BashSandboxPermissions) -> String {
+        if permissions.everythingElseRead {
+            var base = permissions.credentialRead
                 ? "reads are broad and INCLUDE credential stores (SSH keys, Keychain, cloud creds)"
                 : "reads are broad but credential stores (SSH keys, Keychain, cloud creds) are blocked"
-            if !p.homeRead { base += ", and your home folder is also blocked" }
-            readClause = base
-        } else {
-            var scopes: [String] = []
-            if p.workFolderRead { scopes.append("the project work folder") }
-            if p.tempRead { scopes.append("temp directories") }
-            if p.homeRead { scopes.append("your home folder") }
-            if p.credentialRead { scopes.append("credential stores") }
-            readClause = scopes.isEmpty
-                ? "reads are blocked everywhere"
-                : "reads are restricted to \(scopes.joined(separator: " and "))"
+            if !permissions.homeRead { base += ", and your home folder is also blocked" }
+            return base
         }
-        return "\(writeClause); \(readClause)."
+        let scopes = allowedTargets(
+            workFolder: permissions.workFolderRead,
+            temp: permissions.tempRead,
+            home: permissions.homeRead,
+            credentials: permissions.credentialRead)
+        return scopes.isEmpty
+            ? "reads are blocked everywhere"
+            : "reads are restricted to \(scopes.joined(separator: " and "))"
+    }
+
+    private static func allowedTargets(
+        workFolder: Bool, temp: Bool, home: Bool, credentials: Bool
+    ) -> [String] {
+        var targets: [String] = []
+        if workFolder { targets.append("the project work folder") }
+        if temp { targets.append("temp directories") }
+        if home { targets.append("your home folder") }
+        if credentials { targets.append("credential stores") }
+        return targets
     }
 
     /// The judge system prompt. Extracted so a test can assert that the schema

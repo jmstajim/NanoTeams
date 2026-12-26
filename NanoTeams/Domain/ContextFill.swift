@@ -15,7 +15,7 @@ import Foundation
 /// false`) and `ContextBudgetPolicy.estimateTokens` otherwise. The distinction is not
 /// cosmetic: the estimator's error against real tokenizers spans 0.45× (Cyrillic) to
 /// 2.58× (emoji), so an estimate can only ever be shown with a `~`, and NOTHING may
-/// auto-compact on one — the same reason `shouldReportTruncation` is server-only.
+/// auto-compact on one — the same reason `truncationDeltaToReport` is server-only.
 ///
 /// `window` and `budget` are optional independently. A window is unknown until a probe
 /// answers (Ollama's `/api/ps` is silent on a cold model), and `budget` is `nil`

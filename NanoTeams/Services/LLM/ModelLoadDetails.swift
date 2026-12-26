@@ -51,4 +51,9 @@ nonisolated struct ModelLoadDetails: Sendable, Equatable {
     func value(for label: String) -> String? {
         fields.first(where: { $0.label == label })?.value
     }
+
+    static func appendNonEmptyField(_ label: String, value: String?, to fields: inout [Field]) {
+        guard let value, !value.isEmpty else { return }
+        fields.append(.init(label: label, value: value))
+    }
 }

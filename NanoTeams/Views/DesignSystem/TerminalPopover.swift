@@ -15,7 +15,7 @@ nonisolated enum TerminalPopoverLayout {
     /// Detached gap between anchor edge and square popover perimeter (`4pt`).
     static let defaultGap: CGFloat = Spacing.xs
     /// Minimum breathing room from the screen's `visibleFrame` edges (`8pt`).
-    static let defaultScreenInset: CGFloat = Spacing.s
+    static let defaultScreenInset: CGFloat = Spacing.small
 
     static func frame(
         anchor: CGRect,
@@ -66,9 +66,10 @@ nonisolated enum TerminalPopoverLayout {
             origin = CGPoint(x: x, y: y)
 
         case .trailing:
-            let x = resolveHorizontal(
-                anchor: anchor, width: width, preferTrailing: true,
-                safeFrame: safeFrame, hasBounds: hasBounds, gap: gap
+            let x = resolveAxis(
+                anchorMin: anchor.minX, anchorMax: anchor.maxX, extent: width,
+                preferHigh: true, safeMin: safeFrame.minX, safeMax: safeFrame.maxX,
+                hasBounds: hasBounds, gap: gap
             )
             let y = clamp(
                 anchor.midY - height / 2,
@@ -78,9 +79,10 @@ nonisolated enum TerminalPopoverLayout {
             origin = CGPoint(x: x, y: y)
 
         case .leading:
-            let x = resolveHorizontal(
-                anchor: anchor, width: width, preferTrailing: false,
-                safeFrame: safeFrame, hasBounds: hasBounds, gap: gap
+            let x = resolveAxis(
+                anchorMin: anchor.minX, anchorMax: anchor.maxX, extent: width,
+                preferHigh: false, safeMin: safeFrame.minX, safeMax: safeFrame.maxX,
+                hasBounds: hasBounds, gap: gap
             )
             let y = clamp(
                 anchor.midY - height / 2,
@@ -106,76 +108,53 @@ nonisolated enum TerminalPopoverLayout {
         hasBounds: Bool,
         gap: CGFloat
     ) -> CGFloat {
-        let yBelow = anchor.minY - gap - height
-        let yAbove = anchor.maxY + gap
-        guard hasBounds else { return preferTop ? yAbove : yBelow }
-
-        let fitsBelow = yBelow >= safeFrame.minY
-        let fitsAbove = yAbove + height <= safeFrame.maxY
-
-        let chosen: CGFloat
-        if preferTop {
-            if fitsAbove {
-                chosen = yAbove
-            } else if fitsBelow {
-                chosen = yBelow
-            } else {
-                let roomAbove = safeFrame.maxY - (anchor.maxY + gap)
-                let roomBelow = (anchor.minY - gap) - safeFrame.minY
-                chosen = roomAbove >= roomBelow ? yAbove : yBelow
-            }
-        } else {
-            if fitsBelow {
-                chosen = yBelow
-            } else if fitsAbove {
-                chosen = yAbove
-            } else {
-                let roomBelow = (anchor.minY - gap) - safeFrame.minY
-                let roomAbove = safeFrame.maxY - (anchor.maxY + gap)
-                chosen = roomBelow >= roomAbove ? yBelow : yAbove
-            }
-        }
-        return clamp(chosen, min: safeFrame.minY, max: safeFrame.maxY - height, enabled: true)
+        resolveAxis(
+            anchorMin: anchor.minY,
+            anchorMax: anchor.maxY,
+            extent: height,
+            preferHigh: preferTop,
+            safeMin: safeFrame.minY,
+            safeMax: safeFrame.maxY,
+            hasBounds: hasBounds,
+            gap: gap
+        )
     }
 
-    private static func resolveHorizontal(
-        anchor: CGRect,
-        width: CGFloat,
-        preferTrailing: Bool,
-        safeFrame: CGRect,
+    private static func resolveAxis(
+        anchorMin: CGFloat,
+        anchorMax: CGFloat,
+        extent: CGFloat,
+        preferHigh: Bool,
+        safeMin: CGFloat,
+        safeMax: CGFloat,
         hasBounds: Bool,
         gap: CGFloat
     ) -> CGFloat {
-        let xRight = anchor.maxX + gap
-        let xLeft = anchor.minX - gap - width
-        guard hasBounds else { return preferTrailing ? xRight : xLeft }
+        let lowOrigin = anchorMin - gap - extent
+        let highOrigin = anchorMax + gap
+        guard hasBounds else { return preferHigh ? highOrigin : lowOrigin }
 
-        let fitsRight = xRight + width <= safeFrame.maxX
-        let fitsLeft = xLeft >= safeFrame.minX
+        let fitsLow = lowOrigin >= safeMin
+        let fitsHigh = highOrigin + extent <= safeMax
+        let roomHigh = safeMax - highOrigin
+        let roomLow = (anchorMin - gap) - safeMin
+        let chosen = preferHigh
+            ? pickAxisOrigin(primary: highOrigin, secondary: lowOrigin, fitsPrimary: fitsHigh, fitsSecondary: fitsLow, primaryRoom: roomHigh, secondaryRoom: roomLow)
+            : pickAxisOrigin(primary: lowOrigin, secondary: highOrigin, fitsPrimary: fitsLow, fitsSecondary: fitsHigh, primaryRoom: roomLow, secondaryRoom: roomHigh)
+        return clamp(chosen, min: safeMin, max: safeMax - extent, enabled: true)
+    }
 
-        let chosen: CGFloat
-        if preferTrailing {
-            if fitsRight {
-                chosen = xRight
-            } else if fitsLeft {
-                chosen = xLeft
-            } else {
-                let roomRight = safeFrame.maxX - (anchor.maxX + gap)
-                let roomLeft = (anchor.minX - gap) - safeFrame.minX
-                chosen = roomRight >= roomLeft ? xRight : xLeft
-            }
-        } else {
-            if fitsLeft {
-                chosen = xLeft
-            } else if fitsRight {
-                chosen = xRight
-            } else {
-                let roomLeft = (anchor.minX - gap) - safeFrame.minX
-                let roomRight = safeFrame.maxX - (anchor.maxX + gap)
-                chosen = roomLeft >= roomRight ? xLeft : xRight
-            }
-        }
-        return clamp(chosen, min: safeFrame.minX, max: safeFrame.maxX - width, enabled: true)
+    private static func pickAxisOrigin(
+        primary: CGFloat,
+        secondary: CGFloat,
+        fitsPrimary: Bool,
+        fitsSecondary: Bool,
+        primaryRoom: CGFloat,
+        secondaryRoom: CGFloat
+    ) -> CGFloat {
+        if fitsPrimary { return primary }
+        if fitsSecondary { return secondary }
+        return primaryRoom >= secondaryRoom ? primary : secondary
     }
 
     private static func sanitizedDimension(_ value: CGFloat) -> CGFloat {
@@ -370,7 +349,7 @@ private struct TerminalPopoverHostView<Content: View>: View {
     }
 }
 
-private final class TerminalPopoverAnchorNSView: NSView {
+final class TerminalPopoverAnchorNSView: NSView {
     var onWindowChange: ((NSWindow?) -> Void)?
     var onLayoutChange: (() -> Void)?
 
@@ -389,7 +368,7 @@ private final class TerminalPopoverAnchorNSView: NSView {
     }
 }
 
-private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable {
+struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     let arrowEdge: Edge
     let colorScheme: ColorScheme
@@ -435,13 +414,13 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
         private var colorScheme: ColorScheme = .dark
         private var contentBuilder: (() -> PopoverContent)?
 
-        private var panel: TerminalPopoverPanel?
+        private(set) var panel: TerminalPopoverPanel?
         private var hostingView: NSHostingView<TerminalPopoverHostView<PopoverContent>>?
-        private weak var parentWindow: NSWindow?
+        private(set) weak var parentWindow: NSWindow?
         private var localMonitor: Any?
         private var globalMonitor: Any?
         private var observers: [NSObjectProtocol] = []
-        private var lastMeasuredSize: CGSize = .zero
+        private(set) var lastMeasuredSize: CGSize = .zero
         private var lastAnchorScreenRect: CGRect = .zero
         private var isDismissing = false
 
@@ -507,7 +486,7 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
             )
         }
 
-        private func present(from anchorView: NSView) {
+        func present(from anchorView: NSView) {
             guard panel == nil,
                   let parentWindow = anchorView.window,
                   let hostView = makeHostView()
@@ -549,7 +528,7 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
             installMonitorsAndObservers(parentWindow: parentWindow)
         }
 
-        private func updateOpenPanel() {
+        func updateOpenPanel() {
             guard let panel, let hostingView, let hostView = makeHostView() else { return }
             hostingView.rootView = hostView
             if let parentWindow = anchorView?.window ?? self.parentWindow {
@@ -558,7 +537,7 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
             reposition()
         }
 
-        private func handleContentSizeChange(_ newSize: CGSize) {
+        func handleContentSizeChange(_ newSize: CGSize) {
             guard panel != nil,
                   newSize.width.isFinite, newSize.height.isFinite,
                   newSize.width > 0, newSize.height > 0
@@ -570,7 +549,7 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
             reposition()
         }
 
-        private func reposition() {
+        func reposition() {
             guard let panel,
                   let anchorView,
                   let parentWindow = anchorView.window ?? self.parentWindow
@@ -594,44 +573,53 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
 
         private func installMonitorsAndObservers(parentWindow: NSWindow) {
             let clickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            installEventMonitors(clickMask: clickMask)
+            installWindowObservers(parentWindow: parentWindow)
+        }
 
+        func installEventMonitors(clickMask: NSEvent.EventTypeMask) {
             localMonitor = NSEvent.addLocalMonitorForEvents(matching: clickMask.union(.keyDown)) { [weak self] event in
                 guard let self, let activePanel = self.panel else { return event }
-
-                if event.type == .keyDown {
-                    if event.keyCode == 53, !TerminalPopoverPanel.hasChildPopover(in: activePanel) {
-                        self.dismissFromAppKit()
-                        return nil
-                    }
-                    return event
-                }
-
-                if TerminalPopoverPanel.isWindow(event.window, inSubtreeOf: activePanel)
-                    || TerminalPopoverPanel.isQuickLookPanel(event.window)
-                {
-                    return event
-                }
-
-                let clickedAnchor: Bool
-                if event.window === self.parentWindow, let anchorView = self.anchorView {
-                    let point = anchorView.convert(event.locationInWindow, from: nil)
-                    clickedAnchor = anchorView.bounds.contains(point)
-                } else {
-                    clickedAnchor = false
-                }
-
-                self.dismissFromAppKit()
-                return clickedAnchor ? nil : event
+                return self.handleLocalEvent(event, activePanel: activePanel)
             }
-
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: clickMask) { [weak self] _ in
-                guard let self, let activePanel = self.panel else { return }
-                if TerminalPopoverPanel.containsScreenPoint(NSEvent.mouseLocation, inSubtreeOf: activePanel) {
-                    return
-                }
-                self.dismissFromAppKit()
+                self?.handleGlobalClick(at: NSEvent.mouseLocation)
             }
+        }
 
+        func handleGlobalClick(at screenPoint: CGPoint) {
+            guard let activePanel = panel else { return }
+            if TerminalPopoverPanel.containsScreenPoint(screenPoint, inSubtreeOf: activePanel) {
+                return
+            }
+            dismissFromAppKit()
+        }
+
+        func handleLocalEvent(_ event: NSEvent, activePanel: TerminalPopoverPanel) -> NSEvent? {
+            if event.type == .keyDown {
+                if event.keyCode == 53, !TerminalPopoverPanel.hasChildPopover(in: activePanel) {
+                    dismissFromAppKit()
+                    return nil
+                }
+                return event
+            }
+            if TerminalPopoverPanel.isWindow(event.window, inSubtreeOf: activePanel)
+                || TerminalPopoverPanel.isQuickLookPanel(event.window)
+            {
+                return event
+            }
+            let clickedAnchor = isClickOnAnchor(event)
+            dismissFromAppKit()
+            return clickedAnchor ? nil : event
+        }
+
+        private func isClickOnAnchor(_ event: NSEvent) -> Bool {
+            guard event.window === parentWindow, let anchorView else { return false }
+            let point = anchorView.convert(event.locationInWindow, from: nil)
+            return anchorView.bounds.contains(point)
+        }
+
+        func installWindowObservers(parentWindow: NSWindow) {
             let center = NotificationCenter.default
             let dismissNames: [Notification.Name] = [
                 NSWindow.willCloseNotification,
@@ -642,7 +630,6 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
                     MainActor.assumeIsolated { self?.dismissFromAppKit() }
                 })
             }
-
             let repositionNames: [Notification.Name] = [
                 NSWindow.didMoveNotification,
                 NSWindow.didResizeNotification,
@@ -652,35 +639,38 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
                     MainActor.assumeIsolated { self?.reposition() }
                 })
             }
-
             // Floating non-activating panels (QuickCapturePanel) stay open across app switches;
             // standard app windows dismiss popovers when deactivated or when another main window takes over.
             if !parentWindow.styleMask.contains(.nonactivatingPanel) {
-                observers.append(center.addObserver(
-                    forName: NSWindow.didResignMainNotification,
-                    object: parentWindow,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let activePanel = self.panel else { return }
-                        if !TerminalPopoverPanel.isWindow(NSApp.keyWindow, inSubtreeOf: activePanel)
-                            && !TerminalPopoverPanel.isQuickLookPanel(NSApp.keyWindow)
-                        {
-                            self.dismissFromAppKit()
-                        }
-                    }
-                })
-                observers.append(center.addObserver(
-                    forName: NSApplication.didResignActiveNotification,
-                    object: NSApp,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.dismissFromAppKit() }
-                })
+                installActivationDismissObservers(parentWindow: parentWindow, center: center)
             }
         }
 
-        private func dismissFromAppKit() {
+        func installActivationDismissObservers(parentWindow: NSWindow, center: NotificationCenter) {
+            observers.append(center.addObserver(
+                forName: NSWindow.didResignMainNotification,
+                object: parentWindow,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let activePanel = self.panel else { return }
+                    if !TerminalPopoverPanel.isWindow(NSApp.keyWindow, inSubtreeOf: activePanel)
+                        && !TerminalPopoverPanel.isQuickLookPanel(NSApp.keyWindow)
+                    {
+                        self.dismissFromAppKit()
+                    }
+                }
+            })
+            observers.append(center.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: NSApp,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismissFromAppKit() }
+            })
+        }
+
+        func dismissFromAppKit() {
             guard !isDismissing else { return }
             isDismissing = true
             defer { isDismissing = false }
@@ -692,6 +682,16 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
         }
 
         func tearDown() {
+            removeEventMonitors()
+            removeObservers()
+            closePanel()
+            hostingView = nil
+            parentWindow = nil
+            lastMeasuredSize = .zero
+            lastAnchorScreenRect = .zero
+        }
+
+        private func removeEventMonitors() {
             if let localMonitor {
                 NSEvent.removeMonitor(localMonitor)
                 self.localMonitor = nil
@@ -700,36 +700,39 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
                 NSEvent.removeMonitor(globalMonitor)
                 self.globalMonitor = nil
             }
-            if !observers.isEmpty {
-                let center = NotificationCenter.default
-                for observer in observers {
-                    center.removeObserver(observer)
-                }
-                observers.removeAll()
+        }
+
+        private func removeObservers() {
+            guard !observers.isEmpty else { return }
+            let center = NotificationCenter.default
+            for observer in observers {
+                center.removeObserver(observer)
             }
-            if let panel {
-                panel.onDismissRequested = nil
-                // Dismiss any nested child popovers (e.g. InfoTip inside promptPopoverContent) first.
-                for child in panel.childWindows ?? [] {
-                    if let childPopover = child as? TerminalPopoverPanel {
-                        childPopover.onDismissRequested?()
-                        if childPopover.parent === panel {
-                            panel.removeChildWindow(childPopover)
-                        }
-                        childPopover.orderOut(nil)
-                    }
+            observers.removeAll()
+        }
+
+        private func closePanel() {
+            guard let panel else { return }
+            panel.onDismissRequested = nil
+            dismissChildPopovers(of: panel)
+            panel.parent?.removeChildWindow(panel)
+            parentWindow?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
+
+        private func dismissChildPopovers(of panel: TerminalPopoverPanel) {
+            // Dismiss any nested child popovers (e.g. InfoTip inside promptPopoverContent) first.
+            for child in panel.childWindows ?? [] {
+                guard let childPopover = child as? TerminalPopoverPanel else { continue }
+                childPopover.onDismissRequested?()
+                if childPopover.parent === panel {
+                    panel.removeChildWindow(childPopover)
                 }
-                panel.parent?.removeChildWindow(panel)
-                parentWindow?.removeChildWindow(panel)
-                panel.orderOut(nil)
-                panel.contentView = nil
-                panel.close()
-                self.panel = nil
+                childPopover.orderOut(nil)
             }
-            hostingView = nil
-            parentWindow = nil
-            lastMeasuredSize = .zero
-            lastAnchorScreenRect = .zero
         }
 
         private func anchorScreenRect(for view: NSView, in window: NSWindow) -> CGRect {
@@ -737,7 +740,7 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
             return window.convertToScreen(rectInWindow)
         }
 
-        private func visibleFrame(for anchorRect: CGRect, parentWindow: NSWindow) -> CGRect {
+        func visibleFrame(for anchorRect: CGRect, parentWindow: NSWindow) -> CGRect {
             if let screen = parentWindow.screen {
                 return screen.visibleFrame
             }
@@ -756,10 +759,10 @@ private struct TerminalPopoverAnchor<PopoverContent: View>: NSViewRepresentable 
 // periphery:ignore - used in #Preview macros below
 private struct TerminalPopoverGalleryPreview: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.l) {
+        VStack(alignment: .leading, spacing: Spacing.large) {
             // Top bar overflow popover (More Actions) anchored below the `⋯` icon cell.
             VStack(alignment: .trailing, spacing: Spacing.xs) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     Button("pause") {}
                         .buttonStyle(.terminalSecondary)
                         .fixedSize()
@@ -769,7 +772,7 @@ private struct TerminalPopoverGalleryPreview: View {
                         Button {} label: { Label("Side Panel", systemImage: "sidebar.right") }
                     }
                 }
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .frame(height: 38)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .background(Colors.surfacePrimary)
@@ -790,11 +793,11 @@ private struct TerminalPopoverGalleryPreview: View {
                     }
                     .frame(width: 264)
                 }
-                .padding(.trailing, Spacing.s)
+                .padding(.trailing, Spacing.small)
             }
 
             // InfoTip + ModelQuickPicker square popovers side by side.
-            HStack(alignment: .top, spacing: Spacing.l) {
+            HStack(alignment: .top, spacing: Spacing.large) {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     HStack(spacing: Spacing.xs) {
                         Text("Max tool output")
@@ -812,18 +815,18 @@ private struct TerminalPopoverGalleryPreview: View {
                             .foregroundStyle(Colors.textPrimary)
                             .frame(width: 240, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(Spacing.m)
+                            .padding(Spacing.medium)
                     }
                 }
 
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     TerminalPopoverChrome(showsPreviewShadow: true) {
-                        VStack(alignment: .leading, spacing: Spacing.s) {
+                        VStack(alignment: .leading, spacing: Spacing.small) {
                             HStack(spacing: Spacing.xs) {
                                 Text("Search models...")
                                     .font(Typography.termSm)
                                     .foregroundStyle(Colors.textSecondary)
-                                    .padding(.horizontal, Spacing.s)
+                                    .padding(.horizontal, Spacing.small)
                                     .padding(.vertical, Spacing.xs)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(Colors.surfacePrimary)
@@ -840,7 +843,7 @@ private struct TerminalPopoverGalleryPreview: View {
                             previewModelRow("llama-3.3-70b-instruct", selected: false)
                             previewModelRow("deepseek-r1-distill-32b", selected: false)
                         }
-                        .padding(Spacing.m)
+                        .padding(Spacing.medium)
                         .frame(width: 280)
                     }
 
@@ -859,14 +862,14 @@ private struct TerminalPopoverGalleryPreview: View {
                 }
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.large)
         .frame(width: 600)
         .background(Colors.surfaceBackground)
         .fontDesign(.monospaced)
     }
 
     private func previewActionRow(_ title: String, icon: String, trailingChevron: Bool = false) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: icon)
                 .font(Typography.termSm)
                 .foregroundStyle(Colors.textSecondary)
@@ -875,15 +878,15 @@ private struct TerminalPopoverGalleryPreview: View {
                 .font(Typography.termSm)
                 .foregroundStyle(Colors.textPrimary)
                 .lineLimit(1)
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
             if trailingChevron {
                 Image(systemName: "chevron.right")
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
             }
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
     }
 
     private func previewModelRow(_ name: String, selected: Bool) -> some View {

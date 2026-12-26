@@ -49,6 +49,7 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
         case bearerMissing
 
         var message: String {
+            if let headerMessage { return headerMessage }
             switch self {
             case .slugMissing:
                 return "Give the server a short name — it prefixes every tool the model sees."
@@ -59,6 +60,15 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
                 return "Another server already uses “\(slug)”. Pick a different short name."
             case .urlRejected(let reason):
                 return reason
+            case .bearerMissing:
+                return "Paste the token, or set Authentication to None."
+            case .headerNameMalformed, .headerNameReserved, .headerNameRepeated, .headerValueMissing:
+                return ""
+            }
+        }
+
+        private var headerMessage: String? {
+            switch self {
             case .headerNameMalformed(let name):
                 return "“\(name)” is not a usable header name. Use letters, digits and hyphens."
             case .headerNameReserved(let name):
@@ -67,8 +77,8 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
                 return "“\(name)” is listed twice. Remove one of the rows."
             case .headerValueMissing(let name):
                 return "Paste the value for “\(name)”, or remove the row."
-            case .bearerMissing:
-                return "Paste the token, or set Authentication to None."
+            case .slugMissing, .slugMalformed, .slugTaken, .urlRejected, .bearerMissing:
+                return nil
             }
         }
     }
@@ -256,45 +266,55 @@ nonisolated struct MCPServerEditorState: Equatable, Sendable {
     /// carrying our own id, so re-saving an unchanged server is not a collision with itself.
     func problems(existing: [MCPServerConfig]) -> [Problem] {
         var problems: [Problem] = []
-
-        if trimmedSlug.isEmpty {
-            problems.append(.slugMissing)
-        } else if MCPServerSlug(trimmedSlug) == nil {
-            problems.append(.slugMalformed)
-        } else if existing.contains(where: { $0.slug.rawValue == trimmedSlug && $0.id != serverID }) {
-            problems.append(.slugTaken(trimmedSlug))
-        }
-
-        do {
-            _ = try MCPEndpointPolicy.validate(urlString)
-        } catch let failure as MCPEndpointPolicy.Failure {
-            problems.append(.urlRejected(failure.message))
-        } catch {
-            problems.append(.urlRejected(MCPEndpointPolicy.Failure.notAURL(urlString).message))
-        }
-
-        var seen = Set<String>()
-        for header in headers {
-            let name = header.trimmedName
-            guard !name.isEmpty else { continue }
-            let folded = name.lowercased()
-            if MCPHTTPConfig.reservedHeaderNames.contains(folded) {
-                problems.append(.headerNameReserved(name))
-            } else if !Self.isUsableHeaderName(name) {
-                problems.append(.headerNameMalformed(name))
-            } else if !seen.insert(folded).inserted {
-                problems.append(.headerNameRepeated(name))
-            } else if header.trimmedValue.isEmpty, requiresValue(header) {
-                problems.append(.headerValueMissing(name))
-            }
-        }
-
+        if let slugProblem = slugProblem(existing: existing) { problems.append(slugProblem) }
+        if let urlProblem = urlProblem() { problems.append(urlProblem) }
+        problems.append(contentsOf: headerProblems())
         if requiresBearer, bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             problems.append(.bearerMissing)
         }
-
         var listed = Set<Problem>()
         return problems.filter { listed.insert($0).inserted }
+    }
+
+    private func slugProblem(existing: [MCPServerConfig]) -> Problem? {
+        if trimmedSlug.isEmpty { return .slugMissing }
+        if MCPServerSlug(trimmedSlug) == nil { return .slugMalformed }
+        if existing.contains(where: { $0.slug.rawValue == trimmedSlug && $0.id != serverID }) {
+            return .slugTaken(trimmedSlug)
+        }
+        return nil
+    }
+
+    private func urlProblem() -> Problem? {
+        do {
+            _ = try MCPEndpointPolicy.validate(urlString)
+            return nil
+        } catch let failure as MCPEndpointPolicy.Failure {
+            return .urlRejected(failure.message)
+        } catch {
+            return .urlRejected(MCPEndpointPolicy.Failure.notAURL(urlString).message)
+        }
+    }
+
+    private func headerProblems() -> [Problem] {
+        var problems: [Problem] = []
+        var seen = Set<String>()
+        for header in headers {
+            guard let problem = problem(for: header, seen: &seen) else { continue }
+            problems.append(problem)
+        }
+        return problems
+    }
+
+    private func problem(for header: HeaderDraft, seen: inout Set<String>) -> Problem? {
+        let name = header.trimmedName
+        guard !name.isEmpty else { return nil }
+        let folded = name.lowercased()
+        if MCPHTTPConfig.reservedHeaderNames.contains(folded) { return .headerNameReserved(name) }
+        if !Self.isUsableHeaderName(name) { return .headerNameMalformed(name) }
+        if !seen.insert(folded).inserted { return .headerNameRepeated(name) }
+        if header.trimmedValue.isEmpty, requiresValue(header) { return .headerValueMissing(name) }
+        return nil
     }
 
     func isValid(existing: [MCPServerConfig]) -> Bool {

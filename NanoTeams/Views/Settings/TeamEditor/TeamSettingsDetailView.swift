@@ -51,7 +51,7 @@ struct TeamSettingsDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 generalSection
                 // The managed singleton (Autovisor) hides settings it can't honor:
                 // acceptance/supervisor-mode are forced for the autonomous chat-mode
@@ -68,7 +68,7 @@ struct TeamSettingsDetailView: View {
                     TeamSettingsLimitsSection(limits: $limits)
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -114,7 +114,7 @@ struct TeamSettingsDetailView: View {
 
     private var generalSection: some View {
         SettingsCard(header: "General") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 TextField("Team Name", text: $draftName)
                     .textFieldStyle(.plain)
                     .terminalField()
@@ -142,7 +142,7 @@ struct TeamSettingsDetailView: View {
             header: "Acceptance & Review",
             info: "Controls when the Supervisor reviews and approves team output."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     Text("Mode")
                     InfoTip(acceptanceMode.description, accessibilityLabel: "About acceptance mode")
@@ -155,7 +155,7 @@ struct TeamSettingsDetailView: View {
                 .infoTipHoverScope()
 
                 if acceptanceMode == .customCheckpoints {
-                    VStack(alignment: .leading, spacing: Spacing.s) {
+                    VStack(alignment: .leading, spacing: Spacing.small) {
                         Text("Roles Requiring Approval")
                             .font(Typography.subheadlineMedium)
 
@@ -186,7 +186,7 @@ struct TeamSettingsDetailView: View {
             header: "Ask Supervisor",
             info: "Controls how the team handles questions to the Supervisor."
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     Text("Mode")
                     InfoTip(supervisorMode.description, accessibilityLabel: "About supervisor mode")

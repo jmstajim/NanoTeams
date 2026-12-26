@@ -38,8 +38,8 @@ struct LLMSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
-                HStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
+                HStack(spacing: Spacing.small) {
                     Image(systemName: "info.circle")
                         .font(Typography.caption)
                         .foregroundStyle(Colors.info)
@@ -92,7 +92,7 @@ struct LLMSettingsView: View {
 
                 LLMErrorHandlingCard(config: config)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

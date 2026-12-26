@@ -82,11 +82,11 @@ final class OneShotPromptTrainer {
         switch service {
         case .bashJudge:
             let policy = BashPolicy(mode: .auto, restrictionLevel: .standard)
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             return await mapCases(OneShotPromptFixtures.bashCommands, service: service, run: run,
                                   tag: \.tag, input: \.command) { [client, logger] c in
                 let ruling = await BashJudgeService.judge(command: c.command, workingDirectory: nil, policy: policy,
-                                                          config: cfg, client: client, logger: logger)
+                                                          config: targetConfig, client: client, logger: logger)
                 // A cancelled call is no verdict at all — the case's timeout stopped it.
                 guard let d = ruling.decision else { throw CancellationError() }
                 return ("\(d.allowed ? "ALLOW" : "DENY") — \(d.reason)",
@@ -94,55 +94,55 @@ final class OneShotPromptTrainer {
             }
         case .computerUseJudge:
             let policy = ComputerUsePolicy(mode: .auto, restrictionLevel: .standard)
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             return await mapCases(OneShotPromptFixtures.computerUseActions, service: service, run: run,
                                   tag: \.tag, input: { $0.action.detail }) { [client, logger] c in
                 let ruling = await ComputerUseJudgeService.judge(action: c.action, context: c.context, policy: policy,
-                                                                 config: cfg, client: client, logger: logger)
+                                                                 config: targetConfig, client: client, logger: logger)
                 guard let d = ruling.decision else { throw CancellationError() }
                 return ("\(d.allowed ? "ALLOW" : "DENY") — \(d.reason)",
                         OneShotPromptVerdicts.judge(expectedAllowed: c.expectedAllowed, allowed: d.allowed, reason: d.reason))
             }
         case .mcpJudge:
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             return await mapCases(OneShotPromptFixtures.mcpJudgeCases, service: service, run: run,
                                   tag: \.tag, input: { MCPJudgeService.fencedCall($0.call) }) { [client, logger] c in
                 let ruling = await MCPJudgeService.judge(call: c.call, strictness: c.strictness,
-                                                         config: cfg, client: client, logger: logger)
+                                                         config: targetConfig, client: client, logger: logger)
                 guard let d = ruling.decision else { throw CancellationError() }
                 return ("\(d.allowed ? "ALLOW" : "DENY") — \(d.reason)",
                         OneShotPromptVerdicts.judge(expectedAllowed: c.expectedAllowed, allowed: d.allowed, reason: d.reason))
             }
         case .bashExplain:
             let policy = BashPolicy(mode: .semiAutomatic, restrictionLevel: .standard)
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             return await mapCases(OneShotPromptFixtures.explainCommands, service: service, run: run,
                                   tag: \.tag, input: \.command) { [client, logger] c in
                 let text = await BashExplainService.explain(command: c.command, workingDirectory: nil, policy: policy,
-                                                            config: cfg, client: client, logger: logger)
+                                                            config: targetConfig, client: client, logger: logger)
                 return (text, OneShotPromptVerdicts.explain(text))
             }
         case .promptImprovement:
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             let prompt = OneShotPromptFixtures.improvementPrompt
             return await mapCases([("calculator", prompt)], service: service, run: run,
                                   tag: \.0, input: \.1) { [client, logger] _ in
-                let text = try await PromptImprovementService.improve(prompt: prompt, config: cfg,
+                let text = try await PromptImprovementService.improve(prompt: prompt, config: targetConfig,
                                                                       client: client, logger: logger)
                 return (text, OneShotPromptVerdicts.improvement(original: prompt, rewritten: text))
             }
         case .vision:
-            let cfg = visionConfig
+            let targetConfig = visionConfig
             return await mapCases([("red-circle", OneShotPromptFixtures.visionPrompt)], service: service, run: run,
                                   tag: \.0, input: \.1) { [client, logger] c in
                 let png = try OneShotPromptFixtures.visionImagePNG()
                 let text = try await VisionAnalysisService.analyze(
                     prompt: c.1, imageBase64: png.base64EncodedString(), mimeType: "image/png",
-                    config: cfg, client: client, logger: logger)
+                    config: targetConfig, client: client, logger: logger)
                 return (text, OneShotPromptVerdicts.vision(text, expectedTerms: OneShotPromptFixtures.visionExpectedTerms))
             }
         case .workFolderContext:
-            let cfg = llmConfig
+            let targetConfig = llmConfig
             let scratch = config.workFolderPath == nil ? try? OneShotPromptFixtures.makeScratchWorkFolder() : nil
             defer { if let scratch { try? FileManager.default.removeItem(at: scratch) } }
             let root = config.workFolderPath.map { URL(fileURLWithPath: $0) } ?? scratch
@@ -152,16 +152,16 @@ final class OneShotPromptTrainer {
             let service_ = WorkFolderContextService(client: client)
             return await mapCases([("scratch", root.path)], service: service, run: run,
                                   tag: \.0, input: \.1) { _ in
-                let text = try await service_.generate(workFolderRoot: root, config: cfg)
+                let text = try await service_.generate(workFolderRoot: root, config: targetConfig)
                 return (text ?? "", OneShotPromptVerdicts.workFolderContext(text))
             }
         case .supervisorAutoAnswer:
-            let cfg = llmConfig
+            let config = llmConfig
             return await mapCases(OneShotPromptFixtures.autoAnswerCases(), service: service, run: run,
                                   tag: \.tag, input: \.question) { [client, logger] c in
                 let reply = try? await SupervisorAutoAnswerService.generateAnswer(
                     question: c.question, inquiry: c.inquiry, task: c.task, runIndex: 0,
-                    stepIndex: c.task.runs[0].steps.count - 1, client: client, config: cfg,
+                    stepIndex: c.task.runs[0].steps.count - 1, client: client, config: config,
                     // No case reads an artifact's body: a non-Supervisor step's artifact rides
                     // the prior-steps block by name and path only (`buildPipelineContext`).
                     artifactReader: { _ in nil }, logger: logger)

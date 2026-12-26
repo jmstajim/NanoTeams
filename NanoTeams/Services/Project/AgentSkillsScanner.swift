@@ -1,66 +1,5 @@
 import Foundation
 
-/// Snapshot of agent skills / slash-commands discovered from well-known
-/// AI-agent convention directories, in the open work folder and under the
-/// user's home dir.
-nonisolated struct AgentSkillsSnapshot: Codable, Hashable, Sendable {
-    nonisolated struct MCPPromptReference: Codable, Hashable, Sendable {
-        let serverID: UUID
-        let slug: String
-        let serverDisplayName: String
-        let promptName: String
-        let pinHash: String
-    }
-
-    nonisolated struct Item: Codable, Hashable, Sendable, Identifiable {
-        /// Collision-proof across agents, origins, and roots:
-        /// `"<agentID>|<origin>|<relPathUnderRoot>"`. A project skill and a global
-        /// skill with the same name are distinct items (origin differs).
-        let id: String
-        let name: String
-        let description: String?
-        let agentID: String
-        let agentLabel: String
-        let kindLabel: String
-        let origin: AgentSkillOrigin
-        /// Absolute URL of the file to read at pick time.
-        let fileURL: URL
-        /// Human-friendly path shown in the picker tooltip
-        /// (`.claude/skills/x/SKILL.md` or `~/.codex/prompts/x.md`).
-        let displayPath: String
-        /// Present when this item represents an approved MCP prompt (`prompts/get`) rather than a
-        /// local skill file (`DEBTS.md` D-M3).
-        let mcpPrompt: MCPPromptReference?
-
-        init(
-            id: String,
-            name: String,
-            description: String?,
-            agentID: String,
-            agentLabel: String,
-            kindLabel: String,
-            origin: AgentSkillOrigin,
-            fileURL: URL,
-            displayPath: String,
-            mcpPrompt: MCPPromptReference? = nil
-        ) {
-            self.id = id
-            self.name = name
-            self.description = description
-            self.agentID = agentID
-            self.agentLabel = agentLabel
-            self.kindLabel = kindLabel
-            self.origin = origin
-            self.fileURL = fileURL
-            self.displayPath = displayPath
-            self.mcpPrompt = mcpPrompt
-        }
-    }
-
-    let items: [Item]
-    var isEmpty: Bool { items.isEmpty }
-}
-
 /// Targeted discovery of agent skills / commands. Unlike `AgentInstructionsScanner`
 /// (a whole-tree walk for files that can live at any depth), skills live only
 /// under a fixed set of dot-dir roots, so this probes those roots directly — plus
@@ -149,48 +88,55 @@ nonisolated enum AgentSkillsScanner {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         fileManager: FileManager = .default
     ) -> AgentSkillsSnapshot {
+        var accumulator = UniqueSkillsAccumulator()
+        for spec in sources {
+            for origin in [AgentSkillOrigin.project, .global] {
+                if let items = collectConventionSource(
+                    spec: spec, origin: origin, projectRoot: projectRoot,
+                    homeDirectory: homeDirectory, fileManager: fileManager
+                ) {
+                    accumulator.append(items)
+                }
+            }
+        }
+        if let projectRoot {
+            accumulator.append(collectLooseProjectSkills(projectRoot: projectRoot, fileManager: fileManager))
+        }
+        accumulator.append(collectClaudePluginItems(
+            projectRoot: projectRoot, homeDirectory: homeDirectory, fileManager: fileManager))
+        return AgentSkillsSnapshot(items: accumulator.items)
+    }
+
+    private struct UniqueSkillsAccumulator {
         var items: [AgentSkillsSnapshot.Item] = []
         var seenIDs: Set<String> = []
         var seenFileURLs: Set<String> = []
 
-        func appendUnique(_ newItems: [AgentSkillsSnapshot.Item]) {
+        mutating func append(_ newItems: [AgentSkillsSnapshot.Item]) {
             for item in newItems {
-                let canon = item.fileURL.resolvingSymlinksInPath().standardizedFileURL.path
-                guard !seenIDs.contains(item.id), !seenFileURLs.contains(canon) else { continue }
+                let canonical = item.fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                guard !seenIDs.contains(item.id), !seenFileURLs.contains(canonical) else { continue }
                 seenIDs.insert(item.id)
-                seenFileURLs.insert(canon)
+                seenFileURLs.insert(canonical)
                 items.append(item)
             }
         }
+    }
 
-        // 1. Fixed-subpath convention sources (project before global within each).
-        for spec in sources {
-            for origin in [AgentSkillOrigin.project, .global] {
-                let base: URL?
-                let subpath: String?
-                switch origin {
-                case .project: base = projectRoot; subpath = spec.projectSubpath
-                case .global: base = homeDirectory; subpath = spec.globalSubpath
-                }
-                guard let base, let subpath else { continue }
-
-                let rootURL = base.appendingPathComponent(subpath).standardizedFileURL
-                var isDir: ObjCBool = false
-                guard fileManager.fileExists(atPath: rootURL.path, isDirectory: &isDir), isDir.boolValue else { continue }
-
-                appendUnique(collect(spec: spec, origin: origin, rootURL: rootURL, subpath: subpath, fileManager: fileManager))
-            }
-        }
-
-        // 2. Loose SKILL.md anywhere in the open work folder (outside .claude/skills).
-        if let projectRoot {
-            appendUnique(collectLooseProjectSkills(projectRoot: projectRoot, fileManager: fileManager))
-        }
-
-        // 3. Skills + commands from enabled Claude Code plugins (~/.claude/plugins).
-        appendUnique(collectClaudePluginItems(projectRoot: projectRoot, homeDirectory: homeDirectory, fileManager: fileManager))
-
-        return AgentSkillsSnapshot(items: items)
+    private static func collectConventionSource(
+        spec: SourceSpec,
+        origin: AgentSkillOrigin,
+        projectRoot: URL?,
+        homeDirectory: URL,
+        fileManager: FileManager
+    ) -> [AgentSkillsSnapshot.Item]? {
+        let base: URL? = origin == .project ? projectRoot : homeDirectory
+        let subpath: String? = origin == .project ? spec.projectSubpath : spec.globalSubpath
+        guard let base, let subpath else { return nil }
+        let rootURL = base.appendingPathComponent(subpath).standardizedFileURL
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: rootURL.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return collect(spec: spec, origin: origin, rootURL: rootURL, subpath: subpath, fileManager: fileManager)
     }
 
     /// Reads a picked skill's FULL content, fresh and uncapped (no size limit —
@@ -213,45 +159,56 @@ nonisolated enum AgentSkillsScanner {
         var items: [AgentSkillsSnapshot.Item] = []
         for entry in enumerateFiles(layout: spec.layout, rootURL: rootURL, fileManager: fileManager) {
             let displayPath = origin == .project ? "\(subpath)/\(entry.relPath)" : "~/\(subpath)/\(entry.relPath)"
-
-            switch spec.layout {
-            case .skillDirectories:
-                if let item = buildSkillItem(
-                    fileURL: entry.fileURL, relPath: entry.relPath, fallbackName: leafDirName(entry.relPath),
-                    agentID: spec.agentID, agentLabel: spec.agentLabel, kindLabel: spec.kindLabel,
-                    origin: origin, displayPath: displayPath
-                ) {
-                    items.append(item)
-                }
-
-            case .flatFiles, .markdownTree, .tomlTree:
-                // Non-UTF-8 / empty candidates are not real skills — skip.
-                guard let probe = probeText(at: entry.fileURL) else { continue }
-                let name: String
-                let description: String?
-                switch spec.layout {
-                case .flatFiles(let suffix):
-                    name = String(entry.relPath.dropLast(suffix.count))
-                    description = SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"]
-                case .markdownTree:
-                    name = namespacedName(entry.relPath, ext: ".md")
-                    description = SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"]
-                case .tomlTree:
-                    name = namespacedName(entry.relPath, ext: ".toml")
-                    description = SkillMetadataExtractor.tomlDescription(in: probe)
-                case .skillDirectories:
-                    continue  // handled above
-                }
-                guard !name.isEmpty else { continue }
-                items.append(.init(
-                    id: "\(spec.agentID)|\(origin.rawValue)|\(entry.relPath)",
-                    name: name, description: description, agentID: spec.agentID,
-                    agentLabel: spec.agentLabel, kindLabel: spec.kindLabel, origin: origin,
-                    fileURL: entry.fileURL, displayPath: displayPath
-                ))
+            if let item = buildCollectedItem(
+                entry: entry, spec: spec, origin: origin, displayPath: displayPath
+            ) {
+                items.append(item)
             }
         }
         return items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func buildCollectedItem(
+        entry: Entry,
+        spec: SourceSpec,
+        origin: AgentSkillOrigin,
+        displayPath: String
+    ) -> AgentSkillsSnapshot.Item? {
+        if case .skillDirectories = spec.layout {
+            return buildSkillItem(
+                fileURL: entry.fileURL, relPath: entry.relPath, fallbackName: leafDirName(entry.relPath),
+                agentID: spec.agentID, agentLabel: spec.agentLabel, kindLabel: spec.kindLabel,
+                origin: origin, displayPath: displayPath)
+        }
+        guard let probe = probeText(at: entry.fileURL),
+              let (name, description) = extractFileSkillMetadata(
+                  layout: spec.layout, entry: entry, probe: probe),
+              !name.isEmpty else { return nil }
+        return .init(
+            id: "\(spec.agentID)|\(origin.rawValue)|\(entry.relPath)",
+            name: name, description: description, agentID: spec.agentID,
+            agentLabel: spec.agentLabel, kindLabel: spec.kindLabel, origin: origin,
+            fileURL: entry.fileURL, displayPath: displayPath)
+    }
+
+    private static func extractFileSkillMetadata(
+        layout: SourceSpec.Layout, entry: Entry, probe: String
+    ) -> (name: String, description: String?)? {
+        switch layout {
+        case .flatFiles(let suffix):
+            let name: String
+            name = String(entry.relPath.dropLast(suffix.count))
+            return (name, SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"])
+        case .markdownTree:
+            return (
+                namespacedName(entry.relPath, ext: ".md"),
+                SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"]
+            )
+        case .tomlTree:
+            return (namespacedName(entry.relPath, ext: ".toml"), SkillMetadataExtractor.tomlDescription(in: probe))
+        case .skillDirectories:
+            return nil
+        }
     }
 
     /// Builds a skill item from a `SKILL.md`: probes the leading bytes, prefers a
@@ -315,34 +272,48 @@ nonisolated enum AgentSkillsScanner {
     private static func walkSkillDirs(rootURL: URL, extraSkips: Set<String> = [], fileManager: FileManager) -> [Entry] {
         var results: [Entry] = []
         var visited: Set<String> = []
-
-        func recurse(_ dir: URL, _ relPrefix: String, _ depth: Int) {
-            guard depth <= maxTreeDepth else { return }
-            let canonical = dir.resolvingSymlinksInPath().standardizedFileURL.path
-            guard !visited.contains(canonical) else { return }
-            visited.insert(canonical)
-
-            if !relPrefix.isEmpty {
-                let skillFile = dir.appendingPathComponent("SKILL.md")
-                var fIsDir: ObjCBool = false
-                if fileManager.fileExists(atPath: skillFile.path, isDirectory: &fIsDir), !fIsDir.boolValue {
-                    results.append(Entry(relPath: "\(relPrefix)/SKILL.md", fileURL: skillFile))
-                    return  // this dir is a skill — stop descending
-                }
-            }
-
-            guard let children = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return }
-            for name in children.sorted()
-                where !WalkSkipRules.shouldSkip(name: name) && !extraSkips.contains(name) {
-                let childURL = dir.appendingPathComponent(name)
-                var isDir: ObjCBool = false
-                guard fileManager.fileExists(atPath: childURL.path, isDirectory: &isDir), isDir.boolValue else { continue }
-                let rel = relPrefix.isEmpty ? name : "\(relPrefix)/\(name)"
-                recurse(childURL, rel, depth + 1)
-            }
-        }
-        recurse(rootURL, "", 0)
+        recurseSkillDirs(
+            dir: rootURL, relPrefix: "", depth: 0, extraSkips: extraSkips,
+            fileManager: fileManager, visited: &visited, results: &results)
         return results
+    }
+
+    private static func recurseSkillDirs(
+        dir: URL,
+        relPrefix: String,
+        depth: Int,
+        extraSkips: Set<String>,
+        fileManager: FileManager,
+        visited: inout Set<String>,
+        results: inout [Entry]
+    ) {
+        guard depth <= maxTreeDepth else { return }
+        let canonical = dir.resolvingSymlinksInPath().standardizedFileURL.path
+        guard visited.insert(canonical).inserted else { return }
+        if !relPrefix.isEmpty, let skillFile = directSkillFile(in: dir, fileManager: fileManager) {
+            results.append(Entry(relPath: "\(relPrefix)/SKILL.md", fileURL: skillFile))
+            return
+        }
+        guard let children = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return }
+        for name in children.sorted()
+            where !WalkSkipRules.shouldSkip(name: name) && !extraSkips.contains(name) {
+            let childURL = dir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: childURL.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let relative = relPrefix.isEmpty ? name : "\(relPrefix)/\(name)"
+            recurseSkillDirs(
+                dir: childURL, relPrefix: relative, depth: depth + 1, extraSkips: extraSkips,
+                fileManager: fileManager, visited: &visited, results: &results)
+        }
+    }
+
+    private static func directSkillFile(in dir: URL, fileManager: FileManager) -> URL? {
+        let skillFile = dir.appendingPathComponent("SKILL.md")
+        var fileIsDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: skillFile.path, isDirectory: &fileIsDir), !fileIsDir.boolValue else {
+            return nil
+        }
+        return skillFile
     }
 
     /// Recursive collection of files ending in `ext`, bounded depth + symlink-cycle guard.
@@ -419,57 +390,73 @@ nonisolated enum AgentSkillsScanner {
     ) -> [AgentSkillsSnapshot.Item] {
         let enabled = enabledPluginKeys(projectRoot: projectRoot, homeDirectory: homeDirectory)
         guard !enabled.isEmpty else { return [] }
-
         let installPaths = pluginInstallPaths(homeDirectory: homeDirectory, fileManager: fileManager)
         let marketplaces = marketplaceLocations(homeDirectory: homeDirectory)
-
         var skills: [AgentSkillsSnapshot.Item] = []
         var commands: [AgentSkillsSnapshot.Item] = []
 
         for key in enabled.sorted() {
-            guard let pluginDir = resolvePluginDir(key: key, installPaths: installPaths, marketplaces: marketplaces, fileManager: fileManager) else { continue }
+            guard let pluginDir = resolvePluginDir(
+                key: key, installPaths: installPaths, marketplaces: marketplaces, fileManager: fileManager
+            ) else { continue }
             let pluginShort = String(key.split(separator: "@").first ?? Substring(key))
-
-            // Skills — SKILL.md at the plugin root (single-skill plugin) or below.
-            func appendPluginSkill(fileURL: URL, relSuffix: String, fallbackName: String) {
-                if let item = buildSkillItem(
-                    fileURL: fileURL, relPath: "\(key)/\(relSuffix)", fallbackName: fallbackName,
-                    agentID: pluginAgentID, agentLabel: "Claude Code", kindLabel: "Plugin Skill",
-                    origin: .global, displayPath: "~/.claude/plugins/\(key)/\(relSuffix)"
-                ) {
-                    skills.append(item)
-                }
-            }
-            let rootSkill = pluginDir.appendingPathComponent("SKILL.md")
-            var rootIsDir: ObjCBool = false
-            if fileManager.fileExists(atPath: rootSkill.path, isDirectory: &rootIsDir), !rootIsDir.boolValue {
-                appendPluginSkill(fileURL: rootSkill, relSuffix: "SKILL.md", fallbackName: pluginShort)
-            }
-            for entry in walkSkillDirs(rootURL: pluginDir, fileManager: fileManager) {
-                appendPluginSkill(fileURL: entry.fileURL, relSuffix: entry.relPath, fallbackName: leafDirName(entry.relPath))
-            }
-
-            // Commands — commands/**/*.md, namespaced by plugin to stay unique.
-            let commandsDir = pluginDir.appendingPathComponent("commands")
-            var cmdIsDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: commandsDir.path, isDirectory: &cmdIsDir), cmdIsDir.boolValue else { continue }
-            for entry in walkTree(rootURL: commandsDir, ext: ".md", fileManager: fileManager) {
-                guard let probe = probeText(at: entry.fileURL) else { continue }
-                let relPath = "\(key)/commands/\(entry.relPath)"
-                commands.append(.init(
-                    id: "\(pluginCommandAgentID)|\(AgentSkillOrigin.global.rawValue)|\(relPath)",
-                    name: "\(pluginShort):\(namespacedName(entry.relPath, ext: ".md"))",
-                    description: SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"],
-                    agentID: pluginCommandAgentID, agentLabel: "Claude Code", kindLabel: "Plugin Command",
-                    origin: .global, fileURL: entry.fileURL, displayPath: "~/.claude/plugins/\(relPath)"
-                ))
-            }
+            collectPluginSkills(
+                key: key, pluginShort: pluginShort, pluginDir: pluginDir,
+                fileManager: fileManager, into: &skills)
+            collectPluginCommands(
+                key: key, pluginShort: pluginShort, pluginDir: pluginDir,
+                fileManager: fileManager, into: &commands)
         }
-
         let byName: (AgentSkillsSnapshot.Item, AgentSkillsSnapshot.Item) -> Bool = {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
         return skills.sorted(by: byName) + commands.sorted(by: byName)
+    }
+
+    private static func collectPluginSkills(
+        key: String,
+        pluginShort: String,
+        pluginDir: URL,
+        fileManager: FileManager,
+        into skills: inout [AgentSkillsSnapshot.Item]
+    ) {
+        if let rootSkill = directSkillFile(in: pluginDir, fileManager: fileManager),
+           let item = buildSkillItem(
+               fileURL: rootSkill, relPath: "\(key)/SKILL.md", fallbackName: pluginShort,
+               agentID: pluginAgentID, agentLabel: "Claude Code", kindLabel: "Plugin Skill",
+               origin: .global, displayPath: "~/.claude/plugins/\(key)/SKILL.md") {
+            skills.append(item)
+        }
+        for entry in walkSkillDirs(rootURL: pluginDir, fileManager: fileManager) {
+            if let item = buildSkillItem(
+                fileURL: entry.fileURL, relPath: "\(key)/\(entry.relPath)", fallbackName: leafDirName(entry.relPath),
+                agentID: pluginAgentID, agentLabel: "Claude Code", kindLabel: "Plugin Skill",
+                origin: .global, displayPath: "~/.claude/plugins/\(key)/\(entry.relPath)") {
+                skills.append(item)
+            }
+        }
+    }
+
+    private static func collectPluginCommands(
+        key: String,
+        pluginShort: String,
+        pluginDir: URL,
+        fileManager: FileManager,
+        into commands: inout [AgentSkillsSnapshot.Item]
+    ) {
+        let commandsDir = pluginDir.appendingPathComponent("commands")
+        var cmdIsDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: commandsDir.path, isDirectory: &cmdIsDir), cmdIsDir.boolValue else { return }
+        for entry in walkTree(rootURL: commandsDir, ext: ".md", fileManager: fileManager) {
+            guard let probe = probeText(at: entry.fileURL) else { continue }
+            let relPath = "\(key)/commands/\(entry.relPath)"
+            commands.append(.init(
+                id: "\(pluginCommandAgentID)|\(AgentSkillOrigin.global.rawValue)|\(relPath)",
+                name: "\(pluginShort):\(namespacedName(entry.relPath, ext: ".md"))",
+                description: SkillMetadataExtractor.frontmatterFields(["description"], in: probe)["description"],
+                agentID: pluginCommandAgentID, agentLabel: "Claude Code", kindLabel: "Plugin Command",
+                origin: .global, fileURL: entry.fileURL, displayPath: "~/.claude/plugins/\(relPath)"))
+        }
     }
 
     /// `enabledPlugins` keys resolved to `true` across the settings files, merged
@@ -528,7 +515,7 @@ nonisolated enum AgentSkillsScanner {
 
         var result: [String: URL] = [:]
         for (name, entry) in decoded {
-            if let loc = entry.installLocation, !loc.isEmpty { result[name] = URL(fileURLWithPath: loc) }
+            if let location = entry.installLocation, !location.isEmpty { result[name] = URL(fileURLWithPath: location) }
         }
         return result
     }

@@ -24,7 +24,10 @@ nonisolated enum SkillMetadataExtractor {
         var i = 1
         while i < lines.count {
             let line = lines[i]
-            if line.trimmingCharacters(in: .whitespaces) == "---" { closed = true; break }
+            if line.trimmingCharacters(in: .whitespaces) == "---" {
+                closed = true
+                break
+            }
             // Top-level keys only: no indentation, not a comment.
             if !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("#"),
                let colon = line.firstIndex(of: ":") {
@@ -51,24 +54,31 @@ nonisolated enum SkillMetadataExtractor {
         for raw in normalizedLines(text) {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#") { continue }
-            if trimmed.hasPrefix("[") { break }  // entered a table — top-level scan done
-            guard let eq = trimmed.range(of: "="),
-                  trimmed[trimmed.startIndex..<eq.lowerBound].trimmingCharacters(in: .whitespaces) == "description"
-            else { continue }
-
-            let value = String(trimmed[eq.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("\"\"\"") {
-                let afterOpen = String(value.dropFirst(3))
-                if let close = afterOpen.range(of: "\"\"\"") {
-                    let inner = String(afterOpen[afterOpen.startIndex..<close.lowerBound])
-                    return inner.isEmpty ? nil : inner
-                }
-                return afterOpen.isEmpty ? nil : afterOpen  // first line of the block
-            }
-            let unquoted = stripQuotes(value)
-            return unquoted.isEmpty ? nil : unquoted
+            if trimmed.hasPrefix("[") { break }
+            guard let rawValue = descriptionValue(from: trimmed) else { continue }
+            return parseTOMLStringValue(rawValue)
         }
         return nil
+    }
+
+    private static func descriptionValue(from line: String) -> String? {
+        guard let equalsRange = line.range(of: "="),
+              line[line.startIndex..<equalsRange.lowerBound].trimmingCharacters(in: .whitespaces) == "description"
+        else { return nil }
+        return String(line[equalsRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func parseTOMLStringValue(_ value: String) -> String? {
+        if value.hasPrefix("\"\"\"") {
+            let afterOpen = String(value.dropFirst(3))
+            if let close = afterOpen.range(of: "\"\"\"") {
+                let inner = String(afterOpen[afterOpen.startIndex..<close.lowerBound])
+                return inner.isEmpty ? nil : inner
+            }
+            return afterOpen.isEmpty ? nil : afterOpen
+        }
+        let unquoted = stripQuotes(value)
+        return unquoted.isEmpty ? nil : unquoted
     }
 
     // MARK: - Helpers
@@ -82,11 +92,11 @@ nonisolated enum SkillMetadataExtractor {
             .components(separatedBy: "\n")
     }
 
-    private static func stripQuotes(_ s: String) -> String {
-        guard s.count >= 2 else { return s }
-        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
-            return String(s.dropFirst().dropLast())
+    private static func stripQuotes(_ text: String) -> String {
+        guard text.count >= 2 else { return text }
+        if (text.hasPrefix("\"") && text.hasSuffix("\"")) || (text.hasPrefix("'") && text.hasSuffix("'")) {
+            return String(text.dropFirst().dropLast())
         }
-        return s
+        return text
     }
 }

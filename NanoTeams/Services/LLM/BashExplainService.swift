@@ -105,11 +105,11 @@ nonisolated enum BashExplainService {
     /// same quote (e.g. a two-sentence reply that quoted each sentence:
     /// `"Lists files." "It only reads."`), the string wasn't simply wrapped, so it's
     /// left intact rather than mangled into `Lists files." "It only reads.`.
-    private static func unwrapQuotes(_ s: String) -> String {
-        guard s.count >= 2, let first = s.first, let last = s.last,
-              (first == "\"" && last == "\"") || (first == "'" && last == "'") else { return s }
-        let inner = s.dropFirst().dropLast()
-        guard !inner.contains(first) else { return s }
+    private static func unwrapQuotes(_ text: String) -> String {
+        guard text.count >= 2, let first = text.first, let last = text.last,
+              (first == "\"" && last == "\"") || (first == "'" && last == "'") else { return text }
+        let inner = text.dropFirst().dropLast()
+        guard !inner.contains(first) else { return text }
         return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

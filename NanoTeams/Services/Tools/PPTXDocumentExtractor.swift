@@ -22,35 +22,42 @@ nonisolated struct PPTXDocumentExtractor: DocumentFormatExtractor {
         var sections: [String] = []
         var capturedError: String?
         for (index, entry) in slideEntries.prefix(DocumentConstants.maxPPTXSlides).enumerated() {
-            let data: Data?
-            do {
-                data = try ZIPReader.readEntry(named: entry, from: url)
-            } catch {
-                capturedError = ToolErrorHandler.classify(error).message
-                continue
-            }
-            guard let slideData = data else { continue }
-            let texts = XMLTextCollector.collect(data: slideData, tagName: "a:t")
-            let joined = texts
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .joined(separator: " ")
-            if !joined.isEmpty {
-                sections.append("**Slide \(index + 1):** \(joined)")
-            }
+            appendSlideSection(
+                entry: entry, slideNumber: index + 1, from: url,
+                into: &sections, capturedError: &capturedError)
         }
+        return finishExtraction(sections: sections, capturedError: capturedError)
+    }
 
+    private func appendSlideSection(
+        entry: String, slideNumber: Int, from url: URL,
+        into sections: inout [String], capturedError: inout String?
+    ) {
+        let slideData: Data?
+        do {
+            slideData = try ZIPReader.readEntry(named: entry, from: url)
+        } catch {
+            capturedError = ToolErrorHandler.classify(error).message
+            return
+        }
+        guard let slideData else { return }
+        let texts = XMLTextCollector.collect(data: slideData, tagName: "a:t")
+        let joined = texts
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: " ")
+        if !joined.isEmpty {
+            sections.append("**Slide \(slideNumber):** \(joined)")
+        }
+    }
+
+    private func finishExtraction(
+        sections: [String], capturedError: String?
+    ) -> DocumentExtractionOutcome {
         if sections.isEmpty {
-            // A slide that could not be read is a failure; slides that read cleanly and hold
-            // no text are an emptiness — but only over the slides themselves, which is all
-            // this reader opens.
-            if let capturedError {
-                return .failure(reason: capturedError)
-            }
+            if let capturedError { return .failure(reason: capturedError) }
             return .empty(reason: "no text content in slides",
                           scope: .mainPartOnly(unread: "speaker notes, slide masters and layouts"))
         }
-        // An unreadable slide alongside readable ones used to vanish entirely — the text
-        // came back as if every slide had been read.
         return .text(sections.joined(separator: "\n\n"),
                      warnings: capturedError.map { ["slide unreadable: \($0)"] } ?? [])
     }
@@ -70,7 +77,10 @@ nonisolated private final class XMLTextCollector: NSObject, XMLParserDelegate {
     private var isInTag = false
     private var buffer = ""
 
-    private init(tagName: String) { self.targetTag = tagName; super.init() }
+    private init(tagName: String) {
+        self.targetTag = tagName
+        super.init()
+    }
 
     static func collect(data: Data, tagName: String) -> [String] {
         let collector = XMLTextCollector(tagName: tagName)
@@ -84,14 +94,20 @@ nonisolated private final class XMLTextCollector: NSObject, XMLParserDelegate {
         _ parser: XMLParser, didStartElement elementName: String,
         namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]
     ) {
-        if elementName == targetTag { isInTag = true; buffer = "" }
+        if elementName == targetTag {
+            isInTag = true
+            buffer = ""
+        }
     }
 
     func parser(
         _ parser: XMLParser, didEndElement elementName: String,
         namespaceURI: String?, qualifiedName: String?
     ) {
-        if elementName == targetTag { texts.append(buffer); isInTag = false }
+        if elementName == targetTag {
+            texts.append(buffer)
+            isInTag = false
+        }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {

@@ -11,12 +11,12 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 inputCard
                 globalContextCard
                 dangerZoneCard
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -67,10 +67,10 @@ struct GeneralSettingsView: View {
     // MARK: - Danger Zone Card
 
     private var dangerZoneCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             MonoLabel(text: "Danger Zone", rule: true)
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 Button("Reset All Application Settings") {
                     isShowingResetAppConfirmation = true
                 }
@@ -80,7 +80,7 @@ struct GeneralSettingsView: View {
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Colors.errorTint)
         }
@@ -110,7 +110,7 @@ struct SettingsToggleRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: icon)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)

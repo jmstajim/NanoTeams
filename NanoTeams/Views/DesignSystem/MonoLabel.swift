@@ -57,14 +57,14 @@ struct PromptMarker: View {
 }
 
 #Preview("MonoLabel") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         MonoLabel(text: "Activity feed")
         MonoLabel(text: "Live", accent: true)
         MonoLabel(text: "Roles", rule: true)
         MonoLabel(text: "run #4", size: .xs)
         HStack { PromptMarker(); Text("describe your task…").font(Typography.termBase).foregroundStyle(Colors.textSecondary) }
     }
-    .padding(Spacing.l)
+    .padding(Spacing.large)
     .frame(width: 360, alignment: .leading)
     .background(Colors.surfaceCard)
     .fontDesign(.monospaced)

@@ -138,18 +138,18 @@ final class SystemTemplatesSectionPinTests: XCTestCase {
         let roleBlock = String(t[t.startIndex..<mechanics.lowerBound])
         let finalBlock = String(t[fr.lowerBound...])
         // ## Role: the positive directive precedes the never-implement constraint.
-        guard let rolePos = roleBlock.range(of: "delegate"),
+        guard let rolePosition = roleBlock.range(of: "delegate"),
               let roleNo = roleBlock.range(of: "never implement") else {
             return XCTFail("## Role must carry both the positive directive and the constraint")
         }
-        XCTAssertLessThan(rolePos.lowerBound, roleNo.lowerBound,
+        XCTAssertLessThan(rolePosition.lowerBound, roleNo.lowerBound,
                           "## Role must LEAD with the positive delegate/steer directive, then never-implement (F2)")
         // ## Final reminder: the positive lead precedes the constraint.
-        guard let frPos = finalBlock.range(of: "Act on"),
+        guard let frPosition = finalBlock.range(of: "Act on"),
               let frNo = finalBlock.range(of: "never implement") else {
             return XCTFail("## Final reminder must carry both the positive lead and the constraint")
         }
-        XCTAssertLessThan(frPos.lowerBound, frNo.lowerBound,
+        XCTAssertLessThan(frPosition.lowerBound, frNo.lowerBound,
                           "## Final reminder must LEAD with the positive act/delegate directive (F2)")
         // F6: reply-format, choice-card, standing-memory, and termination restatement at the tail sink.
         XCTAssertTrue(finalBlock.lowercased().contains("reply concisely"),
@@ -448,12 +448,12 @@ final class SystemTemplatesSectionPinTests: XCTestCase {
             // 1. First section is `## Role`.
             XCTAssertEqual(h2Sections.first, "## Role", "[\(name)] first `## ` section must be `## Role`")
             // 2. `## Conversation mechanics` must appear before `## Guidance`.
-            guard let cmIdx = h2Sections.firstIndex(of: "## Conversation mechanics") else {
+            guard let cmIndex = h2Sections.firstIndex(of: "## Conversation mechanics") else {
                 XCTFail("[\(name)] must contain `## Conversation mechanics` (Liu2024 attention-sink opening)")
                 continue
             }
-            if let guidanceIdx = h2Sections.firstIndex(of: "## Guidance") {
-                XCTAssertTrue(cmIdx < guidanceIdx,
+            if let guidanceIndex = h2Sections.firstIndex(of: "## Guidance") {
+                XCTAssertTrue(cmIndex < guidanceIndex,
                               "[\(name)] `## Conversation mechanics` must precede `## Guidance` "
                                   + "(attention-sink opening slot — Xiao2023streamingllm)")
             }
@@ -461,14 +461,14 @@ final class SystemTemplatesSectionPinTests: XCTestCase {
             //    Templates carry 7-11 `##` sections; floor/3 = 2-3. CM at position 2 or 3 is fine.
             let openingBudget = max(3, h2Sections.count / 3)
             XCTAssertLessThan(
-                cmIdx, openingBudget,
-                "[\(name)] `## Conversation mechanics` at index \(cmIdx) of \(h2Sections.count) sections "
+                cmIndex, openingBudget,
+                "[\(name)] `## Conversation mechanics` at index \(cmIndex) of \(h2Sections.count) sections "
                     + "exceeds opening-third budget (\(openingBudget)). "
                     + "Liu2024: critical info in first ~20-30% — Xiao2023 attention-sinks."
             )
             // 4. If `## Team` is expected, it must sit between `## Role` and `## CM`.
-            if expectsTeam, let teamIdx = h2Sections.firstIndex(of: "## Team") {
-                XCTAssertLessThan(teamIdx, cmIdx, "[\(name)] `## Team` must precede `## Conversation mechanics`")
+            if expectsTeam, let teamIndex = h2Sections.firstIndex(of: "## Team") {
+                XCTAssertLessThan(teamIndex, cmIndex, "[\(name)] `## Team` must precede `## Conversation mechanics`")
             }
         }
     }

@@ -69,8 +69,8 @@ final class ContextBudgetPolicyTests: XCTestCase {
     }
 
     func testEstimate_nilContentMessage_contributesNothing() {
-        let msg = ChatMessage(role: .assistant, content: nil)
-        XCTAssertEqual(ContextBudgetPolicy.estimateTokens(messages: [msg]), 0)
+        let message = ChatMessage(role: .assistant, content: nil)
+        XCTAssertEqual(ContextBudgetPolicy.estimateTokens(messages: [message]), 0)
     }
 
     func testEstimate_sumsEveryMessageBody() {
@@ -171,13 +171,13 @@ final class ContextBudgetPolicyTests: XCTestCase {
     // MARK: - warningMessage
 
     func testWarningMessage_namesModelBothNumbersAndTruncationDirection() {
-        let msg = ContextBudgetPolicy.warningMessage(
+        let message = ContextBudgetPolicy.warningMessage(
             modelName: "qwen3.6:35b", promptTokens: 9000, contextLength: 4096, provider: .ollama, shortening: .workFolderContext)
-        XCTAssertTrue(msg.contains("qwen3.6:35b"))
-        XCTAssertTrue(msg.contains("9000"))
-        XCTAssertTrue(msg.contains("4096"))
+        XCTAssertTrue(message.contains("qwen3.6:35b"))
+        XCTAssertTrue(message.contains("9000"))
+        XCTAssertTrue(message.contains("4096"))
         XCTAssertTrue(
-            msg.lowercased().contains("start"),
+            message.lowercased().contains("start"),
             "which END gets truncated is the whole point — it explains why instructions vanish")
     }
 

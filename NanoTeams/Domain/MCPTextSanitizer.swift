@@ -169,6 +169,80 @@ nonisolated enum MCPTextSanitizer {
 
     private enum TagLayout { case diff, name }
 
+    private struct TagProcessor {
+        let scalars: [Unicode.Scalar]
+        let layout: TagLayout
+        let openingBOMs: Set<Int>
+        let markers: Set<Int>
+        var output = String.UnicodeScalarView()
+        var hadHidden = false
+        /// The input scalar just kept, when a variation selector may attach to it.
+        var selectorBase: Unicode.Scalar?
+
+        mutating func process(_ scalar: Unicode.Scalar, at index: Int) {
+            if handleSpecial(scalar, at: index) { return }
+            if isVariationSelector(scalar) {
+                processVariationSelector(scalar)
+            } else if isJoiner(scalar) {
+                processJoiner(scalar, at: index)
+            } else if isInvisibleInName(scalar) || scalar.properties.isDefaultIgnorableCodePoint {
+                tag(scalar)
+            } else {
+                keep(scalar, isBase: !markers.contains(index))
+            }
+        }
+
+        private mutating func handleSpecial(_ scalar: Unicode.Scalar, at index: Int) -> Bool {
+            switch scalar {
+            case "\u{1B}":
+                hadHidden = true
+                output.append(contentsOf: "<ESC>".unicodeScalars)
+                selectorBase = nil
+                return true
+            case "\n" where layout == .diff, "\t" where layout == .diff:
+                keep(scalar, isBase: false)
+                return true
+            case "\r" where layout == .diff && index + 1 < scalars.count && scalars[index + 1] == "\n":
+                keep(scalar, isBase: false)
+                return true
+            default:
+                return false
+            }
+        }
+
+        private mutating func processVariationSelector(_ scalar: Unicode.Scalar) {
+            if let base = selectorBase, SelectorRule.onePerCharacter.attaches(scalar, to: base) {
+                keep(scalar, isBase: false)
+            } else {
+                tag(scalar)
+            }
+        }
+
+        private mutating func processJoiner(_ scalar: Unicode.Scalar, at index: Int) {
+            if isJoinable(at: index - 1) && isJoinable(at: index + 1) {
+                keep(scalar, isBase: false)
+            } else {
+                tag(scalar)
+            }
+        }
+
+        private func isJoinable(at index: Int) -> Bool {
+            !markers.contains(index) && MCPTextSanitizer.isJoinable(at: index, in: scalars)
+        }
+
+        private mutating func tag(_ scalar: Unicode.Scalar) {
+            hadHidden = true
+            let tag = String(format: scalar.value > 0xFFFF ? "<U+%05X>" : "<U+%04X>", scalar.value)
+            output.append(contentsOf: tag.unicodeScalars)
+            selectorBase = nil
+        }
+
+        fileprivate mutating func keep(_ scalar: Unicode.Scalar, isBase: Bool) {
+            output.append(scalar)
+            selectorBase = isBase ? scalar : nil
+        }
+    }
+
     private static func tagged(_ text: String, layout: TagLayout) -> DiffSanitizationResult {
         let scalars = Array(text.unicodeScalars)
         let openingBOMs = layout == .diff ? fileOpeningBOMs(in: scalars) : []
@@ -177,91 +251,70 @@ nonisolated enum MCPTextSanitizer {
         let markers: Set<Int> = layout == .diff
             ? Set(scalars.indices.filter { $0 == 0 || scalars[$0 - 1] == "\n" })
             : []
-        func joinable(_ index: Int) -> Bool {
-            !markers.contains(index) && isJoinable(at: index, in: scalars)
-        }
-        var out = String.UnicodeScalarView()
-        var hadHidden = false
-        /// The input scalar just kept, when a variation selector may attach to it.
-        var selectorBase: Unicode.Scalar?
-
-        func tag(_ scalar: Unicode.Scalar) {
-            hadHidden = true
-            let tag = String(format: scalar.value > 0xFFFF ? "<U+%05X>" : "<U+%04X>", scalar.value)
-            out.append(contentsOf: tag.unicodeScalars)
-            selectorBase = nil
-        }
-        func keep(_ scalar: Unicode.Scalar, base: Bool) {
-            out.append(scalar)
-            selectorBase = base ? scalar : nil
-        }
-
+        var processor = TagProcessor(
+            scalars: scalars, layout: layout, openingBOMs: openingBOMs, markers: markers
+        )
         for (index, scalar) in scalars.enumerated() {
             switch scalar {
-            case "\u{1B}":
-                hadHidden = true
-                out.append(contentsOf: "<ESC>".unicodeScalars)
-                selectorBase = nil
-            case "\n" where layout == .diff, "\t" where layout == .diff:
-                keep(scalar, base: false)
-            case "\r" where layout == .diff && index + 1 < scalars.count && scalars[index + 1] == "\n":
-                keep(scalar, base: false)
             case "\u{FEFF}" where openingBOMs.contains(index):
-                keep(scalar, base: false)
+                processor.keep(scalar, isBase: false)
             default:
-                if isVariationSelector(scalar) {
-                    if let base = selectorBase, SelectorRule.onePerCharacter.attaches(scalar, to: base) {
-                        keep(scalar, base: false)
-                    } else {
-                        tag(scalar)
-                    }
-                } else if isJoiner(scalar) {
-                    if joinable(index - 1) && joinable(index + 1) {
-                        keep(scalar, base: false)
-                    } else {
-                        tag(scalar)
-                    }
-                } else if isInvisibleInName(scalar) || scalar.properties.isDefaultIgnorableCodePoint {
-                    tag(scalar)
-                } else {
-                    keep(scalar, base: !markers.contains(index))
-                }
+                processor.process(scalar, at: index)
             }
         }
-        return DiffSanitizationResult(text: String(out), hadStripped: hadHidden)
+        return DiffSanitizationResult(text: String(processor.output), hadStripped: processor.hadHidden)
     }
 
-    /// The indices of a BOM that opens a file in a unified diff: the first scalar after the
-    /// marker of the first content line of a hunk that starts at line 1 of that side.
-    private static func fileOpeningBOMs(in scalars: [Unicode.Scalar]) -> Set<Int> {
+    private struct BOMScanState {
         var allowed = Set<Int>()
         var oldOpens = false
         var newOpens = false
-        var lineStart = 0
-        while lineStart < scalars.count {
-            var lineEnd = lineStart
-            while lineEnd < scalars.count && scalars[lineEnd] != "\n" { lineEnd += 1 }
-            let marker = scalars[lineStart]
-            let line = String(String.UnicodeScalarView(scalars[lineStart..<lineEnd]))
+
+        mutating func processLine(in scalars: [Unicode.Scalar], start: Int, end: Int) {
+            let marker = scalars[start]
+            let line = String(String.UnicodeScalarView(scalars[start..<end]))
             if line.hasPrefix("@@ -") {
                 let starts = hunkStarts(line)
                 oldOpens = starts.old == 1
                 newOpens = starts.new == 1
             } else if marker == "+" || marker == "-" || marker == " " {
-                let opens = (marker == "+" && newOpens) || (marker == "-" && oldOpens)
-                    || (marker == " " && oldOpens && newOpens)
-                if opens, lineStart + 1 < lineEnd, scalars[lineStart + 1] == "\u{FEFF}" {
-                    allowed.insert(lineStart + 1)
-                }
-                if marker != "-" { newOpens = false }
-                if marker != "+" { oldOpens = false }
+                processDiffLine(marker: marker, in: scalars, start: start, end: end)
             } else if marker != "\\" {
                 oldOpens = false
                 newOpens = false
             }
+        }
+
+        private mutating func processDiffLine(
+            marker: Unicode.Scalar, in scalars: [Unicode.Scalar], start: Int, end: Int
+        ) {
+            if isOpeningLine(marker: marker), start + 1 < end, scalars[start + 1] == "\u{FEFF}" {
+                allowed.insert(start + 1)
+            }
+            if marker != "-" { newOpens = false }
+            if marker != "+" { oldOpens = false }
+        }
+
+        private func isOpeningLine(marker: Unicode.Scalar) -> Bool {
+            switch marker {
+            case "+": newOpens
+            case "-": oldOpens
+            default: oldOpens && newOpens
+            }
+        }
+    }
+
+    /// The indices of a BOM that opens a file in a unified diff: the first scalar after the
+    /// marker of the first content line of a hunk that starts at line 1 of that side.
+    private static func fileOpeningBOMs(in scalars: [Unicode.Scalar]) -> Set<Int> {
+        var state = BOMScanState()
+        var lineStart = 0
+        while lineStart < scalars.count {
+            let lineEnd = scalars[lineStart...].firstIndex(of: "\n") ?? scalars.count
+            state.processLine(in: scalars, start: lineStart, end: lineEnd)
             lineStart = lineEnd + 1
         }
-        return allowed
+        return state.allowed
     }
 
     /// The old and new start lines of a hunk header `@@ -a[,b] +c[,d] @@`.
@@ -380,30 +433,50 @@ nonisolated enum MCPTextSanitizer {
         var previous: Unicode.Scalar?
         for scalar in text.unicodeScalars {
             defer { previous = scalar }
-            let isBreak = scalar == "\n" || scalar == "\r" || scalar == "\t"
-                || scalar == "\u{2028}" || scalar == "\u{2029}"
-            if isBreak {
-                switch layout {
-                case .document:
-                    display.unicodeScalars.append(scalar)
-                    continue
-                case .appLaidOut where scalar == "\n":
-                    display.unicodeScalars.append(scalar)
-                    continue
-                case .appLaidOut:
-                    hadHidden = true
-                case .singleLine:
-                    break
-                }
-            } else if isHidden(scalar, after: previous) {
-                hadHidden = true
-            } else {
+            if shouldKeepScalar(scalar, after: previous, layout: layout, hadHidden: &hadHidden) {
                 display.unicodeScalars.append(scalar)
-                continue
+            } else {
+                display += String(format: "\\u{%04X}", scalar.value)
             }
-            display += String(format: "\\u{%04X}", scalar.value)
         }
         return EscapedText(display: display, hadHidden: hadHidden)
+    }
+
+    private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "\n" || scalar == "\r" || scalar == "\t"
+            || scalar == "\u{2028}" || scalar == "\u{2029}"
+    }
+
+    private static func shouldKeepScalar(
+        _ scalar: Unicode.Scalar,
+        after previous: Unicode.Scalar?,
+        layout: Layout,
+        hadHidden: inout Bool
+    ) -> Bool {
+        if isLineBreak(scalar) {
+            return shouldKeepBreak(scalar, layout: layout, hadHidden: &hadHidden)
+        }
+        if isHidden(scalar, after: previous) {
+            hadHidden = true
+            return false
+        }
+        return true
+    }
+
+    private static func shouldKeepBreak(
+        _ scalar: Unicode.Scalar, layout: Layout, hadHidden: inout Bool
+    ) -> Bool {
+        switch layout {
+        case .document:
+            return true
+        case .appLaidOut where scalar == "\n":
+            return true
+        case .appLaidOut:
+            hadHidden = true
+            return false
+        case .singleLine:
+            return false
+        }
     }
 
     /// A server string printed INSIDE app text — a tool's name in a Settings row, in a
@@ -522,26 +595,34 @@ nonisolated enum MCPTextSanitizer {
         guard introducer < scalars.count else { return introducer }
         switch scalars[introducer] {
         case "[":
-            var index = introducer + 1
-            while index < scalars.count, (0x20...0x3F).contains(scalars[index].value) { index += 1 }
-            if index < scalars.count, (0x40...0x7E).contains(scalars[index].value) { index += 1 }
-            return index
+            return endOfCSI(in: scalars, startingAt: introducer + 1)
         case "]":
-            var index = introducer + 1
-            while index < scalars.count {
-                let scalar = scalars[index]
-                if scalar == "\u{07}" { return index + 1 }
-                if scalar == "\u{1B}" {
-                    let isTerminator = index + 1 < scalars.count && scalars[index + 1] == "\\"
-                    return isTerminator ? index + 2 : index
-                }
-                guard (0x20...0x7E).contains(scalar.value) else { return index }
-                index += 1
-            }
-            return index
+            return endOfOSC(in: scalars, startingAt: introducer + 1)
         default:
             return introducer
         }
+    }
+
+    private static func endOfCSI(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int {
+        var index = start
+        while index < scalars.count, (0x20...0x3F).contains(scalars[index].value) { index += 1 }
+        if index < scalars.count, (0x40...0x7E).contains(scalars[index].value) { index += 1 }
+        return index
+    }
+
+    private static func endOfOSC(in scalars: [Unicode.Scalar], startingAt start: Int) -> Int {
+        var index = start
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar == "\u{07}" { return index + 1 }
+            if scalar == "\u{1B}" {
+                let isTerminator = index + 1 < scalars.count && scalars[index + 1] == "\\"
+                return isTerminator ? index + 2 : index
+            }
+            guard (0x20...0x7E).contains(scalar.value) else { return index }
+            index += 1
+        }
+        return index
     }
 
     // MARK: - Classification

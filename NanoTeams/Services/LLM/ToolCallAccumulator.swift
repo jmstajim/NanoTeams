@@ -28,25 +28,31 @@ nonisolated struct ToolCallAccumulator {
         mutating func advanceJSONObjectState(with delta: String) {
             for byte in delta.utf8 {
                 if inString {
-                    if escaped {
-                        escaped = false
-                    } else if byte == 0x5C { // '\'
-                        escaped = true
-                    } else if byte == 0x22 { // '"'
-                        inString = false
-                    }
+                    advanceByteInString(byte)
                 } else {
-                    if byte == 0x22 { // '"'
-                        inString = true
-                    } else if byte == 0x7B { // '{'
-                        if braceDepth >= 0 {
-                            braceDepth += 1
-                            hasOpenedObject = true
-                        }
-                    } else if byte == 0x7D { // '}'
-                        braceDepth -= 1
-                    }
+                    advanceByteOutsideString(byte)
                 }
+            }
+        }
+
+        private mutating func advanceByteInString(_ byte: UInt8) {
+            if escaped {
+                escaped = false
+            } else if byte == 0x5C {
+                escaped = true
+            } else if byte == 0x22 {
+                inString = false
+            }
+        }
+
+        private mutating func advanceByteOutsideString(_ byte: UInt8) {
+            if byte == 0x22 {
+                inString = true
+            } else if byte == 0x7B, braceDepth >= 0 {
+                braceDepth += 1
+                hasOpenedObject = true
+            } else if byte == 0x7D {
+                braceDepth -= 1
             }
         }
     }
@@ -68,13 +74,13 @@ nonisolated struct ToolCallAccumulator {
     /// that, because it is the same class as `StreamingPreviewManager.append`.
     mutating func absorb(_ deltas: [StreamEvent.ToolCallDelta]) {
         for delta in deltas {
-            let idx = delta.index ?? 0
+            let index = delta.index ?? 0
             // `removeValue`, not a plain subscript READ: taking the partial out drops the
             // dictionary's reference to its `arguments` buffer, so the `+=` below is
             // uniquely referenced and appends in place. Reading a copy while the
             // dictionary still holds one — the shape that stood here — made every delta
             // reallocate and memcpy the whole accumulated blob.
-            var partial = callsByIndex.removeValue(forKey: idx)
+            var partial = callsByIndex.removeValue(forKey: index)
                 ?? Partial(providerID: nil, name: "", arguments: "")
 
             if let id = delta.id, !id.isEmpty {
@@ -91,7 +97,7 @@ nonisolated struct ToolCallAccumulator {
                 partial.advanceJSONObjectState(with: args)
             }
 
-            callsByIndex[idx] = partial
+            callsByIndex[index] = partial
         }
     }
 
@@ -106,7 +112,7 @@ nonisolated struct ToolCallAccumulator {
     var hasRawDuplicate: Bool {
         guard callsByIndex.count >= 2 else { return false }
         var seen: [String: [Int]] = [:]
-        for (idx, partial) in callsByIndex {
+        for (index, partial) in callsByIndex {
             guard partial.isClosedObject else { continue }
             let name = partial.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
@@ -115,7 +121,7 @@ nonisolated struct ToolCallAccumulator {
                 where callsByIndex[other]?.arguments == partial.arguments {
                 return true
             }
-            seen[key, default: []].append(idx)
+            seen[key, default: []].append(index)
         }
         return false
     }

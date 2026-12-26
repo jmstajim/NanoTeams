@@ -191,7 +191,7 @@ final class AXInspectorGeometryRoundTripTests: XCTestCase {
                     continue
                 }
                 let centre = AccessibilityInspector.clampedCenter(
-                    x: mapped.x, y: mapped.y, w: mapped.w, h: mapped.h,
+                    x: mapped.x, y: mapped.y, width: mapped.w, height: mapped.h,
                     pixelWidth: setup.pxW, pixelHeight: setup.pxH)
 
                 // The advertised centre must itself be a clickable pixel of the image, or the
@@ -254,7 +254,7 @@ final class AXInspectorGeometryRoundTripTests: XCTestCase {
             return XCTFail("a partially visible element must be advertised")
         }
         let centre = AccessibilityInspector.clampedCenter(
-            x: mapped.x, y: mapped.y, w: mapped.w, h: mapped.h,
+            x: mapped.x, y: mapped.y, width: mapped.w, height: mapped.h,
             pixelWidth: 500, pixelHeight: 500)
         XCTAssertTrue((0..<500).contains(centre.cx))
         XCTAssertTrue((0..<500).contains(centre.cy))
@@ -434,8 +434,8 @@ final class AXInspectorCollectionGuardTests: XCTestCase {
             ("zero region height", request(regionHeightPt: 0)),
             ("negative region height", request(regionHeightPt: -5)),
         ]
-        for (name, req) in cases {
-            let result = await AccessibilityInspector.collectElements(req)
+        for (name, request) in cases {
+            let result = await AccessibilityInspector.collectElements(request)
             XCTAssertTrue(result.elements.isEmpty, name)
             XCTAssertEqual(result.totalAfterDedup, 0, name)
             XCTAssertTrue(result.warnings.isEmpty, "\(name): a rejected request has nothing to warn about")

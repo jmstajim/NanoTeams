@@ -353,16 +353,16 @@ final class TeamMeetingExtendedTests: XCTestCase {
 
         XCTAssertEqual(decoded.messages.count, 2)
 
-        let msg0 = decoded.messages[0]
-        XCTAssertEqual(msg0.thinking, "The architecture has some issues I should mention")
-        XCTAssertEqual(msg0.toolSummaries?.count, 2)
-        XCTAssertEqual(msg0.toolSummaries?[0].toolName, "read_file")
-        XCTAssertEqual(msg0.toolSummaries?[1].toolName, "list_files")
-        XCTAssertFalse(msg0.toolSummaries?[0].isError ?? true)
+        let message0 = decoded.messages[0]
+        XCTAssertEqual(message0.thinking, "The architecture has some issues I should mention")
+        XCTAssertEqual(message0.toolSummaries?.count, 2)
+        XCTAssertEqual(message0.toolSummaries?[0].toolName, "read_file")
+        XCTAssertEqual(message0.toolSummaries?[1].toolName, "list_files")
+        XCTAssertFalse(message0.toolSummaries?[0].isError ?? true)
 
-        let msg1 = decoded.messages[1]
-        XCTAssertNil(msg1.thinking)
-        XCTAssertNil(msg1.toolSummaries)
+        let message1 = decoded.messages[1]
+        XCTAssertNil(message1.thinking)
+        XCTAssertNil(message1.toolSummaries)
     }
 
     // MARK: - Helpers

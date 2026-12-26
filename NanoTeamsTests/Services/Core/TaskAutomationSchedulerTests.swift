@@ -602,8 +602,8 @@ final class TaskAutomationSchedulerTests: NTMSOrchestratorTestBase, @unchecked S
             )]
         }
         sut.engineState[taskID] = .needsSupervisorInput
-        let msg = QuickCaptureFormState.QueuedChatMessage(text: "stale feedback", attachments: [], clippedTexts: [])!
-        formState.appendQueuedMessage(msg, for: taskID)
+        let message = QuickCaptureFormState.QueuedChatMessage(text: "stale feedback", attachments: [], clippedTexts: [])!
+        formState.appendQueuedMessage(message, for: taskID)
         XCTAssertTrue(formState.hasQueuedMessage(for: taskID), "sanity: message queued")
 
         await sut.evaluateDueRecurrences(now: now)
@@ -934,5 +934,43 @@ final class TaskAutomationSchedulerTests: NTMSOrchestratorTestBase, @unchecked S
 
         XCTAssertEqual(recurring.map(\.id), [recID], "only a task with a live next-fire is in the recurring filter")
         XCTAssertFalse(recurring.contains { $0.id == plainID }, "a non-recurring task is excluded")
+    }
+
+    func testRunTimeout_timedOutWithoutStoredLimit_doesNotReArm() async {
+        await sut.openWorkFolder(tempDir)
+        let taskID = await sut.createTask(title: "Timed", supervisorTask: "x")!
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        await sut.mutateTask(taskID: taskID) { task in
+            task.runTimeoutSeconds = 120
+            var run = Run(
+                id: 0,
+                createdAt: now.addingTimeInterval(-300),
+                steps: [StepExecution(id: "a", role: .softwareEngineer, title: "A", status: .running)],
+                roleStatuses: ["a": .working],
+                timedOutAt: now.addingTimeInterval(-60)
+            )
+            run.timedOutAtLimit = nil
+            task.runs = [run]
+        }
+        sut.engineState[taskID] = .running
+
+        await sut.evaluateRunTimeouts(now: now)
+
+        XCTAssertEqual(sut.loadedTask(taskID)?.runs.last?.timedOutAt, now.addingTimeInterval(-60))
+    }
+
+    func testEvictIfReclaimable_withoutPrecomputedProtectedDescendants_protectsActiveDescendant() async {
+        await sut.openWorkFolder(tempDir)
+        let parentID = await sut.createTask(title: "Parent", supervisorTask: "x", makeActive: true)!
+        let childID = await sut.createDelegatedTask(
+            parentTaskID: parentID, parentRoleID: "swe", title: "Child",
+            supervisorTask: "sub", preferredTeamID: nil, depth: 1
+        )!
+        await sut.ensureTaskLoaded(childID)
+
+        let result = sut.evictIfReclaimable(childID, protectedDescendants: nil, within: sut.currentFolderLifecycle)
+
+        XCTAssertNil(result)
+        XCTAssertNotNil(sut.loadedTask(childID))
     }
 }

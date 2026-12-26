@@ -51,39 +51,53 @@ nonisolated enum EnclosingRepositoryIgnoreRules {
     }
 
     static func translateLine(_ rawLine: String, relative: [String]) -> [String] {
+        guard let parsed = parseIgnorePattern(rawLine) else { return [] }
+        let prefix = parsed.isNegated ? "!" : ""
+        let suffix = parsed.isDirectoryOnly ? "/" : ""
+        guard parsed.pattern.contains("/") else {
+            // `*` (or `**`) alone matches every name at every depth: the whole folder — as a
+            // dotfiles repository in the home directory writes it (`*`, then `!.zshrc` …).
+            return isWholeFolder([parsed.pattern]) && !parsed.isNegated ? [] : [prefix + parsed.pattern + suffix]
+        }
+        return expandSlashPattern(parsed.pattern, relative: relative, prefix: prefix, suffix: suffix)
+    }
+
+    private static func parseIgnorePattern(
+        _ rawLine: String
+    ) -> (pattern: String, isNegated: Bool, isDirectoryOnly: Bool)? {
         var line = rawLine
         if line.hasSuffix("\r") { line.removeLast() }
         line = trimmingUnescapedTrailingSpaces(line)
-        if line.isEmpty || line.hasPrefix("#") { return [] }
-
-        var negated = false
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        var isNegated = false
         if line.hasPrefix("!") {
-            negated = true
+            isNegated = true
             line.removeFirst()
         }
-        var directoryOnly = false
+        var isDirectoryOnly = false
         if line.hasSuffix("/") && !line.hasSuffix("\\/") {
-            directoryOnly = true
+            isDirectoryOnly = true
             line.removeLast()
         }
-        guard !line.isEmpty else { return [] }
+        guard !line.isEmpty else { return nil }
+        return (line, isNegated, isDirectoryOnly)
+    }
 
-        let prefix = negated ? "!" : ""
-        let suffix = directoryOnly ? "/" : ""
-        guard line.contains("/") else {
-            // `*` (or `**`) alone matches every name at every depth: the whole folder — as a
-            // dotfiles repository in the home directory writes it (`*`, then `!.zshrc` …).
-            return isWholeFolder([line]) && !negated ? [] : [prefix + line + suffix]
-        }
-        if line.hasPrefix("/") { line.removeFirst() }
-        let components = line.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    private static func expandSlashPattern(
+        _ rawPattern: String,
+        relative: [String],
+        prefix: String,
+        suffix: String
+    ) -> [String] {
+        let pattern = rawPattern.hasPrefix("/") ? String(rawPattern.dropFirst()) : rawPattern
+        let components = pattern.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         var seen = Set<[String]>()
-        var out: [String] = []
+        var output: [String] = []
         for remainder in remainders(of: components, from: 0, consuming: relative, at: 0)
             where !remainder.isEmpty && !isWholeFolder(remainder) && seen.insert(remainder).inserted {
-            out.append(prefix + "/" + remainder.joined(separator: "/") + suffix)
+            output.append(prefix + "/" + remainder.joined(separator: "/") + suffix)
         }
-        return out
+        return output
     }
 
     /// What is left of `pattern[pi...]` once it has matched every component of `path[ri...]`.
@@ -96,11 +110,11 @@ nonisolated enum EnclosingRepositoryIgnoreRules {
             return remainders(of: pattern, from: pi + 1, consuming: path, at: ri)
                 + remainders(of: pattern, from: pi, consuming: path, at: ri + 1)
         }
-        guard componentMatches(pattern[pi], path[ri]) else { return [] }
+        guard componentMatches(glob: pattern[pi], name: path[ri]) else { return [] }
         return remainders(of: pattern, from: pi + 1, consuming: path, at: ri + 1)
     }
 
-    private static func componentMatches(_ glob: String, _ name: String) -> Bool {
+    private static func componentMatches(glob: String, name: String) -> Bool {
         fnmatch(glob, name, 0) == 0
     }
 

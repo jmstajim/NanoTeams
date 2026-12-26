@@ -24,6 +24,16 @@ nonisolated struct ThinkTagSplitter {
     struct Output: Equatable {
         var content: String = ""
         var thinking: String = ""
+
+        func routeEvents<Event>(
+            thinking: (String) -> Event,
+            content: (String) -> Event
+        ) -> [Event] {
+            var events: [Event] = []
+            if !self.thinking.isEmpty { events.append(thinking(self.thinking)) }
+            if !self.content.isEmpty { events.append(content(self.content)) }
+            return events
+        }
     }
 
     private static let openTag = "<think>"
@@ -105,10 +115,10 @@ nonisolated struct ThinkTagSplitter {
 
     /// Length of the longest suffix of `s` that is a proper prefix of `tag`.
     private func trailingPrefixLength(of tag: String, in s: String) -> Int {
-        let maxLen = min(tag.count - 1, s.count)
-        guard maxLen > 0 else { return 0 }
-        for len in stride(from: maxLen, through: 1, by: -1) {
-            if tag.hasPrefix(s.suffix(len)) { return len }
+        let maxLength = min(tag.count - 1, s.count)
+        guard maxLength > 0 else { return 0 }
+        for length in stride(from: maxLength, through: 1, by: -1) {
+            if tag.hasPrefix(s.suffix(length)) { return length }
         }
         return 0
     }

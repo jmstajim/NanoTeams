@@ -232,19 +232,19 @@ nonisolated enum MCPSchemaProjection {
         exclusiveKey: String,
         isLower: Bool
     ) -> MCPNumericBound? {
-        if let excVal = numberValue(of: object[exclusiveKey]) {
-            if let incVal = numberValue(of: object[inclusiveKey]) {
-                let exclusiveTighter = isLower ? (excVal >= incVal) : (excVal <= incVal)
+        if let exclusiveValue = numberValue(of: object[exclusiveKey]) {
+            if let inclusiveValue = numberValue(of: object[inclusiveKey]) {
+                let exclusiveTighter = isLower ? (exclusiveValue >= inclusiveValue) : (exclusiveValue <= inclusiveValue)
                 if exclusiveTighter {
-                    return MCPNumericBound(value: excVal, isExclusive: true)
+                    return MCPNumericBound(value: exclusiveValue, isExclusive: true)
                 }
-                return MCPNumericBound(value: incVal, isExclusive: false)
+                return MCPNumericBound(value: inclusiveValue, isExclusive: false)
             }
-            return MCPNumericBound(value: excVal, isExclusive: true)
+            return MCPNumericBound(value: exclusiveValue, isExclusive: true)
         }
-        if let incVal = numberValue(of: object[inclusiveKey]) {
+        if let inclusiveValue = numberValue(of: object[inclusiveKey]) {
             let draft04Exclusive = object[exclusiveKey]?.boolValue == true
-            return MCPNumericBound(value: incVal, isExclusive: draft04Exclusive)
+            return MCPNumericBound(value: inclusiveValue, isExclusive: draft04Exclusive)
         }
         return nil
     }
@@ -277,32 +277,12 @@ nonisolated enum MCPSchemaProjection {
 
         switch type {
         case "object":
-            let nested = object["properties"]?.objectValue ?? [:]
-            if !nested.isEmpty, let leaves = try scalarLeaves(of: nested, resolver: resolver) {
-                properties = leaves
-                required = try requiredNames(of: object)
-                if required?.isEmpty == true { required = nil }
-            } else if !nested.isEmpty {
-                // Deeper than `JSONSchemaLeaf` can hold: the shape goes into the text, which
-                // is the licensed carrier for exactly this case.
-                notes.append("shape: " + (try shapeSummary(of: flattened, resolver: resolver, depth: 0)))
-            }
+            let details = try projectObjectDetails(
+                object: object, flattened: flattened, resolver: resolver, notes: &notes)
+            properties = details.properties
+            required = details.required
         case "array":
-            if let rawItems = object["items"] {
-                let flattenedItems = try resolver.flatten(rawItems, depth: 0)
-                var itemNotes: [String] = []
-                let itemObject = flattenedItems.objectValue ?? [:]
-                let itemType = resolvedType(of: itemObject, notes: &itemNotes)
-                let itemDescription = descriptionText(of: itemObject)
-                if itemType == "object" || itemType == "array" {
-                    let summary = try shapeSummary(of: flattenedItems, resolver: resolver, depth: 0)
-                    notes.append("each item — " + summary)
-                }
-                items = JSONSchemaLeaf(
-                    type: itemType,
-                    description: joined(itemDescription, itemNotes),
-                    enumValues: enumStrings(of: itemObject))
-            }
+            items = try projectArrayItems(object: object, resolver: resolver, notes: &notes)
         default:
             break
         }
@@ -317,6 +297,45 @@ nonisolated enum MCPSchemaProjection {
             required: required,
             items: items,
             enumValues: enumStrings(of: object))
+    }
+
+    private static func projectObjectDetails(
+        object: [String: JSONValue],
+        flattened: JSONValue,
+        resolver: RefResolver,
+        notes: inout [String]
+    ) throws(MCPSchemaProjectionError) -> (properties: [String: JSONSchemaLeaf]?, required: [String]?) {
+        let nested = object["properties"]?.objectValue ?? [:]
+        guard !nested.isEmpty else { return (nil, nil) }
+        guard let leaves = try scalarLeaves(of: nested, resolver: resolver) else {
+            // Deeper than `JSONSchemaLeaf` can hold: the shape goes into the text, which
+            // is the licensed carrier for exactly this case.
+            notes.append("shape: " + (try shapeSummary(of: flattened, resolver: resolver, depth: 0)))
+            return (nil, nil)
+        }
+        let names = try requiredNames(of: object)
+        return (leaves, names.isEmpty ? nil : names)
+    }
+
+    private static func projectArrayItems(
+        object: [String: JSONValue],
+        resolver: RefResolver,
+        notes: inout [String]
+    ) throws(MCPSchemaProjectionError) -> JSONSchemaLeaf? {
+        guard let rawItems = object["items"] else { return nil }
+        let flattenedItems = try resolver.flatten(rawItems, depth: 0)
+        var itemNotes: [String] = []
+        let itemObject = flattenedItems.objectValue ?? [:]
+        let itemType = resolvedType(of: itemObject, notes: &itemNotes)
+        let itemDescription = descriptionText(of: itemObject)
+        if itemType == "object" || itemType == "array" {
+            let summary = try shapeSummary(of: flattenedItems, resolver: resolver, depth: 0)
+            notes.append("each item — " + summary)
+        }
+        return JSONSchemaLeaf(
+            type: itemType,
+            description: joined(itemDescription, itemNotes),
+            enumValues: enumStrings(of: itemObject))
     }
 
     /// The nested object's members as leaves, or `nil` when any member is itself a
@@ -364,25 +383,10 @@ nonisolated enum MCPSchemaProjection {
     /// police — otherwise the first non-null option, with the alternatives named in the text
     /// so the model is not told a half-truth.
     private static func resolvedType(of object: [String: JSONValue], notes: inout [String]) -> String {
-        var names = typeNames(of: object)
-        if names.isEmpty {
-            for keyword in ["anyOf", "oneOf"] {
-                guard let branches = object[keyword]?.arrayValue else { continue }
-                names = branches.flatMap { typeNames(of: $0.objectValue ?? [:]) }
-                if !names.isEmpty { break }
-            }
+        let names = declaredOrComposedTypeNames(of: object)
+        guard !names.isEmpty else {
+            return inferredTypeWithoutDeclaration(of: object)
         }
-        if names.isEmpty {
-            // No type at all: infer from the keywords present, then fall back to the shape
-            // `tools/call` can always carry.
-            if object["properties"] != nil { return "object" }
-            if object["items"] != nil { return "array" }
-            if let values = object["enum"]?.arrayValue, values.allSatisfy({ $0.stringValue != nil }) {
-                return "string"
-            }
-            return "string"
-        }
-
         let nonNull = names.filter { $0 != "null" }
         if names.contains("null") { notes.append("may be null") }
         guard !nonNull.isEmpty else { return "string" }
@@ -391,6 +395,28 @@ nonisolated enum MCPSchemaProjection {
             if nonNull.contains("string") { return "string" }
         }
         return nonNull[0]
+    }
+
+    private static func declaredOrComposedTypeNames(of object: [String: JSONValue]) -> [String] {
+        let direct = typeNames(of: object)
+        if !direct.isEmpty { return direct }
+        for keyword in ["anyOf", "oneOf"] {
+            guard let branches = object[keyword]?.arrayValue else { continue }
+            let names = branches.flatMap { typeNames(of: $0.objectValue ?? [:]) }
+            if !names.isEmpty { return names }
+        }
+        return []
+    }
+
+    private static func inferredTypeWithoutDeclaration(of object: [String: JSONValue]) -> String {
+        // No type at all: infer from the keywords present, then fall back to the shape
+        // `tools/call` can always carry.
+        if object["properties"] != nil { return "object" }
+        if object["items"] != nil { return "array" }
+        if let values = object["enum"]?.arrayValue, values.allSatisfy({ $0.stringValue != nil }) {
+            return "string"
+        }
+        return "string"
     }
 
     // MARK: - Text
@@ -497,22 +523,28 @@ nonisolated enum MCPSchemaProjection {
 
         switch type {
         case "object":
-            let properties = object["properties"]?.objectValue ?? [:]
-            guard !properties.isEmpty, depth < maxShapeDepth else { return "object" }
-            let required = Set((object["required"]?.arrayValue ?? []).compactMap(\.stringValue))
-            var pieces: [String] = []
-            for key in properties.keys.sorted() {
-                guard let value = properties[key] else { continue }
-                let inner = try shapeSummary(of: value, resolver: resolver, depth: depth + 1)
-                pieces.append("\(try printableName(key))\(required.contains(key) ? "*" : ""): \(inner)")
-            }
-            return "{" + pieces.joined(separator: ", ") + "}"
+            return try objectShapeSummary(of: object, resolver: resolver, depth: depth)
         case "array":
             guard depth < maxShapeDepth, let items = object["items"] else { return "array" }
             return "array of " + (try shapeSummary(of: items, resolver: resolver, depth: depth + 1))
         default:
             return type
         }
+    }
+
+    private static func objectShapeSummary(
+        of object: [String: JSONValue], resolver: RefResolver, depth: Int
+    ) throws(MCPSchemaProjectionError) -> String {
+        let properties = object["properties"]?.objectValue ?? [:]
+        guard !properties.isEmpty, depth < maxShapeDepth else { return "object" }
+        let required = Set((object["required"]?.arrayValue ?? []).compactMap(\.stringValue))
+        var pieces: [String] = []
+        for key in properties.keys.sorted() {
+            guard let value = properties[key] else { continue }
+            let inner = try shapeSummary(of: value, resolver: resolver, depth: depth + 1)
+            pieces.append("\(try printableName(key))\(required.contains(key) ? "*" : ""): \(inner)")
+        }
+        return "{" + pieces.joined(separator: ", ") + "}"
     }
 
     // MARK: - Dialect

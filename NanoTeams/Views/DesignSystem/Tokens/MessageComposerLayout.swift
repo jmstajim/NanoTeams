@@ -42,7 +42,7 @@ nonisolated enum MessageComposerLayout {
     /// The composer action bar's icon cell — `+`, `/`, gear, improve, revert, dictate
     /// and send all measure exactly this, via `ComposerIconButtonStyle`.
     ///
-    /// A named constant rather than `Spacing` arithmetic, though `Spacing.l + Spacing.s`
+    /// A named constant rather than `Spacing` arithmetic, though `Spacing.large + Spacing.small`
     /// would give 28 and `Spacing.xl` is 24. `NavbarIconButtonStyle` derives its 28 from
     /// `.terminalSecondary`'s `minHeight` because baseline parity with that button is a
     /// stated constraint in the navbar row; the composer bar sits under a text field with

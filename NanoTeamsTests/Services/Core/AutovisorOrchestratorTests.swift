@@ -12,9 +12,9 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// the manager, without enabling the feature (so no engine/LLM is started).
     private func pinManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
-        return mgrID
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
+        return managerID
     }
 
     private var taskCount: Int { sut.snapshot?.tasksIndex.tasks.count ?? 0 }
@@ -22,10 +22,10 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     // MARK: - T1: self-guard
 
     func testSelfGuard_refusesActionOnOwnTask() async {
-        let mgrID = await pinManager()
-        let r = await sut.performAutovisorAction(.controlTask(taskID: mgrID, verb: .pause))
+        let managerID = await pinManager()
+        let r = await sut.performAutovisorAction(.controlTask(taskID: managerID, verb: .pause))
         XCTAssertFalse(r.ok, "the manager must never act on its own task")
-        XCTAssertTrue(r.message.contains("#\(mgrID)"))
+        XCTAssertTrue(r.message.contains("#\(managerID)"))
     }
 
     func testSelfGuard_allowsActionOnOtherTask() async {
@@ -104,7 +104,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// the goal is already configured). These two must disagree here; that's exactly
     /// why the old single predicate was split.
     func testDisabledManagerWithRealGoal_showsSetupPaneButPillStillEnablesDirectly() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         await sut.mutateWorkFolder {
             $0.settings.autovisorGoal = "Keep the test suite green and report regressions."
             $0.settings.autovisorEnabled = true   // direct write: no engine, no LM Studio
@@ -114,7 +114,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         let disabled = await sut.setAutovisorEnabled(false)
         XCTAssertTrue(disabled)
 
-        XCTAssertEqual(sut.autovisorTaskID, mgrID, "disable keeps the manager task — only Delete clears it")
+        XCTAssertEqual(sut.autovisorTaskID, managerID, "disable keeps the manager task — only Delete clears it")
         XCTAssertTrue(sut.autovisorShowsSetupPane,
                       "disabled → the tab shows the start page, whatever the goal says")
         XCTAssertFalse(sut.autovisorRequiresSetupBeforeEnabling,
@@ -456,9 +456,9 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// may change. The UI hides the team menu on the Autovisor; this pins the
     /// defense-in-depth guard behind it.
     func testSwitchTeam_managerActive_isNoOp() async {
-        let mgrID = await pinManager()
-        await sut.switchTask(to: mgrID)
-        XCTAssertEqual(sut.activeTaskID, mgrID, "premise: the manager is the active task")
+        let managerID = await pinManager()
+        await sut.switchTask(to: managerID)
+        XCTAssertEqual(sut.activeTaskID, managerID, "premise: the manager is the active task")
 
         let activeTeamBefore = sut.snapshot?.workFolder.activeTeamID
         let preferredBefore = sut.activeTask?.preferredTeamID
@@ -575,8 +575,8 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         let managerID = team?.roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }?.id
         XCTAssertEqual(team?.settings.meetingCoordinatorRoleID, managerID,
                        "the orphan coordinator heals to the lone Manager on open — never to nil")
-        let mgr = team?.roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
-        XCTAssertTrue(mgr?.toolIDs.contains(ToolNames.listTasks) ?? false, "mandatory tool re-enforced on open")
+        let manager = team?.roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
+        XCTAssertTrue(manager?.toolIDs.contains(ToolNames.listTasks) ?? false, "mandatory tool re-enforced on open")
     }
 
     /// Idempotent: a second open must not append a duplicate Autovisor team.
@@ -591,22 +591,22 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     // MARK: - T6: Watchtower exclusion
 
     func testAllLoadedTasks_excludesManager_includesOthers() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         let otherID = await sut.createTask(title: "Real", supervisorTask: "x", makeActive: false)!
         await sut.ensureTaskLoaded(otherID)
-        await sut.ensureTaskLoaded(mgrID)
+        await sut.ensureTaskLoaded(managerID)
         let ids = sut.allLoadedTasks.map(\.id)
         XCTAssertTrue(ids.contains(otherID))
-        XCTAssertFalse(ids.contains(mgrID), "manager is the automated Supervisor — never supervised work")
+        XCTAssertFalse(ids.contains(managerID), "manager is the automated Supervisor — never supervised work")
     }
 
     // MARK: - Wake gating
 
     /// Pins a manager and turns the feature on.
     private func enabledManager() async -> Int {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = true }
-        return mgrID
+        return managerID
     }
 
     /// Creates a NON-chat (Startup) task and drives it to the Review
@@ -910,7 +910,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// Bug 1 end-to-end: a task that reaches the Review (`.needsSupervisorAcceptance`) state must
     /// wake the manager via `onTaskCompleted` (which now keys on Review, not `.done`).
     func testWake_reviewTask_stampsAndStarts() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard let taskID = await makeReviewStartupTask() else { return }
         XCTAssertEqual(sut.snapshot?.tasksIndex.tasks.first(where: { $0.id == taskID })?.status,
                        .needsSupervisorAcceptance, "task must present as Review in the in-memory index")
@@ -924,20 +924,20 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertTrue(sut.autovisorSeenTaskIDs.contains(taskID),
                       "a successful wake must record every watchable task as seen")
 
-        sut.stopEngineForTask(mgrID)  // tidy the spawned manager run
+        sut.stopEngineForTask(managerID)  // tidy the spawned manager run
     }
 
     /// No throttle: a FRESH condition wakes the manager immediately even right after a
     /// prior pass — the event-wake debounce (`minSecondsBetweenRuns`) was removed.
     func testWake_freshCondition_wakesWithNoThrottle() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard await makeReviewStartupTask() != nil else { return }  // a wake-worthy (Review) task
         let priorPass = Date(timeIntervalSince1970: 1_000_000)
         sut.autovisorLastWakeAt = priorPass  // the old debounce would have suppressed this
         await sut.wakeAutovisorForEvents()
         XCTAssertNotEqual(sut.autovisorLastWakeAt, priorPass,
                           "a fresh condition wakes immediately regardless of a recent prior pass")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// D-4 form B, localized (DEBTS.md §5): `openWorkFolder` arms the live automation
@@ -951,7 +951,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// test keeps the interleaving pinned as CORRECT deliver-once behavior — a
     /// condition the backstop already delivered is not delivered twice.
     func testWake_afterPollBackstopAlreadyDelivered_declinesRedelivery() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard await makeReviewStartupTask() != nil else { return }
         await sut.wakeAutovisorForEvents(includeStuck: true)  // the poll tick's body
         XCTAssertNotNil(sut.autovisorLastWakeAt,
@@ -961,7 +961,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         await sut.wakeAutovisorForEvents()
         XCTAssertEqual(sut.autovisorLastWakeAt, priorPass,
                        "an explicit wake for the SAME condition must decline re-delivery (deliver-once)")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// Deliver-once: a condition already in the freshness baseline (reviewed at the
@@ -986,23 +986,23 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// would silently skip the pass (events get a FRESH pass; only human messages
     /// continue the parked conversation).
     func testWake_parkedManager_supersedesParkWithFreshPass() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard await makeReviewStartupTask() != nil else { return }  // wake-worthy task
-        sut.engineState[mgrID] = .needsSupervisorInput  // parked on wait_for_events
-        let runsBefore = sut.loadedTask(mgrID)?.runs.count ?? 0
+        sut.engineState[managerID] = .needsSupervisorInput  // parked on wait_for_events
+        let runsBefore = sut.loadedTask(managerID)?.runs.count ?? 0
 
         await sut.wakeAutovisorForEvents()
 
         XCTAssertNotNil(sut.autovisorLastWakeAt, "the wake must fire despite the park")
-        XCTAssertGreaterThan(sut.loadedTask(mgrID)?.runs.count ?? 0, runsBefore,
+        XCTAssertGreaterThan(sut.loadedTask(managerID)?.runs.count ?? 0, runsBefore,
                              "a fresh run must supersede the parked one")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// `onTaskNeedsSupervisor` reads the LIVE engine state (not the derived summary status) —
     /// pin that the wrapper threads `taskEngineStates` into the predicate end-to-end.
     func testWake_needsSupervisorInput_viaEngineState_stampsAndStarts() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         let taskID = await sut.createTask(title: "Q", supervisorTask: "x", makeActive: false)!
         sut.engineState[taskID] = .needsSupervisorInput  // simulate a task blocked on the Supervisor
 
@@ -1010,13 +1010,13 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         await sut.wakeAutovisorForEvents()
         XCTAssertNotNil(sut.autovisorLastWakeAt,
                         "a task whose engine is .needsSupervisorInput must wake the manager")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// A closed (`.done`) task must NOT wake the manager AND must not start a manager run —
     /// guards against the old `.done` every-window loop reappearing.
     func testWake_doneTask_doesNotStamp() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard let startupID = sut.snapshot?.workFolder.teams.first(where: { $0.templateID == "startup" })?.id else {
             return XCTFail("Startup team must be bootstrapped")
         }
@@ -1032,7 +1032,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
 
         await sut.wakeAutovisorForEvents()
         XCTAssertNil(sut.autovisorLastWakeAt, "a closed (.done) task must not wake the manager")
-        XCTAssertNotEqual(sut.taskEngineStates[mgrID], .running, "no manager run should have started")
+        XCTAssertNotEqual(sut.taskEngineStates[managerID], .running, "no manager run should have started")
     }
 
     // MARK: - Stuck push (onTaskStuck via the poll's includeStuck path)
@@ -1061,7 +1061,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// "auto-wake on stuck" — the pure predicate is pinned separately; this proves
     /// `wakeAutovisorForEvents` actually COMPUTES stuck and acts on it.
     func testWake_stuckRunningTask_viaPoll_stampsAndStarts() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard await makeRunningTask() != nil else { return }
 
         XCTAssertNil(sut.autovisorLastWakeAt)
@@ -1071,20 +1071,20 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         await sut.wakeAutovisorForEvents(now: future, includeStuck: true)
         XCTAssertNotNil(sut.autovisorLastWakeAt,
                         "a hung .running task must wake the manager via the poll's stuck check")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// Attribution: the SAME hung task with `onTaskStuck` OFF must NOT wake — proves the
     /// wake above came specifically from the stuck trigger, not an incidental one.
     func testWake_stuckRunningTask_onTaskStuckOff_doesNotStamp() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         await sut.mutateWorkFolder { $0.settings.autovisorActivation.onTaskStuck = false }
         guard await makeRunningTask() != nil else { return }
 
         let future = Date().addingTimeInterval(AutovisorConstants.stuckHangSeconds + 120)
         await sut.wakeAutovisorForEvents(now: future, includeStuck: true)
         XCTAssertNil(sut.autovisorLastWakeAt, "onTaskStuck off → a hung running task must not wake")
-        XCTAssertNotEqual(sut.taskEngineStates[mgrID], .running, "no manager run should have started")
+        XCTAssertNotEqual(sut.taskEngineStates[managerID], .running, "no manager run should have started")
     }
 
     /// A healthy (freshly-started) `.running` task must NOT wake — the stuck path is
@@ -1137,9 +1137,9 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     // MARK: - Delete (sidebar context-menu)
 
     func testDeleteAutovisor_removesTask_clearsID_disablesFeature() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         await sut.mutateWorkFolder { $0.settings.autovisorEnabled = true }
-        XCTAssertEqual(sut.autovisorTaskID, mgrID)
+        XCTAssertEqual(sut.autovisorTaskID, managerID)
         sut.rearmAutovisorAutoDisable()
         XCTAssertNotNil(sut.autovisorAutoDisableAt, "premise: sleep timer armed before delete")
         let before = taskCount
@@ -1151,7 +1151,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorEnabled, false,
                        "delete turns the feature off")
         XCTAssertEqual(taskCount, before - 1, "delete removes the manager task from the index")
-        XCTAssertFalse(sut.snapshot?.tasksIndex.tasks.contains { $0.id == mgrID } ?? true,
+        XCTAssertFalse(sut.snapshot?.tasksIndex.tasks.contains { $0.id == managerID } ?? true,
                        "the manager task must be gone from the index")
     }
 
@@ -1167,13 +1167,13 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// The manager's brief (rendered as "## Supervisor Goal") IS its goal — editing
     /// the goal must sync the manager task's `supervisorTask`.
     func testUpdateAutovisorGoal_syncsManagerBrief() async {
-        let mgrID = await pinManager()
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinManager()
+        await sut.ensureTaskLoaded(managerID)
 
         await sut.updateAutovisorGoal("Ship the parser")
 
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorGoal, "Ship the parser")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.supervisorTask, "Ship the parser",
+        XCTAssertEqual(sut.loadedTask(managerID)?.supervisorTask, "Ship the parser",
                        "editing the goal must sync the manager task's brief")
     }
 
@@ -1189,22 +1189,22 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// Empty goal/memory get the defaults, and the brief is synced to the goal —
     /// this also migrates a manager whose brief still holds the old "oversee…" text.
     func testSeedDefaults_emptyFields_seedsAndMigratesBrief() async {
-        let mgrID = await pinManager()  // pinManager creates the task with brief "oversee"
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinManager()  // pinManager creates the task with brief "oversee"
+        await sut.ensureTaskLoaded(managerID)
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorGoal, "")
 
         await sut.seedAutovisorDefaultsAndSyncBrief(lifecycle: sut.currentFolderLifecycle)
 
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorGoal, AutovisorConstants.defaultGoal)
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorMemory, AutovisorConstants.defaultMemory)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.supervisorTask, AutovisorConstants.defaultGoal,
+        XCTAssertEqual(sut.loadedTask(managerID)?.supervisorTask, AutovisorConstants.defaultGoal,
                        "the brief must be migrated/synced to the (seeded) goal")
     }
 
     /// A real goal/memory already set is never clobbered by the seed pass.
     func testSeedDefaults_existingGoal_notClobbered() async {
-        let mgrID = await pinManager()
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinManager()
+        await sut.ensureTaskLoaded(managerID)
         await sut.updateAutovisorGoal("Keep docs current")
         await sut.updateAutovisorMemory("Reviewed 3 tasks.")
 
@@ -1212,7 +1212,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
 
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorGoal, "Keep docs current")
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorMemory, "Reviewed 3 tasks.")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.supervisorTask, "Keep docs current")
+        XCTAssertEqual(sut.loadedTask(managerID)?.supervisorTask, "Keep docs current")
     }
 
     // MARK: - Idle-park gate (sidebar pulse suppression)
@@ -1223,9 +1223,9 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// engine isn't parked (the window `taskHasIdleParkStep`'s flag-not-status
     /// semantics deliberately leaves to this gate).
     func testAutovisorIsIdleParked_gatesOnEngineStateAndStepMarker() async {
-        let mgrID = await pinManager()
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        let managerID = await pinManager()
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "autovisor", role: .custom(id: "autovisor"), title: "Autovisor",
                 status: .needsSupervisorInput,
@@ -1237,11 +1237,11 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertFalse(sut.autovisorIsIdleParked,
                        "parked step data alone (no engine state) must not suppress the pulse")
 
-        sut.engineState[mgrID] = .running
+        sut.engineState[managerID] = .running
         XCTAssertFalse(sut.autovisorIsIdleParked,
                        "a running engine is never idle-parked, whatever the step says")
 
-        sut.engineState[mgrID] = .needsSupervisorInput
+        sut.engineState[managerID] = .needsSupervisorInput
         XCTAssertTrue(sut.autovisorIsIdleParked,
                       "live parked engine + idle-park marker on the step = idle")
     }
@@ -1250,9 +1250,9 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// `.needsSupervisorInput` engine state with the idle park — through the full
     /// gate it must NOT read as idle, so the sidebar keeps the attention pulse.
     func testAutovisorIsIdleParked_realQuestion_keepsAttention() async {
-        let mgrID = await pinManager()
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        let managerID = await pinManager()
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "autovisor", role: .custom(id: "autovisor"), title: "Autovisor",
                 status: .needsSupervisorInput,
@@ -1260,7 +1260,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
                 supervisorQuestion: "Task #3 failed twice — close it or restart with a new brief?")
             task.runs.append(Run(id: 0, steps: [step]))
         }
-        sut.engineState[mgrID] = .needsSupervisorInput
+        sut.engineState[managerID] = .needsSupervisorInput
 
         XCTAssertFalse(sut.autovisorIsIdleParked,
                        "a real question must keep the attention treatment")
@@ -1282,11 +1282,11 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// engine implies a loaded task), so this pins the DIRECTION of the degradation
     /// in case a future eviction/seeding change ever opens the window.
     func testAutovisorIsIdleParked_taskNotLoaded_keepsAttention() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
         // Premise: `createTask(makeActive: false)` leaves the task out of memory —
         // if this ever changes, the test must be rethought, not silently pass.
-        XCTAssertNil(sut.loadedTask(mgrID), "premise: manager task not loaded")
-        sut.engineState[mgrID] = .needsSupervisorInput
+        XCTAssertNil(sut.loadedTask(managerID), "premise: manager task not loaded")
+        sut.engineState[managerID] = .needsSupervisorInput
 
         XCTAssertFalse(sut.autovisorIsIdleParked,
                        "unloaded task must fall back to keeping the pulse, not suppressing it")
@@ -1319,11 +1319,11 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     }
 
     func testSetAutovisorEnabled_armsOnEnable_clearsOnDisable() async {
-        let mgrID = await pinManager()
+        let managerID = await pinManager()
 
         await sut.setAutovisorEnabled(true)  // spawns the open-time pass — tidied below
         let deadline = sut.autovisorAutoDisableAt
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
         guard let deadline else {
             return XCTFail("enabling the Autovisor must arm the sleep timer")
         }
@@ -1382,10 +1382,10 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     }
 
     func testEvaluateAutoDisable_atDeadline_disablesAndAnnounces() async {
-        let mgrID = await enabledManager()
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await enabledManager()
+        await sut.ensureTaskLoaded(managerID)
         await sut.setTaskRecurrence(
-            taskID: mgrID,
+            taskID: managerID,
             recurrence: TaskRecurrence(rule: .interval(seconds: 600), isEnabled: true)
         )
         let deadline = Date()
@@ -1395,7 +1395,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
 
         XCTAssertEqual(sut.snapshot?.workFolder.settings.autovisorEnabled, false,
                        "expiry disables the feature exactly like the power toggle")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, false,
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, false,
                        "the manager's review recurrence stops firing")
         XCTAssertNil(sut.autovisorAutoDisableAt, "deadline cleared")
         XCTAssertTrue(sut.lastInfoMessage?.contains("Autovisor") ?? false,
@@ -1430,7 +1430,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// in exactly the busy autonomous folders it exists to bound. The countdown
     /// runs from ENABLE, not from activity.
     func testWake_doesNotReArmAutoOffDeadline() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         guard await makeReviewStartupTask() != nil else { return }  // wake-worthy task
         // FUTURE sentinel: an expired deadline could be disabled+cleared by a real
         // minute-boundary scheduler tick landing mid-test (rare but flaky).
@@ -1443,7 +1443,7 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertNotNil(sut.autovisorLastWakeAt, "premise: the wake actually fired")
         XCTAssertEqual(sut.autovisorAutoDisableAt, armed,
                        "a wake-driven pass must not restart the sleep-timer countdown")
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     /// When `openOrCreateWorkFolder` throws, the late re-arm never runs — only the
@@ -1469,37 +1469,37 @@ final class AutovisorOrchestratorTests: NTMSOrchestratorTestBase, @unchecked Sen
     /// after a relaunch. `fireRecurrence` must skip the fire AND durably disable
     /// the orphaned recurrence instead of running an OFF Autovisor on schedule.
     func testEvaluateDueRecurrences_managerWhileDisabled_selfHealsInsteadOfFiring() async {
-        let mgrID = await pinManager()  // feature OFF
-        await sut.ensureTaskLoaded(mgrID)
+        let managerID = await pinManager()  // feature OFF
+        await sut.ensureTaskLoaded(managerID)
         await sut.setTaskRecurrence(
-            taskID: mgrID,
+            taskID: managerID,
             recurrence: TaskRecurrence(rule: .interval(seconds: 60), isEnabled: true)
         )
-        let runsBefore = sut.loadedTask(mgrID)?.runs.count ?? 0
+        let runsBefore = sut.loadedTask(managerID)?.runs.count ?? 0
 
         await sut.evaluateDueRecurrences(now: Date().addingTimeInterval(3600))  // slot long due
 
         // The gate evicts the (background, non-running) manager after the heal —
         // re-load and assert against the PERSISTED state, which is the point:
         // the heal must be durable, not in-memory only.
-        await sut.ensureTaskLoaded(mgrID)
-        XCTAssertEqual(sut.loadedTask(mgrID)?.recurrence?.isEnabled, false,
+        await sut.ensureTaskLoaded(managerID)
+        XCTAssertEqual(sut.loadedTask(managerID)?.recurrence?.isEnabled, false,
                        "the orphaned recurrence must be durably disabled, not fired")
-        XCTAssertEqual(sut.loadedTask(mgrID)?.runs.count ?? -1, runsBefore,
+        XCTAssertEqual(sut.loadedTask(managerID)?.runs.count ?? -1, runsBefore,
                        "no review pass may start while the feature is off")
-        XCTAssertNotEqual(sut.taskEngineStates[mgrID], .running)
+        XCTAssertNotEqual(sut.taskEngineStates[managerID], .running)
     }
 
     /// The deadline is in-memory by design: every folder open re-arms a fresh
     /// countdown (feature on) or clears a stale one (feature off) — the
     /// "timer restarts on relaunch" semantics.
     func testOpenWorkFolder_reArmsFreshPerLaunchSemantics() async {
-        let mgrID = await enabledManager()
+        let managerID = await enabledManager()
         sut.autovisorAutoDisableAt = Date(timeIntervalSince1970: 2_000_000)  // stale sentinel
 
         await sut.openWorkFolder(tempDir)  // spawns the open-time pass — tidied below
         let deadline = sut.autovisorAutoDisableAt
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
         guard let deadline else {
             return XCTFail("reopen with feature+timer on must re-arm")
         }

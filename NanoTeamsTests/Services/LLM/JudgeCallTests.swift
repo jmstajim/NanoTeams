@@ -434,6 +434,41 @@ final class JudgeCallTests: XCTestCase {
 
     // MARK: - P2.3: In-stream content repetition loop abort without maxOutputTokens
 
+    func testSharedJudgeDefaultsAndRunBudgetedPromptOverload() async {
+        XCTAssertEqual(JudgeCall.defaultContextWindow, 4096)
+        XCTAssertEqual(JudgeCall.maxDenyReasonCharacters, 240)
+        XCTAssertEqual(
+            MCPJudgeService.hiddenCharactersWarning,
+            "These arguments contain invisible or direction-changing characters. "
+                + "They are shown below as \\u{…} and will be sent as written.")
+        XCTAssertEqual(
+            MacOSJudgeService.hiddenCharactersWarning,
+            "These arguments contain invisible or direction-changing characters. "
+                + "They are shown below as \\u{…} and will be used as written.")
+        XCTAssertEqual(MCPJudgeService.spec.defaultContextWindow, JudgeCall.defaultContextWindow)
+        XCTAssertEqual(MCPJudgeService.spec.maxDenyReasonCharacters, JudgeCall.maxDenyReasonCharacters)
+        XCTAssertEqual(MacOSJudgeService.spec.defaultContextWindow, JudgeCall.defaultContextWindow)
+        XCTAssertEqual(MacOSJudgeService.spec.maxDenyReasonCharacters, JudgeCall.maxDenyReasonCharacters)
+
+        let client = JudgeCallScriptedClient([.reply(content: #"{"decision":"OK"}"#)])
+        let spec = JudgeCall.Spec(
+            approvedFallback: "Approved.",
+            deniedFallback: "Denied.",
+            noVerdictReason: "No verdict.",
+            unparseableReason: "Bad JSON.",
+            promptTooLargeReason: "Too large.",
+            subject: .mcp,
+            deniedEnvelopePrefix: "Denied: ")
+        let ruling = await JudgeCall.runBudgeted(
+            systemPrompt: "sys", userPrompt: "usr",
+            config: LLMConfig(modelName: "judge"), override: nil,
+            client: client, logger: nil, spec: spec)
+        XCTAssertEqual(ruling, .decided(JudgeDecision(allowed: true, reason: "Approved.")))
+        XCTAssertEqual(client.requests.count, 1)
+        XCTAssertEqual(client.requests[0].messages.map(\.role), [.system, .user])
+        XCTAssertEqual(client.requests[0].messages.map(\.content), ["sys", "usr"])
+    }
+
     func testContentRepetitionLoop_abortsEarlyAndFailsClosedWithoutMaxOutputTokens() async {
         let client = JudgeLoopingContentClient(
             chunk: "Analyzing command safety and checking policy again. ",

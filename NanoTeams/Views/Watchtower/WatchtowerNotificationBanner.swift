@@ -137,8 +137,8 @@ struct WatchtowerNotificationBanner: View {
             // Content — compact answer field / accept buttons / pointer / error
             notificationContent
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceCard)
         .overlay(alignment: .bottom) {
@@ -153,23 +153,9 @@ struct WatchtowerNotificationBanner: View {
 
 private struct DismissButton: View {
     let onDismiss: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
-        Button {
-            onDismiss()
-        } label: {
-            Image(systemName: "xmark")
-                .font(Typography.term2xs.weight(.semibold))
-                .foregroundStyle(isHovered ? Colors.textPrimary : Colors.textSecondary)
-                .frame(width: 22, height: 22)
-                .background(isHovered ? Colors.surfaceHover : Color.clear)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .accessibilityLabel("Dismiss notification")
-        .trackHover($isHovered)
+        BannerDismissButton(accessibilityLabel: "Dismiss notification", onDismiss: onDismiss)
     }
 }
 
@@ -178,7 +164,7 @@ private struct DismissButton: View {
 #Preview("Notification Types") {
     @Previewable @State var config = PreviewStore.configuration()
     @Previewable @State var dictation = DictationService()
-    VStack(spacing: Spacing.s) {
+    VStack(spacing: Spacing.small) {
         WatchtowerNotificationBanner(
             notification: .supervisorInput(
                 stepID: "preview",
@@ -243,7 +229,7 @@ private struct DismissButton: View {
             onRemoveAttachment: { _ in }
         )
     }
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .frame(width: 500)
     .background(NTMSBackground())
     .fontDesign(.monospaced)

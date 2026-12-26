@@ -620,6 +620,34 @@ final class DelegateToTeamEntryResolutionTests: XCTestCase {
                        "Surfaced to the human banner, mirroring the marker guard")
     }
 
+    /// Generated branch with a loaded child task: `adoptGeneratedTeam` persists the generated
+    /// roster onto the child task itself before the parent marker guard runs.
+    func testGeneratedTeamAdoptedByChild_persistsRosterOntoChildTask() async {
+        let task = seedParentTask(allowDelegationToGeneratedTeams: true)
+        service._testRegisterStepTask(stepID: dtStepID, taskID: dtParentTID)
+        delegate.createDelegatedTaskStub = dtChildTID
+        delegate.onCreateDelegatedTask = { [weak delegate] in
+            delegate?.taskToMutate = NTMSTask(id: dtChildTID, title: "child", supervisorTask: "build a calculator")
+        }
+
+        let envelope = await service.handleDelegateToTeam(
+            stepID: dtStepID,
+            teamIDRaw: DelegationConstants.generatedTeamSentinel,
+            taskBrief: "build a calculator",
+            initiatingRole: .codingAgent,
+            task: task,
+            runIndex: 0,
+            stepIndex: 0,
+            client: DTGeneratingClient(),
+            config: dtConfig()
+        )
+
+        XCTAssertNotNil(delegate.taskToMutate?.generatedTeam,
+                        "adoptGeneratedTeam must store the generated team onto the child task")
+        XCTAssertTrue(envelope.contains("COMMAND_FAILED"),
+                      "with only the child loaded, the parent marker guard aborts before starting; got: \(envelope)")
+    }
+
     // MARK: - Happy path (existing team)
 
     /// The whole entry pipeline in order: eligibility → target resolution →

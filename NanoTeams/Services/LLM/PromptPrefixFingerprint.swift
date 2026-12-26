@@ -180,21 +180,27 @@ nonisolated enum PromptPrefixFingerprint {
         // schema text separately, exactly as `estimateTokens` does.
         var result: [UInt64] = []
         result.reserveCapacity(messages.count + 1)
+        var running = foldSystemSegment(messages: messages, toolSchemaText: toolSchemaText, total: &total)
+        result.append(running)
+        for message in messages where message.role != .system {
+            running = foldNonSystemMessage(message, seed: running, total: &total)
+            result.append(running)
+        }
+        return ChainWithTokens(chain: result, totalPromptTokens: total)
+    }
+
+    private static func foldSystemSegment(
+        messages: [ChatMessage], toolSchemaText: String, total: inout Int
+    ) -> UInt64 {
         var running = fnvOffsetBasis
         var first = true
         for message in messages where message.role == .system {
-            guard let content = message.content else { continue }
-            if !first { running = fold(running, "\n\n") }
-            running = fold(running, content)
-            first = false
-            total += WorkFolderContextPromptPlanner.estimateTokens(content)
-        }
-        running = fold(running, toolSchemaText)
-        result.append(running)
-        // `estimateTokens` prices wire text and images for system messages too
-        // (both are "" / empty in practice — priced here so the parity is exact
-        // by construction, not by an assumption about system turns).
-        for message in messages where message.role == .system {
+            if let content = message.content {
+                if !first { running = fold(running, "\n\n") }
+                running = fold(running, content)
+                first = false
+                total += WorkFolderContextPromptPlanner.estimateTokens(content)
+            }
             total += WorkFolderContextPromptPlanner.estimateTokens(
                 HarmonyToolCallEnvelope.appendedWireText(for: message))
             if let reasoning = message.reasoning {
@@ -204,45 +210,44 @@ nonisolated enum PromptPrefixFingerprint {
                 total += WorkFolderContextPromptPlanner.estimateTokensForBase64(image.base64Data)
             }
         }
+        return fold(running, toolSchemaText)
+    }
 
-        for message in messages where message.role != .system {
-            // segmentText's parts, folded in order with its separators — no joined
-            // copy is materialized. Content and wire text are the shared bytes:
-            // folded AND counted in the same pass.
-            running = fold(running, message.role.rawValue)
-            running = fold(running, "\u{1}")
-            let content = message.content ?? ""
-            var ascii = 0, nonAscii = 0
-            running = foldCounting(running, content, ascii: &ascii, nonAscii: &nonAscii)
-            if message.content != nil {
-                total += WorkFolderContextPromptPlanner.estimateTokens(
-                    ascii: ascii, nonAscii: nonAscii)
-            }
-            let toolCallText = HarmonyToolCallEnvelope.appendedWireText(for: message)
-            if !toolCallText.isEmpty {
-                running = fold(running, "\u{1}")
-                var wa = 0, wn = 0
-                running = foldCounting(running, toolCallText, ascii: &wa, nonAscii: &wn)
-                total += WorkFolderContextPromptPlanner.estimateTokens(ascii: wa, nonAscii: wn)
-            }
-            if let reasoning = message.reasoning {
-                // Shared bytes, like content and wire text: folded AND priced in one pass, the
-                // string ceiled on its own as `estimateTokens` does.
-                running = fold(running, "\u{1}")
-                var ra = 0, rn = 0
-                running = foldCounting(running, reasoning, ascii: &ra, nonAscii: &rn)
-                total += WorkFolderContextPromptPlanner.estimateTokens(ascii: ra, nonAscii: rn)
-            }
-            for image in message.imageContent ?? [] {
-                running = fold(running, "\u{1}")
-                running = fold(running, image.mimeType)
-                running = fold(running, "\u{1}")
-                running = fold(running, String(image.base64Data.utf8.count))
-                total += WorkFolderContextPromptPlanner.estimateTokensForBase64(image.base64Data)
-            }
-            result.append(running)
+    private static func foldNonSystemMessage(
+        _ message: ChatMessage, seed: UInt64, total: inout Int
+    ) -> UInt64 {
+        var running = fold(fold(seed, message.role.rawValue), "\u{1}")
+        var ascii = 0
+        var nonAscii = 0
+        running = foldCounting(running, message.content ?? "", ascii: &ascii, nonAscii: &nonAscii)
+        if message.content != nil {
+            total += WorkFolderContextPromptPlanner.estimateTokens(ascii: ascii, nonAscii: nonAscii)
         }
-        return ChainWithTokens(chain: result, totalPromptTokens: total)
+        let toolCallText = HarmonyToolCallEnvelope.appendedWireText(for: message)
+        if !toolCallText.isEmpty {
+            running = foldTextSegment(toolCallText, seed: running, total: &total)
+        }
+        if let reasoning = message.reasoning {
+            running = foldTextSegment(reasoning, seed: running, total: &total)
+        }
+        for image in message.imageContent ?? [] {
+            running = fold(running, "\u{1}")
+            running = fold(running, image.mimeType)
+            running = fold(running, "\u{1}")
+            running = fold(running, String(image.base64Data.utf8.count))
+            total += WorkFolderContextPromptPlanner.estimateTokensForBase64(image.base64Data)
+        }
+        return running
+    }
+
+    private static func foldTextSegment(
+        _ text: String, seed: UInt64, total: inout Int
+    ) -> UInt64 {
+        var ascii = 0
+        var nonAscii = 0
+        let running = foldCounting(fold(seed, "\u{1}"), text, ascii: &ascii, nonAscii: &nonAscii)
+        total += WorkFolderContextPromptPlanner.estimateTokens(ascii: ascii, nonAscii: nonAscii)
+        return running
     }
 
     /// `fold`, also counting the string's scalar classes from its UTF-8 bytes:

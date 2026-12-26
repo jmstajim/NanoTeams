@@ -258,8 +258,8 @@ struct MainLayoutView: View {
             // this one still has to fire on every status change for Quick Capture.
             QuickCaptureController.shared.refreshPanelIfVisible()
         }
-        .modifier(RunStartPanelRefresh(initializingRunTaskIDs: engineState.initializingRunTaskIDs))
-        .modifier(WaitingQuestionsPanelRefresh(waitingStepIDs: activeTaskWaitingStepIDs))
+        .modifier(RefreshQuickCaptureOnChange(trigger: engineState.initializingRunTaskIDs))
+        .modifier(RefreshQuickCaptureOnChange(trigger: activeTaskWaitingStepIDs))
         .onChange(of: engineState.taskEngineStates) {
             // Refreshes the panel + drives queue flush. The controller owns both concerns
             // so the wiring is testable without mounting the view.
@@ -373,6 +373,20 @@ struct MainLayoutView: View {
     // MARK: - Detail View
 
     @ViewBuilder
+    private func taskDetailContent(taskID: Int) -> some View {
+        if store.activeTask?.id == taskID {
+            TeamBoardView(workFolder: store.workFolder)
+                .id(taskID)
+        } else {
+            NTMSLoader(.large)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(NTMSBackground())
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .task { await store.switchTask(to: taskID) }
+        }
+    }
+
+    @ViewBuilder
     private var detailView: some View {
         switch selectedItem {
         case .watchtower, .none:
@@ -381,16 +395,7 @@ struct MainLayoutView: View {
         case .autovisor:
             autovisorDetail
         case .task(let id):
-            if store.activeTask?.id == id {
-                TeamBoardView(workFolder: store.workFolder)
-                    .id(id)
-            } else {
-                NTMSLoader(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(NTMSBackground())
-                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                    .task { await store.switchTask(to: id) }
-            }
+            taskDetailContent(taskID: id)
         }
     }
 
@@ -414,15 +419,7 @@ struct MainLayoutView: View {
         case .externalAgent:
             ExternalAutovisorPane(selectedItem: $selectedItem)
         case .managerChat(let id):
-            if store.activeTask?.id == id {
-                TeamBoardView(workFolder: store.workFolder).id(id)
-            } else {
-                NTMSLoader(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(NTMSBackground())
-                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                    .task { await store.switchTask(to: id) }
-            }
+            taskDetailContent(taskID: id)
         }
     }
 }
@@ -554,21 +551,11 @@ struct MainLayoutView: View {
 /// type-checker's budget, which is why `RunStartPanelRefresh` beside it exists at all, and
 /// SwiftUI reports the overflow as a timeout on whichever line the solver gave up at
 /// (CLAUDE.md #10).
-private struct WaitingQuestionsPanelRefresh: ViewModifier {
-    let waitingStepIDs: [String]
+private struct RefreshQuickCaptureOnChange<Trigger: Equatable>: ViewModifier {
+    let trigger: Trigger
 
     func body(content: Content) -> some View {
-        content.onChange(of: waitingStepIDs) {
-            QuickCaptureController.shared.refreshPanelIfVisible()
-        }
-    }
-}
-
-private struct RunStartPanelRefresh: ViewModifier {
-    let initializingRunTaskIDs: Set<Int>
-
-    func body(content: Content) -> some View {
-        content.onChange(of: initializingRunTaskIDs) {
+        content.onChange(of: trigger) {
             QuickCaptureController.shared.refreshPanelIfVisible()
         }
     }

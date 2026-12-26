@@ -254,8 +254,8 @@ extension TeamEditorView {
                 // so defaultTeams always produces the same team/role/artifact IDs.
                 for defaultTeam in Team.defaultTeams {
                     guard let tid = defaultTeam.templateID else { continue }
-                    if let idx = project.teams.firstIndex(where: { $0.templateID == tid }) {
-                        project.teams[idx] = defaultTeam
+                    if let teamIndex = project.teams.firstIndex(where: { $0.templateID == tid }) {
+                        project.teams[teamIndex] = defaultTeam
                     } else {
                         project.teams.append(defaultTeam)
                     }

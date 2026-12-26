@@ -54,166 +54,102 @@ nonisolated enum SearchExecutor {
     /// whole-tree grep ran on the main thread. `@concurrent` states the requirement once, at the
     /// engine, instead of asking every caller to remember it. Pinned by
     /// `SearchExecutorParallelEquivalenceTests.testRun_calledFromTheMainActor_walksOffTheMainThread`.
-    @concurrent
-    static func run(_ input: SearchExecutorInput) async throws -> SearchExecutorOutput {
-        // All mutable per-run state — matches, counters, skips, stats — lives in one value so the
-        // walk and the extracted per-file scan share it explicitly rather than through implicit
-        // capture. See `SearchScanResults`.
-        var results = SearchScanResults(queryCount: input.queries.count)
+    private struct SearchBudget {
+        let effectiveMaxResults: Int
+        let effectiveOffset: Int
+        let collectTarget: Int
+        let collectBudget: Int
+        let perQueryCap: Int
+    }
 
-        // Compile `file_glob` ONCE. Doubles as the pre-validation that used to live here: without
-        // it a malformed glob fail-closes on every candidate and the envelope carries zero hits
-        // with no signal that the user's glob is the problem.
-        //
-        // `nil` means "no glob supplied" and is checked with `?? true` at the three filter sites.
-        // The old code passed `input.fileGlob ?? "*"` into a function that re-escaped and
-        // re-compiled `^.*$` for EVERY walked file — ~10 ms per search on a 1500-file tree, paid
-        // even when the caller never asked for a glob.
-        let compiledGlob: CompiledGlob? = try input.fileGlob.map {
-            results.stats.globCompilations += 1
-            return try CompiledGlob(glob: $0, caseInsensitive: true)
-        }
-
-        // MARK: - Budget: page size, offset, per-query caps
-
-        // Clamp HERE, at the single choke point every caller passes through. The exploratory path
-        // clamps in `ExploratorySearchPayload.init`, but the plain path handed the LLM's raw
-        // integer straight down, which made three failures reachable:
-        //   `max_results: Int.max` -> trap (see `perQueryCap` below)
-        //   `max_results: 0`       -> `totalMatches() >= 0` true on the first check, so a silent
-        //                             empty result with `truncated: false`
-        //   `max_results: -5`      -> `truncated = (0 >= -5)` true on an empty result
-        let effectiveMaxResults = max(
-            1, min(input.maxResults, maxAllowedResults))
-        // The page COUNT is unbounded — only the page SIZE is capped — so `offset` is not clamped
-        // to any small value. It IS bounded away from the top of `Int` so the downstream
-        // arithmetic cannot overflow: `offset: Int.max` made `offset + maxResults` TRAP, and a
-        // trap is not catchable by `ToolErrorHandler`, so one malformed tool call took the app
-        // down.
-        //
-        // The bound has REAL HEADROOM rather than sitting exactly at `Int.max - maxResults - 1`.
-        // That tighter version still trapped, one step further along: `perQueryCap` computes
-        // `collectBudget + queryCount - 1`, which is left-associative, so `collectBudget + 1`
-        // overflows before the `- 1` can bring it back. A billion matches deep is unreachable by
-        // any real corpus (a billion pages of 300), so the headroom costs nothing.
+    private static func computeSearchBudget(input: SearchExecutorInput) -> SearchBudget {
+        let effectiveMaxResults = max(1, min(input.maxResults, maxAllowedResults))
         let effectiveOffset = min(max(0, input.offset), maxAllowedOffset)
-        // How many matches must be COLLECTED before the page can be cut. The extra +1 is what
-        // makes `has_more` honest without walking the whole tree.
         let collectTarget = effectiveOffset + effectiveMaxResults
         let collectBudget = collectTarget + 1
-
-        // Cap per query = max(1, ceil(maxResults / N))
         let queryCount = max(1, input.queries.count)
-        // Integer ceiling division. The old `Int(Double(maxResults).rounded(.up))` TRAPPED on
-        // `max_results: Int.max` — `Double(Int.max)` rounds to exactly 2^63, one past `Int.max`,
-        // and a trap is not catchable by `ToolErrorHandler`. `effectiveMaxResults` already closes
-        // that, but keep the arithmetic integer-only so no future caller can re-open it.
         let perQueryCap = max(1, (collectBudget + queryCount - 1) / queryCount)
+        return SearchBudget(
+            effectiveMaxResults: effectiveMaxResults,
+            effectiveOffset: effectiveOffset,
+            collectTarget: collectTarget,
+            collectBudget: collectBudget,
+            perQueryCap: perQueryCap
+        )
+    }
 
-        // MARK: - Query compilation
-
-        // Pre-compile regexes (if needed) once per query. Default to case-insensitive unless
-        // `input.caseSensitive == true` (parity with substring mode and macOS APFS).
-        let regexOptions: NSRegularExpression.Options = input.caseSensitive ? [] : [.caseInsensitive]
-        let regexes: [NSRegularExpression?] = try input.queries.map { q in
+    private static func compileRegexes(for input: SearchExecutorInput) throws -> [NSRegularExpression?] {
+        let options: NSRegularExpression.Options = input.caseSensitive ? [] : [.caseInsensitive]
+        return try input.queries.map { query in
             guard input.mode == .regex else { return nil }
             do {
-                return try NSRegularExpression(pattern: q, options: regexOptions)
+                return try NSRegularExpression(pattern: query, options: options)
             } catch {
                 throw SearchExecutorError.regexCompileFailed(
-                    query: q, message: error.localizedDescription
+                    query: query, message: error.localizedDescription
                 )
             }
         }
+    }
 
-        // Compile each query's byte form once per run rather than re-inspecting it per line.
-        let needles: [LineScanner.CompiledNeedle] = input.queries.map {
-            LineScanner.CompiledNeedle($0)
-        }
-        // Read `Locale.current` ONCE. Turkic locales fold ASCII I/i differently from a plain
-        // A-Z table, so the byte fast path is disabled wholesale there.
-        let asciiFoldMatchesLocale = LineScanner.asciiFoldMatchesLocale
-
-        // List mode: an all-empty query set means "enumerate files, don't grep".
-        // The `!isEmpty` guard is load-bearing: `[].allSatisfy` is vacuously TRUE, so an empty
-        // query array stays a zero-result search rather than enumerating the whole tree.
-        let listMode = !input.queries.isEmpty && input.queries.allSatisfy {
+    private static func isListMode(_ queries: [String]) -> Bool {
+        !queries.isEmpty && queries.allSatisfy {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
+    }
 
-        // Everything the per-file scan reads, frozen for the run.
-        let plan = SearchScanPlan(
-            needles: needles,
-            regexes: regexes,
-            contextBefore: input.contextBefore,
-            contextAfter: input.contextAfter,
-            perQueryCap: perQueryCap,
-            collectBudget: collectBudget,
-            asciiFoldMatchesLocale: asciiFoldMatchesLocale,
-            resolver: input.resolver,
-            caseSensitive: input.caseSensitive,
-            countOnly: input.countOnly && !listMode
-        )
-
-        // MARK: - Walk scope
-
-        let fm = input.fileManager
-        let workFolderRoot = input.workFolderRoot
-        // The root's REAL path for the symlink-containment check in the walk. Resolved ONCE, as a
-        // string, because the comparison is a text compare on both sides: URL normalisation
-        // strips `/private` from a path that exists and keeps it on one that does not, so a root
-        // and a target normalised that way disagree exactly when the link dangles (#384).
-        let canonicalRootReal = SandboxPathResolver.canonicalPath(workFolderRoot.path)
-        let internalDir = input.internalDir
-        // The internal dir expressed as a work-folder-relative prefix, computed ONCE. The walk
-        // then excludes it with a string compare instead of calling
-        // `SandboxPathResolver.isWithin` (two `standardizedFileURL` normalisations plus two
-        // `pathComponents` arrays) on every single entry.
-        //
-        // `nil` when the internal dir is absent OR lies outside the root — in the latter case
-        // nothing the walk enumerates can be inside it, so "no prefix" is the correct answer.
-        // Canonical internal dir, for the symlink check in the walk. The relative-prefix
-        // exclusion below cannot see a link that reaches it under another name.
-        let internalCanonicalReal = internalDir.map { SandboxPathResolver.canonicalPath($0.path) }
-        let internalRelPrefix: String? = internalDir.flatMap { dir -> String? in
+    private static func internalRelativePrefix(workFolderRoot: URL, internalDir: URL?) -> String? {
+        internalDir.flatMap { directory -> String? in
             let rootComponents = workFolderRoot.standardizedFileURL.pathComponents
-            let dirComponents = dir.standardizedFileURL.pathComponents
+            let dirComponents = directory.standardizedFileURL.pathComponents
             guard dirComponents.count > rootComponents.count,
                   Array(dirComponents.prefix(rootComponents.count)) == rootComponents
             else { return nil }
             return dirComponents.dropFirst(rootComponents.count).joined(separator: "/")
         }
+    }
 
-        // MARK: - Walk scope and stop conditions
-
-        // Where the walk starts. Resolution throws first (an escaping or `.nanoteams/internal`
-        // entry stays a sandbox/restricted refusal before existence is checked).
+    private static func resolveWalkRoots(
+        input: SearchExecutorInput
+    ) throws -> (roots: [SearchDirectoryWalker.Root], missingPaths: [String]) {
+        guard let paths = input.paths, !paths.isEmpty else {
+            return ([.entry(url: input.workFolderRoot)], [])
+        }
         var roots: [SearchDirectoryWalker.Root] = []
         var missingPaths: [String] = []
-        if let paths = input.paths, !paths.isEmpty {
-            for p in paths {
-                let resolved = try input.resolver.resolveFileURL(relativePath: p)
-                if fm.fileExists(atPath: resolved.path) {
-                    roots.append(.entry(url: resolved))
-                } else {
-                    missingPaths.append(p)
-                }
+        for path in paths {
+            let resolved = try input.resolver.resolveFileURL(relativePath: path)
+            if input.fileManager.fileExists(atPath: resolved.path) {
+                roots.append(.entry(url: resolved))
+            } else {
+                missingPaths.append(path)
             }
-            if roots.isEmpty && !missingPaths.isEmpty {
-                throw SearchExecutorError.pathsNotFound(missingPaths)
-            }
-        } else {
-            roots = [.entry(url: workFolderRoot)]
         }
+        if roots.isEmpty && !missingPaths.isEmpty {
+            throw SearchExecutorError.pathsNotFound(missingPaths)
+        }
+        return (roots, missingPaths)
+    }
 
+    private static func makeWalker(
+        input: SearchExecutorInput,
+        roots: [SearchDirectoryWalker.Root],
+        compiledGlob: CompiledGlob?,
+        listMode: Bool,
+        collectTarget: Int
+    ) -> SearchDirectoryWalker {
+        let canonicalRootReal = SandboxPathResolver.canonicalPath(input.workFolderRoot.path)
+        let internalCanonicalReal = input.internalDir.map { SandboxPathResolver.canonicalPath($0.path) }
+        let internalRelPrefix = internalRelativePrefix(
+            workFolderRoot: input.workFolderRoot, internalDir: input.internalDir)
         let canonicalDefaultStorage = SandboxPathResolver.canonicalPath(NTMSPaths.defaultStorageURL.path)
         let isDefaultStorageMode = canonicalRootReal == canonicalDefaultStorage
             || SandboxPathResolver.isWithin(realPath: canonicalRootReal, realContainer: canonicalDefaultStorage)
-        let skipTopLevelNanoteams = (input.paths == nil || input.paths?.isEmpty == true) && !isDefaultStorageMode
-
-        var walker = SearchDirectoryWalker(
-            fileManager: fm,
-            workFolderRoot: workFolderRoot,
+        let hasScopedPaths = input.paths.map { !$0.isEmpty } ?? false
+        let skipTopLevelNanoteams = !hasScopedPaths && !isDefaultStorageMode
+        return SearchDirectoryWalker(
+            fileManager: input.fileManager,
+            workFolderRoot: input.workFolderRoot,
             canonicalRootReal: canonicalRootReal,
             internalCanonicalReal: internalCanonicalReal,
             internalRelPrefix: internalRelPrefix,
@@ -224,192 +160,275 @@ nonisolated enum SearchExecutor {
             roots: roots,
             skipTopLevelNanoteams: skipTopLevelNanoteams
         )
+    }
 
-        // MARK: - Drive the walk
-
-        // Files the walk enumerated and would have grepped — fed to `FilenameMatcher` after the
-        // walk so name/path matches can be returned alongside content matches in one tool call.
-        // Bounded by the same content budget that gates the walk, so on saturated searches the
-        // filename hit list reflects "what we walked" rather than the entire tree.
-        var visitedPaths: [String]
-        // Set once list mode discovers a distinct candidate BEYOND `maxResults`. Distinguishes
-        // "stopped early, more exist" from "finished with exactly maxResults" so `truncated` is
-        // never a false positive on a roster that happens to equal the cap.
-        var rosterTruncated: Bool
-
-        if listMode {
-            // Nothing to scan, so nothing to parallelise: the walker's own `rosterTruncated` is
-            // the whole stop condition and the loop is the sequential walk, verbatim.
-            while let step = walker.next() {
-                if case .skip(let entry) = step.event { results.skipped.append(entry) }
-            }
-            results.stats.dirsEnumerated = walker.dirsEnumerated
-            visitedPaths = walker.visitedPaths
-            rosterTruncated = walker.rosterTruncated
-        } else {
-            let outcome = await runScan(
-                walker: &walker,
-                plan: plan,
-                queryCount: input.queries.count,
-                concurrency: max(1, input.scanConcurrency ?? Self.defaultScanConcurrency),
-                into: &results
-            )
-            visitedPaths = outcome.visitedPaths
-            rosterTruncated = walker.rosterTruncated
-        }
-
-        // MARK: - Assemble and cut the page
-
-        // Two-pass assembly (matching the class doc):
-        // Pass 1 (fair share): round-robin across buckets, taking up to `plan.perQueryCap` from
-        // each bucket (`q0` first) so no single prolific query crowds out rarer terms.
-        // Pass 2 (greedy drain): fill any remaining budget from `q0`, then `q1`, ... up to
-        // `plan.collectBudget` so sparse secondary queries never starve the page.
+    private static func assembleCombinedMatches(
+        results: SearchScanResults, plan: SearchScanPlan
+    ) -> [SearchMatch] {
+        guard !plan.countOnly else { return [] }
         var combined: [SearchMatch] = []
-        if !plan.countOnly {
-            combined.reserveCapacity(min(results.totalMatchCount, plan.collectBudget))
-            var heads = Array(repeating: 0, count: results.perQueryMatches.count)
-            let pass1Limits = results.perQueryMatches.map { min($0.count, plan.perQueryCap) }
-            pass1: while combined.count < plan.collectBudget {
-                var progress = false
-                for qIdx in results.perQueryMatches.indices {
-                    if combined.count >= plan.collectBudget { break pass1 }
-                    guard heads[qIdx] < pass1Limits[qIdx] else { continue }
-                    combined.append(results.perQueryMatches[qIdx][heads[qIdx]])
-                    heads[qIdx] += 1
-                    progress = true
-                }
-                if !progress { break }
+        combined.reserveCapacity(min(results.totalMatchCount, plan.collectBudget))
+        var heads = Array(repeating: 0, count: results.perQueryMatches.count)
+        let pass1Limits = results.perQueryMatches.map { min($0.count, plan.perQueryCap) }
+        appendFairShareMatches(
+            buckets: results.perQueryMatches, limits: pass1Limits,
+            budget: plan.collectBudget, heads: &heads, into: &combined)
+        appendRemainingMatches(
+            buckets: results.perQueryMatches,
+            budget: plan.collectBudget, heads: &heads, into: &combined)
+        return combined
+    }
+
+    private static func appendFairShareMatches(
+        buckets: [[SearchMatch]],
+        limits: [Int],
+        budget: Int,
+        heads: inout [Int],
+        into combined: inout [SearchMatch]
+    ) {
+        while combined.count < budget {
+            var progressed = false
+            for queryIndex in buckets.indices {
+                guard combined.count < budget else { return }
+                guard heads[queryIndex] < limits[queryIndex] else { continue }
+                combined.append(buckets[queryIndex][heads[queryIndex]])
+                heads[queryIndex] += 1
+                progressed = true
             }
-            pass2: for qIdx in results.perQueryMatches.indices {
-                while combined.count < plan.collectBudget,
-                      heads[qIdx] < results.perQueryMatches[qIdx].count {
-                    combined.append(results.perQueryMatches[qIdx][heads[qIdx]])
-                    heads[qIdx] += 1
-                }
-                if combined.count >= plan.collectBudget { break pass2 }
+            if !progressed { return }
+        }
+    }
+
+    private static func appendRemainingMatches(
+        buckets: [[SearchMatch]],
+        budget: Int,
+        heads: inout [Int],
+        into combined: inout [SearchMatch]
+    ) {
+        for queryIndex in buckets.indices {
+            while combined.count < budget, heads[queryIndex] < buckets[queryIndex].count {
+                combined.append(buckets[queryIndex][heads[queryIndex]])
+                heads[queryIndex] += 1
             }
+            guard combined.count < budget else { return }
         }
+    }
 
-        // Cut the requested page out of an assembled list. An `offset` past the end yields an
-        // empty page rather than an error — the caller paged off the end, which is not a failure.
-        func pageSlice<T>(_ all: [T]) -> [T] {
-            let start = min(effectiveOffset, all.count)
-            let end = min(start + effectiveMaxResults, all.count)
-            return Array(all[start..<end])
-        }
+    private static func pageSlice<T>(_ all: [T], offset: Int, maxResults: Int) -> [T] {
+        let start = min(offset, all.count)
+        let end = min(start + maxResults, all.count)
+        return Array(all[start..<end])
+    }
 
-        let page = plan.countOnly ? [] : pageSlice(combined)
-        let hasMoreContent = combined.count > collectTarget
-        let pagedFileCounts = plan.countOnly ? pageSlice(results.fileCounts) : []
-        let hasMoreFileCounts = plan.countOnly
-            && (effectiveOffset + pagedFileCounts.count < results.fileCounts.count)
-
-        // Filename matches.
-        //
-        // In LIST mode the roster IS the result, so it is the list `offset` walks.
-        //
-        // In CONTENT mode names are an orientation aid returned ALONGSIDE `matches`, and they
-        // are deliberately NOT paged. `offset` advances over exactly one list and the caller is
-        // told to advance it by `count`; paging both in lockstep — the shape this replaces — is
-        // unsound the moment the two lists differ in length. A query with 3 content hits and 400
-        // name hits returned names[0..<300] on page 1, whereupon the caller advanced by
-        // `count == 3` and got names[3..<303] — 297 of them for the second time.
-        var warnings: [String] = missingPaths.map {
-            "path not found: \($0) — check the path spelling"
-        }
-        let filenameMatches: [FilenameMatch]
+    private static func computeFilenameMatches(
+        input: SearchExecutorInput,
+        visitedPaths: [String],
+        listMode: Bool,
+        budget: SearchBudget,
+        regexes: [NSRegularExpression?],
+        warnings: inout [String]
+    ) -> [FilenameMatch] {
         if listMode {
-            filenameMatches = pageSlice(
-                FilenameMatcher.matchAll(candidates: visitedPaths, limit: plan.collectBudget))
-        } else if effectiveOffset == 0 {
-            // One past the cap, so the cut is detectable rather than silent.
-            let all = FilenameMatcher.match(
-                candidates: visitedPaths,
-                queries: input.queries,
-                limit: effectiveMaxResults + 1,
-                mode: input.mode,
-                regexes: input.caseSensitive ? nil : regexes
+            return pageSlice(
+                FilenameMatcher.matchAll(candidates: visitedPaths, limit: budget.collectBudget),
+                offset: budget.effectiveOffset,
+                maxResults: budget.effectiveMaxResults
             )
-            filenameMatches = Array(all.prefix(effectiveMaxResults))
-            if all.count > effectiveMaxResults {
-                warnings.append(
-                    "filename_matches capped at \(effectiveMaxResults); narrow the query or pass file_glob")
-            }
-        } else {
-            // Page 2+: names already went out with page 1. Repeating them every page is noise.
-            filenameMatches = []
         }
+        guard budget.effectiveOffset == 0 else { return [] }
+        let all = FilenameMatcher.match(
+            candidates: visitedPaths,
+            queries: input.queries,
+            limit: budget.effectiveMaxResults + 1,
+            mode: input.mode,
+            regexes: input.caseSensitive ? nil : regexes
+        )
+        if all.count > budget.effectiveMaxResults {
+            warnings.append(
+                "filename_matches capped at \(budget.effectiveMaxResults); narrow the query or pass file_glob")
+        }
+        return Array(all.prefix(budget.effectiveMaxResults))
+    }
 
-        // R1.8.7 — an empty result must be STATED. `matches: []` is a fact about the ENVELOPE
-        // that a 7–32B model reads as a fact about the corpus, and the two are not the same: a
-        // glob that admitted no file, a scope of unreadable binaries, and a tree that genuinely
-        // holds no such line all render as the same empty array, and the model answers all three
-        // by re-issuing the call with a different spelling. The sentence rides `meta.warnings` —
-        // the channel the `filename_matches` cap above already uses — so no new field appears in
-        // the envelope and nothing is paid on a search that DID find something.
-        //
-        // List mode is excluded because there an empty `matches` is the normal shape: the result
-        // is `filename_matches`. Pages past the first are excluded because an empty page 3 means
-        // the caller paged off the end, which the absent cursor already says.
-        let noContentHits = plan.countOnly ? (results.totalMatchCount == 0) : combined.isEmpty
-        if !listMode, noContentHits, effectiveOffset == 0 {
+    private static func appendContentWarnings(
+        input: SearchExecutorInput,
+        listMode: Bool,
+        plan: SearchScanPlan,
+        results: SearchScanResults,
+        combinedCount: Int,
+        visitedCount: Int,
+        filenameMatchCount: Int,
+        effectiveOffset: Int,
+        into warnings: inout [String]
+    ) {
+        guard !listMode else { return }
+        let noContentHits = plan.countOnly ? (results.totalMatchCount == 0) : (combinedCount == 0)
+        if noContentHits, effectiveOffset == 0 {
             warnings.append(emptyContentNotice(
                 fileGlob: input.fileGlob,
                 scopedPaths: input.paths,
                 filesRead: results.stats.filesRead,
-                candidates: visitedPaths.count,
+                candidates: visitedCount,
                 skippedCount: results.skipped.count,
                 binaryCount: results.skippedBinaryCount,
-                filenameMatchCount: filenameMatches.count,
+                filenameMatchCount: filenameMatchCount,
                 query: input.queries.first,
                 mode: input.mode
             ))
         }
-
-        if !listMode, input.mode == .regex, !input.caseSensitive,
+        if input.mode == .regex, !input.caseSensitive,
            input.queries.contains(where: Self.hasCaseSensitiveCharacterClass) {
             warnings.append(
                 "mode: regex ran case-insensitively — pass case_sensitive: true for exact letter case"
             )
         }
+    }
 
-        let truncated = listMode ? rosterTruncated : (plan.countOnly ? hasMoreFileCounts : hasMoreContent)
-
-        // Exact ONLY when nothing was cut anywhere — page boundary, per-query cap, or roster cap —
-        // except in `count_only` mode, which always walks the full scope and knows the exact total
-        // even while paging `file_counts`.
-        let totalMatches: Int?
-        if plan.countOnly {
-            totalMatches = results.totalMatchCount
-        } else if truncated || results.perQueryBucketSaturated || effectiveOffset > 0 {
-            totalMatches = nil
+    private static func computeOutputCounts(
+        listMode: Bool,
+        plan: SearchScanPlan,
+        results: SearchScanResults,
+        rosterTruncated: Bool,
+        hasMoreFileCounts: Bool,
+        hasMoreContent: Bool,
+        effectiveOffset: Int,
+        filenameMatchCount: Int,
+        combinedCount: Int,
+        pagedFileCount: Int,
+        pageMatchCount: Int
+    ) -> (truncated: Bool, totalMatches: Int?, pageCount: Int) {
+        let truncated: Bool
+        if listMode {
+            truncated = rosterTruncated
+        } else if plan.countOnly {
+            truncated = hasMoreFileCounts
         } else {
-            totalMatches = listMode ? filenameMatches.count : combined.count
+            truncated = hasMoreContent
         }
-
+        let totalMatches = computeTotalMatches(
+            listMode: listMode,
+            countOnly: plan.countOnly,
+            totalMatchCount: results.totalMatchCount,
+            truncated: truncated,
+            perQueryBucketSaturated: results.perQueryBucketSaturated,
+            effectiveOffset: effectiveOffset,
+            filenameMatchCount: filenameMatchCount,
+            combinedCount: combinedCount
+        )
         let pageCount: Int
         if listMode {
-            pageCount = filenameMatches.count
+            pageCount = filenameMatchCount
         } else if plan.countOnly {
-            pageCount = pagedFileCounts.count
+            pageCount = pagedFileCount
         } else {
-            pageCount = page.count
+            pageCount = pageMatchCount
         }
+        return (truncated, totalMatches, pageCount)
+    }
 
+    private static func computeTotalMatches(
+        listMode: Bool,
+        countOnly: Bool,
+        totalMatchCount: Int,
+        truncated: Bool,
+        perQueryBucketSaturated: Bool,
+        effectiveOffset: Int,
+        filenameMatchCount: Int,
+        combinedCount: Int
+    ) -> Int? {
+        if countOnly { return totalMatchCount }
+        if truncated || perQueryBucketSaturated || effectiveOffset > 0 { return nil }
+        return listMode ? filenameMatchCount : combinedCount
+    }
+
+    @concurrent
+    static func run(_ input: SearchExecutorInput) async throws -> SearchExecutorOutput {
+        var results = SearchScanResults(queryCount: input.queries.count)
+        let compiledGlob: CompiledGlob? = try input.fileGlob.map {
+            results.stats.globCompilations += 1
+            return try CompiledGlob(glob: $0, caseInsensitive: true)
+        }
+        let budget = computeSearchBudget(input: input)
+        let regexes = try compileRegexes(for: input)
+        let listMode = isListMode(input.queries)
+        let plan = SearchScanPlan(
+            needles: input.queries.map(LineScanner.CompiledNeedle.init),
+            regexes: regexes,
+            contextBefore: input.contextBefore,
+            contextAfter: input.contextAfter,
+            perQueryCap: budget.perQueryCap,
+            collectBudget: budget.collectBudget,
+            asciiFoldMatchesLocale: LineScanner.asciiFoldMatchesLocale,
+            resolver: input.resolver,
+            caseSensitive: input.caseSensitive,
+            countOnly: input.countOnly && !listMode
+        )
+        let (roots, missingPaths) = try resolveWalkRoots(input: input)
+        var walker = makeWalker(
+            input: input, roots: roots, compiledGlob: compiledGlob,
+            listMode: listMode, collectTarget: budget.collectTarget)
+        let visitedPaths = await executeWalk(
+            walker: &walker, listMode: listMode, plan: plan,
+            queryCount: input.queries.count,
+            concurrency: max(1, input.scanConcurrency ?? Self.defaultScanConcurrency),
+            into: &results)
+        let combined = assembleCombinedMatches(results: results, plan: plan)
+        let page = plan.countOnly ? [] : pageSlice(
+            combined, offset: budget.effectiveOffset, maxResults: budget.effectiveMaxResults)
+        let pagedFileCounts = plan.countOnly
+            ? pageSlice(results.fileCounts, offset: budget.effectiveOffset, maxResults: budget.effectiveMaxResults)
+            : []
+        var warnings = missingPaths.map { "path not found: \($0) — check the path spelling" }
+        let filenameMatches = computeFilenameMatches(
+            input: input, visitedPaths: visitedPaths, listMode: listMode,
+            budget: budget, regexes: regexes, warnings: &warnings)
+        appendContentWarnings(
+            input: input, listMode: listMode, plan: plan, results: results,
+            combinedCount: combined.count, visitedCount: visitedPaths.count,
+            filenameMatchCount: filenameMatches.count, effectiveOffset: budget.effectiveOffset,
+            into: &warnings)
+        let counts = computeOutputCounts(
+            listMode: listMode, plan: plan, results: results,
+            rosterTruncated: walker.rosterTruncated,
+            hasMoreFileCounts: plan.countOnly && (budget.effectiveOffset + pagedFileCounts.count < results.fileCounts.count),
+            hasMoreContent: combined.count > budget.collectTarget,
+            effectiveOffset: budget.effectiveOffset,
+            filenameMatchCount: filenameMatches.count, combinedCount: combined.count,
+            pagedFileCount: pagedFileCounts.count, pageMatchCount: page.count)
         return SearchExecutorOutput(
             matches: page,
             skipped: results.skipped,
             skippedBinaryCount: results.skippedBinaryCount,
-            truncated: truncated,
+            truncated: counts.truncated,
             filenameMatches: filenameMatches,
-            totalMatches: totalMatches,
-            pageCount: pageCount,
+            totalMatches: counts.totalMatches,
+            pageCount: counts.pageCount,
             warnings: warnings + results.documentWarnings,
             fileCounts: pagedFileCounts,
             hitFiles: plan.countOnly ? results.fileCounts.count : nil,
             stats: results.stats
         )
+    }
+
+    private static func executeWalk(
+        walker: inout SearchDirectoryWalker,
+        listMode: Bool,
+        plan: SearchScanPlan,
+        queryCount: Int,
+        concurrency: Int,
+        into results: inout SearchScanResults
+    ) async -> [String] {
+        if listMode {
+            while let step = walker.next() {
+                if case .skip(let entry) = step.event { results.skipped.append(entry) }
+            }
+            results.stats.dirsEnumerated = walker.dirsEnumerated
+            return walker.visitedPaths
+        }
+        let outcome = await runScan(
+            walker: &walker, plan: plan, queryCount: queryCount,
+            concurrency: concurrency, into: &results)
+        return outcome.visitedPaths
     }
 
     /// The one sentence a content search with no hits gets to say about ITSELF.
@@ -434,77 +453,81 @@ nonisolated enum SearchExecutor {
         query: String? = nil,
         mode: SearchMode = .substring
     ) -> String {
-        func fileCount(_ n: Int) -> String { n == 1 ? "1 file" : "\(n) files" }
-
-        var scope = ""
-        if let fileGlob { scope += " matching file_glob '\(fileGlob)'" }
-        if let scopedPaths, !scopedPaths.isEmpty {
-            scope += " under \(scopedPaths.joined(separator: ", "))"
-        }
-
-        let head: String
-        if filesRead > 0 {
-            head = "no line matched in \(fileCount(filesRead)) searched\(scope)"
-        } else if candidates > 0 {
-            // Candidates existed but none was readable — the skip clauses below say why.
-            head = "no file could be searched\(scope)"
-        } else if scope.isEmpty {
-            head = "no file was searched: the work folder holds no readable file"
-        } else {
-            head = "no file was searched: nothing\(scope)"
-        }
-
+        let scope = emptyContentScope(fileGlob: fileGlob, scopedPaths: scopedPaths)
+        let head = emptyContentHeadline(filesRead: filesRead, candidates: candidates, scope: scope)
         var clauses = [head]
-        if skippedCount > 0 {
-            clauses.append("\(fileCount(skippedCount)) could not be read — see skipped_files")
-        }
-        if binaryCount > 0 {
-            clauses.append("\(fileCount(binaryCount)) skipped as binary")
-        }
-        if filenameMatchCount > 0 {
-            clauses.append(
-                "\(fileCount(filenameMatchCount)) matched by name instead — see filename_matches")
-        }
+        appendEmptyContentClauses(
+            skippedCount: skippedCount,
+            binaryCount: binaryCount,
+            filenameMatchCount: filenameMatchCount,
+            into: &clauses
+        )
         if filesRead > 0, let query, let hint = queryShapeHint(query: query, mode: mode) {
             clauses.append(hint)
         }
         return clauses.joined(separator: "; ")
     }
 
-    /// At most one Playbook-safe query-shape diagnostic clause for a zero-hit search where at
-    /// least one file was actually read. Names only `search`'s own arguments (`mode`, `query`).
+    private static func formatFileCount(_ count: Int) -> String {
+        count == 1 ? "1 file" : "\(count) files"
+    }
+
+    private static func emptyContentScope(fileGlob: String?, scopedPaths: [String]?) -> String {
+        var scope = ""
+        if let fileGlob { scope += " matching file_glob '\(fileGlob)'" }
+        if let scopedPaths, !scopedPaths.isEmpty {
+            scope += " under \(scopedPaths.joined(separator: ", "))"
+        }
+        return scope
+    }
+
+    private static func emptyContentHeadline(filesRead: Int, candidates: Int, scope: String) -> String {
+        if filesRead > 0 { return "no line matched in \(formatFileCount(filesRead)) searched\(scope)" }
+        if candidates > 0 { return "no file could be searched\(scope)" }
+        if scope.isEmpty { return "no file was searched: the work folder holds no readable file" }
+        return "no file was searched: nothing\(scope)"
+    }
+
+    private static func appendEmptyContentClauses(
+        skippedCount: Int, binaryCount: Int, filenameMatchCount: Int, into clauses: inout [String]
+    ) {
+        if skippedCount > 0 {
+            clauses.append("\(formatFileCount(skippedCount)) could not be read — see skipped_files")
+        }
+        if binaryCount > 0 {
+            clauses.append("\(formatFileCount(binaryCount)) skipped as binary")
+        }
+        if filenameMatchCount > 0 {
+            clauses.append(
+                "\(formatFileCount(filenameMatchCount)) matched by name instead — see filename_matches")
+        }
+    }
+
     static func queryShapeHint(query: String, mode: SearchMode) -> String? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if mode == .regex { return regexModeShapeHint(query: query) }
+        return substringModeShapeHint(query: query, trimmed: trimmed)
+    }
 
-        // Tier 1: multi-line regex pattern (search scans one line at a time).
-        if mode == .regex {
-            if query.contains("\n") || query.contains("\\n") || query.contains("(?s)") {
-                return "search scans one line at a time so multi-line patterns with \\n never match — split into single-line queries"
-            }
-            return nil
-        }
+    private static func regexModeShapeHint(query: String) -> String? {
+        guard query.contains("\n") || query.contains("\\n") || query.contains("(?s)") else { return nil }
+        return "search scans one line at a time so multi-line patterns with \\n never match — split into single-line queries"
+    }
 
-        // Tier 2: unambiguous regex syntax in substring mode (never bare `(` or `[`).
+    private static func substringModeShapeHint(query: String, trimmed: String) -> String? {
         if hasUnambiguousRegexSyntax(trimmed) {
             return "query ran as a literal substring — pass mode: \"regex\" to interpret regex syntax"
         }
-
-        // Tier 3: boolean AND/OR operators in substring mode.
         if query.contains(" AND ") || query.contains(" OR ") {
             return "query ran as a literal substring (AND/OR are not boolean operators) — search one keyword per call or pass mode: \"regex\" with |"
         }
-
-        // Tier 4: wrapped in matching double quotes (len >= 3).
         if trimmed.count >= 3, trimmed.hasPrefix("\""), trimmed.hasSuffix("\"") {
             return "query ran as a literal substring including the quotes — omit quotes unless matching them literally"
         }
-
-        // Tier 5: multi-word literal phrase (>= 2 whitespace-separated tokens).
         if trimmed.split(whereSeparator: \.isWhitespace).count >= 2 {
             return "query ran as a single literal phrase — try a shorter single keyword"
         }
-
         return nil
     }
 
@@ -512,62 +535,69 @@ nonisolated enum SearchExecutor {
         ".*", ".+", "\\b", "\\s", "\\d", "\\w", "(?", "|",
     ]
 
-    private static func hasUnambiguousRegexSyntax(_ query: String) -> Bool {
-        if unambiguousRegexTokens.contains(where: { query.contains($0) }) {
-            return true
+    private static func isRegexIdentifierScalar(_ scalar: Unicode.Scalar) -> Bool {
+        isASCIILower(scalar) || isASCIIUpper(scalar) || scalar == "_"
+    }
+
+    private static func isASCIILower(_ scalar: Unicode.Scalar) -> Bool { scalar >= "a" && scalar <= "z" }
+    private static func isASCIIUpper(_ scalar: Unicode.Scalar) -> Bool { scalar >= "A" && scalar <= "Z" }
+    private static func isASCIIDigit(_ scalar: Unicode.Scalar) -> Bool { scalar >= "0" && scalar <= "9" }
+
+    private static func hasAnchoredIdentifier(_ scalars: [Unicode.Scalar]) -> Bool {
+        guard scalars.count >= 2 else { return false }
+        let startsWithAnchor = scalars[0] == "^" && isRegexIdentifierScalar(scalars[1])
+        let endsWithAnchor = scalars[scalars.count - 1] == "$" && isRegexIdentifierScalar(scalars[scalars.count - 2])
+        return startsWithAnchor || endsWithAnchor
+    }
+
+    private static func isIsolatedRange(
+        in scalars: [Unicode.Scalar],
+        dashAt dashIndex: Int,
+        innerStart: Int,
+        innerEnd: Int,
+        classifier: (Unicode.Scalar) -> Bool
+    ) -> Bool {
+        let lower = scalars[dashIndex - 1]
+        let upper = scalars[dashIndex + 1]
+        guard classifier(lower), classifier(upper), lower <= upper else { return false }
+        let previous = dashIndex - 1 > innerStart ? scalars[dashIndex - 2] : nil
+        let next = dashIndex + 2 < innerEnd ? scalars[dashIndex + 2] : nil
+        return !(previous.map(classifier) ?? false) && !(next.map(classifier) ?? false)
+    }
+
+    private static func hasUnambiguousBracketRange(
+        in scalars: [Unicode.Scalar], innerStart: Int, innerEnd: Int
+    ) -> Bool {
+        let innerCount = innerEnd - innerStart
+        if innerCount >= 2, scalars[innerStart] == "^" { return true }
+        guard innerCount >= 3 else { return false }
+        for dashIndex in (innerStart + 1)..<(innerEnd - 1) where scalars[dashIndex] == "-" {
+            if isIsolatedRange(in: scalars, dashAt: dashIndex, innerStart: innerStart, innerEnd: innerEnd, classifier: isASCIILower)
+                || isIsolatedRange(in: scalars, dashAt: dashIndex, innerStart: innerStart, innerEnd: innerEnd, classifier: isASCIIUpper)
+                || isIsolatedRange(in: scalars, dashAt: dashIndex, innerStart: innerStart, innerEnd: innerEnd, classifier: isASCIIDigit) {
+                return true
+            }
         }
+        return false
+    }
+
+    private static func hasUnambiguousRegexSyntax(_ query: String) -> Bool {
+        if unambiguousRegexTokens.contains(where: { query.contains($0) }) { return true }
         let scalars = Array(query.unicodeScalars)
         guard !scalars.isEmpty else { return false }
-
-        func isIdent(_ s: Unicode.Scalar) -> Bool {
-            (s >= "a" && s <= "z") || (s >= "A" && s <= "Z") || s == "_"
-        }
-        func isLower(_ s: Unicode.Scalar) -> Bool { s >= "a" && s <= "z" }
-        func isUpper(_ s: Unicode.Scalar) -> Bool { s >= "A" && s <= "Z" }
-        func isDigit(_ s: Unicode.Scalar) -> Bool { s >= "0" && s <= "9" }
-
-        if scalars.count >= 2, scalars[0] == "^", isIdent(scalars[1]) {
-            return true
-        }
-        if scalars.count >= 2, scalars[scalars.count - 1] == "$", isIdent(scalars[scalars.count - 2]) {
-            return true
-        }
-
-        var i = 0
-        while i < scalars.count {
-            if scalars[i] == "[" {
-                var j = i + 1
-                while j < scalars.count && scalars[j] != "]" { j += 1 }
-                if j < scalars.count {
-                    let innerStart = i + 1
-                    let innerCount = j - innerStart
-                    if innerCount >= 2, scalars[innerStart] == "^" {
-                        return true
-                    }
-                    if innerCount >= 3 {
-                        var k = innerStart
-                        while k + 2 < j {
-                            if scalars[k + 1] == "-" {
-                                let a = scalars[k]
-                                let b = scalars[k + 2]
-                                let prev: Unicode.Scalar? = k > innerStart ? scalars[k - 1] : nil
-                                let next: Unicode.Scalar? = (k + 3) < j ? scalars[k + 3] : nil
-                                let lowerRange = isLower(a) && isLower(b) && a <= b
-                                    && !(prev.map(isLower) ?? false) && !(next.map(isLower) ?? false)
-                                let upperRange = isUpper(a) && isUpper(b) && a <= b
-                                    && !(prev.map(isUpper) ?? false) && !(next.map(isUpper) ?? false)
-                                let digitRange = isDigit(a) && isDigit(b) && a <= b
-                                    && !(prev.map(isDigit) ?? false) && !(next.map(isDigit) ?? false)
-                                if lowerRange || upperRange || digitRange { return true }
-                            }
-                            k += 1
-                        }
-                    }
-                    i = j + 1
-                    continue
-                }
+        if hasAnchoredIdentifier(scalars) { return true }
+        var index = 0
+        while index < scalars.count {
+            guard scalars[index] == "[",
+                  let closeIndex = scalars[(index + 1)...].firstIndex(of: "]")
+            else {
+                index += 1
+                continue
             }
-            i += 1
+            if hasUnambiguousBracketRange(in: scalars, innerStart: index + 1, innerEnd: closeIndex) {
+                return true
+            }
+            index = closeIndex + 1
         }
         return false
     }
@@ -601,45 +631,59 @@ nonisolated enum SearchExecutor {
         _ scalars: [Unicode.Scalar],
         openIndex: Int
     ) -> (nextIndex: Int, hasAsymmetricUpper: Bool) {
-        var j = openIndex + 1
-        if j < scalars.count, scalars[j] == "^" { j += 1 }
-        if j < scalars.count, scalars[j] == "]" { j += 1 }
-
+        var cursor = skipCharacterClassPrefix(scalars, after: openIndex)
         var upperMask: UInt32 = 0
         var lowerMask: UInt32 = 0
         var closed = false
-
-        while j < scalars.count {
-            let s = scalars[j]
-            if s == "]" {
+        while cursor < scalars.count {
+            if scalars[cursor] == "]" {
                 closed = true
-                j += 1
+                cursor += 1
                 break
             }
-            if s == "\\" {
-                j += 2
-                continue
-            }
-            if s == "[", j + 1 < scalars.count, scalars[j + 1] == ":" {
-                let posix = advancePastPOSIXClass(scalars, from: j + 2)
-                if posix.isUpper { upperMask |= (UInt32(1) << 26) - 1 }
-                j = posix.nextIndex
-                continue
-            }
-            if j + 2 < scalars.count, scalars[j + 1] == "-", scalars[j + 2] != "]", scalars[j + 2] != "\\" {
-                let startVal = s.value
-                let endVal = scalars[j + 2].value
-                if startVal <= endVal {
-                    addASCIILetterBits(startVal...endVal, upperMask: &upperMask, lowerMask: &lowerMask)
-                }
-                j += 3
-                continue
-            }
-            addASCIILetterBits(s.value...s.value, upperMask: &upperMask, lowerMask: &lowerMask)
-            j += 1
+            cursor = consumeCharacterClassItem(
+                scalars, at: cursor, upperMask: &upperMask, lowerMask: &lowerMask)
         }
+        return (cursor, closed && upperMask != 0 && upperMask != lowerMask)
+    }
 
-        return (j, closed && upperMask != 0 && upperMask != lowerMask)
+    private static func skipCharacterClassPrefix(
+        _ scalars: [Unicode.Scalar], after openIndex: Int
+    ) -> Int {
+        var cursor = openIndex + 1
+        if cursor < scalars.count, scalars[cursor] == "^" { cursor += 1 }
+        if cursor < scalars.count, scalars[cursor] == "]" { cursor += 1 }
+        return cursor
+    }
+
+    private static func consumeCharacterClassItem(
+        _ scalars: [Unicode.Scalar],
+        at cursor: Int,
+        upperMask: inout UInt32,
+        lowerMask: inout UInt32
+    ) -> Int {
+        let scalar = scalars[cursor]
+        if scalar == "\\" { return cursor + 2 }
+        if scalar == "[", cursor + 1 < scalars.count, scalars[cursor + 1] == ":" {
+            let posix = advancePastPOSIXClass(scalars, from: cursor + 2)
+            if posix.isUpper { upperMask |= (UInt32(1) << 26) - 1 }
+            return posix.nextIndex
+        }
+        if isCharacterClassRange(scalars, at: cursor) {
+            let startValue = scalar.value
+            let endValue = scalars[cursor + 2].value
+            if startValue <= endValue {
+                addASCIILetterBits(startValue...endValue, upperMask: &upperMask, lowerMask: &lowerMask)
+            }
+            return cursor + 3
+        }
+        addASCIILetterBits(scalar.value...scalar.value, upperMask: &upperMask, lowerMask: &lowerMask)
+        return cursor + 1
+    }
+
+    private static func isCharacterClassRange(_ scalars: [Unicode.Scalar], at cursor: Int) -> Bool {
+        cursor + 2 < scalars.count && scalars[cursor + 1] == "-"
+            && scalars[cursor + 2] != "]" && scalars[cursor + 2] != "\\"
     }
 
     private static func advancePastPOSIXClass(

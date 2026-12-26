@@ -610,10 +610,10 @@ final class PrefixCachePolicyTests: XCTestCase {
     }
 
     private func sys(_ t: String) -> ChatMessage { ChatMessage(role: .system, content: t) }
-    private func usr(_ t: String) -> ChatMessage { ChatMessage(role: .user, content: t) }
+    private func user(_ text: String) -> ChatMessage { ChatMessage(role: .user, content: text) }
 
     func testDiscardedTokens_commonSegmentsZero_pricesTheWholeRequestIncludingSchemaText() {
-        let messages = [sys("system prompt here"), usr("one"), usr("two")]
+        let messages = [sys("system prompt here"), user("one"), user("two")]
         let schema = String(repeating: "tool catalog ", count: 200)
 
         let withSchema = discarded(messages, tools: schema, common: 0)
@@ -628,27 +628,27 @@ final class PrefixCachePolicyTests: XCTestCase {
     }
 
     func testDiscardedTokens_commonSegmentsPositive_pricesTheTailAndExcludesSchemaText() {
-        let messages = [sys("system prompt here"), usr("one"), usr("two"), usr("three")]
+        let messages = [sys("system prompt here"), user("one"), user("two"), user("three")]
         let schema = String(repeating: "tool catalog ", count: 200)
 
         // common == 2 ⇒ segment 0 (system+tools) and segment 1 (the FIRST non-system message)
         // survive; everything from the second non-system message on is discarded.
         XCTAssertEqual(
             discarded(messages, tools: schema, common: 2),
-            ContextBudgetPolicy.estimateTokens(messages: [usr("two"), usr("three")]),
+            ContextBudgetPolicy.estimateTokens(messages: [user("two"), user("three")]),
             "a surviving segment 0 means the catalog is still cached — never price it again")
     }
 
     func testDiscardedTokens_commonSegmentsOne_dropsEveryNonSystemMessage() {
-        let messages = [sys("s"), usr("one"), usr("two")]
+        let messages = [sys("s"), user("one"), user("two")]
         XCTAssertEqual(
             discarded(messages, tools: "ignored", common: 1),
-            ContextBudgetPolicy.estimateTokens(messages: [usr("one"), usr("two")]),
+            ContextBudgetPolicy.estimateTokens(messages: [user("one"), user("two")]),
             "segment 1 is the FIRST non-system message, so common==1 keeps only the system half")
     }
 
     func testDiscardedTokens_commonSegmentsBeyondTheConversation_isZero() {
-        let messages = [sys("s"), usr("one")]
+        let messages = [sys("s"), user("one")]
         XCTAssertEqual(discarded(messages, common: 5), 0)
         XCTAssertEqual(
             discarded(messages, common: 2), 0,
@@ -665,18 +665,18 @@ final class PrefixCachePolicyTests: XCTestCase {
         // A negative count is not producible by `compare`, but the guard must be total rather
         // than trap on a `nonSystem[(-2)...]` slice.
         XCTAssertEqual(
-            discarded([sys("s"), usr("a")], tools: "t", common: -2),
+            discarded([sys("s"), user("a")], tools: "t", common: -2),
             ContextBudgetPolicy.estimateTokens(
-                messages: [sys("s"), usr("a")], toolSchemaText: "t"),
+                messages: [sys("s"), user("a")], toolSchemaText: "t"),
             "anything non-positive is treated as 'nothing survived'")
     }
 
     func testDiscardedTokens_systemMessagesAreNeverPartOfTheTail() {
         // Two system messages collapse into segment 0, so neither may reappear in a tail price.
-        let messages = [sys("a"), sys("b"), usr("one"), usr("two")]
+        let messages = [sys("a"), sys("b"), user("one"), user("two")]
         XCTAssertEqual(
             discarded(messages, common: 2),
-            ContextBudgetPolicy.estimateTokens(messages: [usr("two")]))
+            ContextBudgetPolicy.estimateTokens(messages: [user("two")]))
     }
     // MARK: - measuredExtraSeconds
 

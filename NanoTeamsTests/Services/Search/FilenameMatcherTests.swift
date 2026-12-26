@@ -547,8 +547,8 @@ final class FilenameMatcherTests: XCTestCase {
         XCTAssertThrowsError(
             _ = try CompiledGlob(glob: CompiledGlob._testUncompilableGlobSentinel, caseInsensitive: false)
         ) { err in
-            guard let searchErr = err as? SearchExecutorError,
-                  case .invalidFileGlob(let pattern, _) = searchErr
+            guard let searchError = err as? SearchExecutorError,
+                  case .invalidFileGlob(let pattern, _) = searchError
             else {
                 XCTFail("expected SearchExecutorError.invalidFileGlob, got \(err)")
                 return
@@ -657,8 +657,8 @@ final class FilenameMatcherTests: XCTestCase {
         ]
         for pattern in invalidPatterns {
             XCTAssertThrowsError(try CompiledGlob(glob: pattern), "expected failure for '\(pattern)'") { err in
-                guard let searchErr = err as? SearchExecutorError,
-                      case .invalidFileGlob(let bad, _) = searchErr
+                guard let searchError = err as? SearchExecutorError,
+                      case .invalidFileGlob(let bad, _) = searchError
                 else {
                     XCTFail("expected SearchExecutorError.invalidFileGlob for '\(pattern)', got \(err)")
                     return
@@ -725,8 +725,8 @@ final class FilenameMatcherTests: XCTestCase {
                 try CompiledGlob(glob: item.pattern),
                 "expected failure for '\(item.pattern)'"
             ) { err in
-                guard let searchErr = err as? SearchExecutorError,
-                      case .invalidFileGlob(let bad, let message) = searchErr
+                guard let searchError = err as? SearchExecutorError,
+                      case .invalidFileGlob(let bad, let message) = searchError
                 else {
                     XCTFail("expected SearchExecutorError.invalidFileGlob for '\(item.pattern)', got \(err)")
                     return

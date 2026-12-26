@@ -148,3 +148,54 @@ nonisolated extension ToolHandler {
     static var availableToRoles: Bool { true }
     static var undeclaredArguments: [String: UndeclaredArgument] { [:] }
 }
+
+/// Shared factory and meeting-exclusion defaults for signal-only handlers with no per-folder state.
+nonisolated protocol SignalToolHandler: ToolHandler {
+    init()
+}
+
+nonisolated extension SignalToolHandler {
+    static var excludedInMeetings: Bool { true }
+
+    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
+}
+
+/// Shared error-envelope wrapper for handlers whose body throws (`CLAUDE.md` #40: `handle`
+/// stays `async` and non-throwing).
+nonisolated protocol ErrorHandledToolHandler: ToolHandler {
+    func handleSafely(args: [String: Any]) async throws -> ToolExecutionResult
+}
+
+nonisolated extension ErrorHandledToolHandler {
+    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
+        await ToolErrorHandler.execute(toolName: Self.name, args: args) {
+            try await handleSafely(args: args)
+        }
+    }
+}
+
+/// Shared factory boilerplate for file handlers backed by `SandboxPathResolver` and `FileManager`.
+nonisolated protocol SandboxFileToolHandler: ErrorHandledToolHandler {
+    init(resolver: SandboxPathResolver, fileManager: FileManager)
+}
+
+nonisolated extension SandboxFileToolHandler {
+    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
+        Self(resolver: dependencies.resolver, fileManager: dependencies.fileManager)
+    }
+}
+
+/// Shared factory boilerplate for file-read handlers capped by `readFileMaxLines`.
+nonisolated protocol LineLimitedFileReadToolHandler: ErrorHandledToolHandler {
+    init(resolver: SandboxPathResolver, fileManager: FileManager, lineLimit: Int)
+}
+
+nonisolated extension LineLimitedFileReadToolHandler {
+    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
+        Self(
+            resolver: dependencies.resolver,
+            fileManager: dependencies.fileManager,
+            lineLimit: dependencies.readFileMaxLines
+        )
+    }
+}

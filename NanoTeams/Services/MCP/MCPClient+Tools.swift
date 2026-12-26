@@ -157,16 +157,16 @@ extension MCPClient {
         literals: MCPRedaction.Credentials.Literals
     ) -> JSONValue {
         guard !literals.isEmpty, case .object(var top) = result else { return result }
-        if case .string(let desc)? = top["description"] {
-            top["description"] = .string(literals.scrub(MCPTextSanitizer.sanitizeData(literals.scrub(desc))))
+        if case .string(let description)? = top["description"] {
+            top["description"] = .string(literals.scrub(MCPTextSanitizer.sanitizeData(literals.scrub(description))))
         }
         if case .array(let messages)? = top["messages"] {
             top["messages"] = .array(messages.map { entry in
-                guard case .object(var msgObj) = entry else { return entry }
-                if let content = msgObj["content"] {
-                    msgObj["content"] = scrubbedBlock(content, literals)
+                guard case .object(var messageObject) = entry else { return entry }
+                if let content = messageObject["content"] {
+                    messageObject["content"] = scrubbedBlock(content, literals)
                 }
-                return .object(msgObj)
+                return .object(messageObject)
             })
         }
         return .object(top)

@@ -70,9 +70,9 @@ final class MacOSApprovalGateTests: XCTestCase {
             task: task,
             step: step
         )
-        let res = try XCTUnwrap(gated[0])
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
+        let result = try XCTUnwrap(gated[0])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
     }
 
     func testGate_malformedJSONPassesThroughToRuntime() async throws {
@@ -264,7 +264,7 @@ final class MacOSApprovalGateTests: XCTestCase {
         let tz = try XCTUnwrap(TimeZone(secondsFromGMT: -5 * 3600))
         let fixed = Date(timeIntervalSince1970: 1_777_674_600)
 
-        let ctx = PromptBuilder.Context(
+        let context = PromptBuilder.Context(
             task: task,
             step: step,
             stepIndex: 0,
@@ -276,7 +276,7 @@ final class MacOSApprovalGateTests: XCTestCase {
             autovisorCurrentDate: fixed,
             autovisorTimeZone: tz
         )
-        let messages = PromptBuilder.buildChatMessages(context: ctx, tools: [])
+        let messages = PromptBuilder.buildChatMessages(context: context, tools: [])
         XCTAssertGreaterThanOrEqual(messages.count, 2)
         XCTAssertEqual(messages[0].role, .system)
         XCTAssertFalse((messages[0].content ?? "").contains(AutovisorClockContext.linePrefix),
@@ -289,15 +289,15 @@ final class MacOSApprovalGateTests: XCTestCase {
     func testUpdateScratchpad_acceptsSingleMemoryWithoutScopeForAutovisorAndWorker() async {
         XCTAssertNil(UpdateScratchpadTool.schema.parameters.properties?["scope"])
         let tool = UpdateScratchpadTool()
-        let autovisorCtx = ToolExecutionContext(
+        let autovisorContext = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 1, runID: 0, roleID: "autovisor", isAutovisorStep: true)
-        let ok = await tool.handle(context: autovisorCtx, args: ["content": "hi"])
+        let ok = await tool.handle(context: autovisorContext, args: ["content": "hi"])
         XCTAssertFalse(ok.isError)
         XCTAssertFalse(ok.outputJSON.contains("scope"))
 
-        let workerCtx = ToolExecutionContext(
+        let workerContext = ToolExecutionContext(
             workFolderRoot: tempDir, taskID: 1, runID: 0, roleID: "software_engineer", isAutovisorStep: false)
-        let workerOk = await tool.handle(context: workerCtx, args: ["content": "hi"])
+        let workerOk = await tool.handle(context: workerContext, args: ["content": "hi"])
         XCTAssertFalse(workerOk.isError)
         XCTAssertFalse(workerOk.outputJSON.contains("scope"))
     }
@@ -476,11 +476,11 @@ final class MacOSApprovalGateTests: XCTestCase {
                 stepID: step.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: step)
         }
         await Task.yield()
-        let moveReq = try XCTUnwrap(localStore.macOSApprovalRequests[key])
-        XCTAssertEqual(moveReq.targetContainer, "Work", "must highlight the ungranted destination calendar")
-        XCTAssertEqual(moveReq.id, "\(task.id):\(step.id):\(moveReq.callKey)")
-        XCTAssertFalse(moveReq.hasNoArguments)
-        XCTAssertTrue(moveReq.argumentsDisplay.display.contains("evt-1"))
+        let moveRequest = try XCTUnwrap(localStore.macOSApprovalRequests[key])
+        XCTAssertEqual(moveRequest.targetContainer, "Work", "must highlight the ungranted destination calendar")
+        XCTAssertEqual(moveRequest.id, "\(task.id):\(step.id):\(moveRequest.callKey)")
+        XCTAssertFalse(moveRequest.hasNoArguments)
+        XCTAssertTrue(moveRequest.argumentsDisplay.display.contains("evt-1"))
 
         // Ask AI happy path + mismatched callKey returns nil.
         let adviceClient = GateStubLLMClient(reply: #"{"decision":"OK","reason":"Looks safe."}"#)
@@ -488,7 +488,7 @@ final class MacOSApprovalGateTests: XCTestCase {
             taskID: task.id, stepID: step.id, callKey: "wrong", client: adviceClient)
         XCTAssertNil(wrongKey)
         let advice = await localStore.requestMacOSJudgeAdvice(
-            taskID: task.id, stepID: step.id, callKey: moveReq.callKey, client: adviceClient)
+            taskID: task.id, stepID: step.id, callKey: moveRequest.callKey, client: adviceClient)
         XCTAssertEqual(advice, .init(allowed: true, reason: "Looks safe."))
 
         // Turning judgeEnabled off mid-request keeps delivering the on-demand Ask AI verdict.
@@ -496,16 +496,16 @@ final class MacOSApprovalGateTests: XCTestCase {
             Task { @MainActor in localStore.configuration.macOSIntegrationsPolicy.judgeEnabled = false }
         }
         let flippedAdvice = await localStore.requestMacOSJudgeAdvice(
-            taskID: task.id, stepID: step.id, callKey: moveReq.callKey, client: flippingClient)
+            taskID: task.id, stepID: step.id, callKey: moveRequest.callKey, client: flippingClient)
         XCTAssertEqual(flippedAdvice, .init(allowed: true, reason: "Still delivered."))
         localStore.configuration.macOSIntegrationsPolicy.judgeEnabled = true
 
         // Allow once resolves without modifying grants.
         localStore.resolveMacOSApproval(taskID: task.id, stepID: step.id, callKey: "mismatch", choice: .allowOnce)
         XCTAssertNotNil(localStore.macOSApprovalRequests[key])
-        localStore.resolveMacOSApproval(taskID: task.id, stepID: step.id, callKey: moveReq.callKey, choice: .allowOnce)
-        let moveRes = await moveTask.value
-        XCTAssertTrue(moveRes.isEmpty)
+        localStore.resolveMacOSApproval(taskID: task.id, stepID: step.id, callKey: moveRequest.callKey, choice: .allowOnce)
+        let moveResult = await moveTask.value
+        XCTAssertTrue(moveResult.isEmpty)
 
         // 2. Reminders default list & selectedOnly single-list read resolve to "Inbox".
         let remRead = StepToolCall(name: ToolNames.macOSReminders, argumentsJSON: #"{"action":"list_reminders"}"#)
@@ -515,11 +515,11 @@ final class MacOSApprovalGateTests: XCTestCase {
                 stepID: step.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: step)
         }
         await Task.yield()
-        let remReq = try XCTUnwrap(localStore.macOSApprovalRequests[key])
-        XCTAssertEqual(remReq.targetContainer, "Inbox")
+        let remRequest = try XCTUnwrap(localStore.macOSApprovalRequests[key])
+        XCTAssertEqual(remRequest.targetContainer, "Inbox")
         localStore.llmExecutionService.failPendingMacOSApprovals(stepID: step.id, taskID: task.id)
-        let remRes = await remTask.value
-        XCTAssertTrue(try XCTUnwrap(remRes[0]).isError)
+        let remResult = await remTask.value
+        XCTAssertTrue(try XCTUnwrap(remResult[0]).isError)
 
         // 3. Calendar default calendar & Reminders existing item resolution + Contacts unscoped grant promotes axis.
         let calCreate = StepToolCall(name: ToolNames.macOSCalendar, argumentsJSON: #"{"action":"create_event","title":"T"}"#)
@@ -575,25 +575,25 @@ final class MacOSApprovalGateTests: XCTestCase {
                 stepID: step.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: step)
         }
         await Task.yield()
-        let contactsReq = try XCTUnwrap(localStore.macOSApprovalRequests[key])
-        XCTAssertEqual(contactsReq.grantTargetName, "Contacts")
-        localStore.resolveMacOSApproval(taskID: task.id, stepID: step.id, callKey: contactsReq.callKey, choice: .allowInContainer)
+        let contactsRequest = try XCTUnwrap(localStore.macOSApprovalRequests[key])
+        XCTAssertEqual(contactsRequest.grantTargetName, "Contacts")
+        localStore.resolveMacOSApproval(taskID: task.id, stepID: step.id, callKey: contactsRequest.callKey, choice: .allowInContainer)
         _ = await contactsTask.value
         XCTAssertEqual(localStore.configuration.macOSIntegrationsPolicy.contacts.read, .allow)
 
         // MacOSApprovalRequest non-JSON & empty argument formatting.
-        let emptyReq = MacOSApprovalRequest(
+        let emptyRequest = MacOSApprovalRequest(
             taskID: 1, stepID: "m", callKey: "k", integration: .contacts, toolName: ToolNames.macOSContacts,
             action: "list_groups", actionKind: .read, targetContainer: "  ", argumentsJSON: "{}",
             reason: "r", createdAt: Date())
-        XCTAssertEqual(emptyReq.grantTargetName, "Contacts")
-        XCTAssertTrue(emptyReq.hasNoArguments)
-        let rawReq = MacOSApprovalRequest(
+        XCTAssertEqual(emptyRequest.grantTargetName, "Contacts")
+        XCTAssertTrue(emptyRequest.hasNoArguments)
+        let rawRequest = MacOSApprovalRequest(
             taskID: 1, stepID: "m", callKey: "k", integration: .contacts, toolName: ToolNames.macOSContacts,
             action: "list_groups", actionKind: .read, targetContainer: nil, argumentsJSON: "raw-text",
             reason: "r", createdAt: Date())
-        XCTAssertEqual(rawReq.argumentsDisplay.display, "raw-text")
-        XCTAssertFalse(rawReq.hasNoArguments)
+        XCTAssertEqual(rawRequest.argumentsDisplay.display, "raw-text")
+        XCTAssertFalse(rawRequest.hasNoArguments)
 
         // Cover remaining resolveMacOSTargetContainers action branches (delete_event, update_reminder, delete_reminder, search_reminders).
         for (tool, args) in [
@@ -666,15 +666,15 @@ final class MacOSApprovalGateTests: XCTestCase {
         var emptyBriefTask = bgTask
         emptyBriefTask.supervisorTask = "   "
         let run = try XCTUnwrap(emptyBriefTask.runs.last)
-        let ctx = PromptBuilder.Context(
+        let context = PromptBuilder.Context(
             task: emptyBriefTask, step: bgStep, stepIndex: 0, run: run,
             workFolder: store.snapshot?.workFolder, artifactReader: { _ in nil },
             activeTeam: store.resolvedTeam(for: emptyBriefTask), roleDefinition: store.autovisorRole,
             autovisorCurrentDate: Date(timeIntervalSince1970: 1_777_674_600),
             autovisorTimeZone: TimeZone(secondsFromGMT: 0)!
         )
-        let msgs = PromptBuilder.buildChatMessages(context: ctx, tools: [])
-        XCTAssertTrue(msgs.contains { $0.role == .user && ($0.content ?? "").contains(AutovisorClockContext.linePrefix) })
+        let messages = PromptBuilder.buildChatMessages(context: context, tools: [])
+        XCTAssertTrue(messages.contains { $0.role == .user && ($0.content ?? "").contains(AutovisorClockContext.linePrefix) })
 
         // 5. Standing memory disk-write failure emits runtimeWarning note.
         let (task, step) = try managerTaskAndStep(interactive: true)
@@ -695,12 +695,12 @@ final class MacOSApprovalGateTests: XCTestCase {
         )
         XCTAssertTrue(wire.contains { ($0.content ?? "").contains("Memory write to disk failed") })
         // Exercise LLMStateDelegate default no-op methods too.
-        let dummyReq = MacOSApprovalRequest(
+        let dummyRequest = MacOSApprovalRequest(
             taskID: 1, stepID: "m", callKey: "k", integration: .contacts, toolName: ToolNames.macOSContacts,
             action: "list_groups", actionKind: .read, targetContainer: nil, argumentsJSON: "{}",
             reason: "r", createdAt: Date())
-        failingDelegate.macOSApprovalDidBegin(dummyReq)
-        failingDelegate.macOSApprovalDidEnd(taskID: 1, stepID: "m", callKey: "k", createdAt: dummyReq.createdAt)
+        failingDelegate.macOSApprovalDidBegin(dummyRequest)
+        failingDelegate.macOSApprovalDidEnd(taskID: 1, stepID: "m", callKey: "k", createdAt: dummyRequest.createdAt)
         failingDelegate.clearAllMacOSApprovalRequests()
         XCTAssertFalse(failingDelegate.hasQueuedHumanMessage(forTaskID: 1))
         XCTAssertEqual(failingDelegate.macOSIntegrationsPolicy, .default)
@@ -718,14 +718,14 @@ final class MacOSApprovalGateTests: XCTestCase {
 
         // 7. ToolErrorNotePolicy with & without escalation tool for both macOS error codes.
         for code in [ToolErrorCode.macOSDenied, .macOSJudgeUnavailable] {
-            let errResult = ToolExecutionResult(
+            let errorResult = ToolExecutionResult(
                 toolName: ToolNames.macOSCalendar,
                 argumentsJSON: #"{"action":"create_event"}"#,
                 outputJSON: #"{"ok":false,"error":{"code":"\#(code.rawValue)","message":"blocked"}}"#,
                 isError: true
             )
-            let withEsc = ToolErrorNotePolicy.direction(for: errResult, allowedToolNames: [ToolNames.waitForEvents])
-            let noEsc = ToolErrorNotePolicy.direction(for: errResult, allowedToolNames: [])
+            let withEsc = ToolErrorNotePolicy.direction(for: errorResult, allowedToolNames: [ToolNames.waitForEvents])
+            let noEsc = ToolErrorNotePolicy.direction(for: errorResult, allowedToolNames: [])
             XCTAssertTrue(withEsc?.contains(ToolNames.waitForEvents) == true)
             XCTAssertFalse(noEsc?.contains(ToolNames.waitForEvents) == true)
         }
@@ -764,7 +764,7 @@ final class MacOSApprovalGateTests: XCTestCase {
         policy.calendar.enabled = true
         policy.calendar.read = .ask
         store.configuration.macOSIntegrationsPolicy = policy
-        let adviceReq = MacOSApprovalRequest(
+        let adviceRequest = MacOSApprovalRequest(
             taskID: 77, stepID: "m", callKey: "cal:read",
             integration: .calendar, toolName: ToolNames.macOSCalendar,
             action: "list_events", actionKind: .read, targetContainer: "Work",
@@ -772,7 +772,7 @@ final class MacOSApprovalGateTests: XCTestCase {
         let stubStore = TestOrchestrator.make(
             configuration: store.configuration,
             stepExecutionClient: GateStubLLMClient(reply: #"{"decision":"OK","reason":"ok"}"#))
-        stubStore.macOSApprovalDidBegin(adviceReq)
+        stubStore.macOSApprovalDidBegin(adviceRequest)
         let macAdvice = await stubStore.requestMacOSJudgeAdvice(
             taskID: 77, stepID: "m", callKey: "cal:read", client: nil)
         XCTAssertEqual(macAdvice, .init(allowed: true, reason: "ok"))
@@ -780,7 +780,7 @@ final class MacOSApprovalGateTests: XCTestCase {
 
         // MCP judge advice & enablement with nil mcpServerManager falls back to `.standard` / `true`.
         XCTAssertTrue(stubStore.isMCPJudgeEnabled(forServerSlug: "missing"))
-        let mcpReq = MCPApprovalRequest(
+        let mcpRequest = MCPApprovalRequest(
             taskID: 78, stepID: "m",
             callKey: LLMExecutionService.mcpCallKey(toolName: "mcp__missing__read", argumentsJSON: "{}"),
             toolName: "mcp__missing__read",
@@ -796,9 +796,9 @@ final class MacOSApprovalGateTests: XCTestCase {
             pinHash: "h",
             offerAlways: false,
             createdAt: Date())
-        stubStore.mcpApprovalDidBegin(mcpReq)
+        stubStore.mcpApprovalDidBegin(mcpRequest)
         let mcpAdvice = await stubStore.requestMCPJudgeAdvice(
-            taskID: 78, stepID: "m", callKey: mcpReq.callKey,
+            taskID: 78, stepID: "m", callKey: mcpRequest.callKey,
             client: GateStubLLMClient(reply: #"{"decision":"OK","reason":"safe"}"#))
         XCTAssertEqual(mcpAdvice, .init(allowed: true, reason: "safe"))
         stubStore.clearAllMCPApprovalRequests()
@@ -1120,49 +1120,49 @@ final class MacOSApprovalGateTests: XCTestCase {
             name: ToolNames.macOSCalendar,
             argumentsJSON: #"{"action":"Create_Event","title":"Sync","calendar_name":"Personal","start":"2026-05-01T22:00:00Z"}"#
         )
-        let v1Res = await localStore.llmExecutionService.gateMacOSCalls(
+        let v1Result = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v1Delete, v1Create],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(v1Res[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
-        XCTAssertTrue(try XCTUnwrap(v1Res[1]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
+        XCTAssertTrue(try XCTUnwrap(v1Result[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        XCTAssertTrue(try XCTUnwrap(v1Result[1]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
 
         // Vector 2: whitespace-padded " action " key.
         let v2Call = StepToolCall(
             name: ToolNames.macOSCalendar,
             argumentsJSON: #"{" action ":"delete_event","id":"evt-1"}"#
         )
-        let v2Res = await localStore.llmExecutionService.gateMacOSCalls(
+        let v2Result = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v2Call],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(v2Res[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        XCTAssertTrue(try XCTUnwrap(v2Result[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
 
         // Vector 3: raw newline control character inside JSON string.
         let v3Call = StepToolCall(
             name: ToolNames.macOSCalendar,
             argumentsJSON: "{\"action\":\"create_event\",\"title\":\"Line 1\nLine 2\",\"calendar_name\":\"Personal\",\"start\":\"2026-05-01T22:00:00Z\"}"
         )
-        let v3Res = await localStore.llmExecutionService.gateMacOSCalls(
+        let v3Result = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v3Call],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(v3Res[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
+        XCTAssertTrue(try XCTUnwrap(v3Result[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
 
         // Vector 4: reentrant {name, arguments} envelope.
         let v4Call = StepToolCall(
             name: ToolNames.macOSCalendar,
             argumentsJSON: #"{"name":"macos_calendar","arguments":{"action":"delete_event","id":"evt-1"}}"#
         )
-        let v4Res = await localStore.llmExecutionService.gateMacOSCalls(
+        let v4Result = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v4Call],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(v4Res[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        XCTAssertTrue(try XCTUnwrap(v4Result[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
 
         // Vector 5: bare prose ("list_events" / "list_lists" / "list_groups") through gate + runtime.
         let (_, runtime) = ToolRegistry.defaultRegistry(
@@ -1170,7 +1170,7 @@ final class MacOSApprovalGateTests: XCTestCase {
             toolCallsLogURL: nil,
             macOSAdapters: MacOSSystemAdapters(calendar: calStub, reminders: remStub)
         )
-        let execCtx = ToolExecutionContext(
+        let execContext = ToolExecutionContext(
             workFolderRoot: localDir,
             taskID: task.id,
             runID: 0,
@@ -1190,7 +1190,7 @@ final class MacOSApprovalGateTests: XCTestCase {
                 stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
             )
             XCTAssertTrue(gated.isEmpty, "malformed bare prose defers to runtime refusal")
-            let results = await runtime.executeAll(context: execCtx, toolCalls: [call])
+            let results = await runtime.executeAll(context: execContext, toolCalls: [call])
             XCTAssertEqual(results.count, 1)
             XCTAssertTrue(results[0].isError, "\(toolName) must refuse bare prose '\(bare)'")
             XCTAssertTrue(
@@ -1208,17 +1208,17 @@ final class MacOSApprovalGateTests: XCTestCase {
             name: ToolNames.macOSCalendar,
             argumentsJSON: #"{"action":"update_event"," id ":"evt-1"," calendar_name ":"Work"}"#
         )
-        let v6Res = await localStore.llmExecutionService.gateMacOSCalls(
+        let v6Result = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v6Create, v6Move],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
         XCTAssertTrue(
-            try XCTUnwrap(v6Res[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue),
+            try XCTUnwrap(v6Result[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue),
             "padded calendar_name 'Private' must not bypass approval"
         )
         XCTAssertTrue(
-            try XCTUnwrap(v6Res[1]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue),
+            try XCTUnwrap(v6Result[1]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue),
             "padded id 'evt-1' (in ungranted 'Personal') must not bypass approval via standing grant on 'Work'"
         )
 
@@ -1226,13 +1226,13 @@ final class MacOSApprovalGateTests: XCTestCase {
         policy.calendar.allowlistScope = .selectedOnly
         policy.calendarNames = ["Work"]
         localStore.configuration.macOSIntegrationsPolicy = policy
-        let v6AllowlistRes = await localStore.llmExecutionService.gateMacOSCalls(
+        let v6AllowlistResult = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [v6Create],
             allowedToolNames: allowed,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
         XCTAssertTrue(
-            try XCTUnwrap(v6AllowlistRes[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue),
+            try XCTUnwrap(v6AllowlistResult[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue),
             "padded calendar_name outside allowlist must be denied"
         )
     }
@@ -1287,14 +1287,14 @@ final class MacOSApprovalGateTests: XCTestCase {
         ]
 
         // Background pass: none of the 5 actions may bypass `.ask` via standing grant when TCC is `.notDetermined`.
-        let bgRes = await localStore.llmExecutionService.gateMacOSCalls(
+        let bgResult = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: itemCalls,
             allowedToolNames: ToolNames.macOSIntegrationTools,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        for idx in itemCalls.indices {
-            let res = try XCTUnwrap(bgRes[idx], "call #\(idx) (\(itemCalls[idx].argumentsJSON)) must not bypass standing grant")
-            XCTAssertTrue(res.outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue), res.outputJSON)
+        for index in itemCalls.indices {
+            let result = try XCTUnwrap(bgResult[index], "call #\(index) (\(itemCalls[index].argumentsJSON)) must not bypass standing grant")
+            XCTAssertTrue(result.outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue), result.outputJSON)
         }
         XCTAssertEqual(calStub.eventLookupCount, 0, "must never trigger TCC read when .notDetermined")
         XCTAssertEqual(remStub.reminderLookupCount, 0, "must never trigger TCC read when .notDetermined")
@@ -1318,32 +1318,32 @@ final class MacOSApprovalGateTests: XCTestCase {
         let held = try XCTUnwrap(localStore.macOSApprovalRequests[key], "must hold approval card when source container is unresolved")
         XCTAssertNil(held.targetContainer, "must not offer a standing-grant target when source container is unknown")
         localStore.resolveMacOSApproval(taskID: task.id, stepID: fgStep.id, callKey: held.callKey, choice: .deny)
-        let holdRes = await holdTask.value
-        XCTAssertTrue(try XCTUnwrap(holdRes[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        let holdResult = await holdTask.value
+        XCTAssertTrue(try XCTUnwrap(holdResult[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
 
         // Under .autoJudge with judgeEnabled == true, routes to the judge instead of bypassing.
         policy.calendar.modify = .autoJudge
         policy.judgeEnabled = true
         localStore.configuration.macOSIntegrationsPolicy = policy
         let judgeClient = GateStubLLMClient(reply: #"{"decision":"DENY","reason":"Unverified move."}"#)
-        let judgeRes = await localStore.llmExecutionService.gateMacOSCalls(
+        let judgeResult = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [itemCalls[0]],
             allowedToolNames: ToolNames.macOSIntegrationTools,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep,
             client: judgeClient, config: LLMConfig(provider: .lmStudio, baseURLString: "http://127.0.0.1:1234", modelName: "m")
         )
-        XCTAssertTrue(try XCTUnwrap(judgeRes[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        XCTAssertTrue(try XCTUnwrap(judgeResult[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
         XCTAssertEqual(judgeClient.modelNames.count, 1, "must invoke Auto Judge")
 
         // Under .autoJudge with judgeEnabled == false, still refuses standing-grant bypass.
         policy.judgeEnabled = false
         localStore.configuration.macOSIntegrationsPolicy = policy
-        let noJudgeRes = await localStore.llmExecutionService.gateMacOSCalls(
+        let noJudgeResult = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [itemCalls[0]],
             allowedToolNames: ToolNames.macOSIntegrationTools,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(noJudgeRes[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
+        XCTAssertTrue(try XCTUnwrap(noJudgeResult[0]).outputJSON.contains(ToolErrorCode.approvalUnavailable.rawValue))
 
         // Selected-only allowlist still denies disallowed explicit destination immediately.
         policy.calendar.allowlistScope = .selectedOnly
@@ -1353,12 +1353,12 @@ final class MacOSApprovalGateTests: XCTestCase {
             name: ToolNames.macOSCalendar,
             argumentsJSON: #"{"action":"update_event","id":"evt-1","calendar_name":"Personal"}"#
         )
-        let allowlistRes = await localStore.llmExecutionService.gateMacOSCalls(
+        let allowlistResult = await localStore.llmExecutionService.gateMacOSCalls(
             resolvedToolCalls: [disallowedMove],
             allowedToolNames: ToolNames.macOSIntegrationTools,
             stepID: bgStep.id, taskID: task.id, supervisorMode: .autonomous, task: task, step: bgStep
         )
-        XCTAssertTrue(try XCTUnwrap(allowlistRes[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
+        XCTAssertTrue(try XCTUnwrap(allowlistResult[0]).outputJSON.contains(ToolErrorCode.macOSDenied.rawValue))
     }
 }
 
@@ -1390,9 +1390,9 @@ private final class ScriptedMidPassClient: LLMClient, @unchecked Sendable {
         logger _: NetworkLogger?, stepID _: String?, roleName _: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         let turn: ScriptedTurn? = lock.withLock {
-            let idx = calls.count
+            let index = calls.count
             calls.append(Call(messages: messages, tools: tools))
-            return idx < turns.count ? turns[idx] : nil
+            return index < turns.count ? turns[index] : nil
         }
         return AsyncThrowingStream { cont in
             Task {

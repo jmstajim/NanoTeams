@@ -153,10 +153,10 @@ struct TeamGraphLayoutCache {
         // nodePositions — collectConnections reads roleID + x + y per entry.
         // Array order is itself an input here, so this stays positional.
         hasher.combine(nodePositions.count)
-        for pos in nodePositions {
-            hasher.combine(pos.roleID)
-            hasher.combine(Int(pos.x.rounded()))
-            hasher.combine(Int(pos.y.rounded()))
+        for position in nodePositions {
+            hasher.combine(position.roleID)
+            hasher.combine(Int(position.x.rounded()))
+            hasher.combine(Int(position.y.rounded()))
         }
 
         // roleDefinitions — only id, isSupervisor, dependencies are read, and the

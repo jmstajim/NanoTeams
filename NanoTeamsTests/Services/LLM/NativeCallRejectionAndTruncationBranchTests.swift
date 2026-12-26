@@ -397,7 +397,7 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
         let emptyRunsTask = NTMSTask(id: 91, title: "Detached", supervisorTask: "goal", runs: [])
 
         func invoke(_ result: LLMExecutionService.StreamingResult, roleDef: TeamRoleDefinition? = nil) async -> (LLMStepStop, [ChatMessage]) {
-            var msgs: [ChatMessage] = [ChatMessage(role: .user, content: "go")]
+            var messages: [ChatMessage] = [ChatMessage(role: .user, content: "go")]
             let stop = await detached.handleNoToolCalls(
                 stepID: stepID,
                 result: result,
@@ -410,59 +410,59 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
                 allowedToolNames: allowed,
                 wireIsMidPlanning: false,
                 runtime: nil,
-                conversationMessages: &msgs)
-            return (stop, msgs)
+                conversationMessages: &messages)
+            return (stop, messages)
         }
 
         // 1. Native call rejection (empty runs + nil executionState).
-        let (rejStop, rejMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (rejStop, rejMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
             sawHarmonyMarker: false, harmonyBuffer: "",
             nativeCallRejection: "peg-native", toolCallingMode: .native))
-        XCTAssertEqual(rejMsgs.count, 2)
+        XCTAssertEqual(rejMessages.count, 2)
         if case .continueLoop = rejStop {} else { XCTFail("expected .continueLoop, got \(rejStop)") }
 
         // 2. Output truncated (`done_reason: length`) with nil delegate + nil executionState.
-        let (lenStop, lenMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (lengthStop, lengthMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
             sawHarmonyMarker: false, harmonyBuffer: "",
             serverDoneReason: StreamEvent.lengthDoneReason, toolCallingMode: .native))
-        XCTAssertEqual(lenMsgs.count, 2)
-        if case .continueLoop = lenStop {} else { XCTFail("expected .continueLoop, got \(lenStop)") }
+        XCTAssertEqual(lengthMessages.count, 2)
+        if case .continueLoop = lengthStop {} else { XCTFail("expected .continueLoop, got \(lengthStop)") }
 
         // 3. Reasoning-channel tool call with nil executionState.
-        let (rcStop, rcMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (rcStop, rcMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: "",
             thinkingContent: #"<|call|>{"name":"read_file","arguments":{"path":"a.swift"}}<|end|>"#,
             resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
             toolCallingMode: .promptTaught))
-        XCTAssertEqual(rcMsgs.count, 2)
+        XCTAssertEqual(rcMessages.count, 2)
         if case .continueLoop = rcStop {} else { XCTFail("expected .continueLoop, got \(rcStop)") }
 
         // 4. Thinking drift with nil executionState.
         let longThought = String(repeating: "considering options ", count: ConversationRepairService.thinkingDriftLengthThreshold / 15 + 10)
-        let (driftStop, driftMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (driftStop, driftMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: "", thinkingContent: longThought,
             resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
             toolCallingMode: .promptTaught))
-        XCTAssertEqual(driftMsgs.count, 2)
+        XCTAssertEqual(driftMessages.count, 2)
         if case .continueLoop = driftStop {} else { XCTFail("expected .continueLoop, got \(driftStop)") }
 
         // 5. Malformed Harmony JSON (empty runs + nil executionState).
-        let (malStop, malMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (malStop, malMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: "", thinkingContent: "", resolvedToolCalls: [],
             sawHarmonyMarker: true, harmonyBuffer: Self.malformedHarmonyPayload,
             toolCallingMode: .promptTaught))
-        XCTAssertEqual(malMsgs.count, 2)
+        XCTAssertEqual(malMessages.count, 2)
         if case .continueLoop = malStop {} else { XCTFail("expected .continueLoop, got \(malStop)") }
 
         // 6. Unrecognised near-miss sentinel (empty runs + nil executionState).
-        let (sentStop, sentMsgs) = await invoke(LLMExecutionService.StreamingResult(
+        let (sentStop, sentMessages) = await invoke(LLMExecutionService.StreamingResult(
             assistantContent: #"Here is my call: <tool_call>{"name":"read_file","arguments":{"path":"a.swift"}}"#,
             thinkingContent: "", resolvedToolCalls: [],
             sawHarmonyMarker: false, harmonyBuffer: "",
             toolCallingMode: .promptTaught))
-        XCTAssertEqual(sentMsgs.count, 2)
+        XCTAssertEqual(sentMessages.count, 2)
         if case .continueLoop = sentStop {} else { XCTFail("expected .continueLoop, got \(sentStop)") }
 
         // 7. Producing role missing artifacts with detached delegate (`delegate?.loadedTask ?? task`).
@@ -470,14 +470,14 @@ final class NativeCallRejectionAndTruncationBranchTests: XCTestCase {
             id: stepID, name: "Engineer", prompt: "", toolIDs: [ToolNames.createArtifact],
             usePlanningPhase: false,
             dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Spec"]))
-        let (artStop, artMsgs) = await invoke(
+        let (artStop, artMessages) = await invoke(
             LLMExecutionService.StreamingResult(
                 assistantContent: "Still drafting the spec.", thinkingContent: "",
                 resolvedToolCalls: [], sawHarmonyMarker: false, harmonyBuffer: "",
                 toolCallingMode: .promptTaught),
             roleDef: producingRole)
-        XCTAssertEqual(artMsgs.count, 2)
-        XCTAssertTrue(artMsgs.last?.content?.contains("Spec") == true)
+        XCTAssertEqual(artMessages.count, 2)
+        XCTAssertTrue(artMessages.last?.content?.contains("Spec") == true)
         if case .continueLoop = artStop {} else { XCTFail("expected .continueLoop, got \(artStop)") }
     }
 

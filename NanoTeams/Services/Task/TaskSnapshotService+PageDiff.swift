@@ -43,11 +43,11 @@ extension TaskSnapshotService {
                 endRef,
                 "--"
             ] + paths
-            let res = try await runPrivateGit(args, in: workFolder, gitDir: gitDir, isDiff: true)
-            if res.exitCode != 0 {
-                throw ExternalAutovisorError("Snapshot diff failed: \(res.stderr)", code: .commandFailed)
+            let result = try await runPrivateGit(args, in: workFolder, gitDir: gitDir, isDiff: true)
+            if result.exitCode != 0 {
+                throw ExternalAutovisorError("Snapshot diff failed: \(result.stderr)", code: .commandFailed)
             }
-            let decoded = Self.losslessText(res.stdoutData)
+            let decoded = Self.losslessText(result.stdoutData)
             out.append(PageFileDiff(
                 path: file.path,
                 text: decoded.text,
@@ -100,24 +100,33 @@ extension TaskSnapshotService {
     /// The length of the well-formed UTF-8 sequence starting at `index` (Unicode Table 3-7),
     /// or 0 when the byte there does not start one.
     private nonisolated static func validSequenceLength(_ bytes: [UInt8], at index: Int) -> Int {
-        let lead = bytes[index]
-        let length: Int
-        var secondRange: ClosedRange<UInt8> = 0x80...0xBF
-        switch lead {
-        case 0x00...0x7F: return 1
-        case 0xC2...0xDF: length = 2
-        case 0xE0: length = 3; secondRange = 0xA0...0xBF
-        case 0xE1...0xEC, 0xEE...0xEF: length = 3
-        case 0xED: length = 3; secondRange = 0x80...0x9F
-        case 0xF0: length = 4; secondRange = 0x90...0xBF
-        case 0xF1...0xF3: length = 4
-        case 0xF4: length = 4; secondRange = 0x80...0x8F
-        default: return 0
-        }
-        guard index + length <= bytes.count, secondRange.contains(bytes[index + 1]) else { return 0 }
-        for offset in 2..<length where !(0x80...0xBF).contains(bytes[index + offset]) {
+        guard let spec = sequenceSpec(for: bytes[index]) else { return 0 }
+        guard spec.length > 1 else { return 1 }
+        guard index + spec.length <= bytes.count, spec.secondRange.contains(bytes[index + 1]) else { return 0 }
+        for offset in 2..<spec.length where !(0x80...0xBF).contains(bytes[index + offset]) {
             return 0
         }
-        return length
+        return spec.length
+    }
+
+    private nonisolated static let specialSecondByteRanges: [UInt8: ClosedRange<UInt8>] = [
+        0xE0: 0xA0...0xBF,
+        0xED: 0x80...0x9F,
+        0xF0: 0x90...0xBF,
+        0xF4: 0x80...0x8F,
+    ]
+
+    private nonisolated static func sequenceSpec(
+        for lead: UInt8
+    ) -> (length: Int, secondRange: ClosedRange<UInt8>)? {
+        if lead <= 0x7F { return (1, 0x00...0xFF) }
+        if (0xC2...0xDF).contains(lead) { return (2, 0x80...0xBF) }
+        if (0xE0...0xEF).contains(lead) {
+            return (3, specialSecondByteRanges[lead] ?? (0x80...0xBF))
+        }
+        if (0xF0...0xF4).contains(lead) {
+            return (4, specialSecondByteRanges[lead] ?? (0x80...0xBF))
+        }
+        return nil
     }
 }

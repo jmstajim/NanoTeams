@@ -76,4 +76,54 @@ final class TeamActivityComposerQuestionMappingTests: XCTestCase {
             SupervisorQuestionnaireRequest.isAvailable(
                 inquiry: mapped.inquiry, askCallID: mapped.askCallID))
     }
+
+    func testIsIdlePark_requiresExactIdleQuestionWithoutInquiryOrAskCall() {
+        let idle = TeamActivityActiveQuestion(
+            stepID: "autovisor",
+            role: .autovisor,
+            question: AutovisorConstants.idleParkQuestion
+        )
+        XCTAssertTrue(idle.isIdlePark)
+
+        let paddedIdle = TeamActivityActiveQuestion(
+            stepID: "autovisor",
+            role: .autovisor,
+            question: "  \n\(AutovisorConstants.idleParkQuestion)\n  "
+        )
+        XCTAssertTrue(paddedIdle.isIdlePark)
+
+        let normalQuestion = TeamActivityActiveQuestion(
+            stepID: "autovisor",
+            role: .autovisor,
+            question: "Which target should I deploy?"
+        )
+        XCTAssertFalse(normalQuestion.isIdlePark)
+
+        let withAskCall = TeamActivityActiveQuestion(
+            stepID: "autovisor",
+            role: .autovisor,
+            question: AutovisorConstants.idleParkQuestion,
+            askCallID: UUID()
+        )
+        XCTAssertFalse(withAskCall.isIdlePark)
+
+        let inquiry = SupervisorInquiry(
+            headline: "Pick one.",
+            questions: [
+                SupervisorInquiryQuestion(
+                    id: "choice",
+                    prompt: "Choice?",
+                    kind: .singleChoice,
+                    options: [SupervisorInquiryOption(id: "yes", label: "Yes")]
+                )
+            ]
+        )
+        let withInquiry = TeamActivityActiveQuestion(
+            stepID: "autovisor",
+            role: .autovisor,
+            question: AutovisorConstants.idleParkQuestion,
+            inquiry: inquiry
+        )
+        XCTAssertFalse(withInquiry.isIdlePark)
+    }
 }

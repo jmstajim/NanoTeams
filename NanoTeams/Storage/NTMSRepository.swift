@@ -82,21 +82,17 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
 
         var activeTask: NTMSTask?
         if let activeID = state.activeTaskID {
-            let ancestors = tasksIndex.ancestorIDs(of: activeID)
-            if fileManager.fileExists(atPath: paths.taskJSON(taskID: activeID, ancestors: ancestors).path) {
-                var loaded = try store.read(NTMSTask.self, from: paths.taskJSON(taskID: activeID, ancestors: ancestors))
-                hydrateStreams(&loaded, paths: paths, ancestors: ancestors)
+            if let loaded = try loadHydratedTaskIfPresent(
+                taskID: activeID, paths: paths, tasksIndex: tasksIndex
+            ) {
                 activeTask = loaded
 
                 // Update index entry for the active task only (derived status, title, updatedAt).
-                if let activeTask {
-                    let refreshed = activeTask.toSummary()
-                    if let idx = tasksIndex.tasks.firstIndex(where: { $0.id == refreshed.id }) {
-                        if tasksIndex.tasks[idx] != refreshed {
-                            tasksIndex.tasks[idx] = refreshed
-                            try store.write(tasksIndex, to: paths.tasksIndexJSON)
-                        }
-                    }
+                let refreshed = loaded.toSummary()
+                if let index = tasksIndex.tasks.firstIndex(where: { $0.id == refreshed.id }),
+                   tasksIndex.tasks[index] != refreshed {
+                    tasksIndex.tasks[index] = refreshed
+                    try store.write(tasksIndex, to: paths.tasksIndexJSON)
                 }
             } else {
                 // Stale active ID; clear it.
@@ -130,13 +126,20 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
         activeTask: NTMSTask?,
         mutate: (inout WorkFolderState) -> Void
     ) throws -> WorkFolderContext {
-        let paths = try preparePaths(at: workFolderRoot)
-        var state = try store.read(WorkFolderState.self, from: paths.workFolderJSON)
-        mutate(&state)
-        state.updatedAt = MonotonicClock.shared.now()
-        try store.write(state, to: paths.workFolderJSON)
-        return try assembleContext(paths: paths, workFolderState: state,
-                                   activeTask: activeTask, activeTaskProvided: true)
+        try updateSingleFile(
+            at: workFolderRoot,
+            fileURL: \.workFolderJSON,
+            mutate: { state in
+                mutate(&state)
+                state.updatedAt = MonotonicClock.shared.now()
+            },
+            assemble: { paths, state in
+                try assembleContext(
+                    paths: paths, workFolderState: state,
+                    activeTask: activeTask, activeTaskProvided: true
+                )
+            }
+        )
     }
 
     /// Applies a mutation to `ProjectSettings` and writes **only** `settings.json`.
@@ -146,13 +149,31 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
         activeTask: NTMSTask?,
         mutate: (inout ProjectSettings) -> Void
     ) throws -> WorkFolderContext {
-        let paths = try preparePaths(at: workFolderRoot)
-        var settings = try store.read(ProjectSettings.self, from: paths.settingsJSON)
-        mutate(&settings)
-        try store.write(settings, to: paths.settingsJSON)
+        try updateSingleFile(
+            at: workFolderRoot,
+            fileURL: \.settingsJSON,
+            mutate: mutate,
+            assemble: { paths, settings in
+                try assembleContext(
+                    paths: paths, settings: settings,
+                    activeTask: activeTask, activeTaskProvided: true
+                )
+            }
+        )
+    }
 
-        return try assembleContext(paths: paths, settings: settings,
-                                   activeTask: activeTask, activeTaskProvided: true)
+    private func updateSingleFile<Value: Codable>(
+        at workFolderRoot: URL,
+        fileURL: (NTMSPaths) -> URL,
+        mutate: (inout Value) -> Void,
+        assemble: (NTMSPaths, Value) throws -> WorkFolderContext
+    ) throws -> WorkFolderContext {
+        let paths = try preparePaths(at: workFolderRoot)
+        let targetURL = fileURL(paths)
+        var value = try store.read(Value.self, from: targetURL)
+        mutate(&value)
+        try store.write(value, to: targetURL)
+        return try assemble(paths, value)
     }
 
     /// Applies a mutation to the teams array and writes **only** the teams pair — `teams.json`
@@ -204,12 +225,9 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
         if activeTaskProvided, activeTask?.id == state.activeTaskID {
             resolvedActiveTask = activeTask
         } else if let activeID = state.activeTaskID {
-            let ancestors = index.ancestorIDs(of: activeID)
-            if fileManager.fileExists(atPath: paths.taskJSON(taskID: activeID, ancestors: ancestors).path) {
-                var loaded = try store.read(NTMSTask.self, from: paths.taskJSON(taskID: activeID, ancestors: ancestors))
-                hydrateStreams(&loaded, paths: paths, ancestors: ancestors)
-                resolvedActiveTask = loaded
-            }
+            resolvedActiveTask = try loadHydratedTaskIfPresent(
+                taskID: activeID, paths: paths, tasksIndex: index
+            )
         }
 
         let projection = WorkFolderProjection(
@@ -225,6 +243,19 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
             activeTaskID: state.activeTaskID,
             activeTask: resolvedActiveTask
         )
+    }
+
+    private func loadHydratedTaskIfPresent(
+        taskID: Int,
+        paths: NTMSPaths,
+        tasksIndex: TasksIndex
+    ) throws -> NTMSTask? {
+        let ancestors = tasksIndex.ancestorIDs(of: taskID)
+        let taskURL = paths.taskJSON(taskID: taskID, ancestors: ancestors)
+        guard fileManager.fileExists(atPath: taskURL.path) else { return nil }
+        var loaded = try store.read(NTMSTask.self, from: taskURL)
+        hydrateStreams(&loaded, paths: paths, ancestors: ancestors)
+        return loaded
     }
 
     /// Picks the next active task after the current one is deleted. `excluding`
@@ -339,7 +370,7 @@ nonisolated struct NTMSRepository: WorkFolderRepository, TaskRepository, ToolRep
         // Component-wise containment, not `hasPrefix`: the string form matches
         // `…/Application Supportive` against `…/Application Support`.
         if let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
-           SandboxPathResolver.isWithin(candidate: paths.workFolderRoot, container: appSupport) { return }
+           NTMSPaths.isWithin(candidate: paths.workFolderRoot, container: appSupport) { return }
         let content = "# NanoTeams internal data (logs, conversations, network traces)\ninternal/\n"
         try? content.data(using: .utf8)?.write(to: url, options: .atomic)
     }

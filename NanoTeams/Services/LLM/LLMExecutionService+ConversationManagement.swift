@@ -72,12 +72,8 @@ extension LLMExecutionService {
     /// `nil` takes a pin back — what a fresh entry that never got an answer does, so the next
     /// entry resolves the mode again (`startStepExecution`'s outer `catch`).
     func pinToolCallingMode(stepID: String, taskID: Int, mode: ToolCallingMode?) async {
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
-        await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last,
-                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-            task.runs[runIndex].steps[stepIndex].toolCallingMode = mode
+        await mutateCurrentStep(stepID: stepID, taskID: taskID, touchUpdatedAt: false) { step in
+            step.toolCallingMode = mode
         }
     }
 
@@ -122,13 +118,8 @@ extension LLMExecutionService {
     /// record, flattens to `(role, content)`, and is a destructive whole-array replace.
     func persistWireTranscript(stepID: String, taskID: Int, messages: [ChatMessage]) async {
         guard !messages.isEmpty else { return }
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
-
-        await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last,
-                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-            task.runs[runIndex].steps[stepIndex].wireTranscript = messages
+        await mutateCurrentStep(stepID: stepID, taskID: taskID, touchUpdatedAt: false) { step in
+            step.wireTranscript = messages
             // The transcript now on disk ALREADY carries whatever supervisor answer this
             // execution appended, so a later re-entry must replay it rather than append
             // it again. Consumed here, in the same mutation as the transcript, precisely
@@ -138,7 +129,7 @@ extension LLMExecutionService {
             //
             // Unconditional: a step that never had an answer has the flag `false`
             // already, and the re-park arm (`setNeedsSupervisorInput`) clears it too.
-            task.runs[runIndex].steps[stepIndex].supervisorAnswerPendingDelivery = false
+            step.supervisorAnswerPendingDelivery = false
         }
     }
 
@@ -183,7 +174,7 @@ extension LLMExecutionService {
         guard hasContent || hasThinking else { return }
         guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return }
 
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: role,
             content: cleanedContent,
             thinking: cleanedThinking,
@@ -194,7 +185,7 @@ extension LLMExecutionService {
         )
 
         await delegate.mutateTask(taskID: taskID) { task in
-            TaskMutationService.appendLLMMessage(msg, to: stepID, in: &task)
+            TaskMutationService.appendLLMMessage(message, to: stepID, in: &task)
         }
     }
 

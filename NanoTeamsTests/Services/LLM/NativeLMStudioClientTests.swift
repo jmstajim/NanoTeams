@@ -62,8 +62,8 @@ final class NativeLMStudioClientTests: XCTestCase {
     ) throws -> [String: Any] {
         let encoder = JSONEncoder()
         let data = try encoder.encode(request)
-        let obj = try JSONSerialization.jsonObject(with: data, options: [])
-        return obj as! [String: Any]
+        let object = try JSONSerialization.jsonObject(with: data, options: [])
+        return object as! [String: Any]
     }
 
     private func collectStreamError(

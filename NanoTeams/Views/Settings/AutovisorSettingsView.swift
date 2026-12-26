@@ -25,7 +25,7 @@ struct AutovisorSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 if store.hasRealWorkFolder {
                     folderSettingsCards
                 } else {
@@ -37,12 +37,12 @@ struct AutovisorSettingsView: View {
                         action: nil
                     )
                     .frame(maxWidth: .infinity)
-                    .padding(.top, Spacing.m)
+                    .padding(.top, Spacing.medium)
                 }
 
                 MacOSIntegrationsSection()
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)
@@ -95,7 +95,7 @@ struct AutovisorSettingsView: View {
     private var folderSettingsCards: some View {
         // All settings stay visible whether the manager is on or off — you can
         // set the goal/memory/schedule/model up front, then flip the toggle.
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             driverCard
             powerCard
             goalCard
@@ -127,9 +127,9 @@ struct AutovisorSettingsView: View {
             header: "Driver",
             info: pres.driver == .builtInModel ? AutovisorDriverPicker.caption(for: .builtInModel) : nil
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         driverPicker(for: pres.driver)
                         Spacer(minLength: 0)
                         externalAgentsButton
@@ -143,7 +143,7 @@ struct AutovisorSettingsView: View {
 
                 if pres.driver == .externalAgent {
                     let isReady = (pres.readiness.state == .ready)
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         Rectangle()
                             .fill(isReady ? Colors.success : Colors.warning)
                             .frame(width: 8, height: 8)
@@ -158,24 +158,13 @@ struct AutovisorSettingsView: View {
 
                     if !pres.bashWarnings.isEmpty {
                         VStack(alignment: .leading, spacing: Spacing.xs) {
-                            ForEach(pres.bashWarnings, id: \.self) { warning in
-                                HStack(alignment: .top, spacing: Spacing.s) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(Typography.caption)
-                                        .foregroundStyle(Colors.warning)
-                                    VStack(alignment: .leading, spacing: Spacing.xxs) {
-                                        Text(warning.title)
-                                            .font(Typography.captionSemibold)
-                                            .foregroundStyle(Colors.textPrimary)
-                                        Text(warning.message)
-                                            .font(Typography.caption)
-                                            .foregroundStyle(Colors.textSecondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(Spacing.s)
-                                .background(Colors.warningTint)
+                            BashSecurityWarningsList(
+                                warnings: pres.bashWarnings,
+                                titleFont: Typography.captionSemibold
+                            ) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(Typography.caption)
+                                    .foregroundStyle(Colors.warning)
                             }
                         }
                     }
@@ -205,7 +194,7 @@ struct AutovisorSettingsView: View {
             header: "Autovisor"
         ) {
             VStack(spacing: 0) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     SettingsToggleRow(
                         title: isRunning ? "Enable Autovisor (working…)" : "Enable Autovisor",
                         icon: AutovisorConstants.symbolName,
@@ -283,7 +272,7 @@ struct AutovisorSettingsView: View {
                     AutovisorGoalPresetPicker(goalText: $goalDraft, isDisabled: isImprovingGoal)
                         .padding(.top, Spacing.xs)
                 }
-                .padding(.top, Spacing.s)
+                .padding(.top, Spacing.small)
             }
             .onChange(of: goalDraft) { _, newValue in
                 // Suppress debounced autosave while the improve stream mutates
@@ -323,7 +312,7 @@ struct AutovisorSettingsView: View {
     /// hosts a single wide value cell, whose `stepperValueMinWidth` reserve would
     /// also open a large gap between the hour and minute cells.
     private var autoOffDurationRow: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Image(systemName: "timer")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
@@ -404,7 +393,7 @@ struct AutovisorSettingsView: View {
                         .foregroundStyle(Colors.textSecondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-                        .padding(Spacing.s)
+                        .padding(Spacing.small)
                         .background(Colors.surfaceElevatedSubtle)
                 } else {
                     editor($memoryDraft, minHeight: 140) { newValue in
@@ -451,7 +440,7 @@ struct AutovisorSettingsView: View {
                             .foregroundStyle(Colors.textSecondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.vertical, Spacing.xs)
                 }
 
@@ -595,8 +584,8 @@ struct AutovisorSettingsView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, Spacing.s)
-                .padding(.top, Spacing.s)
+                .padding(.horizontal, Spacing.small)
+                .padding(.top, Spacing.small)
                 .padding(.bottom, Spacing.xs)
                 .infoTipHoverScope()
 
@@ -621,7 +610,7 @@ struct AutovisorSettingsView: View {
                         .font(Typography.caption)
                         .foregroundStyle(Colors.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Spacing.s)
+                        .padding(Spacing.small)
                         .background(Colors.warningTint)
                         .padding(.top, Spacing.xs)
                 }
@@ -683,22 +672,23 @@ struct AutovisorSettingsView: View {
         }
     }
 
+    private func minutesBinding(for keyPath: WritableKeyPath<AutovisorTuning, TimeInterval>) -> Binding<Int> {
+        Binding(
+            get: { max(1, Int((tuning[keyPath: keyPath] / 60).rounded())) },
+            set: { tuning[keyPath: keyPath] = TimeInterval($0 * 60) }
+        )
+    }
+
     /// Hang timeout edited in whole minutes; stored as seconds. Floored at 1 min
     /// (≥ the struct's 30s clamp).
     private var hangMinutesBinding: Binding<Int> {
-        Binding(
-            get: { max(1, Int((tuning.stuckHangSeconds / 60).rounded())) },
-            set: { tuning.stuckHangSeconds = TimeInterval($0 * 60) }
-        )
+        minutesBinding(for: \.stuckHangSeconds)
     }
 
     /// Loop-recency window edited in whole minutes; stored as seconds. Floored at
     /// 1 min (≥ the struct's 30s clamp).
     private var loopRecencyMinutesBinding: Binding<Int> {
-        Binding(
-            get: { max(1, Int((tuning.stuckLoopRecencySeconds / 60).rounded())) },
-            set: { tuning.stuckLoopRecencySeconds = TimeInterval($0 * 60) }
-        )
+        minutesBinding(for: \.stuckLoopRecencySeconds)
     }
 
     // MARK: - Helpers
@@ -706,7 +696,7 @@ struct AutovisorSettingsView: View {
     /// Per-row caption beneath a settings row — the Tool Behavior pattern
     /// (`ToolBehaviorSettingsView`): tertiary `caption` text. `indented: true` aligns it
     /// under a row's title (past the leading icon) and hugs the row tightly. `indented: false`
-    /// (full-width controls like the editors) gives a small `Spacing.s` leading inset that
+    /// (full-width controls like the editors) gives a small `Spacing.small` leading inset that
     /// lines up with the editor's text, plus a small top gap so the caption doesn't sit
     /// flush against the editor above it.
     @ViewBuilder
@@ -715,7 +705,7 @@ struct AutovisorSettingsView: View {
             .font(Typography.caption)
             .foregroundStyle(Colors.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, indented ? 16 + Spacing.s + Spacing.xs : Spacing.s)
+            .padding(.leading, indented ? 16 + Spacing.small + Spacing.xs : Spacing.small)
             .padding(.top, indented ? 0 : Spacing.xs)
             .padding(.bottom, Spacing.xs)
     }

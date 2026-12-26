@@ -66,12 +66,12 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         // versions (via TeamEditor). Reconcile should restore it.
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let seRoleIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let seRoleIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        let originalPrompt = teamsFile.teams[faangIdx].roles[seRoleIdx].prompt
-        teamsFile.teams[faangIdx].roles[seRoleIdx].prompt = "STALE USER EDIT"
+        let originalPrompt = teamsFile.teams[faangIndex].roles[seRoleIndex].prompt
+        teamsFile.teams[faangIndex].roles[seRoleIndex].prompt = "STALE USER EDIT"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // Rewind recorded version — simulates "app has been upgraded since
@@ -85,11 +85,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         _ = try sut.openOrCreateWorkFolder(at: root)
 
         let reconciled = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let newIdx = try XCTUnwrap(reconciled.teams.firstIndex { $0.templateID == "faang" })
-        let seIdx = try XCTUnwrap(
-            reconciled.teams[newIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let newIndex = try XCTUnwrap(reconciled.teams.firstIndex { $0.templateID == "faang" })
+        let seIndex = try XCTUnwrap(
+            reconciled.teams[newIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        XCTAssertEqual(reconciled.teams[newIdx].roles[seIdx].prompt, originalPrompt,
+        XCTAssertEqual(reconciled.teams[newIndex].roles[seIndex].prompt, originalPrompt,
                        "reconcile must overwrite stale system-role scalar fields")
     }
 
@@ -105,11 +105,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         // from FAANG's Software Engineer toolIDs.
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let seIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let seIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        teamsFile.teams[faangIdx].roles[seIdx].toolIDs.removeAll {
+        teamsFile.teams[faangIndex].roles[seIndex].toolIDs.removeAll {
             $0 == ToolNames.bash || $0 == ToolNames.bashOutput
         }
         try store.write(teamsFile, to: paths.teamsJSON)
@@ -122,9 +122,9 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         _ = try sut.openOrCreateWorkFolder(at: root)
 
         let reconciled = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let newIdx = try XCTUnwrap(reconciled.teams.firstIndex { $0.templateID == "faang" })
+        let newIndex = try XCTUnwrap(reconciled.teams.firstIndex { $0.templateID == "faang" })
         let se = try XCTUnwrap(
-            reconciled.teams[newIdx].roles.first { $0.systemRoleID == "softwareEngineer" }
+            reconciled.teams[newIndex].roles.first { $0.systemRoleID == "softwareEngineer" }
         )
         XCTAssertTrue(se.toolIDs.contains(ToolNames.bash),
                       "version-bump reconcile must restore bash to the Software Engineer")
@@ -133,7 +133,7 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
 
         // A review role in the same team must stay shell-free after reconcile.
         let reviewer = try XCTUnwrap(
-            reconciled.teams[newIdx].roles.first { $0.systemRoleID == "codeReviewer" }
+            reconciled.teams[newIndex].roles.first { $0.systemRoleID == "codeReviewer" }
         )
         XCTAssertFalse(reviewer.toolIDs.contains(ToolNames.bash),
                        "reconcile must not grant bash to review roles")
@@ -148,55 +148,55 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
 
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
         let bundledFaang = try XCTUnwrap(Team.defaultTeams.first { $0.templateID == "faang" })
 
         // 1. Main case: Software Engineer has a removed built-in tool + whole-server and
         //    per-tool MCP grants (plus a duplicate MCP entry).
-        let seIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let seIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
         let bundledSETools = try XCTUnwrap(
             bundledFaang.roles.first { $0.systemRoleID == "softwareEngineer" }?.toolIDs
         )
-        teamsFile.teams[faangIdx].roles[seIdx].toolIDs.removeAll { $0 == ToolNames.bash }
-        teamsFile.teams[faangIdx].roles[seIdx].toolIDs.append(contentsOf: [
+        teamsFile.teams[faangIndex].roles[seIndex].toolIDs.removeAll { $0 == ToolNames.bash }
+        teamsFile.teams[faangIndex].roles[seIndex].toolIDs.append(contentsOf: [
             "mcp__folio",
             "mcp__folio__get_note",
             "mcp__folio",
         ])
 
         // 2. Corner case: stored `toolIDs` contains ONLY MCP entries (all built-in tools stripped).
-        let reviewerIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "codeReviewer" }
+        let reviewerIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "codeReviewer" }
         )
         let bundledReviewerTools = try XCTUnwrap(
             bundledFaang.roles.first { $0.systemRoleID == "codeReviewer" }?.toolIDs
         )
-        teamsFile.teams[faangIdx].roles[reviewerIdx].toolIDs = ["mcp__ tracker".replacingOccurrences(of: " ", with: "")]
+        teamsFile.teams[faangIndex].roles[reviewerIndex].toolIDs = ["mcp__ tracker".replacingOccurrences(of: " ", with: "")]
 
         // 3. Corner case: empty `toolIDs` on a system role (Tech Lead stripped to `[]`,
         //    Supervisor already `[]`).
-        let tlIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "techLead" }
+        let tlIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "techLead" }
         )
         let bundledTLTools = try XCTUnwrap(
             bundledFaang.roles.first { $0.systemRoleID == "techLead" }?.toolIDs
         )
-        teamsFile.teams[faangIdx].roles[tlIdx].toolIDs = []
+        teamsFile.teams[faangIndex].roles[tlIndex].toolIDs = []
 
         // 4. Corner case: Autovisor manager role keeps its own additive optional-group policy
         //    while preserving any MCP entry stored on it after the bundled tools (even when a
         //    missing optional group is delivered on the same version bump).
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
         let group = try XCTUnwrap(AutovisorConstants.managerOptionalToolGroups.first)
-        autovisor.roles[managerIdx].toolIDs.removeAll {
+        autovisor.roles[managerIndex].toolIDs.removeAll {
             $0 == ToolNames.analyzeImage || group.contains($0)
         }
-        autovisor.roles[managerIdx].toolIDs.append("mcp__ops__ping")
+        autovisor.roles[managerIndex].toolIDs.append("mcp__ops__ping")
         teamsFile.teams.append(autovisor)
 
         try store.write(teamsFile, to: paths.teamsJSON)
@@ -275,14 +275,14 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
-        let bundledPrompt = autovisor.roles[managerIdx].prompt
+        let bundledPrompt = autovisor.roles[managerIndex].prompt
         // Simulate a team seeded by an older build: stale prompt + the user having
         // switched OFF an optional tool (a persisted choice, NOT union-enforced).
-        autovisor.roles[managerIdx].prompt = "OLD BUILD PROMPT"
-        autovisor.roles[managerIdx].toolIDs.removeAll { $0 == ToolNames.analyzeImage }
+        autovisor.roles[managerIndex].prompt = "OLD BUILD PROMPT"
+        autovisor.roles[managerIndex].toolIDs.removeAll { $0 == ToolNames.analyzeImage }
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
 
@@ -293,16 +293,16 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         _ = try sut.openOrCreateWorkFolder(at: root)
 
         let reconciled = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let teamIdx = try XCTUnwrap(reconciled.teams.firstIndex {
+        let teamIndex = try XCTUnwrap(reconciled.teams.firstIndex {
             $0.templateID == AutovisorConstants.teamTemplateID
         })
-        let roleIdx = try XCTUnwrap(reconciled.teams[teamIdx].roles.firstIndex {
+        let roleIndex = try XCTUnwrap(reconciled.teams[teamIndex].roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
-        XCTAssertEqual(reconciled.teams[teamIdx].roles[roleIdx].prompt, bundledPrompt,
+        XCTAssertEqual(reconciled.teams[teamIndex].roles[roleIndex].prompt, bundledPrompt,
                        "version bump must refresh the hidden Autovisor team's manager prompt")
         XCTAssertFalse(
-            reconciled.teams[teamIdx].roles[roleIdx].toolIDs.contains(ToolNames.analyzeImage),
+            reconciled.teams[teamIndex].roles[roleIndex].toolIDs.contains(ToolNames.analyzeImage),
             "reconcile must not resurrect a user-disabled optional tool"
         )
     }
@@ -316,12 +316,12 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
         // Older build: no computer-use group at all.
         let group = try XCTUnwrap(AutovisorConstants.managerOptionalToolGroups.first)
-        autovisor.roles[managerIdx].toolIDs.removeAll { group.contains($0) }
+        autovisor.roles[managerIndex].toolIDs.removeAll { group.contains($0) }
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
 
@@ -358,11 +358,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
-        autovisor.roles[managerIdx].toolIDs.removeAll { runners.contains($0) }
-        XCTAssertFalse(autovisor.roles[managerIdx].toolIDs.contains(ToolNames.runXcodebuild),
+        autovisor.roles[managerIndex].toolIDs.removeAll { runners.contains($0) }
+        XCTAssertFalse(autovisor.roles[managerIndex].toolIDs.contains(ToolNames.runXcodebuild),
                        "fixture precondition: the stored manager predates the runners")
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
@@ -394,11 +394,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
         let group = try XCTUnwrap(AutovisorConstants.managerOptionalToolGroups.first)
-        autovisor.roles[managerIdx].toolIDs.removeAll { group.contains($0) }
+        autovisor.roles[managerIndex].toolIDs.removeAll { group.contains($0) }
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
 
@@ -428,11 +428,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
         // User switched off ONE tool of the group; the rest remain.
-        autovisor.roles[managerIdx].toolIDs.removeAll { $0 == ToolNames.uiScroll }
+        autovisor.roles[managerIndex].toolIDs.removeAll { $0 == ToolNames.uiScroll }
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
 
@@ -464,12 +464,12 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
         var autovisor = TeamTemplateFactory.autovisor()
-        let managerIdx = try XCTUnwrap(autovisor.roles.firstIndex {
+        let managerIndex = try XCTUnwrap(autovisor.roles.firstIndex {
             $0.systemRoleID == AutovisorConstants.managerRoleSystemID
         })
-        let bundledPrompt = autovisor.roles[managerIdx].prompt
-        let managerRoleID = autovisor.roles[managerIdx].id
-        autovisor.roles[managerIdx].prompt = "OLD BUILD PROMPT"
+        let bundledPrompt = autovisor.roles[managerIndex].prompt
+        let managerRoleID = autovisor.roles[managerIndex].id
+        autovisor.roles[managerIndex].prompt = "OLD BUILD PROMPT"
         let autovisorTeamID = autovisor.id
         teamsFile.teams.append(autovisor)
         try store.write(teamsFile, to: paths.teamsJSON)
@@ -600,9 +600,9 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         // Remove SRE from FAANG AND record it as tombstoned. Then rewind the
         // app version — reconcile must not re-add the tombstoned role.
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let idx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        teamsFile.teams[idx].roles.removeAll { $0.systemRoleID == "sre" }
-        teamsFile.teams[idx].deletedSystemRoleIDs.append("sre")
+        let index = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        teamsFile.teams[index].roles.removeAll { $0.systemRoleID == "sre" }
+        teamsFile.teams[index].deletedSystemRoleIDs.append("sre")
         try store.write(teamsFile, to: paths.teamsJSON)
 
         var state = try store.read(WorkFolderState.self, from: paths.workFolderJSON)
@@ -632,14 +632,14 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
 
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let faangTeamID = teamsFile.teams[faangIdx].id
-        let seIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let faangTeamID = teamsFile.teams[faangIndex].id
+        let seIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        let seRoleID = teamsFile.teams[faangIdx].roles[seIdx].id
-        let originalPrompt = teamsFile.teams[faangIdx].roles[seIdx].prompt
-        teamsFile.teams[faangIdx].roles[seIdx].prompt = "STALE USER EDIT"
+        let seRoleID = teamsFile.teams[faangIndex].roles[seIndex].id
+        let originalPrompt = teamsFile.teams[faangIndex].roles[seIndex].prompt
+        teamsFile.teams[faangIndex].roles[seIndex].prompt = "STALE USER EDIT"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         // Fabricate a task.json + tasks_index.json entry pointing at FAANG with
@@ -714,11 +714,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
 
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        let seIdx = try XCTUnwrap(
-            teamsFile.teams[faangIdx].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        let seIndex = try XCTUnwrap(
+            teamsFile.teams[faangIndex].roles.firstIndex { $0.systemRoleID == "softwareEngineer" }
         )
-        teamsFile.teams[faangIdx].roles[seIdx].prompt = "STALE USER EDIT"
+        teamsFile.teams[faangIndex].roles[seIndex].prompt = "STALE USER EDIT"
         try store.write(teamsFile, to: paths.teamsJSON)
 
         try Data("this is not json".utf8).write(to: paths.tasksIndexJSON)
@@ -799,10 +799,10 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         _ = try sut.openOrCreateWorkFolder(at: root)
 
         let after = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let mgr = try XCTUnwrap(after.teams.first { $0.templateID == AutovisorConstants.teamTemplateID })
-        XCTAssertEqual(mgr.systemPromptTemplate, SystemTemplates.autovisorTemplate,
+        let manager = try XCTUnwrap(after.teams.first { $0.templateID == AutovisorConstants.teamTemplateID })
+        XCTAssertEqual(manager.systemPromptTemplate, SystemTemplates.autovisorTemplate,
                        "reconcile must rewrite a stored Autovisor team to the dedicated single-role template")
-        XCTAssertFalse(mgr.systemPromptTemplate.contains("Submit each deliverable"),
+        XCTAssertFalse(manager.systemPromptTemplate.contains("Submit each deliverable"),
                        "the stale generic deliverable Final reminder must not survive reconcile")
     }
 
@@ -817,11 +817,11 @@ final class NTMSRepositoryReconcileTests: XCTestCase {
         // Simulate a folder written by a build that predates the chip.
         let store = AtomicJSONStore()
         var teamsFile = try store.read(TeamsFile.self, from: paths.teamsJSON)
-        let faangIdx = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
-        teamsFile.teams[faangIdx].systemPromptTemplate = SystemTemplates.softwareTemplate
+        let faangIndex = try XCTUnwrap(teamsFile.teams.firstIndex { $0.templateID == "faang" })
+        teamsFile.teams[faangIndex].systemPromptTemplate = SystemTemplates.softwareTemplate
             .replacingOccurrences(of: "\n\n        ## Skills\n        {roleSkills}", with: "")
             .replacingOccurrences(of: "\n\n## Skills\n{roleSkills}", with: "")
-        XCTAssertFalse(teamsFile.teams[faangIdx].systemPromptTemplate.contains("{roleSkills}"),
+        XCTAssertFalse(teamsFile.teams[faangIndex].systemPromptTemplate.contains("{roleSkills}"),
                        "fixture must actually lack the chip, or the test proves nothing")
         try store.write(teamsFile, to: paths.teamsJSON)
 

@@ -229,14 +229,14 @@ final class RecurrenceRuleTests: XCTestCase {
         // die on a DST boundary. 02:30 is load-bearing — it is chosen precisely
         // because it does not exist on this date — and the 00:00 reference must
         // stay before the gap; moving either leaves the test green and empty.
-        var dst = Calendar(identifier: .gregorian)
-        dst.timeZone = TimeZone(identifier: "America/New_York")!
+        var daylightSavingCalendar = Calendar(identifier: .gregorian)
+        daylightSavingCalendar.timeZone = TimeZone(identifier: "America/New_York")!
         var refComps = DateComponents()
         refComps.year = 2026; refComps.month = 3; refComps.day = 8
         refComps.hour = 0; refComps.minute = 0; refComps.second = 0
-        let ref = dst.date(from: refComps)!
+        let ref = daylightSavingCalendar.date(from: refComps)!
 
-        let next = RecurrenceRule.dailyAt(hour: 2, minute: 30, weekdays: []).nextFireDate(after: ref, calendar: dst)
+        let next = RecurrenceRule.dailyAt(hour: 2, minute: 30, weekdays: []).nextFireDate(after: ref, calendar: daylightSavingCalendar)
 
         XCTAssertNotNil(next, "a non-existent wall-clock time on a DST day still resolves a future fire")
         if let next { XCTAssertGreaterThan(next, ref) }

@@ -523,15 +523,15 @@ final class SandboxPathResolverTests: XCTestCase {
     /// Foundations agree here (`/a/.` → `/a`); pinned so a future widening of the root predicate
     /// cannot start collapsing real directories onto the work-folder root.
     func testResolveTrailingDotUnderRoot_resolvesToThatDirectory() throws {
-        let src = tempProjectRoot.appendingPathComponent("src", isDirectory: true)
-        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let source = tempProjectRoot.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
 
         XCTAssertEqual(
             try resolver.resolveFileURL(relativePath: tempProjectRoot.path + "/."),
             tempProjectRoot.standardizedFileURL)
         XCTAssertEqual(
             try resolver.resolveFileURL(relativePath: tempProjectRoot.path + "/./src"),
-            src.standardizedFileURL)
+            source.standardizedFileURL)
     }
 
     /// Why the tool-execution fallback sandbox root is a non-existent sentinel and never `/`
@@ -937,11 +937,11 @@ final class SandboxPathResolverTests: XCTestCase {
         ))
 
         let listTool = ListFilesTool(resolver: resolver, fileManager: .default, internalDir: nil)
-        let ctx = ToolExecutionContext(workFolderRoot: tempProjectRoot, taskID: 1, runID: 0, roleID: "r")
-        let listed = await listTool.handle(context: ctx, args: ["depth": 1, "name_glob": "*спрайт*"])
+        let context = ToolExecutionContext(workFolderRoot: tempProjectRoot, taskID: 1, runID: 0, roleID: "r")
+        let listed = await listTool.handle(context: context, args: ["depth": 1, "name_glob": "*спрайт*"])
         XCTAssertFalse(listed.isError, listed.outputJSON)
-        let obj = try XCTUnwrap(JSONUtilities.parseJSONDictionary(listed.outputJSON))
-        let data = try XCTUnwrap(obj["data"] as? [String: Any])
+        let object = try XCTUnwrap(JSONUtilities.parseJSONDictionary(listed.outputJSON))
+        let data = try XCTUnwrap(object["data"] as? [String: Any])
         let files = try XCTUnwrap(data["files"] as? [String])
         XCTAssertEqual(files.count, 1)
         XCTAssertEqual(Data(files[0].utf8), Data(nfcRelative.utf8),

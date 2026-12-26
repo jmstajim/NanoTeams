@@ -90,610 +90,467 @@ extension LLMExecutionService {
             return stop
         }
 
-        let stepKey = TaskStepKey(taskID: task.id, stepID: stepID)
-
-        // The SERVER refused the model's native call. The exact twin of the `.malformedJSON`
-        // arm below — a call was made and could not be read — so it shares that arm's counter
-        // and its 3-strike escalation: three in any mixture is the same evidence that nudging
-        // has stopped working. Above every other branch because it is the most specific claim
-        // this turn can carry: the stream ended on the rejection, and whatever content
-        // preceded it was the model's preamble, not its reply.
-        if let rejection = result.nativeCallRejection {
-            let runID = task.runs.indices.contains(runIndex)
-                ? task.runs[runIndex].id : (task.runs.last?.id ?? 0)
-            await recordNonDispatchedAttempt(
-                stepID: stepID, taskID: task.id, runID: runID,
-                name: "rejected_tool_call", code: "NATIVE_CALL_REJECTED",
-                message: "The server could not parse the model's native tool call; not dispatched. "
-                    + "Server: \(rejection)",
-                envelope: [result.assistantContent, result.nativeCallAttempt]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
-                runtime: runtime)
-            if isStepInRevision(stepID: stepID, taskID: task.id) {
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-            } else {
-                let newCount = (executionStates[stepKey]?.consecutiveHarmonyParseFailureCount ?? 0) + 1
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = newCount
-                if newCount >= 3 {
-                    executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                    let question = Self.nativeCallRejectedEscalationQuestion(
-                        roleName: roleForMessage.displayName)
-                    let escalated = await setNeedsSupervisorInput(
-                        stepID: stepID, taskID: task.id, question: question)
-                    guard escalated else {
-                        return .toolFailure(message: "Native-call rejection cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                    }
-                    return .needsSupervisorInput(question: question)
-                }
-            }
-            let nudge = NoToolTurnNudges.nativeCallRejected(
-                reason: rejection, allowedToolNames: allowedToolNames)
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
-        }
-
-        // The server CUT the turn at its output ceiling and no call resolved. Near the context
-        // ceiling we arm compaction instead of appending a nudge into HTTP 400; otherwise: first →
-        // the cut named and one action; second consecutive → escalate.
-        if result.serverDoneReason == StreamEvent.lengthDoneReason {
-            if armCeilingCompactionIfNeeded(
-                stepKey: stepKey, result: result, wireIsMidPlanning: wireIsMidPlanning,
-                conversationMessages: conversationMessages) { return .continueLoop }
-            if isStepInRevision(stepID: stepID, taskID: task.id) {
-                executionStates[stepKey]?.consecutiveTruncatedTurns = 0
-            } else {
-                let newCount = (executionStates[stepKey]?.consecutiveTruncatedTurns ?? 0) + 1
-                executionStates[stepKey]?.consecutiveTruncatedTurns = newCount
-                if newCount >= 2 {
-                    executionStates[stepKey]?.consecutiveTruncatedTurns = 0
-                    let question = Self.outputTruncatedEscalationQuestion(
-                        roleName: roleForMessage.displayName)
-                    let escalated = await setNeedsSupervisorInput(
-                        stepID: stepID, taskID: task.id, question: question)
-                    guard escalated else {
-                        return .toolFailure(message: "Output-truncation cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                    }
-                    return .needsSupervisorInput(question: question)
-                }
-            }
-            let nudge = NoToolTurnNudges.outputTruncated(
-                allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
-        } else {
-            executionStates[stepKey]?.consecutiveTruncatedTurns = 0
-        }
-
-        // The model wrote a dispatchable envelope into the REASONING channel and nothing
-        // into the one that dispatches. The turn is already lost — no route reads reasoning
-        // for calls, and none is being added (see `performStreamingCall`) — but the CAUSE is
-        // known exactly here, so say it instead of guessing.
-        //
-        // Above the drift branch deliberately. Drift is a heuristic over LENGTH and fires at
-        // 10,000 chars; measured across 291 network logs of the MeditationApp folder, only 2
-        // of 30 reasoning-envelope turns were that long, so 28 of them reached the generic
-        // no-tool-call nudge at the very bottom of this function — the one branch whose text
-        // can say nothing about channels. Both facts can hold at once (`runs/273` #43: 11,789
-        // chars AND two envelopes); the specific diagnosis wins the branch, the generic one
-        // keeps its own streak.
-        //
-        // Names are filtered through `allowedToolNames` for the same reason the Harmony arms
-        // filter their examples: a model that rehearsed a tool it does not hold must not have
-        // that name confirmed back to it. An empty intersection drops the list, not the nudge.
-        // Gated on `!sawHarmonyMarker`, which is what makes this branch's claim TRUE rather
-        // than merely first. A content-channel marker means the model did aim at the channel
-        // that dispatches and its envelope failed to parse there; saying "you wrote it in your
-        // reasoning" would then name the wrong defect, and the Harmony classify-and-nudge
-        // branch below already names the right one. Deliberately a gate rather than a
-        // reordering: the branch must still sit above drift, and a gate says why in one line.
-        let reasoningCallNames = result.sawHarmonyMarker
-            ? []
-            : ConversationRepairService.reasoningChannelToolCallNames(in: result.thinkingContent)
-        if !reasoningCallNames.isEmpty {
-            let inRevision = isStepInRevision(stepID: stepID, taskID: task.id)
-            if inRevision {
-                // Mirrors the drift branch: the Supervisor is already driving, so no
-                // escalation recursion — and the pre-revision streak is cleared so the first
-                // post-revision turn of this shape starts from one, not from the cap.
-                executionStates[stepKey]?.consecutiveReasoningEnvelopeCount = 0
-            } else {
-                let newCount = (executionStates[stepKey]?.consecutiveReasoningEnvelopeCount ?? 0) + 1
-                executionStates[stepKey]?.consecutiveReasoningEnvelopeCount = newCount
-                if newCount >= 2 {
-                    // Reset so a post-supervisor restart starts clean.
-                    executionStates[stepKey]?.consecutiveReasoningEnvelopeCount = 0
-                    let question = Self.reasoningEnvelopeEscalationQuestion(
-                        roleName: roleForMessage.displayName)
-                    let escalated = await setNeedsSupervisorInput(
-                        stepID: stepID, taskID: task.id, question: question)
-                    // Same fallback as the drift and malformed-JSON caps: transitioning to
-                    // "needs Supervisor input" with no question rendered is strictly worse
-                    // than the loop the cap replaced.
-                    guard escalated else {
-                        return .toolFailure(message: "Reasoning-channel cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                    }
-                    return .needsSupervisorInput(question: question)
-                }
-            }
-            let nudge = NoToolTurnNudges.reasoningChannel(
-                namedCalls: reasoningCallNames, allowedToolNames: allowedToolNames,
-                mode: result.toolCallingMode)
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
-        }
-
-        // Thinking-drift detection: the model produced a long reasoning trace with
-        // no tool call and no user-visible content. First occurrence → targeted
-        // nudge. Second consecutive → escalate to supervisor. The counter is kept
-        // in executionStates and reset whenever tool calls execute.
-        // Skipped during revision — supervisor is already driving.
-        let assistantTrimmedLen = result.assistantContent.trimmingCharacters(in: .whitespacesAndNewlines).count
-        let thinkingTrimmedLen = result.thinkingContent.trimmingCharacters(in: .whitespacesAndNewlines).count
-        let isDrift = ConversationRepairService.isThinkingDrift(
-            thinkingLength: thinkingTrimmedLen,
-            contentLength: assistantTrimmedLen,
-            toolCallCount: result.resolvedToolCalls.count
+        let context = NoToolTurnContext(
+            stepID: stepID,
+            result: result,
+            roleForMessage: roleForMessage,
+            task: task,
+            runIndex: runIndex,
+            roleDefinition: roleDefinition,
+            allowedToolNames: allowedToolNames,
+            knownNames: knownNames,
+            wireIsMidPlanning: wireIsMidPlanning,
+            runtime: runtime,
+            stepKey: TaskStepKey(taskID: task.id, stepID: stepID)
         )
-        if isDrift, !isStepInRevision(stepID: stepID, taskID: task.id) {
-            let newCount = (executionStates[stepKey]?.consecutiveDriftTurnCount ?? 0) + 1
-            executionStates[stepKey]?.consecutiveDriftTurnCount = newCount
-            if newCount >= 2 {
-                // Reset so a post-supervisor restart starts clean.
-                executionStates[stepKey]?.consecutiveDriftTurnCount = 0
-                let question = Self.driftEscalationQuestion(
-                    roleName: roleForMessage.displayName,
-                    thousandsOfCharacters: thinkingTrimmedLen / 1000)
-                let escalated = await setNeedsSupervisorInput(
-                    stepID: stepID, taskID: task.id, question: question)
-                // If persistence failed, surface a real failure instead of transitioning to
-                // "needs Supervisor input" with no question rendered — which is strictly
-                // worse than the loop this branch replaced.
-                guard escalated else {
-                    return .toolFailure(message: "Drift cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                }
-                return .needsSupervisorInput(question: question)
-            }
-            let nudge = NoToolTurnNudges.thinkingDrift(
-                thousandsOfCharacters: thinkingTrimmedLen / 1000)
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
-        } else {
-            // Reset on EITHER non-drift turn (model produced content) OR drift-during-
-            // revision (the supervisor is already driving via the revision flow; an
-            // accumulated counter from before the revision shouldn't pre-trigger a
-            // post-revision escalation on the very first new drift turn).
-            executionStates[stepKey]?.consecutiveDriftTurnCount = 0
+
+        if let stop = await handleStreamLevelNoToolDefect(
+            context: context, conversationMessages: &conversationMessages
+        ) {
+            return stop
         }
 
-        // Loop detection runs first — once the supervisor is asked (or the nudge
-        // fires), the other branches are moot. Skipped during revision because
-        // the supervisor is already driving.
-        //
-        // The classifier reads the RING, not the wire: `StepExecutionState.recentNoToolAssistantContents`
-        // is the wire's last three qualifying assistant turns, maintained where turns are appended
-        // (`appendAssistantTurn` in +Streaming) and re-seeded where the wire shrinks
-        // (`reseedMessageLoopRing`). `detectMessageLoop` walked `conversationMessages.reversed()`
-        // on every no-tool turn, and a tool-heavy wire has no qualifying turn near its tail, so
-        // that walk was Θ(N) per iteration on an array with no ceiling. The `??` arm keeps a step
-        // with no execution state (torn down mid-iteration) byte-identical to the old answer, at
-        // the old cost.
-        if !isStepInRevision(stepID: stepID, taskID: task.id) {
-            switch ConversationRepairService.classifyMessageLoop(
-                recentNoToolAssistantContents: executionStates[stepKey]?.recentNoToolAssistantContents
-                    ?? ConversationRepairService.recentNoToolAssistantContents(in: conversationMessages))
-            {
-            case .refusalLoop(let count, _):
-                // No excerpt. This question is not a private note to the Supervisor: it is
-                // persisted as `step.supervisorQuestion`, and `PromptBuilder` step 5 replays
-                // it into the role's OWN next request wrapped in `replayedAskSupervisorEnvelope`
-                // — i.e. attributed to the model, in the few-shot slot whose own comment says
-                // small models imitate the most recent shape. Quoting 300 characters of the
-                // refusal there hands the loop back to the looping model as its own words, and
-                // nudges are never retired, so it then rides the prefix of every remaining
-                // request of the step (the harm `LoopRecoveryPolicy.shapeClause` was fixed for
-                // on 2026-08-24).
-                //
-                // The human loses nothing: every refusal is already a card in the step's feed,
-                // which is where the Supervisor reads it.
-                let question = Self.refusalLoopEscalationQuestion(
-                    roleName: roleForMessage.displayName, count: count)
-                let escalated = await setNeedsSupervisorInput(
-                    stepID: stepID, taskID: task.id, question: question)
-                guard escalated else {
-                    return .toolFailure(message: "Refusal-loop cap exceeded but Supervisor escalation failed to persist; aborting step.")
-                }
-                return .needsSupervisorInput(question: question)
-
-            case .repetitiveNonTool(let count):
-                // Classified from the turn's own text, cleaned of the model-specific
-                // `<|…|>` tokens the ring stores raw, so the ask rung names the channel
-                // the gate would accept rather than the one it would refuse.
-                let retryMessage = Self.repetitiveNonToolNudge(
-                    count: count, allowedToolNames: allowedToolNames,
-                    questionnaire: SupervisorQuestionShape.isQuestionnaire(
-                        ModelTokenCleaner.clean(result.assistantContent)), mode: result.toolCallingMode)
-                conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
-                await appendLLMMessage(
-                    stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
-                    sourceContext: .retryNudge)
-                return .continueLoop
-
-            case .noLoop:
-                break
-            }
-        }
-
-        // Harmony markers were detected but parsing failed — the model attempted a tool
-        // call the parser couldn't extract. Classify *why*: broken JSON vs. valid JSON
-        // without a top-level `name` (the `{"arguments":{…}}` shape some models emit).
-        // Sending the wrong nudge burns retries on a defect the model can't fix.
-        // Must be checked BEFORE the generic "only tokens" branch — pre-marker text is
-        // usually whitespace that would otherwise match tokens-only and send an
-        // unrelated retry.
-        if result.sawHarmonyMarker {
-            // The raw envelope is in `harmonyBuffer` once a Harmony marker was seen
-            // mid-stream — NOT `assistantContent`, which holds only the pre-marker prose.
-            // Classify and surface from there.
-            //
-            // `thinkingContent` is deliberately NOT consulted BY THIS BRANCH:
-            // `sawHarmonyMarker` is a CONTENT-channel fact, and a reasoning-channel envelope
-            // resolves nothing at all (see the route list in `performStreamingCall`), so a
-            // reasoning-only turn must not be diagnosed as a broken tool call. A WELL-FORMED
-            // reasoning envelope never gets here at all — the reasoning-channel branch above
-            // claims it first and names the real cause; what can still arrive is a reasoning
-            // channel whose envelope was too broken to parse, and that is exactly the turn
-            // this branch must not blame on the wrong channel.
-            let envelopeSource: String = result.harmonyBuffer.isEmpty
-                ? result.assistantContent : result.harmonyBuffer
-            let issue = ToolCallParsingHelpers.classifyHarmonyCallIssue(
-                in: envelopeSource, knownNames: knownNames)
-            // Surface the failed attempt as a visible, errored feed card. Without this the
-            // model's malformed / name-missing tool call never becomes a `StepToolCall` and is
-            // invisible in Team Activity (only a retry nudge appears in the conversation).
-            let runID = task.runs.indices.contains(runIndex)
-                ? task.runs[runIndex].id : (task.runs.last?.id ?? 0)
-            await recordFailedToolCallAttemptIfNeeded(
-                stepID: stepID, taskID: task.id, runID: runID, issue: issue, envelope: envelopeSource,
-                runtime: runtime)
-            let retryMessage: String?
-            switch issue {
-            case .missingToolName:
-                // `.missingToolName` is a different recoverable defect — the inferred-name
-                // nudge below usually self-corrects on the next attempt. Reset the
-                // malformed-JSON counter so a previous .malformedJSON streak doesn't
-                // pre-trigger escalation on the very next .malformedJSON turn after
-                // the model recovered to a parseable-but-name-missing shape.
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                retryMessage = NoToolTurnNudges.missingToolName(
-                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            case .toolNameInsideArguments:
-                // Same class as `.missingToolName` — a shape defect the model corrects on
-                // the next attempt — so the malformed-JSON counter resets rather than
-                // advancing toward an escalation about broken braces.
-                //
-                // The id it wrote is deliberately NOT echoed: it names no registered tool,
-                // and a nudge that repeats it teaches a vocabulary the runtime rejects
-                // (R3.8.3). The card carries it for the human.
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                retryMessage = NoToolTurnNudges.toolNameInsideArguments(
-                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            case .malformedJSON:
-                // Cap consecutive malformed-JSON retries — some models reproduce the
-                // same broken envelope every iteration (e.g. unescaped `"` inside HTML
-                // string literals) and can't self-correct from a generic nudge. After
-                // 3 attempts, escalate to the Supervisor with an actionable question
-                // instead of looping until `delegate_to_team`'s 30-min timeout.
-                //
-                // Skipped during revision — supervisor is already driving via the
-                // revision flow. Mirroring the drift-counter pattern, we ALSO reset
-                // the counter on the revision branch: an accumulated counter from
-                // before the revision shouldn't pre-trigger a post-revision escalation
-                // on the very first new malformed-JSON turn.
-                if isStepInRevision(stepID: stepID, taskID: task.id) {
-                    executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                } else {
-                    let newCount = (executionStates[stepKey]?.consecutiveHarmonyParseFailureCount ?? 0) + 1
-                    executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = newCount
-                    if newCount >= 3 {
-                        // Reset so a post-supervisor restart starts clean.
-                        executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                        // The example defect is safe to name now that `.noCallEnvelope` is
-                        // its own case: this arm fires only when a `<|call|>` block really
-                        // was opened and its payload really is broken JSON. Before the
-                        // split it also fired for envelopes containing no JSON at all,
-                        // misdiagnosing the fault to the HUMAN reading this question.
-                        let question = Self.malformedJSONEscalationQuestion(
-                            roleName: roleForMessage.displayName)
-                        let escalated = await setNeedsSupervisorInput(
-                            stepID: stepID, taskID: task.id, question: question)
-                        // Critical fallback: if persistence fails the engine would otherwise
-                        // transition to "needs Supervisor input" with no question rendered —
-                        // strictly worse than the loop the cap replaced.
-                        guard escalated else {
-                            return .toolFailure(message: "Parse-failure cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                        }
-                        return .needsSupervisorInput(question: question)
-                    }
-                }
-                // Attach the ACTUAL parser error when one is derivable — a model
-                // that sees "unescaped control character around character 217"
-                // can fix THAT; the generic brace/quote/comma guesses stay as
-                // the fallback for envelopes with no single nameable defect.
-                let defect = ToolCallParsingHelpers.malformedJSONDiagnostic(
-                    in: envelopeSource, knownNames: knownNames)
-                    .map { "parser error: \($0)" }
-                    ?? "e.g. a missing closing brace `}`, an unescaped quote inside a string, or a trailing comma"
-                // Name a tool the role actually holds, exactly as the `.missingToolName`
-                // and `.noCallEnvelope` arms already do. This arm was the only one still
-                // shipping the literal `TOOL_NAME`, so the model was asked to fix a call
-                // without being shown a single valid id — and, before the anchor now
-                // carries the raw buffer, without being shown its own attempt either.
-                retryMessage = NoToolTurnNudges.malformedJSON(
-                    defect: defect, allowedToolNames: allowedToolNames,
-                    failingToolName: ToolCallParsingHelpers.intendedToolName(in: envelopeSource, knownNames: knownNames),
-                    mode: result.toolCallingMode)
-            case .noCallEnvelope:
-                // Framing without a call: a `<|channel|>` / `<|start|>` envelope whose
-                // recipient is missing or reserved, or whose body is prose. Deliberately
-                // does NOT touch `consecutiveHarmonyParseFailureCount` — nothing failed to
-                // parse — and the text names the shape the model ACTUALLY emits. gpt-oss
-                // reaches for the channel form and may never emit `<|call|>` in a whole
-                // pass, so a nudge teaching only the canonical form describes a syntax the
-                // model isn't using while saying nothing about the one it is.
-                retryMessage = NoToolTurnNudges.noCallEnvelope(
-                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            case .noEnvelopeAttempt:
-                // Inlined role turn (`<|start|>userhello<|end|>` and similar) —
-                // the model didn't try to call a tool, just emitted a role
-                // marker. Fall through to the generic "did not call any tools"
-                // retry below; blaming "malformed JSON" would be misleading.
-                retryMessage = nil
-            }
-            if let retryMessage {
-                conversationMessages.append(
-                    ChatMessage(role: .user, content: retryMessage)
-                )
-                await appendLLMMessage(
-                    stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
-                    sourceContext: .retryNudge)
-                return .continueLoop
-            }
-            // .noEnvelopeAttempt falls through to the generic retry path.
-        }
-
-        // Check if content contains only model tokens (Issue #24, #32)
         let originalContent = result.assistantContent
         let cleanedContent = ModelTokenCleaner.clean(originalContent)
-        // A call sentinel the normalizer refused to repair. Derived ONCE here because two
-        // branches below need the same verdict — the planning-phase plan guard and the
-        // near-miss nudge — and re-deriving it would let them disagree about what counts
-        // as an attempt. Content first, then the Harmony buffer: the buffer is populated
-        // only once the latch closed, and a near-miss is precisely the turn where it did
-        // not, so content is the usual home and the buffer covers the `.noEnvelopeAttempt`
-        // fall-through (a role marker latched, an unrecognised sentinel beside it).
         let nearMissSentinel = HarmonySentinelNormalizer.unrepairedSentinel(in: originalContent)
             ?? HarmonySentinelNormalizer.unrepairedSentinel(in: result.harmonyBuffer)
 
-        if !originalContent.isEmpty && cleanedContent.isEmpty {
-            // Content was entirely garbled tokens with no substantive text
-            // The turn this describes reaches the model EMPTY — that is the branch condition
-            // (`cleanedContent.isEmpty`) — so "your previous response" names nothing it can
-            // look at. The state is the anchor.
-            let retryMessage = NoToolTurnNudges.tokensOnly(allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            conversationMessages.append(
-                ChatMessage(role: .user, content: retryMessage)
-            )
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
-                sourceContext: .retryNudge)
-            return .continueLoop
+        if let stop = await handleEnvelopeOrPlanningNoToolTurn(
+            context: context,
+            originalContent: originalContent,
+            cleanedContent: cleanedContent,
+            nearMissSentinel: nearMissSentinel,
+            conversationMessages: &conversationMessages
+        ) {
+            return stop
         }
 
-        // Planning-phase fallback: the model wrote its plan as prose instead of
-        // calling update_scratchpad — the single most common way this phase
-        // fails to end. Persist the prose as the plan so the next iteration's
-        // `applyPlanningPhase` sees a non-nil scratchpad and crosses the
-        // boundary. Detected from the WIRE (the brief turn) rather than from the
-        // system prompt, which the phase no longer touches.
-        //
-        // MUST stay above the producing-role branch below: that one steers
-        // toward `create_artifact`, which the planning phase withholds, so the
-        // model would be told to call a tool that is guaranteed to be rejected.
-        // `isMidPlanning`, not `wireCarriesBrief`: after `.closeWithoutRebuild` the brief is still
-        // on the wire but the phase is over. Writing a "plan" there would both promise a
-        // boundary that will never fire and — before the close became terminal — trigger one
-        // that sliced away the revision turn the close was protecting.
-        //
-        // The fact is derived ONCE per iteration in `applyPlanningPhase` — still from the wire,
-        // never a latch (the removed `planningTransitionDone` latch is the thing this must not
-        // become) — and arrives here as `wireIsMidPlanning`. Re-deriving it was two more
-        // O(conversation) passes per no-tool turn for an answer the iteration already held.
-        if wireIsMidPlanning {
-            // A failed tool call is not a plan. The only content test used to be
-            // `isEmpty`, so a call the parser dropped was recorded as the step's durable
-            // plan — and `implementationWire` keeps exactly that one turn across the
-            // boundary, making it the sole memory of the exploration phase. Nudge with
-            // the defect instead and let the model retry the call it meant to make;
-            // leaving `scratchpad` nil keeps the phase open for a real plan.
-            // Two predicates, one question: "was this an attempt?". `looksLikeToolCallAttempt`
-            // answers it for an UNFRAMED reply — it requires the whole reply to be one JSON
-            // object (`BareToolCallSalvage.jsonEnvelopeCall`'s `hasPrefix("{")`), so a reply
-            // that is prose followed by a broken sentinel is invisible to it. That is the
-            // shape task 39 run 8 recorded as its plan: the marker crossed the phase boundary
-            // inside the seed turn and rode every later request as the freshest example in
-            // the fresh conversation's first USER turn.
-            if nearMissSentinel != nil || BareToolCallSalvage.looksLikeToolCallAttempt(cleanedContent, knownNames: knownNames) {
-                // Anchored to the note, not to "That" — re-read on every later request, a
-                // demonstrative points at whatever turn is nearest (R3.8.4). And a real id
-                // from the phase's narrowed schema, as the `.malformedJSON` arm resolves —
-                // this arm shipped the literal `TOOL_NAME` until 2026-09-06, in the one
-                // phase where the model most needs to be shown which ids survive.
-                let nudge = NoToolTurnNudges.planningSalvage(
-                    allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-                conversationMessages.append(ChatMessage(role: .user, content: nudge))
-                await appendLLMMessage(
-                    stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                    sourceContext: .retryNudge)
-                return .continueLoop
-            }
-            let plan = cleanedContent.isEmpty ? "(no plan provided)" : cleanedContent
-            if let delegate, isExecutionLive(stepID: stepID, taskID: task.id) {
-                _ = await delegate.mutateTask(taskID: task.id) { task in
-                    guard let runIndex = task.runs.indices.last,
-                          let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
-                    else { return }
-                    if task.runs[runIndex].steps[stepIndex].scratchpad == nil {
-                        task.runs[runIndex].steps[stepIndex].scratchpad = plan
-                    }
-                }
-            }
-            let nudge = NoToolTurnNudges.planRecorded()
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
+        return await handleProducingOrAdvisoryNoToolTurn(
+            context: context,
+            cleanedContent: cleanedContent,
+            conversationMessages: &conversationMessages
+        )
+    }
+
+    private struct NoToolTurnContext {
+        let stepID: String
+        let result: StreamingResult
+        let roleForMessage: Role
+        let task: NTMSTask
+        let runIndex: Int
+        let roleDefinition: TeamRoleDefinition?
+        let allowedToolNames: Set<String>
+        let knownNames: Set<String>
+        let wireIsMidPlanning: Bool
+        let runtime: ToolRuntime?
+        let stepKey: TaskStepKey
+
+        var runID: Int {
+            task.runs.indices.contains(runIndex) ? task.runs[runIndex].id : (task.runs.last?.id ?? 0)
         }
+    }
 
-        // A sentinel the normalizer refuses to repair, with a payload abutting it: the
-        // model's attempt is plain to the eye and invisible to every latch. `sawHarmonyMarker`
-        // is decided by exact substring against the three markers, so `classifyHarmonyCallIssue`
-        // — which sits behind it — cannot run, and without this branch the turn falls through
-        // to whichever arm happens to match. For a producing role that is the artifact nudge,
-        // which answers a different question entirely: R3.8.2 ("a new failure shape gets its
-        // own branch, not a neighbour's wording"), violated 16 times in one step of task 39
-        // run 8 before this existed.
-        //
-        // ABOVE the producing-role branch for the same reason the planning branch is: that one
-        // steers toward `create_artifact`, and a model whose sentinel is broken cannot call it
-        // either. Below the planning branch because a plan is the more specific claim on the
-        // same turn, and it has already returned by here.
-        //
-        // Shares `consecutiveHarmonyParseFailureCount` with the `.malformedJSON` arm rather
-        // than adding a counter: both mean "the model emitted a call the parser could not
-        // take", so three in any mixture is the same evidence that nudging has stopped
-        // working. Repairing one more shape (which 2026-09-05 and 2026-09-07 both did) never
-        // removes the need for this — the NEXT unrecognised shape is silent again, and the
-        // only bound left is `maxNonProductiveTurns`, twenty turns away. Run 8 reached
-        // sixteen consecutive nudges without tripping anything.
-        //
-        // The completeness check is repeated here rather than left to the branch below,
-        // and it is not defensive noise: a step whose deliverables are all in is DONE
-        // however its last turn was framed, and this branch stands ABOVE the arm that
-        // would have said so. Without it a near-miss on a turn after the final
-        // `create_artifact` nudges a step with nothing left to do, and the only thing that
-        // ends it is the twenty-turn cap — the exact shape this branch exists to remove.
-        // Cheap by construction: `checkArtifactCompleteness` is a read of
-        // `step.isArtifactComplete`, and it answers `nil` for a role with no deliverables,
-        // so an advisory role reaches the nudge unchanged.
-        if let nearMissSentinel, checkArtifactCompleteness(stepID: stepID, taskID: task.id) == nil {
-            let runID = task.runs.indices.contains(runIndex)
-                ? task.runs[runIndex].id : (task.runs.last?.id ?? 0)
-            await recordNonDispatchedAttempt(
-                stepID: stepID, taskID: task.id, runID: runID,
-                name: "unparsed_tool_call", code: "UNPARSED_SENTINEL",
-                message: "Tool-call sentinel `\(nearMissSentinel)` was not recognised; not dispatched.",
-                envelope: originalContent, runtime: runtime)
-
-            // Same revision handling as the malformed-JSON cap: the Supervisor is already
-            // driving, and a counter carried in from before the revision must not pre-trigger
-            // an escalation on the first new turn after it.
-            if isStepInRevision(stepID: stepID, taskID: task.id) {
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-            } else {
-                let newCount = (executionStates[stepKey]?.consecutiveHarmonyParseFailureCount ?? 0) + 1
-                executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = newCount
-                if newCount >= 3 {
-                    executionStates[stepKey]?.consecutiveHarmonyParseFailureCount = 0
-                    let question = Self.unrecognisedSentinelEscalationQuestion(
-                        roleName: roleForMessage.displayName, sentinel: nearMissSentinel)
-                    let escalated = await setNeedsSupervisorInput(
-                        stepID: stepID, taskID: task.id, question: question)
-                    // Same critical fallback as every other cap: a transition to "needs
-                    // Supervisor input" with no question rendered is worse than the loop.
-                    guard escalated else {
-                        return .toolFailure(message: "Sentinel-failure cap exceeded but Supervisor escalation failed to persist; aborting step. Question would have been: \(question)")
-                    }
-                    return .needsSupervisorInput(question: question)
-                }
-            }
-
-            // Anchored to the note's own position, and it names the form by OUR literal
-            // rather than quoting the model's bytes: a nudge is never retired, so a quoted
-            // attempt rides the prefix of every later request and re-seeds the loop it was
-            // meant to break (R3.8.3, R3.8.4).
-            let nudge = NoToolTurnNudges.unrecognisedSentinel(
-                sentinel: nearMissSentinel, allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-            conversationMessages.append(ChatMessage(role: .user, content: nudge))
-            await appendLLMMessage(
-                stepID: stepID, taskID: task.id, role: .user, content: nudge,
-                sourceContext: .retryNudge)
-            return .continueLoop
-        }
-
-        // Producing role — retry if artifacts missing, complete if all present
-        if let roleDef = roleDefinition {
-            let expected = roleDef.dependencies.producesArtifacts
-            if !expected.isEmpty {
-                // Producing role — check artifact completeness
-                if let artifactStop = checkArtifactCompleteness(stepID: stepID, taskID: task.id) {
-                    return artifactStop
-                }
-
-                if isStepInRevision(stepID: stepID, taskID: task.id) {
-                    let retryMessage = NoToolTurnNudges.revisionArtifacts(allowedToolNames: allowedToolNames, mode: result.toolCallingMode)
-                    conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
-                    await appendLLMMessage(
-                        stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
-                        sourceContext: .retryNudge)
-                    return .continueLoop
-                }
-
-                // Missing artifacts — retry. Names must be quoted and verbatim;
-                // extensions / prefixes / rewordings cause name-resolution misses. The set
-                // is the STEP's `missingArtifactNames` — the predicate
-                // `checkArtifactCompleteness` just answered `nil` with — so a role that has
-                // submitted "A" and lacks "B" is told about "B" alone. Until 2026-09-06 this
-                // quoted the role definition's whole `producesArtifacts`, i.e. reported the
-                // already-submitted deliverable as missing on every no-tool turn until the
-                // step ended (R3.8.2).
-                let missing = outstandingArtifactNames(stepID: stepID, task: task, fallback: expected)
-                let retryMessage = Self.missingArtifactsNudge(missing: missing, mode: result.toolCallingMode)
-                conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
-                await appendLLMMessage(
-                    stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
-                    sourceContext: .retryNudge)
-                return .continueLoop
-            }
-        }
-
-        // No tool calls and no artifacts to produce — reached by advisory/chat roles
-        // (producing roles returned above) and by a role-definition miss. The pre-fix
-        // generic "Use a tool to continue" named no tool and no goal — the canonical
-        // loop-inducing nudge for small models — so the text names the role's actual
-        // completion channel, resolved from its schema. Roles never self-terminate
-        // here; only artifact completion, the no-tool backstop, or the Supervisor's
-        // "Finish Role" ends a step.
-        let retryMessage = Self.noToolCallNudge(
-            allowedToolNames: allowedToolNames,
-            questionnaire: SupervisorQuestionShape.isQuestionnaire(cleanedContent), mode: result.toolCallingMode)
-        conversationMessages.append(ChatMessage(role: .user, content: retryMessage))
+    private func appendRetryNudge(
+        _ text: String,
+        stepID: String,
+        taskID: Int,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        conversationMessages.append(ChatMessage(role: .user, content: text))
         await appendLLMMessage(
-            stepID: stepID, taskID: task.id, role: .user, content: retryMessage,
+            stepID: stepID, taskID: taskID, role: .user, content: text,
             sourceContext: .retryNudge)
         return .continueLoop
+    }
+
+    private func escalateOrResetCap(
+        context: NoToolTurnContext,
+        counter: WritableKeyPath<StepExecutionState, Int>,
+        limit: Int,
+        failurePrefix: String,
+        question: () -> String
+    ) async -> LLMStepStop? {
+        if isStepInRevision(stepID: context.stepID, taskID: context.task.id) {
+            executionStates[context.stepKey]?[keyPath: counter] = 0
+            return nil
+        }
+        let newCount = (executionStates[context.stepKey]?[keyPath: counter] ?? 0) + 1
+        executionStates[context.stepKey]?[keyPath: counter] = newCount
+        guard newCount >= limit else { return nil }
+        executionStates[context.stepKey]?[keyPath: counter] = 0
+        let text = question()
+        let escalated = await setNeedsSupervisorInput(
+            stepID: context.stepID, taskID: context.task.id, question: text)
+        guard escalated else {
+            return .toolFailure(
+                message: "\(failurePrefix) but Supervisor escalation failed to persist; aborting step. Question would have been: \(text)")
+        }
+        return .needsSupervisorInput(question: text)
+    }
+
+    private func handleStreamLevelNoToolDefect(
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop? {
+        if let rejection = context.result.nativeCallRejection {
+            return await handleNativeCallRejection(
+                rejection, context: context, conversationMessages: &conversationMessages)
+        }
+        if context.result.serverDoneReason == StreamEvent.lengthDoneReason {
+            return await handleOutputTruncated(
+                context: context, conversationMessages: &conversationMessages)
+        }
+        executionStates[context.stepKey]?.consecutiveTruncatedTurns = 0
+
+        let reasoningCallNames = context.result.sawHarmonyMarker
+            ? []
+            : ConversationRepairService.reasoningChannelToolCallNames(in: context.result.thinkingContent)
+        if !reasoningCallNames.isEmpty {
+            return await handleReasoningEnvelope(
+                namedCalls: reasoningCallNames, context: context, conversationMessages: &conversationMessages)
+        }
+        if let stop = await handleThinkingDriftIfPresent(
+            context: context, conversationMessages: &conversationMessages
+        ) {
+            return stop
+        }
+        return await handleMessageLoopIfDetected(
+            context: context, conversationMessages: &conversationMessages)
+    }
+
+    private func handleNativeCallRejection(
+        _ rejection: String,
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        await recordNonDispatchedAttempt(
+            stepID: context.stepID, taskID: context.task.id, runID: context.runID,
+            name: "rejected_tool_call", code: "NATIVE_CALL_REJECTED",
+            message: "The server could not parse the model's native tool call; not dispatched. "
+                + "Server: \(rejection)",
+            envelope: [context.result.assistantContent, context.result.nativeCallAttempt]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
+            runtime: context.runtime)
+        if let stop = await escalateOrResetCap(
+            context: context,
+            counter: \.consecutiveHarmonyParseFailureCount,
+            limit: 3,
+            failurePrefix: "Native-call rejection cap exceeded",
+            question: { Self.nativeCallRejectedEscalationQuestion(roleName: context.roleForMessage.displayName) }
+        ) {
+            return stop
+        }
+        let nudge = NoToolTurnNudges.nativeCallRejected(
+            reason: rejection, allowedToolNames: context.allowedToolNames)
+        return await appendRetryNudge(
+            nudge, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleOutputTruncated(
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        if armCeilingCompactionIfNeeded(
+            stepKey: context.stepKey,
+            result: context.result,
+            wireIsMidPlanning: context.wireIsMidPlanning,
+            conversationMessages: conversationMessages
+        ) {
+            return .continueLoop
+        }
+        if let stop = await escalateOrResetCap(
+            context: context,
+            counter: \.consecutiveTruncatedTurns,
+            limit: 2,
+            failurePrefix: "Output-truncation cap exceeded",
+            question: { Self.outputTruncatedEscalationQuestion(roleName: context.roleForMessage.displayName) }
+        ) {
+            return stop
+        }
+        let nudge = NoToolTurnNudges.outputTruncated(
+            allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+        return await appendRetryNudge(
+            nudge, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleReasoningEnvelope(
+        namedCalls: [String],
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        if let stop = await escalateOrResetCap(
+            context: context,
+            counter: \.consecutiveReasoningEnvelopeCount,
+            limit: 2,
+            failurePrefix: "Reasoning-channel cap exceeded",
+            question: { Self.reasoningEnvelopeEscalationQuestion(roleName: context.roleForMessage.displayName) }
+        ) {
+            return stop
+        }
+        let nudge = NoToolTurnNudges.reasoningChannel(
+            namedCalls: namedCalls,
+            allowedToolNames: context.allowedToolNames,
+            mode: context.result.toolCallingMode)
+        return await appendRetryNudge(
+            nudge, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleThinkingDriftIfPresent(
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop? {
+        let assistantTrimmedLength = context.result.assistantContent
+            .trimmingCharacters(in: .whitespacesAndNewlines).count
+        let thinkingTrimmedLength = context.result.thinkingContent
+            .trimmingCharacters(in: .whitespacesAndNewlines).count
+        let isDrift = ConversationRepairService.isThinkingDrift(
+            thinkingLength: thinkingTrimmedLength,
+            contentLength: assistantTrimmedLength,
+            toolCallCount: context.result.resolvedToolCalls.count
+        )
+        guard isDrift, !isStepInRevision(stepID: context.stepID, taskID: context.task.id) else {
+            executionStates[context.stepKey]?.consecutiveDriftTurnCount = 0
+            return nil
+        }
+        if let stop = await escalateOrResetCap(
+            context: context,
+            counter: \.consecutiveDriftTurnCount,
+            limit: 2,
+            failurePrefix: "Drift cap exceeded",
+            question: {
+                Self.driftEscalationQuestion(
+                    roleName: context.roleForMessage.displayName,
+                    thousandsOfCharacters: thinkingTrimmedLength / 1000)
+            }
+        ) {
+            return stop
+        }
+        let nudge = NoToolTurnNudges.thinkingDrift(thousandsOfCharacters: thinkingTrimmedLength / 1000)
+        return await appendRetryNudge(
+            nudge, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleMessageLoopIfDetected(
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop? {
+        guard !isStepInRevision(stepID: context.stepID, taskID: context.task.id) else { return nil }
+        let recent = executionStates[context.stepKey]?.recentNoToolAssistantContents
+            ?? ConversationRepairService.recentNoToolAssistantContents(in: conversationMessages)
+        switch ConversationRepairService.classifyMessageLoop(recentNoToolAssistantContents: recent) {
+        case .refusalLoop(let count, _):
+            let question = Self.refusalLoopEscalationQuestion(
+                roleName: context.roleForMessage.displayName, count: count)
+            let escalated = await setNeedsSupervisorInput(
+                stepID: context.stepID, taskID: context.task.id, question: question)
+            guard escalated else {
+                return .toolFailure(message: "Refusal-loop cap exceeded but Supervisor escalation failed to persist; aborting step.")
+            }
+            return .needsSupervisorInput(question: question)
+        case .repetitiveNonTool(let count):
+            let retryMessage = Self.repetitiveNonToolNudge(
+                count: count,
+                allowedToolNames: context.allowedToolNames,
+                questionnaire: SupervisorQuestionShape.isQuestionnaire(
+                    ModelTokenCleaner.clean(context.result.assistantContent)),
+                mode: context.result.toolCallingMode)
+            return await appendRetryNudge(
+                retryMessage, stepID: context.stepID, taskID: context.task.id,
+                conversationMessages: &conversationMessages)
+        case .noLoop:
+            return nil
+        }
+    }
+
+    private func handleEnvelopeOrPlanningNoToolTurn(
+        context: NoToolTurnContext,
+        originalContent: String,
+        cleanedContent: String,
+        nearMissSentinel: String?,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop? {
+        if context.result.sawHarmonyMarker,
+           let stop = await handleHarmonyMarkerWithoutCalls(
+               context: context, conversationMessages: &conversationMessages)
+        {
+            return stop
+        }
+        if !originalContent.isEmpty && cleanedContent.isEmpty {
+            let retryMessage = NoToolTurnNudges.tokensOnly(
+                allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+            return await appendRetryNudge(
+                retryMessage, stepID: context.stepID, taskID: context.task.id,
+                conversationMessages: &conversationMessages)
+        }
+        if context.wireIsMidPlanning {
+            return await handlePlanningPhaseNoToolTurn(
+                context: context,
+                cleanedContent: cleanedContent,
+                nearMissSentinel: nearMissSentinel,
+                conversationMessages: &conversationMessages)
+        }
+        if let nearMissSentinel, checkArtifactCompleteness(stepID: context.stepID, taskID: context.task.id) == nil {
+            return await handleUnrecognisedSentinel(
+                sentinel: nearMissSentinel,
+                originalContent: originalContent,
+                context: context,
+                conversationMessages: &conversationMessages)
+        }
+        return nil
+    }
+
+    private func handleHarmonyMarkerWithoutCalls(
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop? {
+        let envelopeSource = context.result.harmonyBuffer.isEmpty
+            ? context.result.assistantContent : context.result.harmonyBuffer
+        let issue = ToolCallParsingHelpers.classifyHarmonyCallIssue(
+            in: envelopeSource, knownNames: context.knownNames)
+        await recordFailedToolCallAttemptIfNeeded(
+            stepID: context.stepID, taskID: context.task.id, runID: context.runID,
+            issue: issue, envelope: envelopeSource, runtime: context.runtime)
+        let retryMessage: String?
+        switch issue {
+        case .missingToolName:
+            executionStates[context.stepKey]?.consecutiveHarmonyParseFailureCount = 0
+            retryMessage = NoToolTurnNudges.missingToolName(
+                allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+        case .toolNameInsideArguments:
+            executionStates[context.stepKey]?.consecutiveHarmonyParseFailureCount = 0
+            retryMessage = NoToolTurnNudges.toolNameInsideArguments(
+                allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+        case .malformedJSON:
+            if let stop = await escalateOrResetCap(
+                context: context,
+                counter: \.consecutiveHarmonyParseFailureCount,
+                limit: 3,
+                failurePrefix: "Parse-failure cap exceeded",
+                question: { Self.malformedJSONEscalationQuestion(roleName: context.roleForMessage.displayName) }
+            ) {
+                return stop
+            }
+            let defect = ToolCallParsingHelpers.malformedJSONDiagnostic(
+                in: envelopeSource, knownNames: context.knownNames)
+                .map { "parser error: \($0)" }
+                ?? "e.g. a missing closing brace `}`, an unescaped quote inside a string, or a trailing comma"
+            retryMessage = NoToolTurnNudges.malformedJSON(
+                defect: defect,
+                allowedToolNames: context.allowedToolNames,
+                failingToolName: ToolCallParsingHelpers.intendedToolName(
+                    in: envelopeSource, knownNames: context.knownNames),
+                mode: context.result.toolCallingMode)
+        case .noCallEnvelope:
+            retryMessage = NoToolTurnNudges.noCallEnvelope(
+                allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+        case .noEnvelopeAttempt:
+            retryMessage = nil
+        }
+        guard let retryMessage else { return nil }
+        return await appendRetryNudge(
+            retryMessage, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handlePlanningPhaseNoToolTurn(
+        context: NoToolTurnContext,
+        cleanedContent: String,
+        nearMissSentinel: String?,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        if nearMissSentinel != nil
+            || BareToolCallSalvage.looksLikeToolCallAttempt(cleanedContent, knownNames: context.knownNames)
+        {
+            let nudge = NoToolTurnNudges.planningSalvage(
+                allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+            return await appendRetryNudge(
+                nudge, stepID: context.stepID, taskID: context.task.id,
+                conversationMessages: &conversationMessages)
+        }
+        let plan = cleanedContent.isEmpty ? "(no plan provided)" : cleanedContent
+        if let delegate, isExecutionLive(stepID: context.stepID, taskID: context.task.id) {
+            _ = await delegate.mutateTask(taskID: context.task.id) { task in
+                guard let runIndex = task.runs.indices.last,
+                      let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == context.stepID })
+                else { return }
+                if task.runs[runIndex].steps[stepIndex].scratchpad == nil {
+                    task.runs[runIndex].steps[stepIndex].scratchpad = plan
+                }
+            }
+        }
+        return await appendRetryNudge(
+            NoToolTurnNudges.planRecorded(),
+            stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleUnrecognisedSentinel(
+        sentinel: String,
+        originalContent: String,
+        context: NoToolTurnContext,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        await recordNonDispatchedAttempt(
+            stepID: context.stepID, taskID: context.task.id, runID: context.runID,
+            name: "unparsed_tool_call", code: "UNPARSED_SENTINEL",
+            message: "Tool-call sentinel `\(sentinel)` was not recognised; not dispatched.",
+            envelope: originalContent, runtime: context.runtime)
+        if let stop = await escalateOrResetCap(
+            context: context,
+            counter: \.consecutiveHarmonyParseFailureCount,
+            limit: 3,
+            failurePrefix: "Sentinel-failure cap exceeded",
+            question: {
+                Self.unrecognisedSentinelEscalationQuestion(
+                    roleName: context.roleForMessage.displayName, sentinel: sentinel)
+            }
+        ) {
+            return stop
+        }
+        let nudge = NoToolTurnNudges.unrecognisedSentinel(
+            sentinel: sentinel,
+            allowedToolNames: context.allowedToolNames,
+            mode: context.result.toolCallingMode)
+        return await appendRetryNudge(
+            nudge, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
+    }
+
+    private func handleProducingOrAdvisoryNoToolTurn(
+        context: NoToolTurnContext,
+        cleanedContent: String,
+        conversationMessages: inout [ChatMessage]
+    ) async -> LLMStepStop {
+        if let roleDef = context.roleDefinition, !roleDef.dependencies.producesArtifacts.isEmpty {
+            if let artifactStop = checkArtifactCompleteness(stepID: context.stepID, taskID: context.task.id) {
+                return artifactStop
+            }
+            let retryMessage: String
+            if isStepInRevision(stepID: context.stepID, taskID: context.task.id) {
+                retryMessage = NoToolTurnNudges.revisionArtifacts(
+                    allowedToolNames: context.allowedToolNames, mode: context.result.toolCallingMode)
+            } else {
+                let missing = outstandingArtifactNames(
+                    stepID: context.stepID, task: context.task,
+                    fallback: roleDef.dependencies.producesArtifacts)
+                retryMessage = Self.missingArtifactsNudge(
+                    missing: missing, mode: context.result.toolCallingMode)
+            }
+            return await appendRetryNudge(
+                retryMessage, stepID: context.stepID, taskID: context.task.id,
+                conversationMessages: &conversationMessages)
+        }
+        let retryMessage = Self.noToolCallNudge(
+            allowedToolNames: context.allowedToolNames,
+            questionnaire: SupervisorQuestionShape.isQuestionnaire(cleanedContent),
+            mode: context.result.toolCallingMode)
+        return await appendRetryNudge(
+            retryMessage, stepID: context.stepID, taskID: context.task.id,
+            conversationMessages: &conversationMessages)
     }
 
     /// The deliverables `stepID` still owes, read from the same record
@@ -994,42 +851,50 @@ extension LLMExecutionService {
     /// it for every downstream role. So it names the observable fact and the capability to
     /// change, never the Settings pane: truthful for the human, actionable-shaped for the
     /// model. Deliberately NOT `AutovisorConstants.idleParkQuestion` — see the call site.
-    /// runtime-prompt — the five cap escalations `handleNoToolCalls` raises.
+    /// Shared formatting wrapper for the cap escalations `handleNoToolCalls` raises (each
+    /// caller already carries its own `RuntimePromptRegistry` row).
     ///
     /// Addressed to the Supervisor, which under `SupervisorMode.autonomous` is an LLM
     /// (`SupervisorAutoAnswerService`) and whose answer is replayed into the role's own next
     /// request — so these are model-facing text too, and `Ratchet/NudgeTextPinTests` reads
     /// them for politeness tokens and reader's-present anchoring.
+    private nonisolated static func roleEscalationQuestion(
+        roleName: String,
+        _ detail: String
+    ) -> String {
+        "Role \(roleName) \(detail)"
+    }
+
     nonisolated static func reasoningEnvelopeEscalationQuestion(roleName: String) -> String {
-        """
-        Role \(roleName) wrote its tool call inside its reasoning \
-        on two consecutive turns. Nothing dispatches from there, so both turns did \
-        nothing — the model is not moving the call into its reply on its own. Advise \
-        how to proceed (give an explicit next step, restart the role with a \
-        different model, or mark the step failed).
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            wrote its tool call inside its reasoning \
+            on two consecutive turns. Nothing dispatches from there, so both turns did \
+            nothing — the model is not moving the call into its reply on its own. Advise \
+            how to proceed (give an explicit next step, restart the role with a \
+            different model, or mark the step failed).
+            """)
     }
 
     /// runtime-prompt
     nonisolated static func driftEscalationQuestion(
         roleName: String, thousandsOfCharacters: Int
     ) -> String {
-        """
-        Role \(roleName) produced two consecutive long reasoning \
-        responses (~\(thousandsOfCharacters)k characters of internal thinking \
-        in the second response) without calling any tool. The model is reasoning instead of acting \
-        — advise how to proceed (clarify the task, give an explicit next step, \
-        or mark the step failed).
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            produced two consecutive long reasoning \
+            responses (~\(thousandsOfCharacters)k characters of internal thinking \
+            in the second response) without calling any tool. The model is reasoning instead of acting \
+            — advise how to proceed (clarify the task, give an explicit next step, \
+            or mark the step failed).
+            """)
     }
 
     /// runtime-prompt
     nonisolated static func refusalLoopEscalationQuestion(roleName: String, count: Int) -> String {
-        """
-        Role \(roleName) emitted \(count) consecutive refusal messages without \
-        calling any tools. The model appears stuck — advise how to proceed (answer the \
-        underlying need, provide explicit instructions, or mark the step failed).
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            emitted \(count) consecutive refusal messages without \
+            calling any tools. The model appears stuck — advise how to proceed (answer the \
+            underlying need, provide explicit instructions, or mark the step failed).
+            """)
     }
 
     /// runtime-prompt
@@ -1038,48 +903,48 @@ extension LLMExecutionService {
         // arm that raises this fires only when a `<|call|>` block really was opened and its
         // payload really is broken JSON. Before the split it also fired for envelopes
         // containing no JSON at all, misdiagnosing the fault to the HUMAN reading this.
-        """
-        Role \(roleName) produced 3 consecutive malformed \
-        tool-call JSON envelopes (often an unescaped `"` inside a string literal — \
-        a common defect when models emit HTML/JS content inside `create_artifact`). \
-        The model cannot self-correct from generic retry hints. Restart the role \
-        with a different model, simplify the brief to avoid embedded markup, or \
-        mark the step failed and re-plan.
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            produced 3 consecutive malformed \
+            tool-call JSON envelopes (often an unescaped `"` inside a string literal — \
+            a common defect when models emit HTML/JS content inside `create_artifact`). \
+            The model cannot self-correct from generic retry hints. Restart the role \
+            with a different model, simplify the brief to avoid embedded markup, or \
+            mark the step failed and re-plan.
+            """)
     }
 
     /// runtime-prompt
     nonisolated static func unrecognisedSentinelEscalationQuestion(
         roleName: String, sentinel: String
     ) -> String {
-        """
-        Role \(roleName) produced 3 consecutive tool calls whose \
-        opening sentinel the parser could not recognise — the model writes \
-        `\(sentinel)` where the format is `<|call|>`. On an append-only wire \
-        it is copying its own broken form back from the conversation, so a nudge \
-        cannot reach it. Restart the role with a different model, or mark the step \
-        failed and re-plan.
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            produced 3 consecutive tool calls whose \
+            opening sentinel the parser could not recognise — the model writes \
+            `\(sentinel)` where the format is `<|call|>`. On an append-only wire \
+            it is copying its own broken form back from the conversation, so a nudge \
+            cannot reach it. Restart the role with a different model, or mark the step \
+            failed and re-plan.
+            """)
     }
 
     /// runtime-prompt
     nonisolated static func nativeCallRejectedEscalationQuestion(roleName: String) -> String {
-        """
-        Role \(roleName) produced 3 consecutive tool calls the server's parser could not \
-        read — the model is not producing the call syntax it was trained on, and a \
-        correction cannot show it a syntax the app never sees. Restart the role with a \
-        different model, or mark the step failed and re-plan.
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            produced 3 consecutive tool calls the server's parser could not \
+            read — the model is not producing the call syntax it was trained on, and a \
+            correction cannot show it a syntax the app never sees. Restart the role with a \
+            different model, or mark the step failed and re-plan.
+            """)
     }
 
     /// runtime-prompt
     nonisolated static func outputTruncatedEscalationQuestion(roleName: String) -> String {
-        """
-        Role \(roleName) hit the server's output limit on two consecutive turns without \
-        calling any tool — the model is reasoning in circles until it is cut off. Advise \
-        how to proceed (name the exact tool and arguments to use, restart the role with a \
-        different model, or mark the step failed).
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            hit the server's output limit on two consecutive turns without \
+            calling any tool — the model is reasoning in circles until it is cut off. Advise \
+            how to proceed (name the exact tool and arguments to use, restart the role with a \
+            different model, or mark the step failed).
+            """)
     }
 
     nonisolated static func noToolParkQuestion(turns: Int) -> String {
@@ -1094,11 +959,11 @@ extension LLMExecutionService {
     /// its own. Human facing: it names the observable fact and the three things the human
     /// (or the Autovisor answering on their behalf) can actually do.
     nonisolated static func nonProductiveEscalationQuestion(roleName: String, turns: Int) -> String {
-        """
-        Role \(roleName) produced \(turns) consecutive turns without completing a single tool \
-        call, so this step cannot advance on its own. Advise how to proceed (clarify \
-        the task, give an explicit next step, or mark the step failed).
-        """
+        roleEscalationQuestion(roleName: roleName, """
+            produced \(turns) consecutive turns without completing a single tool \
+            call, so this step cannot advance on its own. Advise how to proceed (clarify \
+            the task, give an explicit next step, or mark the step failed).
+            """)
     }
 
     func noteNonProductiveTurn(
@@ -1194,20 +1059,14 @@ extension LLMExecutionService {
     /// Returns `true` only when the mutation actually landed — CLAUDE.md §7: a
     /// `mutateTask == true` return can hide a closure that short-circuited.
     func markChatModeAdvisoryStepDone(stepID: String, taskID: Int) async -> Bool {
-        guard let delegate, isExecutionLive(stepID: stepID, taskID: taskID) else { return false }
-        var didApply = false
-        let mutated = await delegate.mutateTask(taskID: taskID) { task in
-            guard let runIdx = task.runs.indices.last,
-                  let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.id == stepID })
-            else { return }
-            let roleID = task.runs[runIdx].steps[stepIdx].effectiveRoleID
-            task.runs[runIdx].steps[stepIdx].status = .done
-            task.runs[runIdx].steps[stepIdx].completedAt = MonotonicClock.shared.now()
-            task.runs[runIdx].roleStatuses[roleID] = .done
-            task.runs[runIdx].updatedAt = MonotonicClock.shared.now()
-            didApply = true
+        await mutateCurrentRunAndStep(stepID: stepID, taskID: taskID) { run, stepIndex in
+            let now = MonotonicClock.shared.now()
+            let roleID = run.steps[stepIndex].effectiveRoleID
+            run.steps[stepIndex].status = .done
+            run.steps[stepIndex].completedAt = now
+            run.roleStatuses[roleID] = .done
+            run.updatedAt = now
         }
-        return mutated && didApply
     }
 
     /// Completes a step whose `finishRequested` flag was set (the loop-recovery

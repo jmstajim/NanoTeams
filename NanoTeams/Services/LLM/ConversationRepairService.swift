@@ -40,16 +40,16 @@ nonisolated enum ConversationRepairService {
         let endsWithGuidance = last.role == .user
         guard endsWithGuidance || last.carriesErrorDirection == true else { return false }
         var toolCount = 0
-        var idx = messages.count - (endsWithGuidance ? 2 : 1)
-        while idx >= 0, messages[idx].role == .tool {
+        var index = messages.count - (endsWithGuidance ? 2 : 1)
+        while index >= 0, messages[index].role == .tool {
             toolCount += 1
-            idx -= 1
+            index -= 1
         }
-        guard toolCount > 0, idx >= 0 else { return false }
+        guard toolCount > 0, index >= 0 else { return false }
 
         // Check if the message before tool results is an assistant with toolCalls
-        let assistantMsg = messages[idx]
-        guard assistantMsg.role == .assistant, assistantMsg.toolCalls != nil else { return false }
+        let assistantMessage = messages[index]
+        guard assistantMessage.role == .assistant, assistantMessage.toolCalls != nil else { return false }
 
         // Found poisoned pattern — replace everything from assistant onwards.
         // The replacement message must restate WHICH call failed: the repair
@@ -58,14 +58,26 @@ nonisolated enum ConversationRepairService {
         // the critical context you removed]. And it is anchored to THIS note,
         // not to the reader's present (playbook R3.8.4): the note is never
         // retired, so "your previous" would also be false one turn later.
-        let failedCalls = (assistantMsg.toolCalls ?? []).map { call in
+        let failedCalls = (assistantMessage.toolCalls ?? []).map { call in
             let args = String(call.argumentsJSON.prefix(200))
             return "\(call.name)(\(args))"
         }
+        appendPoisonedTailReplacement(
+            to: &messages,
+            removeCount: 1 + toolCount + (endsWithGuidance ? 1 : 0),
+            failedCalls: failedCalls
+        )
+        return true
+    }
+
+    private static func appendPoisonedTailReplacement(
+        to messages: inout [ChatMessage],
+        removeCount: Int,
+        failedCalls: [String]
+    ) {
         let callsDescription = failedCalls.isEmpty
             ? "The tool call before this note"
             : "The \(failedCalls.joined(separator: ", ")) call before this note"
-        let removeCount = 1 + toolCount + (endsWithGuidance ? 1 : 0) // assistant + tools (+ user)
         messages.removeLast(removeCount)
         messages.append(
             ChatMessage(
@@ -74,7 +86,6 @@ nonisolated enum ConversationRepairService {
                     + "Do not repeat that exact call — fix the arguments or take the next step of your task."
             )
         )
-        return true
     }
 
     // A `collapseRedundantAssistantTextRuns` used to run here, on the same retry path, folding

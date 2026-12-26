@@ -146,10 +146,10 @@ final class DelegateToTeamPeerLevelRuleTests: XCTestCase {
         // Settings-driven peer derivation: post-mutate to flip hasDelegationConfigured.
         // Then re-derive `reportsTo` to mirror what `buildSettings` does at the
         // factory boundary (the test exercises the predicate, not the builder API).
-        let captainIdx = team.roles.firstIndex { !$0.isSupervisor }!
-        team.roles[captainIdx].allowDelegationToGeneratedTeams = true
-        team.settings.hierarchy.reportsTo.removeValue(forKey: team.roles[captainIdx].id)
-        let captain = team.roles[captainIdx]
+        let captainIndex = team.roles.firstIndex { !$0.isSupervisor }!
+        team.roles[captainIndex].allowDelegationToGeneratedTeams = true
+        team.settings.hierarchy.reportsTo.removeValue(forKey: team.roles[captainIndex].id)
+        let captain = team.roles[captainIndex]
         XCTAssertTrue(captain.hasDelegationConfigured)
         XCTAssertNil(team.settings.hierarchy.reportsTo[captain.id],
                      "Roles with delegation settings populated must not be wired as subordinates.")

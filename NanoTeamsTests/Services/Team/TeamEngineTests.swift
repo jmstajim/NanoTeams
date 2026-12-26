@@ -1804,4 +1804,9 @@ final class TeamEngineTests: XCTestCase {
         XCTAssertEqual(sut.state, .needsSupervisorInput,
                        "the loop must reach its real terminal, not the limit guard")
     }
+
+    func testAutoIterationLimit_withoutStore_usesDefault() {
+        let detached = TeamEngine(store: nil)
+        XCTAssertEqual(detached.autoIterationLimit, 10000)
+    }
 }

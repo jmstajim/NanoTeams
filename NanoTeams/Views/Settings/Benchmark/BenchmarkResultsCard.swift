@@ -200,13 +200,18 @@ struct BenchmarkResultsCard: View {
         let visible = ranked.filter { BenchmarkSearch.matches($0.row, query: query) }
 
         if ranked.isEmpty {
-            emptyText(
-                Self.emptyLeaderboardText(
-                    runCount: runs.count, hiddenRunCount: hiddenRunCount, unranked: unranked))
+            SettingsCaptionText(
+                text: Self.emptyLeaderboardText(
+                    runCount: runs.count, hiddenRunCount: hiddenRunCount, unranked: unranked),
+                font: Typography.subheadline
+            )
         } else {
             filterField(visible: visible.count, total: ranked.count)
             if visible.isEmpty {
-                emptyText(Self.noMatches(for: query, mode: .leaderboard))
+                SettingsCaptionText(
+                    text: Self.noMatches(for: query, mode: .leaderboard),
+                    font: Typography.subheadline
+                )
             } else {
                 leaderboardTable(visible)
             }
@@ -235,7 +240,7 @@ struct BenchmarkResultsCard: View {
             includeThrottled: includeThrottled)
     }
 
-    /// `Spacing.m` between columns rather than `Spacing.l`, and that is a consequence of spelling
+    /// `Spacing.medium` between columns rather than `Spacing.large`, and that is a consequence of spelling
     /// the headings out: the settings detail pane is 670 pt at the window's minimum width (900 pt
     /// less a fixed 230 pt sidebar), and eleven columns of full words need the 80 pt those gaps
     /// give back. The alternative was to keep abbreviating, which is what made the table
@@ -247,7 +252,7 @@ struct BenchmarkResultsCard: View {
         // Same hoist as `historyTable`: one answer to "which rows, in what order" for the
         // measured cells, the bands and the hover hit-test.
         let ids = rows.map(\.row.id)
-        return Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
+        return Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.small) {
             GridRow {
                 Text("#").font(Typography.caption).foregroundStyle(Colors.textSecondary)
                 header(Self.modelColumn)
@@ -341,24 +346,11 @@ struct BenchmarkResultsCard: View {
         // feedback for the row being read, not a promise of a click. Everything else mirrors
         // `historyTable`'s stack, including the full-width stretch.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(alignment: .topLeading) {
-            // Same full-bleed outset as the Runs table — see its twin comment.
-            BenchmarkRowBandLayer(
-                ids: ids, interaction: leaderboardInteraction, horizontalOutset: Spacing.standard)
-        }
-        .contentShape(Rectangle())
-        .onContinuousHover(coordinateSpace: .named(Self.leaderboardTableSpace)) { phase in
-            switch phase {
-            case .active(let point):
-                leaderboardInteraction.pointerMoved(to: point, orderedIDs: ids)
-            case .ended:
-                leaderboardInteraction.pointerEnded()
-            }
-        }
-        .coordinateSpace(.named(Self.leaderboardTableSpace))
-        .onChange(of: ids) { _, visible in
-            leaderboardInteraction.prune(keeping: visible)
-        }
+        .modifier(BenchmarkTableInteractionChrome(
+            coordinateSpaceName: Self.leaderboardTableSpace,
+            ids: ids,
+            interaction: leaderboardInteraction
+        ))
     }
 
     private var throttleToggle: some View {
@@ -383,11 +375,14 @@ struct BenchmarkResultsCard: View {
         let visible = entries.filter { BenchmarkSearch.matches($0.run, query: query) }
 
         if entries.isEmpty {
-            emptyText(Self.noResultsYet)
+            SettingsCaptionText(text: Self.noResultsYet, font: Typography.subheadline)
         } else {
             filterField(visible: visible.count, total: entries.count)
             if visible.isEmpty {
-                emptyText(Self.noMatches(for: query, mode: .history))
+                SettingsCaptionText(
+                    text: Self.noMatches(for: query, mode: .history),
+                    font: Typography.subheadline
+                )
             } else {
                 historyTable(visible)
             }
@@ -401,7 +396,7 @@ struct BenchmarkResultsCard: View {
         // order", and one answered three ways is how hover, tap and highlight would come to
         // disagree — besides re-allocating the array on every pointer-move event.
         let ids = entries.map(\.run.id)
-        return Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
+        return Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.small) {
             GridRow {
                 // The disclosure column has no heading, for the reason the delete column has
                 // none: a word there would sit in the header row and read as another quantity.
@@ -496,34 +491,12 @@ struct BenchmarkResultsCard: View {
         // against the row bands instead, which cover the row edge to edge. Clicks on the inner
         // Buttons — chevron, InfoTip, trash — are deeper than this ancestor gesture and keep
         // winning.
-        .background(alignment: .topLeading) {
-            // `horizontalOutset` mirrors SettingsCard's `contentPadding` (Spacing.standard):
-            // the band bleeds under the card's padding so the lit row runs edge to edge of the
-            // card, stopping only at its border.
-            BenchmarkRowBandLayer(
-                ids: ids, interaction: rowInteraction, horizontalOutset: Spacing.standard)
-        }
-        .contentShape(Rectangle())
-        .onContinuousHover(coordinateSpace: .named(Self.historyTableSpace)) { phase in
-            switch phase {
-            case .active(let point):
-                rowInteraction.pointerMoved(to: point, orderedIDs: ids)
-            case .ended:
-                rowInteraction.pointerEnded()
-            }
-        }
-        .gesture(
-            SpatialTapGesture(coordinateSpace: .named(Self.historyTableSpace))
-                .onEnded { tap in
-                    guard let id = BenchmarkRowInteractionState.rowID(
-                        at: tap.location, frames: rowInteraction.frames, orderedIDs: ids)
-                    else { return }
-                    openDetail(for: id)
-                })
-        .coordinateSpace(.named(Self.historyTableSpace))
-        .onChange(of: ids) { _, visible in
-            rowInteraction.prune(keeping: visible)
-        }
+        .modifier(BenchmarkTableInteractionChrome(
+            coordinateSpaceName: Self.historyTableSpace,
+            ids: ids,
+            interaction: rowInteraction,
+            onTapRow: openDetail
+        ))
     }
 
     /// Opens the run's detail — the same thing a click anywhere on the row does, and it stays a
@@ -570,7 +543,7 @@ struct BenchmarkResultsCard: View {
     /// with the tab. The count beside it is the honest part: a filtered table looks like a short
     /// table, and "2 of 9" is what says it is not.
     private func filterField(visible: Int, total: Int) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             TextField(Self.filterPlaceholder, text: $query)
                 .textFieldStyle(.plain)
                 .inputSurface(.field) {
@@ -630,13 +603,6 @@ struct BenchmarkResultsCard: View {
         .disabled(isMeasuring)
         .help(isMeasuring ? Self.measuringHelp : help)
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private func emptyText(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.subheadline)
-            .foregroundStyle(Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Cells
@@ -1226,15 +1192,61 @@ struct BenchmarkResultsCard: View {
                 text += " \(unranked.count) "
                     + (unranked.count == 1 ? "model is" : "models are")
                     + " missing: "
-                    + (allCut
-                        ? "every run kept writing past the output ceiling."
-                        : allWindowed
-                        ? "the server cut every answer short of its own end."
-                        : "no run produced a usable sample.")
+                if allCut {
+                    text += "every run kept writing past the output ceiling."
+                } else if allWindowed {
+                    text += "the server cut every answer short of its own end."
+                } else {
+                    text += "no run produced a usable sample."
+                }
             }
             return text
         case .history:
             return "Every run, newest first, including ones that cannot be ranked."
+        }
+    }
+}
+
+private struct BenchmarkTableInteractionChrome<ID: Hashable & Sendable>: ViewModifier {
+    let coordinateSpaceName: String
+    let ids: [ID]
+    let interaction: BenchmarkRowInteractionState<ID>
+    var onTapRow: ((ID) -> Void)? = nil
+
+    func body(content: Content) -> some View {
+        let base = content
+            .background(alignment: .topLeading) {
+                BenchmarkRowBandLayer(
+                    ids: ids, interaction: interaction, horizontalOutset: Spacing.standard)
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .named(coordinateSpaceName)) { phase in
+                switch phase {
+                case .active(let point):
+                    interaction.pointerMoved(to: point, orderedIDs: ids)
+                case .ended:
+                    interaction.pointerEnded()
+                }
+            }
+
+        Group {
+            if let onTapRow {
+                base.gesture(
+                    SpatialTapGesture(coordinateSpace: .named(coordinateSpaceName))
+                        .onEnded { tap in
+                            guard let id = BenchmarkRowInteractionState.rowID(
+                                at: tap.location, frames: interaction.frames, orderedIDs: ids)
+                            else { return }
+                            onTapRow(id)
+                        }
+                )
+            } else {
+                base
+            }
+        }
+        .coordinateSpace(.named(coordinateSpaceName))
+        .onChange(of: ids) { _, visible in
+            interaction.prune(keeping: visible)
         }
     }
 }

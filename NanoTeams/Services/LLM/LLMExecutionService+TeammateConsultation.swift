@@ -19,30 +19,126 @@ extension LLMExecutionService {
         networkLogger: NetworkLogger? = nil
     ) async -> CollaborationReply {
         guard let delegate else { return .failed("Unable to consult teammate — delegate not available.") }
-        let tid = task.id
-        guard isExecutionLive(stepID: stepID, taskID: tid) else {
+        let taskID = task.id
+        guard isExecutionLive(stepID: stepID, taskID: taskID) else {
             return .failed("Unable to consult teammate — no task context.")
         }
 
-        // Resolve team
-        let team = resolveTeam(task: task)
-        let teamSettings = team?.settings ?? .default
-
-        // A single-role team has nobody to consult (`Team.hasTeammatePartner` — the same
-        // rule resolver step 3.0c withholds the tool by). Refused before any role lookup so
-        // the model is not sent a roster it cannot use; the Supervisor is not a teammate.
-        if let team, !team.hasTeammatePartner {
-            return .failed("This team has no teammate to consult. Continue on your own.")
+        let team: Team?
+        let consultedRole: Role
+        switch prepareConsultationTarget(
+            task: task,
+            taskID: taskID,
+            runIndex: runIndex,
+            stepIndex: stepIndex,
+            consultedRoleID: consultedRoleID,
+            question: question,
+            requestingRole: requestingRole,
+            delegate: delegate
+        ) {
+        case .ready(let preparedTeam, let preparedRole):
+            team = preparedTeam
+            consultedRole = preparedRole
+        case .reply(let earlyReply):
+            return earlyReply
         }
 
-        // Get the consulted role — try built-in ID first, then team lookup by any identifier
+        var consultation = TeammateConsultationService.createConsultation(
+            requestingRole: requestingRole,
+            consultedRole: consultedRole,
+            question: question,
+            context: context
+        )
+        let consultedConfig = resolveConsultedConfig(
+            consultedRoleID: consultedRoleID, team: team, globalConfig: config
+        )
+
+        // Re-read the fresh task so accumulated consultation history is preserved across iterations.
+        let chatTask = delegate.loadedTask(taskID) ?? task
+        let chatRunIndex = runIndex < chatTask.runs.count ? runIndex : chatTask.runs.count - 1
+        var chat = getOrCreateConsultationChat(
+            roleID: consultedRoleID, task: chatTask, runIndex: chatRunIndex, team: team
+        )
+        let questionMessage = makeConsultationQuestionMessage(
+            requestingRole: requestingRole, team: team, question: question, context: context
+        )
+        chat.messages.append(LLMMessage(role: .user, content: questionMessage))
+
+        let startTime = Date()
+        let chainID = "consultation:\(taskID):\(task.runs[runIndex].id):\(consultedRoleID)"
+        do {
+            let output = try await streamConsultationWithRetry(
+                consultedConfig: consultedConfig,
+                chatMessages: chat.messagesToSend(),
+                chainID: chainID,
+                client: client,
+                networkLogger: networkLogger
+            )
+            return await finishConsultationCall(
+                output: output,
+                startTime: startTime,
+                stepID: stepID,
+                taskID: taskID,
+                runIndex: runIndex,
+                consultedRoleID: consultedRoleID,
+                consultedRole: consultedRole,
+                chat: &chat,
+                consultation: &consultation
+            )
+        } catch {
+            return await handleConsultationFailure(
+                error: error,
+                consultedRole: consultedRole,
+                stepID: stepID,
+                taskID: taskID,
+                consultation: &consultation
+            )
+        }
+    }
+
+    private enum ConsultationPreparation {
+        case ready(team: Team?, consultedRole: Role)
+        case reply(CollaborationReply)
+    }
+
+    private enum ConsultedRoleResolution {
+        case resolved(Role)
+        case failed(String)
+    }
+
+    private struct ConsultationStreamOutput {
+        let content: String
+        let thinking: String
+        let ending: ModelReplyEnding
+    }
+
+    private func prepareConsultationTarget(
+        task: NTMSTask,
+        taskID: Int,
+        runIndex: Int,
+        stepIndex: Int,
+        consultedRoleID: String,
+        question: String,
+        requestingRole: Role,
+        delegate: any LLMStateDelegate
+    ) -> ConsultationPreparation {
+        let team = resolveTeam(task: task)
+        let teamSettings = team?.settings ?? .default
+        if let team, !team.hasTeammatePartner {
+            return .reply(.failed("This team has no teammate to consult. Continue on your own."))
+        }
+
         let consultedRole: Role
-        if let builtIn = Role.builtInRole(for: consultedRoleID) {
-            consultedRole = builtIn
-        } else if let teamRole = team?.findRole(byIdentifier: consultedRoleID) {
-            consultedRole = Role.fromDefinition(teamRole)
-        } else {
-            return .failed("Unknown teammate role: \(consultedRoleID). Available teammates: \(MeetingParticipantResolver.availableTeammatesList(team: team, teamSettings: teamSettings, excludeRoleID: requestingRole.baseID))")
+        switch resolveConsultedRole(
+            consultedRoleID: consultedRoleID,
+            requestingRole: requestingRole,
+            team: team,
+            teamSettings: teamSettings
+        ) {
+        case .resolved(let role):
+            consultedRole = role
+        case .failed(let message):
+            return .reply(.failed(message))
         }
 
         if let validationError = consultationValidationError(
@@ -52,27 +148,66 @@ extension LLMExecutionService {
             team: team,
             teamSettings: teamSettings
         ) {
-            return .failed(validationError)
+            return .reply(.failed(validationError))
         }
 
-        // Re-read fresh task to get current consultation state (the `task` parameter
-        // is a snapshot captured at step start and doesn't reflect mutations from prior iterations).
-        let step: StepExecution
-        if let freshTask = delegate.loadedTask(tid),
+        let step = freshConsultationStep(
+            task: task, taskID: taskID, runIndex: runIndex, stepIndex: stepIndex, delegate: delegate
+        )
+        if let earlyReply = consultationLimitOrDuplicateReply(
+            step: step, consultedRole: consultedRole, question: question, teamSettings: teamSettings
+        ) {
+            return .reply(earlyReply)
+        }
+
+        return .ready(team: team, consultedRole: consultedRole)
+    }
+
+    private func resolveConsultedRole(
+        consultedRoleID: String,
+        requestingRole: Role,
+        team: Team?,
+        teamSettings: TeamSettings
+    ) -> ConsultedRoleResolution {
+        if let builtIn = Role.builtInRole(for: consultedRoleID) {
+            return .resolved(builtIn)
+        }
+        if let teamRole = team?.findRole(byIdentifier: consultedRoleID) {
+            return .resolved(Role.fromDefinition(teamRole))
+        }
+        let available = MeetingParticipantResolver.availableTeammatesList(
+            team: team, teamSettings: teamSettings, excludeRoleID: requestingRole.baseID
+        )
+        return .failed("Unknown teammate role: \(consultedRoleID). Available teammates: \(available)")
+    }
+
+    private func freshConsultationStep(
+        task: NTMSTask,
+        taskID: Int,
+        runIndex: Int,
+        stepIndex: Int,
+        delegate: any LLMStateDelegate
+    ) -> StepExecution {
+        if let freshTask = delegate.loadedTask(taskID),
            runIndex < freshTask.runs.count,
            stepIndex < freshTask.runs[runIndex].steps.count {
-            step = freshTask.runs[runIndex].steps[stepIndex]
-        } else {
-            step = task.runs[runIndex].steps[stepIndex]
+            return freshTask.runs[runIndex].steps[stepIndex]
         }
+        return task.runs[runIndex].steps[stepIndex]
+    }
 
+    private func consultationLimitOrDuplicateReply(
+        step: StepExecution,
+        consultedRole: Role,
+        question: String,
+        teamSettings: TeamSettings
+    ) -> CollaborationReply? {
         if TeammateConsultationService.hasReachedLimit(
             consultations: step.consultations,
             limits: teamSettings.limits
         ) {
             return .failed("Consultation limit reached. Cannot ask more questions in this step.")
         }
-
         if TeammateConsultationService.wouldExceedSameTeammateLimit(
             consultations: step.consultations,
             targetTeammate: consultedRole,
@@ -80,184 +215,190 @@ extension LLMExecutionService {
         ) {
             return .failed("You've already asked \(consultedRole.displayName) multiple times. Consider asking a different teammate or making a decision based on available information.")
         }
-
         if TeammateConsultationService.isDuplicateQuestion(
             consultations: step.consultations,
             targetTeammate: consultedRole,
             question: question
+        ), let previousAnswer = previousConsultationAnswer(
+            consultations: step.consultations, consultedRole: consultedRole, question: question
         ) {
-            if let previousAnswer = step.consultations.first(where: {
-                $0.consultedRole == consultedRole
-                    && $0.question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                    == question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            })?.response {
-                return .ok("(Previously answered) \(previousAnswer)")
-            }
+            return .ok("(Previously answered) \(previousAnswer)")
         }
+        return nil
+    }
 
-        // Create consultation record
-        var consultation = TeammateConsultationService.createConsultation(
-            requestingRole: requestingRole,
-            consultedRole: consultedRole,
-            question: question,
-            context: context
-        )
+    private func previousConsultationAnswer(
+        consultations: [TeammateConsultation],
+        consultedRole: Role,
+        question: String
+    ) -> String? {
+        let normalizedQuestion = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return consultations.first(where: {
+            $0.consultedRole == consultedRole
+                && $0.question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normalizedQuestion
+        })?.response
+    }
 
-        // Resolve consulted role's LLM config
+    private func resolveConsultedConfig(
+        consultedRoleID: String,
+        team: Team?,
+        globalConfig: LLMConfig
+    ) -> LLMConfig {
         let resolvedConsultedID = team?.findRole(byIdentifier: consultedRoleID)?.id ?? consultedRoleID
         let consultedOverride = team?.roles.first(where: { $0.id == resolvedConsultedID })?.llmOverride
-        let consultedConfig = Self.buildEffectiveConfig(
-            globalConfig: config, roleOverride: consultedOverride
-        )
+        return Self.buildEffectiveConfig(globalConfig: globalConfig, roleOverride: consultedOverride)
+    }
 
-        // === Consultation Chat Flow ===
-
-        // 1. Get or create consultation chat for the consulted role.
-        //
-        // Re-read the fresh task first — `task` is a snapshot captured at STEP start and
-        // does not reflect mutations from prior tool-loop iterations (the same reason
-        // `handleChangeRequest` re-reads). Reading the chat out of the stale snapshot
-        // missed one an earlier iteration of this same step had already created, so a
-        // SECOND chat was made and the accumulated history was lost — the exact opposite
-        // of the persistent-chat contract this feature exists for. It also hid artifacts
-        // produced since step start from `collectNewArtifacts`.
-        let chatTask = delegate.loadedTask(task.id) ?? task
-        let chatRunIndex = runIndex < chatTask.runs.count ? runIndex : chatTask.runs.count - 1
-        var chat = getOrCreateConsultationChat(
-            roleID: consultedRoleID, task: chatTask, runIndex: chatRunIndex, team: team
-        )
-
-        // 2. Build question message
+    private func makeConsultationQuestionMessage(
+        requestingRole: Role,
+        team: Team?,
+        question: String,
+        context: String?
+    ) -> String {
         let requestingRoleName = team?.findRole(byIdentifier: requestingRole.baseID)?.name
             ?? requestingRole.displayName
-        var questionMsg = "\(requestingRoleName) asks: \(question)"
-        if let ctx = context, !ctx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            questionMsg += "\nContext: \(ctx)"
+        var questionMessage = "\(requestingRoleName) asks: \(question)"
+        if let extraContext = context, !extraContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            questionMessage += "\nContext: \(extraContext)"
         }
-        chat.messages.append(LLMMessage(role: .user, content: questionMsg))
+        return questionMessage
+    }
 
-        // 3. Call the LLM with the chat's FULL history — the consultation chat
-        // accumulates across the run and every call resends it, so the provider's
-        // prompt-prefix cache carries the cost, not a server-side chain.
-        let startTime = Date()
-        // A consultation is a `.chain`, not a one-shot: the chat above accumulates for the whole
-        // run and every call resends it, so it has a real prefix to lose — exactly what the
-        // detector protects. Recording it also lets a step's `serverDroppedCache` name it.
-        //
-        // Scoped to the task AND the run because that is the chat's real lifetime:
-        // `Run.consultationChats` is per-run, so a new run rebuilds this chat from scratch, and
-        // `Run.id` is per-task sequential so it does not identify a run on its own (the same
-        // reason `PrefixCacheReporter`'s banner latch keys `(taskID, runID, causeClass)`).
-        // Without the task, two tasks on one team consulting the same role concurrently —
-        // `delegate_to_team` runs children in parallel — interleave into ONE chain and
-        // manufacture rewrites out of unrelated conversations, the exact failure per-owner
-        // keying exists to prevent.
-        do {
-            let maxConsultationRetries = 2
-            let consultationRetryDelay = min(retryDelaySeconds, 2)
-            let chatMessages = chat.messagesToSend()
-            var fullResponse = ""
-            var fullThinking = ""
-            var ending = ModelReplyEnding()
-            var recordedPrefix = false
-            var attempt = 0
-            while true {
-                do {
-                    let resolvedConfig = try await resolvingServedModel(consultedConfig, client: client)
-                    if !recordedPrefix {
-                        _ = await prefixLedger.record(
-                            baseURL: resolvedConfig.baseURLString,
-                            model: resolvedConfig.modelName,
-                            owner: .chain(
-                                id: "consultation:\(tid):\(task.runs[runIndex].id):\(consultedRoleID)"),
-                            messages: chatMessages,
-                            toolSchemaText: "")
-                        recordedPrefix = true
-                    }
-                    fullResponse = ""
-                    fullThinking = ""
-                    ending = ModelReplyEnding()
-                    let stream = client.streamChat(
-                        config: resolvedConfig,
-                        messages: chatMessages,
-                        tools: [],
-                        logger: networkLogger,
-                        stepID: nil
-                    )
-
-                    for try await event in stream {
-                        fullResponse += event.contentDelta
-                        fullThinking += event.thinkingDelta
-                        guard ending.note(event) else { break }
-                    }
-                    break
-                } catch {
-                    guard attempt < maxConsultationRetries,
-                          !Task.isCancelled,
-                          !CancellationClassifier.isCancellation(error),
-                          LLMRetryPolicy.isRetryable(error) else {
-                        throw error
-                    }
-                    attempt += 1
-                    let delay = LLMRetryPolicy.delaySeconds(
-                        after: error,
-                        attempt: attempt,
-                        default: consultationRetryDelay)
-                    if delay > 0 {
-                        try await Task.sleep(for: .seconds(delay))
-                    }
+    private func streamConsultationWithRetry(
+        consultedConfig: LLMConfig,
+        chatMessages: [ChatMessage],
+        chainID: String,
+        client: any LLMClient,
+        networkLogger: NetworkLogger?
+    ) async throws -> ConsultationStreamOutput {
+        let maxConsultationRetries = 2
+        let consultationRetryDelay = min(retryDelaySeconds, 2)
+        var recordedPrefix = false
+        var attempt = 0
+        while true {
+            do {
+                let output = try await runSingleConsultationStream(
+                    consultedConfig: consultedConfig,
+                    chatMessages: chatMessages,
+                    chainID: chainID,
+                    recordedPrefix: &recordedPrefix,
+                    client: client,
+                    networkLogger: networkLogger
+                )
+                return output
+            } catch {
+                guard shouldRetryConsultation(
+                    error: error, attempt: attempt, maxRetries: maxConsultationRetries
+                ) else {
+                    throw error
+                }
+                attempt += 1
+                let delay = LLMRetryPolicy.delaySeconds(
+                    after: error, attempt: attempt, default: consultationRetryDelay
+                )
+                if delay > 0 {
+                    try await Task.sleep(for: .seconds(delay))
                 }
             }
+        }
+    }
 
-            // Prefer the visible content; fall back to the reasoning channel when a
-            // reasoning model leaves content empty. Only when BOTH are empty is the
-            // consultation genuinely failed. The rule lives in `ModelReplyChannels` —
-            // this site had it right and four others did not.
-            let answer = ModelReplyChannels.answer(
-                content: fullResponse,
-                reasoning: fullThinking,
-                ending: ending,
-                prepare: {
-                    ModelTokenCleaner.clean(
-                        $0.trimmingCharacters(in: .whitespacesAndNewlines))
-                })
-            let responseTimeMs = Int(Date().timeIntervalSince(startTime) * 1000)
+    private func runSingleConsultationStream(
+        consultedConfig: LLMConfig,
+        chatMessages: [ChatMessage],
+        chainID: String,
+        recordedPrefix: inout Bool,
+        client: any LLMClient,
+        networkLogger: NetworkLogger?
+    ) async throws -> ConsultationStreamOutput {
+        let resolvedConfig = try await resolvingServedModel(consultedConfig, client: client)
+        if !recordedPrefix {
+            _ = await prefixLedger.record(
+                baseURL: resolvedConfig.baseURLString,
+                model: resolvedConfig.modelName,
+                owner: .chain(id: chainID),
+                messages: chatMessages,
+                toolSchemaText: "")
+            recordedPrefix = true
+        }
+        var fullResponse = ""
+        var fullThinking = ""
+        var ending = ModelReplyEnding()
+        let stream = client.streamChat(
+            config: resolvedConfig,
+            messages: chatMessages,
+            tools: [],
+            logger: networkLogger,
+            stepID: nil
+        )
+        for try await event in stream {
+            fullResponse += event.contentDelta
+            fullThinking += event.thinkingDelta
+            guard ending.note(event) else { break }
+        }
+        return ConsultationStreamOutput(content: fullResponse, thinking: fullThinking, ending: ending)
+    }
 
-            guard !answer.isEmpty else {
-                let message = "(\(consultedRole.displayName) returned an empty response.)"
-                consultation.fail(with: message)
-                await recordConsultation(stepID: stepID, taskID: tid, consultation: consultation)
-                return .failed(message)
-            }
+    private func shouldRetryConsultation(error: Error, attempt: Int, maxRetries: Int) -> Bool {
+        attempt < maxRetries
+            && !Task.isCancelled
+            && !CancellationClassifier.isCancellation(error)
+            && LLMRetryPolicy.isRetryable(error)
+    }
 
-            // 4. Save response to consultation chat
-            chat.messages.append(LLMMessage(role: .assistant, content: answer))
-            chat.updatedAt = MonotonicClock.shared.now()
-            await saveConsultationChat(
-                stepID: stepID, taskID: tid, runIndex: runIndex, roleID: consultedRoleID, chat: chat
-            )
-
-            // 5. Record consultation
-            consultation.complete(with: answer, responseTimeMs: responseTimeMs)
-            await recordConsultation(stepID: stepID, taskID: tid, consultation: consultation)
-
-            return .ok(answer)
-        } catch {
-            // A Pause is not a failed consultation. `consultation.fail` is DURABLE — the
-            // record is persisted onto `step.consultations` and `RoleConsultationsPanel`
-            // renders it red for the life of the run — so recording "Unable to get response
-            // from X: cancelled" turns the user stopping the run into a permanent defect on
-            // the transcript, and feeds `.failed` back into the wire conversation as the
-            // teammate's answer. Leave the record untouched; the step is being torn down.
-            if CancellationClassifier.isCancellation(error) {
-                return .failed("Consultation cancelled.")
-            }
-            // `.failed` feeds the wire as the teammate's answer — classified, never localized (R1.8.2).
-            let message = "Unable to get response from \(consultedRole.displayName): \(ToolErrorHandler.classify(error).message)"
+    private func finishConsultationCall(
+        output: ConsultationStreamOutput,
+        startTime: Date,
+        stepID: String,
+        taskID: Int,
+        runIndex: Int,
+        consultedRoleID: String,
+        consultedRole: Role,
+        chat: inout RoleConsultationChat,
+        consultation: inout TeammateConsultation
+    ) async -> CollaborationReply {
+        // Prefer visible content; fall back to reasoning when a reasoning model leaves content empty.
+        let answer = ModelReplyChannels.answer(
+            content: output.content,
+            reasoning: output.thinking,
+            ending: output.ending,
+            prepare: {
+                ModelTokenCleaner.clean(
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines))
+            })
+        let responseTimeMs = Int(Date().timeIntervalSince(startTime) * 1000)
+        guard !answer.isEmpty else {
+            let message = "(\(consultedRole.displayName) returned an empty response.)"
             consultation.fail(with: message)
-            await recordConsultation(stepID: stepID, taskID: tid, consultation: consultation)
+            await recordConsultation(stepID: stepID, taskID: taskID, consultation: consultation)
             return .failed(message)
         }
+        chat.messages.append(LLMMessage(role: .assistant, content: answer))
+        chat.updatedAt = MonotonicClock.shared.now()
+        await saveConsultationChat(
+            stepID: stepID, taskID: taskID, runIndex: runIndex, roleID: consultedRoleID, chat: chat
+        )
+        consultation.complete(with: answer, responseTimeMs: responseTimeMs)
+        await recordConsultation(stepID: stepID, taskID: taskID, consultation: consultation)
+        return .ok(answer)
+    }
+
+    private func handleConsultationFailure(
+        error: Error,
+        consultedRole: Role,
+        stepID: String,
+        taskID: Int,
+        consultation: inout TeammateConsultation
+    ) async -> CollaborationReply {
+        // Pause/cancellation leaves the durable consultation record untouched.
+        if CancellationClassifier.isCancellation(error) {
+            return .failed("Consultation cancelled.")
+        }
+        // `.failed` feeds the wire as the teammate's answer — classified, never localized (R1.8.2).
+        let message = "Unable to get response from \(consultedRole.displayName): \(ToolErrorHandler.classify(error).message)"
+        consultation.fail(with: message)
+        await recordConsultation(stepID: stepID, taskID: taskID, consultation: consultation)
+        return .failed(message)
     }
 
     // MARK: - Consultation Record

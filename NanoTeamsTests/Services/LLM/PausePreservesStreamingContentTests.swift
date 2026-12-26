@@ -378,23 +378,23 @@ final class PausePreservesStreamingContentTests: XCTestCase, @unchecked Sendable
 
         guard let run = mock.taskToMutate?.runs.last,
               let step = run.steps.first(where: { $0.id == stepID }),
-              let assistantMsg = step.llmConversation.first(where: { $0.role == .assistant })
+              let assistantMessage = step.llmConversation.first(where: { $0.role == .assistant })
         else {
             XCTFail("Mock task lost the assistant message after cancellation")
             return
         }
 
         XCTAssertNotNil(
-            assistantMsg.thinking,
+            assistantMessage.thinking,
             "Thinking must be persisted so the activity feed disclosure shows it after pause"
         )
         XCTAssertFalse(
-            (assistantMsg.thinking ?? "").isEmpty,
+            (assistantMessage.thinking ?? "").isEmpty,
             "Thinking must not be empty — got nil/empty after cancellation"
         )
 
         let full = "I should consider the edge cases first..."
-        if let thinking = assistantMsg.thinking {
+        if let thinking = assistantMessage.thinking {
             XCTAssertTrue(
                 full.hasPrefix(thinking),
                 "Partial thinking '\(thinking)' should be a prefix of '\(full)'"
@@ -970,9 +970,9 @@ private final class StreamPersistingMockDelegate: LLMExecutionDelegate {
         streamingMessageIDs[stepID] = messageID
         streamingRoles[stepID] = role
 
-        let msg = LLMMessage(id: messageID, role: .assistant, content: "")
+        let message = LLMMessage(id: messageID, role: .assistant, content: "")
         _ = await mutateTask(taskID: taskID) { task in
-            TaskMutationService.appendLLMMessage(msg, to: stepID, in: &task)
+            TaskMutationService.appendLLMMessage(message, to: stepID, in: &task)
         }
     }
 
@@ -1048,8 +1048,8 @@ private final class StreamPersistingMockDelegate: LLMExecutionDelegate {
     var scriptedQueuedMessages: [(taskID: Int, roleID: String?, content: String)] = []
     var consumedQueuedMessages: [(Int, String, String, String)] = []
     func consumeQueuedSupervisorMessage(taskID: Int, roleID: String, stepID: String) async -> String? {
-        let idx = scriptedQueuedMessages.firstIndex { $0.taskID == taskID && ($0.roleID == roleID || $0.roleID == nil) }
-        guard let i = idx else { return nil }
+        let index = scriptedQueuedMessages.firstIndex { $0.taskID == taskID && ($0.roleID == roleID || $0.roleID == nil) }
+        guard let i = index else { return nil }
         let entry = scriptedQueuedMessages.remove(at: i)
         consumedQueuedMessages.append((taskID, roleID, stepID, entry.content))
         return entry.content

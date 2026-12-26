@@ -142,10 +142,10 @@ final class EngineWakeTests: NTMSOrchestratorTestBase, @unchecked Sendable {
 
         await sut.requestRevision(taskID: f.id, roleID: f.roleID, comment: "redo it")
 
-        let err = sut.errorSurfaced(since: before)
-        XCTAssertNotNil(err, "a refusal must reach the manager, not be a silent no-op")
-        XCTAssertTrue(err?.contains("restart") ?? false,
-                      "the refusal must name the primitive that DOES reopen and cascade; got \(err ?? "nil")")
+        let error = sut.errorSurfaced(since: before)
+        XCTAssertNotNil(error, "a refusal must reach the manager, not be a silent no-op")
+        XCTAssertTrue(error?.contains("restart") ?? false,
+                      "the refusal must name the primitive that DOES reopen and cascade; got \(error ?? "nil")")
         XCTAssertNotEqual(latestRun(f.id)?.roleStatuses[f.roleID], .revisionRequested,
                           "a refused request must not flip the role")
         XCTAssertNil(sut.taskEngines[f.id], "and must not resurrect the engine")
@@ -261,10 +261,10 @@ final class EngineWakeTests: NTMSOrchestratorTestBase, @unchecked Sendable {
 
         XCTAssertEqual(latestRun(f.id)?.roleStatuses[f.roleID], .revisionRequested,
                        "the revision is still recorded — only the wake was refused")
-        let err = sut.errorSurfaced(since: before)
-        XCTAssertNotNil(err, "a refused wake must be reported, not swallowed")
-        XCTAssertTrue(err?.contains("Resume") ?? false,
-                      "and must tell the Supervisor what to do; got \(err ?? "nil")")
+        let error = sut.errorSurfaced(since: before)
+        XCTAssertNotNil(error, "a refused wake must be reported, not swallowed")
+        XCTAssertTrue(error?.contains("Resume") ?? false,
+                      "and must tell the Supervisor what to do; got \(error ?? "nil")")
     }
 
     // MARK: - The sixth member: resumeRun's mid-delegation short-circuit

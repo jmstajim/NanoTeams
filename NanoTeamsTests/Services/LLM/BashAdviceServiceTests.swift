@@ -147,9 +147,9 @@ final class BashAdviceServiceTests: XCTestCase {
                     config: LLMConfig(modelName: "active-role-model"),
                     client: client)
 
-                let ctx = "mode=\(testCase.mode), judgeEnabled=\(testCase.judgeEnabled), sandbox=\(sandboxEnabled)"
-                XCTAssertEqual(client.callCount, 4, "judge + explain per command (\(ctx))")
-                XCTAssertEqual(advices.count, 2, ctx)
+                let context = "mode=\(testCase.mode), judgeEnabled=\(testCase.judgeEnabled), sandbox=\(sandboxEnabled)"
+                XCTAssertEqual(client.callCount, 4, "judge + explain per command (\(context))")
+                XCTAssertEqual(advices.count, 2, context)
                 XCTAssertEqual(advices.map(\.command), ["make install", "rm -rf build"])
                 XCTAssertEqual(advices.map(\.allowed), [false, false])
                 XCTAssertEqual(advices.map(\.reason), ["modifies build output", "modifies build output"])
@@ -157,7 +157,7 @@ final class BashAdviceServiceTests: XCTestCase {
                 XCTAssertEqual(
                     client.configs.map(\.modelName),
                     Array(repeating: "active-role-model", count: 4),
-                    "disabled/hidden judge override must not be called (\(ctx))")
+                    "disabled/hidden judge override must not be called (\(context))")
                 var expectedPolicy = policy
                 expectedPolicy.restrictionLevel = .standard
                 expectedPolicy.judgeOverride = nil
@@ -166,7 +166,7 @@ final class BashAdviceServiceTests: XCTestCase {
                 XCTAssertEqual(
                     client.systemPrompts,
                     [expectedJudgeSystem, expectedExplainSystem, expectedJudgeSystem, expectedExplainSystem],
-                    "hidden .strict strictness must fall back to .standard while preserving sandbox (\(ctx))")
+                    "hidden .strict strictness must fall back to .standard while preserving sandbox (\(context))")
             }
         }
     }

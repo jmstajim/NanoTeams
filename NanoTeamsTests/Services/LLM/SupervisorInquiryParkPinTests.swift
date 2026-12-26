@@ -35,7 +35,7 @@ final class SupervisorInquiryParkPinTests: XCTestCase {
             code.contains("case .needsSupervisorInput(let question, let inquiry):"),
             "the arm no longer destructures both values — re-point this pin at where it moved")
         XCTAssertTrue(
-            code.contains("stepID: stepID, taskID: taskID, question: question, inquiry: inquiry)"),
+            code.contains("stepID: context.stepID, taskID: context.taskID, question: question, inquiry: inquiry)"),
             "the park seam drops the questionnaire: a form parks as a plain question, every "
                 + "surface renders one, and the reply comes back as undifferentiated prose — "
                 + "no question is answered, none is reported unanswered, and the asking role "

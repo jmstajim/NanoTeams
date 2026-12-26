@@ -185,70 +185,61 @@ extension NTMSOrchestrator {
     /// transition is under way, it does nothing.
     func startAutovisorPass(taskID: Int, force: Bool = false) async {
         let lifecycle = currentFolderLifecycle
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // Zombie guard, mirroring `fireRecurrence`'s: a disabled Autovisor must never
-        // run a review pass. Unconditional (both paths, not just force) and here
-        // rather than on the buttons, because the manager's board outlives the
-        // disable — `setAutovisorEnabled(false)` keeps `autovisorTaskID`, and
-        // `detailView`'s `.task` branch renders `TeamBoardView` (hence a live
-        // "Run now") with no Autovisor gate, reachable via ⌘3 / the command palette
-        // once the manager is the active task. The other two callers already
-        // pre-check the flag, so this only ever fires for a button.
-        if snapshot?.workFolder.settings.autovisorEnabled != true {
-            lastInfoMessage = "Autovisor is off — turn it on to run a review pass."
-            return
-        }
-        if snapshot?.workFolder.settings.autovisorDriver == .externalAgent {
-            lastInfoMessage = "Autovisor is driven by an external agent — switch the driver to Built-in Model to run a review pass."
-            return
-        }
-
+        guard isCurrentFolderLifecycle(lifecycle), canStartAutovisorPass() else { return }
         var supersededLivePass = false
-        // Set once THIS call holds the force slot, so the release below can never drop a slot
-        // another call owns — the guard's own `return` never inserted.
         var holdsForceSlot = false
         defer { if holdsForceSlot { forcingRunTaskIDs.remove(taskID) } }
         if force {
-            // Claim the force slot ATOMICALLY — `insert().inserted` tests and claims
-            // in one step. A read-only check could not serialize two clicks: the
-            // window opens at `pauseRun` below, and the engine mirror stays
-            // `.running` until its last line, so click #2 would observe exactly what
-            // click #1 did, both would tear down, and the loser would kill the
-            // winner's just-started engine and append a second run. Also bails when
-            // a plain `startRun` is already in flight — it WILL append the run the
-            // click asked for.
-            guard !engineState.isInitializingRun(taskID),
-                  forcingRunTaskIDs.insert(taskID).inserted
-            else { return }
-            holdsForceSlot = true
-            // Defensive: `.running` implies loaded today (the scheduler never evicts
-            // a running task), but an UNLOADED task sends `pauseRun` down its bulk
-            // `cancelExecutions` fallback — the fire-and-forget branch this whole
-            // ordering exists to avoid. No-op when already loaded.
-            await ensureTaskLoaded(taskID)
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-            if taskEngineStates[taskID] == .running {
-                await pauseRun(taskID: taskID)
-                supersededLivePass = true
-                guard isCurrentFolderLifecycle(lifecycle) else { return }
-            }
-            stopEngineForTask(taskID)
+            guard let (claimed, didSupersede) = await prepareForcedAutovisorPass(
+                taskID: taskID, within: lifecycle
+            ) else { return }
+            holdsForceSlot = claimed
+            supersededLivePass = didSupersede
         } else if taskEngineStates[taskID] == .needsSupervisorInput {
             stopEngineForTask(taskID)
         }
-
         let runsBefore = loadedTask(taskID)?.runs.count ?? 0
         await startRun(taskID: taskID)
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-
-        // Feedback for the ONE case with no other visible signal: the interrupted
-        // pass was mid-flight, so the board looked "still running" before AND after.
-        // Gated on a run actually landing (`startRun` has several silent
-        // early-returns — CLAUDE.md §7) so the banner can't claim a restart that
-        // never happened.
         if supersededLivePass, (loadedTask(taskID)?.runs.count ?? 0) > runsBefore {
             lastInfoMessage = "Autovisor: restarted the review pass."
         }
+    }
+
+    private func canStartAutovisorPass() -> Bool {
+        if snapshot?.workFolder.settings.autovisorEnabled != true {
+            lastInfoMessage = "Autovisor is off — turn it on to run a review pass."
+            return false
+        }
+        if snapshot?.workFolder.settings.autovisorDriver == .externalAgent {
+            lastInfoMessage = "Autovisor is driven by an external agent — switch the driver to Built-in Model to run a review pass."
+            return false
+        }
+        return true
+    }
+
+    private func prepareForcedAutovisorPass(
+        taskID: Int,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> (claimed: Bool, supersededLivePass: Bool)? {
+        guard !engineState.isInitializingRun(taskID),
+              forcingRunTaskIDs.insert(taskID).inserted else { return nil }
+        await ensureTaskLoaded(taskID)
+        guard isCurrentFolderLifecycle(lifecycle) else {
+            forcingRunTaskIDs.remove(taskID)
+            return nil
+        }
+        var supersededLivePass = false
+        if taskEngineStates[taskID] == .running {
+            await pauseRun(taskID: taskID)
+            supersededLivePass = true
+            guard isCurrentFolderLifecycle(lifecycle) else {
+                forcingRunTaskIDs.remove(taskID)
+                return nil
+            }
+        }
+        stopEngineForTask(taskID)
+        return (true, supersededLivePass)
     }
 
     /// Seeds the default goal/memory when empty so both fields start populated and
@@ -414,34 +405,35 @@ extension NTMSOrchestrator {
     func setAutovisorDriver(_ driver: AutovisorDriver) async {
         let lifecycle = currentFolderLifecycle
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-
-        if driver == .externalAgent, let managerID = autovisorTaskID {
-            await ensureTaskLoaded(managerID)
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-            await pauseRun(taskID: managerID)
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
-            stopEngineForTask(managerID)
-            await mutateTask(taskID: managerID) { $0.recurrence?.isEnabled = false }
-            guard isCurrentFolderLifecycle(lifecycle) else { return }
+        if driver == .externalAgent {
+            guard await stopBuiltInManagerForExternalDriver(within: lifecycle) else { return }
         }
-
         let previousDriver = snapshot?.workFolder.settings.autovisorDriver
         await mutateWorkFolder { $0.settings.autovisorDriver = driver }
-        // Only a real switch ends the agent's waits: a wait woken with `driver_changed` returns it
-        // at once, and re-selecting the same driver changed nothing it answers for.
         if previousDriver != driver {
             externalAutovisorReadinessSignal.wakeAll(reason: .driverChanged)
         }
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-
         if driver == .builtInModel, snapshot?.workFolder.settings.autovisorEnabled == true {
             await ensureAutovisorTask(lifecycle: lifecycle)
             guard isCurrentFolderLifecycle(lifecycle) else { return }
         }
-
         let now = Date()
         if previousDriver != driver { restartExternalInactivityCount(now: now) }
         rearmAutovisorAutoDisable(now: now)
+    }
+
+    private func stopBuiltInManagerForExternalDriver(
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        guard let managerID = autovisorTaskID else { return true }
+        await ensureTaskLoaded(managerID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        await pauseRun(taskID: managerID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return false }
+        stopEngineForTask(managerID)
+        await mutateTask(taskID: managerID) { $0.recurrence?.isEnabled = false }
+        return isCurrentFolderLifecycle(lifecycle)
     }
 
     /// Records authenticated external-agent activity in the current folder and advances
@@ -684,17 +676,13 @@ extension NTMSOrchestrator {
             lastErrorMessage = "No work folder available for staging attachments."
             return nil
         }
-        let standardized = url.standardizedFileURL
-        let paths = NTMSPaths(workFolderRoot: root)
 
         // In-project file (outside .nanoteams/) → reference it directly, no copy.
-        if SandboxPathResolver.isWithin(candidate: standardized, container: root)
-            && !SandboxPathResolver.isWithin(candidate: standardized, container: paths.nanoteamsDir)
-            && fileManager.fileExists(atPath: standardized.path) {
-            let rel = paths.relativePathFromProjectRoot(for: standardized)
-            do {
-                return try StagedAttachment(url: standardized, stagedRelativePath: rel, isProjectReference: true)
-            } catch {
+        if let referenceResult = makeInProjectStagedAttachment(url: url, workFolderRoot: root) {
+            switch referenceResult {
+            case .success(let attachment):
+                return attachment
+            case .failure(let error):
                 lastErrorMessage = error.localizedDescription
                 return nil
             }
@@ -729,18 +717,23 @@ extension NTMSOrchestrator {
         }
     }
 
+    private func updateAutovisorGoalSetting<Value>(
+        _ path: WritableKeyPath<ProjectSettings, Value>,
+        to value: Value
+    ) async {
+        let lifecycle = currentFolderLifecycle
+        await mutateWorkFolder { $0.settings[keyPath: path] = value }
+        await syncAutovisorGoalToManagerBrief(lifecycle: lifecycle)
+    }
+
     /// Persists the goal attachment path list, then re-mirrors to the manager brief.
     func setAutovisorGoalAttachmentPaths(_ paths: [String]) async {
-        let lifecycle = currentFolderLifecycle
-        await mutateWorkFolder { $0.settings.autovisorGoalAttachmentPaths = paths }
-        await syncAutovisorGoalToManagerBrief(lifecycle: lifecycle)
+        await updateAutovisorGoalSetting(\.autovisorGoalAttachmentPaths, to: paths)
     }
 
     /// Persists the goal skill/clip cards, then re-mirrors to the manager brief.
     func setAutovisorGoalClips(_ clips: [String]) async {
-        let lifecycle = currentFolderLifecycle
-        await mutateWorkFolder { $0.settings.autovisorGoalClips = clips }
-        await syncAutovisorGoalToManagerBrief(lifecycle: lifecycle)
+        await updateAutovisorGoalSetting(\.autovisorGoalClips, to: clips)
     }
 
     /// Toggles whether the Autovisor may assemble a new team on the fly
@@ -802,40 +795,90 @@ extension NTMSOrchestrator {
         }
         guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorBriefLoad) else { return }
 
-        let goal = settings.autovisorGoal
-        let clips = settings.autovisorGoalClips
-        let embed = configuration.embedFilesInPrompt
-
-        let newSupervisorTask: String
-        let newClips: [String]
-        let newPaths: [String]
-        if embed {
-            let built = AnswerTextBuilder.build(
-                text: goal, clips: clips, attachments: surviving, embedFiles: true
-            )
-            newSupervisorTask = built.answer
-            newClips = []
-            newPaths = surviving
-                .filter { !built.embeddedAttachmentIDs.contains($0.id) }
-                .map(\.stagedRelativePath)
-        } else {
-            newSupervisorTask = goal
-            newClips = clips
-            newPaths = survivingPaths
-        }
-
+        let (newSupervisorTask, newClips, newPaths) = resolveManagerBriefPayload(
+            goal: settings.autovisorGoal,
+            clips: settings.autovisorGoalClips,
+            surviving: surviving,
+            survivingPaths: survivingPaths,
+            embed: configuration.embedFilesInPrompt
+        )
         await ensureTaskLoaded(id)
-        guard loadedTask(id) != nil else { return }  // load error already surfaced
+        guard loadedTask(id) != nil else { return }
         guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorBriefWrite) else { return }
-        await mutateTask(taskID: id) { task in
-            if task.supervisorTask != newSupervisorTask { task.supervisorTask = newSupervisorTask }
-            // Compare TEXTS, not clips: `newClips` arrives as plain strings, and
-            // re-minting an unchanged list would churn every row's identity on an
-            // update that touched only the brief.
-            if task.clippedTexts.texts != newClips {
-                task.clippedTexts = [Clip].minting(newClips)
+        await applyManagerBriefPayload(
+            supervisorTask: newSupervisorTask, clips: newClips, paths: newPaths, to: id
+        )
+    }
+
+    private func applyManagerBriefPayload(
+        supervisorTask: String,
+        clips: [String],
+        paths: [String],
+        to taskID: Int
+    ) async {
+        await mutateTask(taskID: taskID) { task in
+            if task.supervisorTask != supervisorTask { task.supervisorTask = supervisorTask }
+            if task.clippedTexts.texts != clips {
+                task.clippedTexts = [Clip].minting(clips)
             }
-            if task.attachmentPaths != newPaths { task.attachmentPaths = newPaths }
+            if task.attachmentPaths != paths { task.attachmentPaths = paths }
+        }
+    }
+
+    private func resolveManagerBriefPayload(
+        goal: String,
+        clips: [String],
+        surviving: [StagedAttachment],
+        survivingPaths: [String],
+        embed: Bool
+    ) -> (supervisorTask: String, clips: [String], paths: [String]) {
+        guard embed else { return (goal, clips, survivingPaths) }
+        let built = AnswerTextBuilder.build(
+            text: goal, clips: clips, attachments: surviving, embedFiles: true
+        )
+        let paths = surviving
+            .filter { !built.embeddedAttachmentIDs.contains($0.id) }
+            .map(\.stagedRelativePath)
+        return (built.answer, [], paths)
+    }
+
+    private func resolveAutovisorTeamID(within lifecycle: WorkFolderLifecycle) async -> NTMSID? {
+        let seedError = await surfacingError { await ensureAutovisorTeam() }.error
+        guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTaskCreate) else { return nil }
+        guard let teamID = snapshot?.workFolder.teams
+            .first(where: { $0.templateID == AutovisorConstants.teamTemplateID })?.id
+        else {
+            if seedError == nil {
+                lastErrorMessage = "Autovisor could not start — its team is missing. Try reopening the work folder."
+            }
+            return nil
+        }
+        return teamID
+    }
+
+    private func createAutovisorManagerTaskRecord(
+        teamID: NTMSID,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Int? {
+        let (creation, createError) = await surfacingError {
+            await createTask(
+                title: "Autovisor",
+                supervisorTask: AutovisorConstants.defaultGoal,
+                preferredTeamID: teamID,
+                makeActive: false,
+                within: lifecycle
+            )
+        }
+        switch creation {
+        case .created(let created):
+            return created
+        case .folderChanged:
+            return nil
+        case .notCreated:
+            if createError == nil {
+                lastErrorMessage = "Autovisor could not start — its task could not be created. Try toggling Autovisor off and on, or reopening the work folder."
+            }
+            return nil
         }
     }
 
@@ -854,54 +897,10 @@ extension NTMSOrchestrator {
         // and leave the folder `autovisorEnabled == true` with no manager: auto-answer
         // stays suppressed for every top-level task while nothing ever wakes to answer
         // them, and the only thing on screen belongs to an unrelated operation.
-        let seedError = await surfacingError { await ensureAutovisorTeam() }.error
-        guard await folderLifecycleStillCurrent(lifecycle, into: .autovisorTaskCreate) else { return nil }
-        guard let teamID = snapshot?.workFolder.teams
-            .first(where: { $0.templateID == AutovisorConstants.teamTemplateID })?.id
-        else {
-            if seedError == nil {
-                lastErrorMessage = "Autovisor could not start — its team is missing. Try reopening the work folder."
-            }
-            return nil
-        }
-
-        // 2. Create the hidden manager task (makeActive: false — never steals focus).
-        //    The brief IS the goal (rendered as "## Supervisor Goal"); it's kept in
-        //    lock-step with `settings.autovisorGoal` by `ensureAutovisorTask`
-        //    and `updateAutovisorGoal`. Must be non-empty so `hasInitialInput`
-        //    marks the "Supervisor Task" artifact produced and the manager is ready.
-        //    Under the chain's own lifecycle: a chain the next open superseded while the create
-        //    flushed creates nothing and says nothing (`createTask(…, within:)`).
-        let (creation, createError) = await surfacingError {
-            await createTask(
-                title: "Autovisor",
-                supervisorTask: AutovisorConstants.defaultGoal,
-                preferredTeamID: teamID,
-                makeActive: false,
-                within: lifecycle
-            )
-        }
-        let taskID: Int
-        switch creation {
-        case .created(let created):
-            taskID = created
-        case .folderChanged:
-            return nil
-        case .notCreated:
-            // Loud failure (mirrors the missing-team branch above): the folder
-            // would otherwise sit `autovisorEnabled == true` with no manager
-            // task — auto-answer stays suppressed for every top-level task
-            // while `wakeAutovisorForEvents` bails on the nil `autovisorTaskID`
-            // guard, so questions pile up that "Autovisor should have answered"
-            // with zero signal about why. `createTask`'s no-work-folder exit returns
-            // WITHOUT surfacing, so this diagnostic is the only one there is —
-            // counted, so a foreign banner can't suppress it. Still this folder's session:
-            // nothing suspended since the create's own lifecycle check.
-            if createError == nil {
-                lastErrorMessage = "Autovisor could not start — its task could not be created. Try toggling Autovisor off and on, or reopening the work folder."
-            }
-            return nil
-        }
+        guard let teamID = await resolveAutovisorTeamID(within: lifecycle) else { return nil }
+        guard let taskID = await createAutovisorManagerTaskRecord(
+            teamID: teamID, within: lifecycle
+        ) else { return nil }
 
         // 3. Pin the ID (single source of truth for sidebar/fallback exclusions) in the SAME
         //    synchronous stretch as the create — a state-only `mutateWorkFolder` does not

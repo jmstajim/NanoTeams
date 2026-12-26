@@ -2123,6 +2123,79 @@ final class AutovisorEventFeedTests: NTMSOrchestratorTestBase, @unchecked Sendab
         XCTAssertFalse(taskEvents.contains(where: { $0.kind == .paused }), "Must NOT emit paused event for soft role completion")
     }
 
+    func testArmedFeedWithoutStore_returnsNotReady() async {
+        customFeed = AutovisorEventFeed()
+        customFeed.activateFolder(folderID: UUID())
+        let result = await customFeed.waitForEvents(agentID: agentA.id, timeoutSeconds: 0)
+        XCTAssertEqual(result.stopReason, .notReady)
+    }
+
+    func testFeedEdgeCases_nilDeletedTitle_nilQuestionText_multipleFailedSteps_andPausedWithoutPausedStep() async throws {
+        await sut.openWorkFolder(tempDir)
+        let cursor0 = try XCTUnwrap(sut.autovisorEventFeed.currentCursor)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 1) Deleted event with nil title falls back to "#<taskID>".
+        sut.autovisorEventFeed.recordDeleted(
+            taskID: 99_123, origin: .externalAgent(agentA), title: nil, by: .person)
+        let delPoll = await poll(after: cursor0)
+        XCTAssertEqual(delPoll.events.first(where: { $0.taskID == 99_123 })?.title, "#99123")
+
+        // 2) Standing question with nil inquiry and nil question text.
+        let qID = try await createOwnTask("Bare Question")
+        _ = await sut.mutateTask(taskID: qID) { task in
+            task.runs = [Run(
+                id: 0,
+                steps: [StepExecution(
+                    id: "eng", role: .softwareEngineer, title: "Engineer",
+                    status: .needsSupervisorInput, updatedAt: t0,
+                    needsSupervisorInput: true, supervisorQuestion: nil
+                )],
+                roleStatuses: ["eng": .working]
+            )]
+        }
+
+        // 3) Standing failure with two failed steps so `stamp >= failStamp` runs with `hasStepStamp == true`.
+        let fID = try await createOwnTask("Two Failed Steps")
+        _ = await sut.mutateTask(taskID: fID) { task in
+            task.runs = [Run(
+                id: 0,
+                steps: [
+                    StepExecution(id: "a", role: .softwareEngineer, title: "A", status: .failed, updatedAt: t0),
+                    StepExecution(id: "b", role: .softwareEngineer, title: "B", status: .failed, updatedAt: t0.addingTimeInterval(5)),
+                ],
+                roleStatuses: ["a": .failed, "b": .failed]
+            )]
+        }
+
+        // 4) Standing pause with no paused step so `latestPausedStepStamp` stays nil.
+        let pID = try await createOwnTask("Paused No Paused Step")
+        _ = await sut.mutateTask(taskID: pID) { task in
+            task.status = .paused
+            var run = Run(
+                id: 0,
+                updatedAt: t0,
+                steps: [StepExecution(id: "eng", role: .softwareEngineer, title: "Engineer", status: .pending, updatedAt: t0)],
+                roleStatuses: ["eng": .idle]
+            )
+            run.pauseCause = .requested
+            task.runs = [run]
+        }
+
+        // 5) Standing pause with no run at all so `run.map(\.id) ?? -1` runs.
+        let pNoRunID = try await createOwnTask("Paused No Run")
+        _ = await sut.mutateTask(taskID: pNoRunID) { task in
+            task.status = .paused
+            task.runs = []
+        }
+
+        let snap = await poll(after: nil)
+        XCTAssertTrue(snap.events.contains(where: { $0.taskID == qID && $0.kind == .question }))
+        XCTAssertTrue(snap.events.contains(where: { $0.taskID == fID && $0.kind == .failed }))
+        XCTAssertTrue(snap.events.contains(where: { $0.taskID == pID && $0.kind == .paused }))
+        XCTAssertTrue(snap.events.contains(where: { $0.taskID == pNoRunID && $0.kind == .paused }))
+    }
+
     /// A relaunch as the app performs one. A new process holds no task in memory, so the first
     /// read of each one is a cold load from disk, and a cold load runs status recovery — the pass
     /// whose latch the feed misread. An in-process reopen of the same folder keeps `loadedTasks`

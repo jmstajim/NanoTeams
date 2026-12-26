@@ -35,7 +35,7 @@ struct RoleContextDisclosureSection<Content: View>: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
                 .contentShape(Rectangle())
             }

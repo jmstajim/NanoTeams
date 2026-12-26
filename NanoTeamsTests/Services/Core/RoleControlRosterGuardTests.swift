@@ -56,9 +56,9 @@ final class RoleControlRosterGuardTests: NTMSOrchestratorTestBase, @unchecked Se
         let step = sut.loadedTask(f.id)?.runs.last?.steps.first
         XCTAssertEqual(step?.messages.count, 1, "the step's work must survive a refused restart")
         XCTAssertEqual(step?.toolCalls.count, 1)
-        let err = sut.errorSurfaced(since: before)
-        XCTAssertNotNil(err, "the refusal must be reported, not swallowed")
-        XCTAssertTrue(err?.contains(f.roleID) ?? false, "must name the role; got \(err ?? "nil")")
+        let error = sut.errorSurfaced(since: before)
+        XCTAssertNotNil(error, "the refusal must be reported, not swallowed")
+        XCTAssertTrue(error?.contains(f.roleID) ?? false, "must name the role; got \(error ?? "nil")")
     }
 
     /// Success twin, so the refusal above cannot be satisfied by "restart always refuses".

@@ -40,8 +40,8 @@ extension TeamBoardView {
 
     /// "Run now" — Autovisor board only.
     @ViewBuilder
-    func autovisorRunNowButton(ctx: BoardContext) -> some View {
-        if isAutovisorBoard, !ctx.isHistorical, let task {
+    func autovisorRunNowButton(context: BoardContext) -> some View {
+        if isAutovisorBoard, !context.isHistorical, let task {
             Button {
                 Task { await store.startAutovisorPass(taskID: task.id, force: true) }
             } label: {
@@ -52,11 +52,11 @@ extension TeamBoardView {
     }
 
     @ViewBuilder
-    func acceptTaskButton(ctx: BoardContext) -> some View {
-        if !ctx.isHistorical,
+    func acceptTaskButton(context: BoardContext) -> some View {
+        if !context.isHistorical,
            let task,
            task.isReadyForFinalAcceptance {
-            if ctx.team.requiresSupervisorFinalReview {
+            if context.team.requiresSupervisorFinalReview {
                 Button {
                     isShowingFinalReviewSheet = true
                 } label: {
@@ -77,8 +77,8 @@ extension TeamBoardView {
     }
 
     @ViewBuilder
-    func automationButton(ctx: BoardContext) -> some View {
-        if !ctx.isHistorical, let task {
+    func automationButton(context: BoardContext) -> some View {
+        if !context.isHistorical, let task {
             let isActive = (task.recurrence?.isEnabled == true) || (task.runTimeoutSeconds != nil)
             Button {
                 isShowingAutomationSheet = true
@@ -120,7 +120,7 @@ extension TeamBoardView {
     /// `.menuStyle(.borderlessButton)` + `.navbarIconCell()` hover/live-observation updates
     /// drop tracking and dismiss when moving the pointer onto the expanded submenu; inline
     /// collapsible sections inside a single `.terminalPopover` stay open and clickable reliably.
-    func moreActionsMenu(ctx: BoardContext) -> some View {
+    func moreActionsMenu(context: BoardContext) -> some View {
         Button {
             isShowingMoreActions.toggle()
         } label: {
@@ -129,14 +129,14 @@ extension TeamBoardView {
         .help("More actions")
         .terminalPopover(isPresented: $isShowingMoreActions, arrowEdge: .bottom) {
             MoreActionsPopoverContainer { expandedSection in
-                moreActionsPopoverContent(ctx: ctx, expandedSection: expandedSection)
+                moreActionsPopoverContent(context: context, expandedSection: expandedSection)
             }
         }
     }
 
     @ViewBuilder
     private func moreActionsPopoverContent(
-        ctx: BoardContext,
+        context: BoardContext,
         expandedSection: Binding<MoreActionsSection?>
     ) -> some View {
         if let task, !isAutovisorBoard {
@@ -146,20 +146,20 @@ extension TeamBoardView {
                     await store.restartRun(taskID: task.id)
                 }
             }
-            .disabled(ctx.isHistorical)
+            .disabled(context.isHistorical)
 
-            moreActionsDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
         }
 
-        switchTeamPopoverSection(ctx: ctx, expandedSection: expandedSection)
+        switchTeamPopoverSection(context: context, expandedSection: expandedSection)
 
-        runHistoryPopoverSection(ctx: ctx, expandedSection: expandedSection)
+        runHistoryPopoverSection(context: context, expandedSection: expandedSection)
 
-        moreActionsDivider
+        TerminalDivider(verticalPadding: Spacing.xs)
 
         MoreActionsRow(title: "Conversation Log", systemImage: "text.bubble") {
             isShowingMoreActions = false
-            guard let taskID = task?.id, let runID = ctx.run?.id else { return }
+            guard let taskID = task?.id, let runID = context.run?.id else { return }
             guard let url = store.conversationLogURL(taskID: taskID, runID: runID) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
@@ -167,14 +167,14 @@ extension TeamBoardView {
 
         MoreActionsRow(title: "Network Log", systemImage: "network") {
             isShowingMoreActions = false
-            guard let taskID = task?.id, let runID = ctx.run?.id else { return }
+            guard let taskID = task?.id, let runID = context.run?.id else { return }
             guard let url = store.networkLogURL(taskID: taskID, runID: runID) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
         .disabled(!runLogAvailability.network)
 
         if let task, !task.attachmentPaths.isEmpty {
-            moreActionsDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
 
             MoreActionsRow(title: "Source Files", systemImage: "paperclip") {
                 isShowingMoreActions = false
@@ -183,7 +183,7 @@ extension TeamBoardView {
         }
 
         if let task, task.generatedTeam != nil {
-            moreActionsDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
 
             MoreActionsRow(title: "Save Team...", systemImage: "square.and.arrow.down") {
                 isShowingMoreActions = false
@@ -192,7 +192,7 @@ extension TeamBoardView {
         }
 
         if let task, store.needsTeamGeneration(taskID: task.id) {
-            moreActionsDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
 
             MoreActionsRow(title: "Retry Team Generation", systemImage: "arrow.clockwise") {
                 isShowingMoreActions = false
@@ -202,21 +202,16 @@ extension TeamBoardView {
         }
     }
 
-    private var moreActionsDivider: some View {
-        TerminalDivider()
-            .padding(.vertical, Spacing.xs)
-    }
-
     @ViewBuilder
     private func switchTeamPopoverSection(
-        ctx: BoardContext,
+        context: BoardContext,
         expandedSection: Binding<MoreActionsSection?>
     ) -> some View {
         let teams = (store.snapshot?.workFolder.teams ?? []).filter { !$0.isHiddenFromPickers }
         if Self.shouldOfferTeamSwitch(
             isAutovisorBoard: isAutovisorBoard,
-            isHistoricalRun: ctx.isHistorical,
-            activeTeamIsManagedSingleton: ctx.team.isManagedSingleton,
+            isHistoricalRun: context.isHistorical,
+            activeTeamIsManagedSingleton: context.team.isManagedSingleton,
             selectableTeamCount: teams.count
         ) {
             let isExpanded = expandedSection.wrappedValue == .switchTeam
@@ -233,7 +228,7 @@ extension TeamBoardView {
             if isExpanded {
                 moreActionsSublist(itemCount: teams.count) {
                     ForEach(teams) { team in
-                        let isSelected = team.id == ctx.team.id
+                        let isSelected = team.id == context.team.id
                         MoreActionsSubRow(
                             title: "\(team.name) (\(team.memberCount) members)",
                             leadingSystemImage: isSelected ? "checkmark" : nil,
@@ -246,13 +241,19 @@ extension TeamBoardView {
                 }
             }
 
-            moreActionsDivider
+            TerminalDivider(verticalPadding: Spacing.xs)
         }
+    }
+
+    private func runIcon(isSelected: Bool, isActive: Bool, status: TaskStatus) -> String {
+        if isSelected { return "checkmark.circle.fill" }
+        if isActive { return "checkmark.circle" }
+        return status.systemImageName
     }
 
     @ViewBuilder
     private func runHistoryPopoverSection(
-        ctx: BoardContext,
+        context: BoardContext,
         expandedSection: Binding<MoreActionsSection?>
     ) -> some View {
         let isExpanded = expandedSection.wrappedValue == .runHistory
@@ -273,14 +274,12 @@ extension TeamBoardView {
                     ForEach(runs) { run in
                         let status = run.derivedStatus()
                         let isActive = run.id == task.runs.last?.id
-                        let isSelected = run.id == ctx.run?.id
-                        let timeStr = run.createdAt.formatted(date: .omitted, time: .shortened)
+                        let isSelected = run.id == context.run?.id
+                        let timeString = run.createdAt.formatted(date: .omitted, time: .shortened)
                         let timedOutSuffix = run.timedOutAt != nil ? " (timed out)" : ""
-                        let icon = isSelected
-                            ? "checkmark.circle.fill"
-                            : (isActive ? "checkmark.circle" : status.systemImageName)
+                        let icon = runIcon(isSelected: isSelected, isActive: isActive, status: status)
                         MoreActionsSubRow(
-                            title: "Run — \(status.displayLabel)\(timedOutSuffix) — \(timeStr)",
+                            title: "Run — \(status.displayLabel)\(timedOutSuffix) — \(timeString)",
                             leadingSystemImage: icon,
                             isHighlighted: isSelected
                         ) {
@@ -296,7 +295,7 @@ extension TeamBoardView {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, Spacing.xl)
-                    .padding(.trailing, Spacing.s)
+                    .padding(.trailing, Spacing.small)
                     .padding(.vertical, Spacing.xs)
                     .background(Colors.surfaceElevatedSubtle, ignoresSafeAreaEdges: [])
             }
@@ -352,6 +351,70 @@ private struct MoreActionsPopoverContainer<Content: View>: View {
     }
 }
 
+private struct MoreActionsRowChrome: ViewModifier {
+    let leadingPadding: CGFloat
+    let verticalPadding: CGFloat
+    let isHovered: Bool
+    @Binding var hoveredBinding: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, leadingPadding)
+            .padding(.trailing, Spacing.medium)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
+            .contentShape(Rectangle())
+            .trackHover($hoveredBinding)
+            .animationWithReduceMotion(Animations.quick, value: isHovered)
+    }
+}
+
+private struct MoreActionsRowLabel<Trailing: View>: View {
+    let systemImage: String
+    let iconColor: Color
+    let title: String
+    let titleFont: Font
+    let titleColor: Color
+    let spacerMinLength: CGFloat
+    let trailing: Trailing
+
+    init(
+        systemImage: String,
+        iconColor: Color,
+        title: String,
+        titleFont: Font = Typography.termXs,
+        titleColor: Color,
+        spacerMinLength: CGFloat = 0,
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() }
+    ) {
+        self.systemImage = systemImage
+        self.iconColor = iconColor
+        self.title = title
+        self.titleFont = titleFont
+        self.titleColor = titleColor
+        self.spacerMinLength = spacerMinLength
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.small) {
+            Image(systemName: systemImage)
+                .font(Typography.termXs)
+                .foregroundStyle(iconColor)
+                .frame(width: 14, alignment: .center)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(titleFont)
+                .foregroundStyle(titleColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: spacerMinLength)
+            trailing
+        }
+    }
+}
+
 private struct MoreActionsRow: View {
     let title: String
     let systemImage: String
@@ -362,28 +425,20 @@ private struct MoreActionsRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Spacing.s) {
-                Image(systemName: systemImage)
-                    .font(Typography.termXs)
-                    .foregroundStyle(isEnabled ? Colors.textSecondary : Colors.textTertiary)
-                    .frame(width: 14, alignment: .center)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Typography.termXs)
-                    .foregroundStyle(isEnabled ? Colors.textPrimary : Colors.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xsPlus)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isEnabled && isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
-            .contentShape(Rectangle())
+            MoreActionsRowLabel(
+                systemImage: systemImage,
+                iconColor: isEnabled ? Colors.textSecondary : Colors.textTertiary,
+                title: title,
+                titleColor: isEnabled ? Colors.textPrimary : Colors.textTertiary
+            )
+            .modifier(MoreActionsRowChrome(
+                leadingPadding: Spacing.medium,
+                verticalPadding: Spacing.xsPlus,
+                isHovered: isEnabled && isHovered,
+                hoveredBinding: $isHovered
+            ))
         }
         .buttonStyle(.plain)
-        .trackHover($isHovered)
-        .animationWithReduceMotion(Animations.quick, value: isHovered)
     }
 }
 
@@ -397,32 +452,27 @@ private struct MoreActionsDisclosureRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Spacing.s) {
-                Image(systemName: systemImage)
-                    .font(Typography.termXs)
-                    .foregroundStyle(isExpanded ? Colors.accent : Colors.textSecondary)
-                    .frame(width: 14, alignment: .center)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Typography.termXs.weight(isExpanded ? .semibold : .regular))
-                    .foregroundStyle(Colors.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: Spacing.xs)
+            MoreActionsRowLabel(
+                systemImage: systemImage,
+                iconColor: isExpanded ? Colors.accent : Colors.textSecondary,
+                title: title,
+                titleFont: Typography.termXs.weight(isExpanded ? .semibold : .regular),
+                titleColor: Colors.textPrimary,
+                spacerMinLength: Spacing.xs
+            ) {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(Typography.term2xs)
                     .foregroundStyle(Colors.textSecondary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xsPlus)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
-            .contentShape(Rectangle())
+            .modifier(MoreActionsRowChrome(
+                leadingPadding: Spacing.medium,
+                verticalPadding: Spacing.xsPlus,
+                isHovered: isHovered,
+                hoveredBinding: $isHovered
+            ))
         }
         .buttonStyle(.plain)
-        .trackHover($isHovered)
-        .animationWithReduceMotion(Animations.quick, value: isHovered)
         .accessibilityAddTraits(isExpanded ? [.isSelected] : [])
     }
 }
@@ -458,16 +508,14 @@ private struct MoreActionsSubRow: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.leading, Spacing.xl)
-            .padding(.trailing, Spacing.m)
-            .padding(.vertical, Spacing.xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHovered ? Colors.surfaceHover : .clear, ignoresSafeAreaEdges: [])
-            .contentShape(Rectangle())
+            .modifier(MoreActionsRowChrome(
+                leadingPadding: Spacing.xl,
+                verticalPadding: Spacing.xs,
+                isHovered: isHovered,
+                hoveredBinding: $isHovered
+            ))
         }
         .buttonStyle(.plain)
-        .trackHover($isHovered)
-        .animationWithReduceMotion(Animations.quick, value: isHovered)
         .accessibilityAddTraits(isHighlighted ? [.isSelected] : [])
     }
 }

@@ -242,21 +242,21 @@ nonisolated enum ScreenCaptureService {
         // documented as main-first, so `.first` can be a secondary monitor, which reads to the user
         // as the model clicking the "wrong place".
         let displays = backend.displays(in: content)
-        guard let displayIdx = mainDisplayIndex(
+        guard let displayIndex = mainDisplayIndex(
             displayIDs: displays.map(\.displayID), mainID: CGMainDisplayID())
         else { throw ScreenCaptureError.noDisplay }
-        let display = displays[displayIdx]
+        let display = displays[displayIndex]
 
         // Both the origin AND the size come from the display's `CGDisplayBounds` (see
         // `DisplaySnapshot.boundsPt`) so the click-inverse lands in the space `CGEvent` uses.
         let region = captureRegion(display.boundsPt, scale: display.scale)
 
         // Exclude NanoTeams' own windows so a whole-screen shot never feeds the app its own UI back.
-        let ownIdx = ownWindowIndices(
+        let ownIndices = ownWindowIndices(
             backend.windows(in: content).map(\.candidate), ownBundleID: ownBundleID)
 
         let image = try await backend.captureDisplay(
-            content, index: displayIdx, excludingWindowIndices: ownIdx,
+            content, index: displayIndex, excludingWindowIndices: ownIndices,
             pixelWidth: region.pixelWidth, pixelHeight: region.pixelHeight)
 
         return makeDisplayCapture(
@@ -308,16 +308,16 @@ nonisolated enum ScreenCaptureService {
         // area is even considered.
         let windows = backend.windows(in: content)
         let candidates = windows.map(\.candidate)
-        guard let idx = bestWindowIndex(
+        guard let index = bestWindowIndex(
             candidates, specLower: specLower, windowTitle: windowTitle, ownBundleID: ownBundleID) else {
             throw ScreenCaptureError.windowNotFound(
                 spec, visibleApps: visibleAppNames(candidates, ownBundleID: ownBundleID))
         }
-        let window = windows[idx]
+        let window = windows[index]
         let region = captureRegion(window.framePt, scale: window.scale)
 
         let image = try await backend.captureWindow(
-            content, index: idx, pixelWidth: region.pixelWidth, pixelHeight: region.pixelHeight)
+            content, index: index, pixelWidth: region.pixelWidth, pixelHeight: region.pixelHeight)
 
         return makeWindowCapture(
             pngBase64: image.pngBase64, imageWidth: image.pixelWidth, imageHeight: image.pixelHeight,
@@ -431,12 +431,12 @@ nonisolated enum ScreenCaptureService {
         let onScreen: Bool
         let normalLayer: Bool
         let area: Double
-        static func < (l: WindowMatchRank, r: WindowMatchRank) -> Bool {
-            if l.exactApp != r.exactApp { return r.exactApp }
-            if l.appMatch != r.appMatch { return r.appMatch }
-            if l.onScreen != r.onScreen { return r.onScreen }
-            if l.normalLayer != r.normalLayer { return r.normalLayer }
-            return l.area < r.area
+        static func < (left: WindowMatchRank, right: WindowMatchRank) -> Bool {
+            if left.exactApp != right.exactApp { return right.exactApp }
+            if left.appMatch != right.appMatch { return right.appMatch }
+            if left.onScreen != right.onScreen { return right.onScreen }
+            if left.normalLayer != right.normalLayer { return right.normalLayer }
+            return left.area < right.area
         }
     }
 
@@ -454,22 +454,34 @@ nonisolated enum ScreenCaptureService {
     /// (The doc used to read "app bundle/name (exact, then substring)", which invited exactly
     /// that "fix".)
     static func windowRank(
-        _ c: WindowCandidate, specLower: String, windowTitle: String?, ownBundleID: String
+        _ candidate: WindowCandidate, specLower: String, windowTitle: String?, ownBundleID: String
     ) -> WindowMatchRank? {
-        if !c.bundleID.isEmpty, c.bundleID.caseInsensitiveCompare(ownBundleID) == .orderedSame { return nil }
-        if c.width <= 1 || c.height <= 1 { return nil }
-        let bundleLower = c.bundleID.lowercased()
-        let nameLower = c.appName.lowercased()
+        guard isEligibleWindow(candidate, ownBundleID: ownBundleID) else { return nil }
+        let bundleLower = candidate.bundleID.lowercased()
+        let nameLower = candidate.appName.lowercased()
         let exact = bundleLower == specLower || nameLower == specLower
         let appMatch = exact || nameLower.contains(specLower)
-        let titleMatch = (c.title ?? "").lowercased().contains(specLower)
-        guard appMatch || titleMatch else { return nil }
-        if let wt = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !wt.isEmpty {
-            guard (c.title ?? "").lowercased().contains(wt.lowercased()) else { return nil }
-        }
+        let titleMatch = (candidate.title ?? "").lowercased().contains(specLower)
+        guard appMatch || titleMatch,
+              matchesRequestedTitle(candidate.title, requested: windowTitle) else { return nil }
         return WindowMatchRank(
             exactApp: exact, appMatch: appMatch,
-            onScreen: c.isOnScreen, normalLayer: c.layer == 0, area: c.width * c.height)
+            onScreen: candidate.isOnScreen, normalLayer: candidate.layer == 0,
+            area: candidate.width * candidate.height)
+    }
+
+    private static func isEligibleWindow(_ candidate: WindowCandidate, ownBundleID: String) -> Bool {
+        if !candidate.bundleID.isEmpty,
+           candidate.bundleID.caseInsensitiveCompare(ownBundleID) == .orderedSame {
+            return false
+        }
+        return candidate.width > 1 && candidate.height > 1
+    }
+
+    private static func matchesRequestedTitle(_ candidateTitle: String?, requested: String?) -> Bool {
+        guard let trimmed = requested?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return true }
+        return (candidateTitle ?? "").lowercased().contains(trimmed.lowercased())
     }
 
     /// A warning when a window capture resolved by TITLE only — the captured app's name/bundle

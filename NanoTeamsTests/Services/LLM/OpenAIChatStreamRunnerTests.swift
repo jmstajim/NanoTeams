@@ -66,7 +66,7 @@ final class OpenAIChatStreamRunnerTests: XCTestCase {
             return residency
         }
 
-        func chatRequest(
+        static func buildRequest(
             config: LLMConfig, messages: [ChatMessage], tools: [ToolSchema]
         ) -> OpenAIChatWire.ChatCompletionRequest {
             OpenAIChatWire.buildRequest(config: config, messages: messages, tools: tools, mode: .native)

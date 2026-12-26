@@ -50,37 +50,34 @@ nonisolated enum MacOSPermissionService {
     }
 
     /// Maps `(integration, action)` to its `MacOSActionKind` axis, or `nil` for unknown actions.
+    private static let actionKindsByIntegration: [MacOSIntegrationKind: [String: MacOSActionKind]] = [
+        .calendar: [
+            "list_calendars": .read,
+            "list_events": .read,
+            "search_events": .read,
+            "create_event": .create,
+            "update_event": .modify,
+            "delete_event": .delete,
+        ],
+        .reminders: [
+            "list_lists": .read,
+            "list_reminders": .read,
+            "search_reminders": .read,
+            "create_reminder": .create,
+            "complete_reminder": .modify,
+            "update_reminder": .modify,
+            "delete_reminder": .delete,
+        ],
+        .contacts: [
+            "search_contacts": .read,
+            "get_contact": .read,
+            "list_groups": .read,
+        ],
+    ]
+
     static func actionKind(for integration: MacOSIntegrationKind, action: String) -> MacOSActionKind? {
         let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return switch (integration, normalized) {
-        case (.calendar, "list_calendars"),
-             (.calendar, "list_events"),
-             (.calendar, "search_events"):
-            .read
-        case (.calendar, "create_event"):
-            .create
-        case (.calendar, "update_event"):
-            .modify
-        case (.calendar, "delete_event"):
-            .delete
-        case (.reminders, "list_lists"),
-             (.reminders, "list_reminders"),
-             (.reminders, "search_reminders"):
-            .read
-        case (.reminders, "create_reminder"):
-            .create
-        case (.reminders, "complete_reminder"),
-             (.reminders, "update_reminder"):
-            .modify
-        case (.reminders, "delete_reminder"):
-            .delete
-        case (.contacts, "search_contacts"),
-             (.contacts, "get_contact"),
-             (.contacts, "list_groups"):
-            .read
-        default:
-            nil
-        }
+        return actionKindsByIntegration[integration]?[normalized]
     }
 
     static func classify(toolName: String, action: String) -> (integration: MacOSIntegrationKind, actionKind: MacOSActionKind)? {
@@ -102,37 +99,57 @@ nonisolated enum MacOSPermissionService {
         let rule = policy.rule(for: integration)
         guard rule.enabled else { return [] }
         return allActions(for: integration).filter { action in
-            guard let kind = actionKind(for: integration, action: action) else { return false }
-            if integration.supportsAllowlist, rule.allowlistScope == .selectedOnly,
-               rule.allowedNames.isEmpty, kind != .read {
-                return false
-            }
-            let hasGrant = rule.hasAnyUsableStandingGrant(
-                for: kind, supportsAllowlist: integration.supportsAllowlist)
-            switch rule.mode(for: kind) {
-            case .off:
-                return false
-            case .allow:
-                return true
-            case .autoJudge:
-                return policy.judgeEnabled || humanPresent || hasGrant
-            case .ask:
-                return humanPresent || hasGrant
-            }
+            isActionAllowed(
+                action, integration: integration, rule: rule,
+                judgeEnabled: policy.judgeEnabled, humanPresent: humanPresent)
         }
     }
 
-    /// Evaluates one call against `policy`.
-    /// - Parameters:
-    ///   - integration: target macOS integration.
-    ///   - action: action token (must be valid for `integration`).
-    ///   - targetContainers: explicit or resolved container names touched by this call
-    ///     (e.g., an event's existing calendar and optional destination calendar on move).
-    ///   - policy: live `MacOSIntegrationPolicy`.
-    ///   - allowStandingGrants: whether container-scoped standing grants may satisfy `.ask`
-    ///     (or `.autoJudge` with judge off). Pass `false` when an existing item's source
-    ///     container could not be resolved (e.g. EventKit TCC `.notDetermined`) so an
-    ///     explicit destination grant cannot bypass approval for an ungranted source.
+    private static func isActionAllowed(
+        _ action: String,
+        integration: MacOSIntegrationKind,
+        rule: MacOSIntegrationRule,
+        judgeEnabled: Bool,
+        humanPresent: Bool
+    ) -> Bool {
+        guard let kind = actionKind(for: integration, action: action) else { return false }
+        if isActionBlockedByEmptyAllowlist(integration: integration, rule: rule, kind: kind) {
+            return false
+        }
+        let hasGrant = rule.hasAnyUsableStandingGrant(
+            for: kind, supportsAllowlist: integration.supportsAllowlist)
+        return isModeAllowed(
+            rule.mode(for: kind),
+            judgeEnabled: judgeEnabled,
+            humanPresent: humanPresent,
+            hasGrant: hasGrant)
+    }
+
+    private static func isActionBlockedByEmptyAllowlist(
+        integration: MacOSIntegrationKind,
+        rule: MacOSIntegrationRule,
+        kind: MacOSActionKind
+    ) -> Bool {
+        integration.supportsAllowlist
+            && rule.allowlistScope == .selectedOnly
+            && rule.allowedNames.isEmpty
+            && kind != .read
+    }
+
+    private static func isModeAllowed(
+        _ mode: MacOSApprovalMode,
+        judgeEnabled: Bool,
+        humanPresent: Bool,
+        hasGrant: Bool
+    ) -> Bool {
+        switch mode {
+        case .off: return false
+        case .allow: return true
+        case .autoJudge: return judgeEnabled || humanPresent || hasGrant
+        case .ask: return humanPresent || hasGrant
+        }
+    }
+
     /// runtime-prompt
     static func evaluate(
         integration: MacOSIntegrationKind,
@@ -151,44 +168,68 @@ nonisolated enum MacOSPermissionService {
         guard let kind = actionKind(for: integration, action: action) else {
             return .deny(reason: "Unknown action '\(action)' for \(integration.displayName).")
         }
-
         let normalizedTargets = targetContainers
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-
-        // Allowlist applies on top of EVERY approval mode (`.allow`, `.ask`, `.autoJudge`).
-        if integration.supportsAllowlist, rule.allowlistScope == .selectedOnly {
-            if let disallowed = normalizedTargets.first(where: { !rule.allowsContainer($0) }) {
-                return .deny(reason: "Target \(integration.containerNoun) '\(disallowed)' is not in the allowed \(integration.allowlistLabel.lowercased()) list.")
-            }
-            if kind != .read, rule.allowedNames.isEmpty {
-                return .deny(reason: "No \(integration.allowlistLabel.lowercased()) are selected in the allowlist.")
-            }
+        if let denial = allowlistDenial(
+            integration: integration, kind: kind, rule: rule, normalizedTargets: normalizedTargets
+        ) {
+            return denial
         }
+        return modeDecision(
+            integration: integration, kind: kind, rule: rule,
+            normalizedTargets: normalizedTargets, judgeEnabled: policy.judgeEnabled,
+            allowStandingGrants: allowStandingGrants)
+    }
 
-        let mode = rule.mode(for: kind)
-        switch mode {
+    private static func allowlistDenial(
+        integration: MacOSIntegrationKind,
+        kind: MacOSActionKind,
+        rule: MacOSIntegrationRule,
+        normalizedTargets: [String]
+    ) -> MacOSPermissionDecision? {
+        guard integration.supportsAllowlist, rule.allowlistScope == .selectedOnly else { return nil }
+        if let disallowed = normalizedTargets.first(where: { !rule.allowsContainer($0) }) {
+            return .deny(reason: "Target \(integration.containerNoun) '\(disallowed)' is not in the allowed \(integration.allowlistLabel.lowercased()) list.")
+        }
+        if kind != .read, rule.allowedNames.isEmpty {
+            return .deny(reason: "No \(integration.allowlistLabel.lowercased()) are selected in the allowlist.")
+        }
+        return nil
+    }
+
+    private static func hasStandingGrantsForAllTargets(
+        _ normalizedTargets: [String],
+        kind: MacOSActionKind,
+        rule: MacOSIntegrationRule,
+        allowStandingGrants: Bool
+    ) -> Bool {
+        allowStandingGrants && !normalizedTargets.isEmpty
+            && normalizedTargets.allSatisfy { rule.hasStandingGrant(actionKind: kind, containerName: $0) }
+    }
+
+    private static func modeDecision(
+        integration: MacOSIntegrationKind,
+        kind: MacOSActionKind,
+        rule: MacOSIntegrationRule,
+        normalizedTargets: [String],
+        judgeEnabled: Bool,
+        allowStandingGrants: Bool
+    ) -> MacOSPermissionDecision {
+        let granted = hasStandingGrantsForAllTargets(
+            normalizedTargets, kind: kind, rule: rule, allowStandingGrants: allowStandingGrants)
+        switch rule.mode(for: kind) {
         case .off:
             return .deny(reason: "\(kind.displayName) actions are turned off for \(integration.displayName).")
         case .allow:
             return .allow
         case .ask:
-            if allowStandingGrants,
-               !normalizedTargets.isEmpty,
-               normalizedTargets.allSatisfy({ rule.hasStandingGrant(actionKind: kind, containerName: $0) }) {
-                return .allow
-            }
-            return .ask(reason: "\(integration.displayName) \(kind.rawValue) requires Supervisor approval.")
+            return granted ? .allow : .ask(reason: "\(integration.displayName) \(kind.rawValue) requires Supervisor approval.")
         case .autoJudge:
-            if policy.judgeEnabled {
+            if judgeEnabled {
                 return .autoJudge(reason: "\(integration.displayName) \(kind.rawValue) requires Auto Judge verification.")
             }
-            if allowStandingGrants,
-               !normalizedTargets.isEmpty,
-               normalizedTargets.allSatisfy({ rule.hasStandingGrant(actionKind: kind, containerName: $0) }) {
-                return .allow
-            }
-            return .ask(reason: "LLM judge is turned off; \(integration.displayName) \(kind.rawValue) requires Supervisor approval.")
+            return granted ? .allow : .ask(reason: "LLM judge is turned off; \(integration.displayName) \(kind.rawValue) requires Supervisor approval.")
         }
     }
 

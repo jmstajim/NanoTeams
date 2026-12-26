@@ -81,8 +81,8 @@ nonisolated enum WorkFolderContextPromptPlanner {
     /// Two-class char→token estimate. ASCII and non-ASCII scalars are weighted
     /// separately so Cyrillic/CJK content is not under-counted. Deterministic;
     /// used for both budget derivation and section measurement so the two agree.
-    static func estimateTokens(_ s: String) -> Int {
-        let counts = scalarCounts(s)
+    static func estimateTokens(_ text: String) -> Int {
+        let counts = scalarCounts(text)
         return estimateTokens(ascii: counts.ascii, nonAscii: counts.nonAscii)
     }
 
@@ -91,10 +91,10 @@ nonisolated enum WorkFolderContextPromptPlanner {
     /// `estimateTokens(ascii:nonAscii:)` — pricing must never re-walk what it
     /// already counted (the collapse pass used to re-join the whole list per
     /// candidate directory, O(dirs × total chars)).
-    static func scalarCounts(_ s: String) -> (ascii: Int, nonAscii: Int) {
+    static func scalarCounts(_ text: String) -> (ascii: Int, nonAscii: Int) {
         var ascii = 0
         var nonAscii = 0
-        for scalar in s.unicodeScalars {
+        for scalar in text.unicodeScalars {
             if scalar.isASCII { ascii += 1 } else { nonAscii += 1 }
         }
         #if DEBUG
@@ -288,98 +288,125 @@ nonisolated enum WorkFolderContextPromptPlanner {
         guard !input.fileList.isEmpty else {
             return ListResult(lines: [], tokenCost: 0, collapsedDirs: [], truncatedFileCount: 0)
         }
-
         let lineTexts = input.fileList.map { "- \($0)" }
         let lineCounts = lineTexts.map { scalarCounts($0) }
         let headerCounts = scalarCounts("## File snapshot")
+        var state = FileListTotals(headerCounts: headerCounts, lineCounts: lineCounts)
+        collapseLargeDirectories(
+            fileList: input.fileList, lineCounts: lineCounts, budget: budget, totals: &state)
+        let materialized = materializeFileListEntries(
+            fileList: input.fileList, lineTexts: lineTexts, lineCounts: lineCounts, totals: state)
+        var entries = materialized.entries
+        let truncatedFileCount = truncateFileListIfOverBudget(
+            entries: &entries, entryCounts: materialized.entryCounts,
+            headerCounts: headerCounts, budget: budget, totals: &state)
+        return ListResult(
+            lines: ["## File snapshot"] + entries.map(\.text),
+            tokenCost: state.currentCost,
+            collapsedDirs: state.collapsedDirs,
+            truncatedFileCount: truncatedFileCount
+        )
+    }
 
-        // Running class totals of the CURRENT list: header + "\n"-joined lines.
-        var ascii = headerCounts.ascii
-        var nonAscii = headerCounts.nonAscii
-        for counts in lineCounts {
-            ascii += 1 + counts.ascii
-            nonAscii += counts.nonAscii
-        }
-        func currentCost() -> Int { estimateTokens(ascii: ascii, nonAscii: nonAscii) }
-
-        // Collapse large directories, largest first, until it fits — DECISIONS
-        // only; the entry array is materialized once afterwards. Children of
-        // distinct directories are disjoint (each path has one immediate
-        // parent), which is why the old per-collapse `inserted` guard holds for
-        // free here.
-        let childrenByParent = Dictionary(
-            grouping: input.fileList.indices, by: { immediateParent(of: input.fileList[$0]) })
+    private struct FileListTotals {
+        var ascii: Int
+        var nonAscii: Int
         var collapsedDirs: [String] = []
         var collapsedSet: Set<String> = []
         var aggregates: [String: (text: String, counts: (ascii: Int, nonAscii: Int), fileCount: Int)] = [:]
-        if currentCost() > budget {
-            for dir in collapseCandidates(input.fileList) {
-                if currentCost() <= budget { break }
-                guard let childIndices = childrenByParent[dir], !childIndices.isEmpty else { continue }
-                let text = aggregateLine(dir: dir, children: childIndices.map { input.fileList[$0] })
-                let aggCounts = scalarCounts(text)
-                for i in childIndices {
-                    ascii -= 1 + lineCounts[i].ascii
-                    nonAscii -= lineCounts[i].nonAscii
-                }
-                ascii += 1 + aggCounts.ascii
-                nonAscii += aggCounts.nonAscii
-                collapsedDirs.append(dir)
-                collapsedSet.insert(dir)
-                aggregates[dir] = (text, aggCounts, childIndices.count)
+
+        init(headerCounts: (ascii: Int, nonAscii: Int), lineCounts: [(ascii: Int, nonAscii: Int)]) {
+            ascii = headerCounts.ascii
+            nonAscii = headerCounts.nonAscii
+            for counts in lineCounts {
+                ascii += 1 + counts.ascii
+                nonAscii += counts.nonAscii
             }
         }
 
-        // Materialize once — each aggregate lands at its FIRST child's position,
-        // exactly where the old per-collapse rebuild inserted it.
+        var currentCost: Int { estimateTokens(ascii: ascii, nonAscii: nonAscii) }
+    }
+
+    private static func collapseLargeDirectories(
+        fileList: [String],
+        lineCounts: [(ascii: Int, nonAscii: Int)],
+        budget: Int,
+        totals: inout FileListTotals
+    ) {
+        guard totals.currentCost > budget else { return }
+        let childrenByParent = Dictionary(
+            grouping: fileList.indices, by: { immediateParent(of: fileList[$0]) })
+        for directory in collapseCandidates(fileList) {
+            if totals.currentCost <= budget { break }
+            guard let childIndices = childrenByParent[directory], !childIndices.isEmpty else { continue }
+            let text = aggregateLine(dir: directory, children: childIndices.map { fileList[$0] })
+            let aggregateCounts = scalarCounts(text)
+            for childIndex in childIndices {
+                totals.ascii -= 1 + lineCounts[childIndex].ascii
+                totals.nonAscii -= lineCounts[childIndex].nonAscii
+            }
+            totals.ascii += 1 + aggregateCounts.ascii
+            totals.nonAscii += aggregateCounts.nonAscii
+            totals.collapsedDirs.append(directory)
+            totals.collapsedSet.insert(directory)
+            totals.aggregates[directory] = (text, aggregateCounts, childIndices.count)
+        }
+    }
+
+    private static func materializeFileListEntries(
+        fileList: [String],
+        lineTexts: [String],
+        lineCounts: [(ascii: Int, nonAscii: Int)],
+        totals: FileListTotals
+    ) -> (entries: [ListEntry], entryCounts: [(ascii: Int, nonAscii: Int)]) {
         var entries: [ListEntry] = []
         var entryCounts: [(ascii: Int, nonAscii: Int)] = []
-        entries.reserveCapacity(input.fileList.count)
-        entryCounts.reserveCapacity(input.fileList.count)
+        entries.reserveCapacity(fileList.count)
+        entryCounts.reserveCapacity(fileList.count)
         var emitted: Set<String> = []
-        for (i, path) in input.fileList.enumerated() {
+        for (index, path) in fileList.enumerated() {
             let parent = immediateParent(of: path)
-            if collapsedSet.contains(parent) {
-                guard emitted.insert(parent).inserted, let agg = aggregates[parent] else { continue }
-                entries.append(ListEntry(text: agg.text, fileCount: agg.fileCount))
-                entryCounts.append(agg.counts)
+            if totals.collapsedSet.contains(parent) {
+                guard emitted.insert(parent).inserted, let aggregate = totals.aggregates[parent] else { continue }
+                entries.append(ListEntry(text: aggregate.text, fileCount: aggregate.fileCount))
+                entryCounts.append(aggregate.counts)
             } else {
-                entries.append(ListEntry(text: lineTexts[i], fileCount: 1))
-                entryCounts.append(lineCounts[i])
+                entries.append(ListEntry(text: lineTexts[index], fileCount: 1))
+                entryCounts.append(lineCounts[index])
             }
         }
+        return (entries, entryCounts)
+    }
 
-        // Still over → tail-truncate with an exact-count marker (per-line rounding).
-        var truncatedFileCount = 0
-        if currentCost() > budget {
-            let markerReserve = estimateTokens("- … and 000000 more files (truncated to fit the model's context window)")
-            var kept: [ListEntry] = []
-            var running = estimateTokens(ascii: headerCounts.ascii, nonAscii: headerCounts.nonAscii)
-            var keptAscii = headerCounts.ascii
-            var keptNonAscii = headerCounts.nonAscii
-            for (entry, counts) in zip(entries, entryCounts) {
-                let next = running + estimateTokens(ascii: 1 + counts.ascii, nonAscii: counts.nonAscii)
-                if next + markerReserve > budget { break }
-                kept.append(entry)
-                keptAscii += 1 + counts.ascii
-                keptNonAscii += counts.nonAscii
-                running = next
-            }
-            truncatedFileCount = entries[kept.count...].reduce(0) { $0 + $1.fileCount }
-            let marker = "- … and \(truncatedFileCount) more files (truncated to fit the model's context window)"
-            let markerCounts = scalarCounts(marker)
-            kept.append(ListEntry(text: marker, fileCount: 0))
-            entries = kept
-            ascii = keptAscii + 1 + markerCounts.ascii
-            nonAscii = keptNonAscii + markerCounts.nonAscii
+    private static func truncateFileListIfOverBudget(
+        entries: inout [ListEntry],
+        entryCounts: [(ascii: Int, nonAscii: Int)],
+        headerCounts: (ascii: Int, nonAscii: Int),
+        budget: Int,
+        totals: inout FileListTotals
+    ) -> Int {
+        guard totals.currentCost > budget else { return 0 }
+        let markerReserve = estimateTokens("- … and 000000 more files (truncated to fit the model's context window)")
+        var kept: [ListEntry] = []
+        var running = estimateTokens(ascii: headerCounts.ascii, nonAscii: headerCounts.nonAscii)
+        var keptAscii = headerCounts.ascii
+        var keptNonAscii = headerCounts.nonAscii
+        for (entry, counts) in zip(entries, entryCounts) {
+            let next = running + estimateTokens(ascii: 1 + counts.ascii, nonAscii: counts.nonAscii)
+            if next + markerReserve > budget { break }
+            kept.append(entry)
+            keptAscii += 1 + counts.ascii
+            keptNonAscii += counts.nonAscii
+            running = next
         }
-
-        return ListResult(
-            lines: ["## File snapshot"] + entries.map(\.text),
-            tokenCost: currentCost(),
-            collapsedDirs: collapsedDirs,
-            truncatedFileCount: truncatedFileCount
-        )
+        let truncatedFileCount = entries[kept.count...].reduce(0) { $0 + $1.fileCount }
+        let marker = "- … and \(truncatedFileCount) more files (truncated to fit the model's context window)"
+        let markerCounts = scalarCounts(marker)
+        kept.append(ListEntry(text: marker, fileCount: 0))
+        entries = kept
+        totals.ascii = keptAscii + 1 + markerCounts.ascii
+        totals.nonAscii = keptNonAscii + markerCounts.nonAscii
+        return truncatedFileCount
     }
 
     /// Directories (non-root) with `>= collapseMinFiles` direct-child entries,
@@ -439,7 +466,6 @@ nonisolated enum WorkFolderContextPromptPlanner {
         guard !excerpts.isEmpty else {
             return ExcerptResult(lines: [], trimmedPaths: [], droppedPaths: [], atFloor: false)
         }
-
         var blocks: [[String]] = []
         var trimmedPaths: [String] = []
         var droppedPaths: [String] = []
@@ -447,73 +473,98 @@ nonisolated enum WorkFolderContextPromptPlanner {
         var remainingBudget = budget
 
         for (index, excerpt) in excerpts.enumerated() {
-            let isFirst = index == 0
-            // Drop the rest once the budget is spent (never emit sub-floor stubs).
-            if !isFirst && remainingBudget <= 0 {
+            if index > 0 && remainingBudget <= 0 {
                 droppedPaths.append(excerpt.path)
                 continue
             }
-
-            let allLines = excerpt.content.components(separatedBy: "\n")
-            let totalLines = allLines.count
-            let fence = PromptBuilder.artifactFence(for: excerpt.content)
-            let fullBlockTokens = estimateTokens(
-                excerptBlock(excerpt, lines: allLines, marker: nil, fence: fence)
-                    .joined(separator: "\n"))
-
-            let remainingCount = excerpts.count - index
-            let fairShare = remainingBudget / max(1, remainingCount)
-            let weight = excerpt.isPriority ? priorityExcerptWeight : 1.0
-            let allowed = min(fullBlockTokens, Int(Double(fairShare) * weight))
-
-            // How many whole lines fit within `allowed` tokens?
-            var takenLines = 0
-            var runningTokens = estimateTokens(
-                excerptBlock(excerpt, lines: [], marker: nil, fence: fence)
-                    .joined(separator: "\n"))
-            for line in allLines {
-                let next = runningTokens + estimateTokens(line + "\n")
-                if next > allowed { break }
-                takenLines += 1
-                runningTokens = next
-            }
-
-            // Floor: first N lines, never fewer than 50 (or the whole file).
-            let floorLines = min(minExcerptLines, totalLines)
-            if takenLines < floorLines {
-                takenLines = floorLines
-                atFloor = true // floor overshoots its share — halving budget won't help.
-            }
-
-            let selected = Array(allLines.prefix(takenLines))
-            let marker: String?
-            if takenLines < totalLines {
-                trimmedPaths.append(excerpt.path)
-                marker = excerpt.wasReadCapped
-                    ? "… [truncated: first \(takenLines) lines; file continues]"
-                    : "… [truncated: first \(takenLines) of \(totalLines) lines]"
-            } else if excerpt.wasReadCapped {
-                trimmedPaths.append(excerpt.path)
-                marker = "… [truncated: first \(takenLines) lines; file continues]"
-            } else {
-                marker = nil
-            }
-
-            let block = excerptBlock(excerpt, lines: selected, marker: marker, fence: fence)
-            blocks.append(block)
-            remainingBudget -= estimateTokens(block.joined(separator: "\n"))
+            let shaped = shapeSingleExcerpt(
+                excerpt,
+                remainingBudget: remainingBudget,
+                remainingCount: excerpts.count - index,
+                trimmedPaths: &trimmedPaths,
+                atFloor: &atFloor
+            )
+            blocks.append(shaped.block)
+            remainingBudget -= shaped.tokenCost
         }
+        return assembleExcerptResult(
+            blocks: blocks, trimmedPaths: trimmedPaths, droppedPaths: droppedPaths, atFloor: atFloor)
+    }
 
+    private static func shapeSingleExcerpt(
+        _ excerpt: WorkFolderContextInput.FileExcerpt,
+        remainingBudget: Int,
+        remainingCount: Int,
+        trimmedPaths: inout [String],
+        atFloor: inout Bool
+    ) -> (block: [String], tokenCost: Int) {
+        let allLines = excerpt.content.components(separatedBy: "\n")
+        let totalLines = allLines.count
+        let fence = PromptBuilder.artifactFence(for: excerpt.content)
+        let fullBlockTokens = estimateTokens(
+            excerptBlock(excerpt, lines: allLines, marker: nil, fence: fence).joined(separator: "\n"))
+        let weight = excerpt.isPriority ? priorityExcerptWeight : 1.0
+        let allowed = min(fullBlockTokens, Int(Double(remainingBudget / max(1, remainingCount)) * weight))
+
+        var takenLines = countFittingLines(
+            allLines: allLines, excerpt: excerpt, fence: fence, allowed: allowed)
+        let floorLines = min(minExcerptLines, totalLines)
+        if takenLines < floorLines {
+            takenLines = floorLines
+            atFloor = true
+        }
+        let marker = truncationMarker(
+            for: excerpt, takenLines: takenLines, totalLines: totalLines, trimmedPaths: &trimmedPaths)
+        let block = excerptBlock(excerpt, lines: Array(allLines.prefix(takenLines)), marker: marker, fence: fence)
+        return (block, estimateTokens(block.joined(separator: "\n")))
+    }
+
+    private static func countFittingLines(
+        allLines: [String], excerpt: WorkFolderContextInput.FileExcerpt, fence: String, allowed: Int
+    ) -> Int {
+        var takenLines = 0
+        var runningTokens = estimateTokens(
+            excerptBlock(excerpt, lines: [], marker: nil, fence: fence).joined(separator: "\n"))
+        for line in allLines {
+            let next = runningTokens + estimateTokens(line + "\n")
+            if next > allowed { break }
+            takenLines += 1
+            runningTokens = next
+        }
+        return takenLines
+    }
+
+    private static func truncationMarker(
+        for excerpt: WorkFolderContextInput.FileExcerpt,
+        takenLines: Int,
+        totalLines: Int,
+        trimmedPaths: inout [String]
+    ) -> String? {
+        if takenLines < totalLines {
+            trimmedPaths.append(excerpt.path)
+            return excerpt.wasReadCapped
+                ? "… [truncated: first \(takenLines) lines; file continues]"
+                : "… [truncated: first \(takenLines) of \(totalLines) lines]"
+        }
+        if excerpt.wasReadCapped {
+            trimmedPaths.append(excerpt.path)
+            return "… [truncated: first \(takenLines) lines; file continues]"
+        }
+        return nil
+    }
+
+    private static func assembleExcerptResult(
+        blocks: [[String]], trimmedPaths: [String], droppedPaths: [String], atFloor: Bool
+    ) -> ExcerptResult {
         guard !blocks.isEmpty else {
             return ExcerptResult(lines: [], trimmedPaths: trimmedPaths, droppedPaths: droppedPaths, atFloor: atFloor)
         }
-
         var lines = ["", "## Excerpts"]
         for block in blocks { lines += block }
         if !droppedPaths.isEmpty {
-            let note = "Note: \(droppedPaths.count) more excerpts omitted to fit the model's context window: "
-                + droppedPaths.joined(separator: ", ")
-            lines.append(note)
+            lines.append(
+                "Note: \(droppedPaths.count) more excerpts omitted to fit the model's context window: "
+                    + droppedPaths.joined(separator: ", "))
         }
         return ExcerptResult(lines: lines, trimmedPaths: trimmedPaths, droppedPaths: droppedPaths, atFloor: atFloor)
     }
@@ -546,13 +597,13 @@ nonisolated enum WorkFolderContextPromptPlanner {
     // MARK: - Path helpers
 
     private static func immediateParent(of path: String) -> String {
-        guard let idx = path.lastIndex(of: "/") else { return "" }
-        return String(path[..<idx])
+        guard let index = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<index])
     }
 
     private static func lastComponent(of path: String) -> String {
-        guard let idx = path.lastIndex(of: "/") else { return path }
-        return String(path[path.index(after: idx)...])
+        guard let index = path.lastIndex(of: "/") else { return path }
+        return String(path[path.index(after: index)...])
     }
 
     private static func ext(of path: String) -> String {

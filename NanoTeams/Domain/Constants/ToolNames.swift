@@ -130,4 +130,16 @@ nonisolated enum ToolNames {
     /// `wait_for_events` is deliberately NOT here: it also suspends a role, but it is the
     /// Autovisor's idle park, resolved by folder events rather than by a person.
     static let supervisorAskTools: Set<String> = [askSupervisor, askSupervisorForm]
+
+    /// Tool names that must NEVER appear in stored `TeamRoleDefinition.toolIDs`.
+    /// The 4 live delegation tools auto-inject from settings; `"list_teams"` is the
+    /// removed legacy discovery tool. Shared by `RoleEditorMutations` at save time and
+    /// `NTMSRepository.normalizeDelegationToolset` at load time.
+    static let delegationToolsExcludedFromToolIDs: Set<String> = [
+        delegateToTeam,
+        cancelDelegation,
+        resumeDelegation,
+        forwardToTeam,
+        "list_teams",
+    ]
 }

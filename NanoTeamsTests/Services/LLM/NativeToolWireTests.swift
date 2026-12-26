@@ -152,8 +152,8 @@ final class NativeToolWireTests: XCTestCase {
     /// produce one, so a property-list `Date` stands in for "not a JSON value" — inside a
     /// dictionary, since a plist cannot carry a bare date at its top level.
     func testJSONValue_refusesAValueThatIsNotJSON() throws {
-        let plist = try PropertyListEncoder().encode(["when": Date(timeIntervalSince1970: 0)])
-        XCTAssertThrowsError(try PropertyListDecoder().decode([String: JSONValue].self, from: plist)) { error in
+        let propertyList = try PropertyListEncoder().encode(["when": Date(timeIntervalSince1970: 0)])
+        XCTAssertThrowsError(try PropertyListDecoder().decode([String: JSONValue].self, from: propertyList)) { error in
             guard case DecodingError.dataCorrupted(let context)? = error as? DecodingError else {
                 return XCTFail("\(error)")
             }

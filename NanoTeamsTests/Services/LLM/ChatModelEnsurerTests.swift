@@ -306,6 +306,34 @@ final class ChatModelEnsurerTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(other)
     }
 
+    func testEnsureLoaded_afterReturnOrThrow_inFlightEnsureIsCleared() async throws {
+        let sut = ChatModelEnsurer()
+        let okClient = RecordingLLMClient()
+        let failingClient = RecordingLLMClient()
+        failingClient.loadError = TestError.boom
+
+        for _ in 0..<20 {
+            try await sut.ensureLoaded(modelName: "qwen", baseURLString: baseURL, client: okClient)
+            let stillInFlightAfterReturn = await sut.hasInFlightEnsure(
+                modelName: "qwen", baseURLString: baseURL)
+            XCTAssertFalse(
+                stillInFlightAfterReturn,
+                "inFlight must already be cleared before ensureLoaded returns")
+        }
+
+        do {
+            try await sut.ensureLoaded(
+                modelName: "missing", baseURLString: baseURL, client: failingClient)
+            XCTFail("Expected load error")
+        } catch {
+            let stillInFlightAfterThrow = await sut.hasInFlightEnsure(
+                modelName: "missing", baseURLString: baseURL)
+            XCTAssertFalse(
+                stillInFlightAfterThrow,
+                "inFlight must already be cleared before ensureLoaded rethrows")
+        }
+    }
+
     // MARK: - Degenerate input
 
     func testEnsureLoaded_emptyModelName_isNoOp() async throws {

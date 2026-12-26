@@ -334,39 +334,39 @@ final class LLMTypesTests: XCTestCase {
     // MARK: - ChatMessage: Basic Creation
 
     func testChatMessageSystemRole() {
-        let msg = ChatMessage(role: .system, content: "You are a helpful assistant.")
-        XCTAssertEqual(msg.role, .system)
-        XCTAssertEqual(msg.content, "You are a helpful assistant.")
-        XCTAssertNil(msg.toolCallID)
-        XCTAssertNil(msg.toolCalls)
-        XCTAssertNil(msg.carriesErrorDirection)
+        let message = ChatMessage(role: .system, content: "You are a helpful assistant.")
+        XCTAssertEqual(message.role, .system)
+        XCTAssertEqual(message.content, "You are a helpful assistant.")
+        XCTAssertNil(message.toolCallID)
+        XCTAssertNil(message.toolCalls)
+        XCTAssertNil(message.carriesErrorDirection)
     }
 
     func testChatMessageUserRole() {
-        let msg = ChatMessage(role: .user, content: "Hello!")
-        XCTAssertEqual(msg.role, .user)
-        XCTAssertEqual(msg.content, "Hello!")
+        let message = ChatMessage(role: .user, content: "Hello!")
+        XCTAssertEqual(message.role, .user)
+        XCTAssertEqual(message.content, "Hello!")
     }
 
     func testChatMessageAssistantWithToolCalls() {
         let toolCall = ChatToolCall(id: "tc-1", name: "read_file", argumentsJSON: "{\"path\": \"/tmp/a.txt\"}")
-        let msg = ChatMessage(role: .assistant, content: nil, toolCalls: [toolCall])
-        XCTAssertEqual(msg.role, .assistant)
-        XCTAssertNil(msg.content)
-        XCTAssertEqual(msg.toolCalls?.count, 1)
-        XCTAssertEqual(msg.toolCalls?.first?.name, "read_file")
+        let message = ChatMessage(role: .assistant, content: nil, toolCalls: [toolCall])
+        XCTAssertEqual(message.role, .assistant)
+        XCTAssertNil(message.content)
+        XCTAssertEqual(message.toolCalls?.count, 1)
+        XCTAssertEqual(message.toolCalls?.first?.name, "read_file")
     }
 
     func testChatMessageToolRole() {
-        let msg = ChatMessage(role: .tool, content: "file contents here", toolCallID: "tc-1")
-        XCTAssertEqual(msg.role, .tool)
-        XCTAssertEqual(msg.content, "file contents here")
-        XCTAssertEqual(msg.toolCallID, "tc-1")
+        let message = ChatMessage(role: .tool, content: "file contents here", toolCallID: "tc-1")
+        XCTAssertEqual(message.role, .tool)
+        XCTAssertEqual(message.content, "file contents here")
+        XCTAssertEqual(message.toolCallID, "tc-1")
     }
 
     func testChatMessageToolRoleWithError() {
-        let msg = ChatMessage(role: .tool, content: "Error: file not found", toolCallID: "tc-2", carriesErrorDirection: true)
-        XCTAssertEqual(msg.carriesErrorDirection, true)
+        let message = ChatMessage(role: .tool, content: "Error: file not found", toolCallID: "tc-2", carriesErrorDirection: true)
+        XCTAssertEqual(message.carriesErrorDirection, true)
     }
 
     // MARK: - ChatMessage: Codable Round-Trip
@@ -406,8 +406,8 @@ final class LLMTypesTests: XCTestCase {
 
     func testChatMessageCodingKeysUseSnakeCase() throws {
         let toolCall = ChatToolCall(id: "tc-1", name: "read_file", argumentsJSON: "{}")
-        let msg = ChatMessage(role: .tool, content: "ok", toolCallID: "tc-1", toolCalls: [toolCall], carriesErrorDirection: true)
-        let data = try JSONEncoder().encode(msg)
+        let message = ChatMessage(role: .tool, content: "ok", toolCallID: "tc-1", toolCalls: [toolCall], carriesErrorDirection: true)
+        let data = try JSONEncoder().encode(message)
         let jsonString = String(data: data, encoding: .utf8)!
         XCTAssertTrue(jsonString.contains("\"tool_call_id\""), "Should use snake_case key tool_call_id")
         XCTAssertTrue(jsonString.contains("\"tool_calls\""), "Should use snake_case key tool_calls")
@@ -417,15 +417,15 @@ final class LLMTypesTests: XCTestCase {
     // MARK: - ChatMessage: Hashable
 
     func testChatMessageHashableEquality() {
-        let msg1 = ChatMessage(role: .user, content: "hello")
-        let msg2 = ChatMessage(role: .user, content: "hello")
-        XCTAssertEqual(msg1, msg2)
+        let message1 = ChatMessage(role: .user, content: "hello")
+        let message2 = ChatMessage(role: .user, content: "hello")
+        XCTAssertEqual(message1, message2)
     }
 
     func testChatMessageHashableInequality() {
-        let msg1 = ChatMessage(role: .user, content: "hello")
-        let msg2 = ChatMessage(role: .assistant, content: "hello")
-        XCTAssertNotEqual(msg1, msg2)
+        let message1 = ChatMessage(role: .user, content: "hello")
+        let message2 = ChatMessage(role: .assistant, content: "hello")
+        XCTAssertNotEqual(message1, message2)
     }
 
     // MARK: - ChatToolCall: Init and Properties

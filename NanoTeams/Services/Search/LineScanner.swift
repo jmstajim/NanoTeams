@@ -36,8 +36,8 @@ nonisolated enum LineScanner {
     /// The wraparound trick (`c - 'A' < 26` on unsigned bytes) is branch-free and covers exactly
     /// `0x41...0x5A`; anything below `A` underflows to a large value and fails the test.
     @inline(__always)
-    static func fold(_ c: UInt8) -> UInt8 {
-        (c &- 0x41) < 26 ? c &+ 0x20 : c
+    static func fold(_ byte: UInt8) -> UInt8 {
+        (byte &- 0x41) < 26 ? byte &+ 0x20 : byte
     }
 
     /// A query prepared once per `run()` rather than re-inspected per line.
@@ -81,8 +81,8 @@ nonisolated enum LineScanner {
     /// needles missed ß→`ss` entirely and reported Latin-1 as safe. A 5% gain does not justify a
     /// hand-maintained table whose failure mode is a search silently missing hits.
     @inline(__always)
-    static func leadByteNeedsICU(_ c: UInt8) -> Bool {
-        c >= 0x80
+    static func leadByteNeedsICU(_ byte: UInt8) -> Bool {
+        byte >= 0x80
     }
 
     /// Byte spans of each line, with the separator EXCLUDED from the span.
@@ -112,11 +112,11 @@ nonisolated enum LineScanner {
 
     /// Length in bytes of the UTF-8 scalar starting at `c`, or 0 when `c` cannot start one.
     @inline(__always)
-    private static func utf8SequenceLength(_ c: UInt8) -> Int {
-        if c < 0x80 { return 1 }
-        if c >= 0xC2 && c <= 0xDF { return 2 }
-        if c >= 0xE0 && c <= 0xEF { return 3 }
-        if c >= 0xF0 && c <= 0xF4 { return 4 }
+    private static func utf8SequenceLength(_ byte: UInt8) -> Int {
+        if byte < 0x80 { return 1 }
+        if byte >= 0xC2 && byte <= 0xDF { return 2 }
+        if byte >= 0xE0 && byte <= 0xEF { return 3 }
+        if byte >= 0xF0 && byte <= 0xF4 { return 4 }
         return 0  // continuation byte in lead position, or 0xC0/0xC1/0xF5+ (overlong / out of range)
     }
 
@@ -124,25 +124,41 @@ nonisolated enum LineScanner {
     /// reject overlong encodings and surrogates.
     @inline(__always)
     private static func utf8SequenceIsValid(
-        _ base: UnsafePointer<UInt8>, _ i: Int, _ length: Int
+        _ base: UnsafePointer<UInt8>, at index: Int, length: Int
     ) -> Bool {
-        let c = base[i]
-        let b1 = base[i + 1]
+        let lead = base[index]
+        let second = base[index + 1]
         switch length {
         case 2:
-            return b1 >= 0x80 && b1 <= 0xBF
+            return isContinuationByte(second)
         case 3:
-            let lo: UInt8 = (c == 0xE0) ? 0xA0 : 0x80
-            let hi: UInt8 = (c == 0xED) ? 0x9F : 0xBF   // 0xED: reject UTF-16 surrogates
-            let b2 = base[i + 2]
-            return b1 >= lo && b1 <= hi && b2 >= 0x80 && b2 <= 0xBF
+            return isValid3ByteUTF8(lead: lead, second: second, third: base[index + 2])
         default:
-            let lo: UInt8 = (c == 0xF0) ? 0x90 : 0x80
-            let hi: UInt8 = (c == 0xF4) ? 0x8F : 0xBF   // 0xF4: cap at U+10FFFF
-            let b2 = base[i + 2], b3 = base[i + 3]
-            return b1 >= lo && b1 <= hi
-                && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF
+            return isValid4ByteUTF8(
+                lead: lead, second: second, third: base[index + 2], fourth: base[index + 3])
         }
+    }
+
+    @inline(__always)
+    private static func isContinuationByte(_ byte: UInt8) -> Bool {
+        byte >= 0x80 && byte <= 0xBF
+    }
+
+    @inline(__always)
+    private static func isValid3ByteUTF8(lead: UInt8, second: UInt8, third: UInt8) -> Bool {
+        let lower: UInt8 = (lead == 0xE0) ? 0xA0 : 0x80
+        let upper: UInt8 = (lead == 0xED) ? 0x9F : 0xBF   // 0xED: reject UTF-16 surrogates
+        return second >= lower && second <= upper && isContinuationByte(third)
+    }
+
+    @inline(__always)
+    private static func isValid4ByteUTF8(
+        lead: UInt8, second: UInt8, third: UInt8, fourth: UInt8
+    ) -> Bool {
+        let lower: UInt8 = (lead == 0xF0) ? 0x90 : 0x80
+        let upper: UInt8 = (lead == 0xF4) ? 0x8F : 0xBF   // 0xF4: cap at U+10FFFF
+        return second >= lower && second <= upper
+            && isContinuationByte(third) && isContinuationByte(fourth)
     }
 
     /// Splits `[base, base+count)` into lines using the exact line model of `TextLines`
@@ -158,20 +174,44 @@ nonisolated enum LineScanner {
     /// Multi-byte separators can only begin at 0xC2 / 0xE2, and 0x0A–0x0D never appear as a UTF-8
     /// continuation byte, so no split can land mid-scalar: every span is independently valid UTF-8.
     static func buildIndex(_ base: UnsafePointer<UInt8>, count: Int) -> LineIndex {
-        var index = LineIndex()
-        // ~32 bytes per line is a reasonable guess for source text; over-reserving a little is
-        // far cheaper than repeated growth.
-        let reserve = max(8, count / 32)
-        index.starts.reserveCapacity(reserve)
-        index.ends.reserveCapacity(reserve)
-        index.byteAuthoritative.reserveCapacity(reserve)
+        var builder = LineIndexBuilder(base: base, count: count)
+        builder.scan()
+        return builder.index
+    }
 
+    private struct LineIndexBuilder {
+        let base: UnsafePointer<UInt8>
+        let count: Int
+        var index = LineIndex()
         var lineStart = 0
         var lineByteAuthoritative = true
-        var i = 0
+        var cursor = 0
+
+        init(base: UnsafePointer<UInt8>, count: Int) {
+            self.base = base
+            self.count = count
+            let reserve = max(8, count / 32)
+            index.starts.reserveCapacity(reserve)
+            index.ends.reserveCapacity(reserve)
+            index.byteAuthoritative.reserveCapacity(reserve)
+        }
+
+        mutating func scan() {
+            while cursor < count {
+                let byte = base[cursor]
+                if byte < 0x80 {
+                    consumeASCII(byte)
+                    continue
+                }
+                if !consumeMultibyte(byte) { return }
+            }
+            if lineStart < count {
+                closeLine(contentEnd: count)
+            }
+        }
 
         @inline(__always)
-        func closeLine(contentEnd: Int) {
+        private mutating func closeLine(contentEnd: Int) {
             index.starts.append(Int32(lineStart))
             index.ends.append(Int32(contentEnd))
             index.byteAuthoritative.append(lineByteAuthoritative)
@@ -179,58 +219,46 @@ nonisolated enum LineScanner {
             lineByteAuthoritative = true
         }
 
-        while i < count {
-            let c = base[i]
-            if c < 0x80 {
-                if c >= 0x0A && c <= 0x0D {
-                    // LF / VT / FF / CR, with CRLF (0x0D 0x0A) treated as ONE separator.
-                    closeLine(contentEnd: i)
-                    if c == 0x0D, i + 1 < count, base[i + 1] == 0x0A {
-                        i += 2
-                    } else {
-                        i += 1
-                    }
-                    lineStart = i
-                    continue
-                }
-                i += 1
-                continue
+        @inline(__always)
+        private mutating func consumeASCII(_ byte: UInt8) {
+            guard byte >= 0x0A && byte <= 0x0D else {
+                cursor += 1
+                return
             }
-            // Multi-byte scalar: validate it, classify it, and skip it whole. Advancing by the
-            // full sequence is what keeps `leadByteNeedsICU` off continuation bytes — judging
-            // those would mark every multi-byte scalar as ICU-needing, since 0x80...0xBF falls
-            // outside both safe ranges.
-            let length = utf8SequenceLength(c)
-            guard length >= 2, i + length <= count, utf8SequenceIsValid(base, i, length) else {
+            closeLine(contentEnd: cursor)
+            if byte == 0x0D, cursor + 1 < count, base[cursor + 1] == 0x0A {
+                cursor += 2
+            } else {
+                cursor += 1
+            }
+            lineStart = cursor
+        }
+
+        @inline(__always)
+        private mutating func consumeMultibyte(_ byte: UInt8) -> Bool {
+            let length = utf8SequenceLength(byte)
+            guard length >= 2, cursor + length <= count,
+                  utf8SequenceIsValid(base, at: cursor, length: length) else {
                 index.isValidUTF8 = false
-                return index  // caller treats this as binary; no point indexing further
+                return false
             }
-
-            if length == 2, c == 0xC2, base[i + 1] == 0x85 {
-                // U+0085 NEL
-                closeLine(contentEnd: i)
-                i += 2
-                lineStart = i
-                continue
+            if isUnicodeLineSeparator(lead: byte, at: cursor, length: length) {
+                closeLine(contentEnd: cursor)
+                cursor += length
+                lineStart = cursor
+                return true
             }
-            if length == 3, c == 0xE2, base[i + 1] == 0x80,
-               base[i + 2] == 0xA8 || base[i + 2] == 0xA9 {
-                // U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR
-                closeLine(contentEnd: i)
-                i += 3
-                lineStart = i
-                continue
-            }
-            if leadByteNeedsICU(c) { lineByteAuthoritative = false }
-            i += length
+            if leadByteNeedsICU(byte) { lineByteAuthoritative = false }
+            cursor += length
+            return true
         }
 
-        // Emit final unterminated line only when bytes remain after the last separator
-        // (empty input -> 0 lines; trailing terminator -> no phantom empty line).
-        if lineStart < count {
-            closeLine(contentEnd: count)
+        @inline(__always)
+        private func isUnicodeLineSeparator(lead: UInt8, at offset: Int, length: Int) -> Bool {
+            if length == 2, lead == 0xC2, base[offset + 1] == 0x85 { return true }
+            return length == 3 && lead == 0xE2 && base[offset + 1] == 0x80
+                && (base[offset + 2] == 0xA8 || base[offset + 2] == 0xA9)
         }
-        return index
     }
 
     /// Case-insensitive ASCII substring search over raw bytes, returning the first matching byte

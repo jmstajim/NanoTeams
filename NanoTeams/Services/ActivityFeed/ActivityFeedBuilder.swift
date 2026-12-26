@@ -237,6 +237,26 @@ nonisolated enum ActivityFeedBuilder {
     /// the ConversationLog renderer and the test corpus keep one call shape;
     /// the view model calls `buildTimeline` to also receive the implicit
     /// stream targets and to hand in its per-step caches.
+    /// Bundled inputs shared by `buildTimelineItems` and `buildTimeline`.
+    nonisolated struct TimelineInput {
+        var steps: [StepExecution]
+        var run: Run?
+        var teamRoles: [TeamRoleDefinition] = []
+        var activeTaskID: Int = 0
+        var descendantTasks: [DescendantTask] = []
+        var supervisorBrief: String? = nil
+        var supervisorBriefDate: Date? = nil
+        var supervisorTask: String? = nil
+        var supervisorClippedTexts: [String] = []
+        var supervisorAttachmentPaths: [String] = []
+        var supervisorProjectFolderURL: URL? = nil
+        var supervisorAuthorLabel: String? = nil
+        var stepArtifactContentCache: [String: Set<String>]
+        var debugModeEnabled: Bool
+        var activeQuestions: [SupervisorQuestionInbox.PendingQuestion] = []
+        var activeQuestionsRenderedElsewhere: Bool = true
+    }
+
     static func buildTimelineItems(
         steps: [StepExecution],
         run: Run?,
@@ -257,22 +277,24 @@ nonisolated enum ActivityFeedBuilder {
         isStreaming isStreamingQuery: (UUID) -> Bool
     ) -> [TaggedItem] {
         buildTimeline(
-            steps: steps,
-            run: run,
-            teamRoles: teamRoles,
-            activeTaskID: activeTaskID,
-            descendantTasks: descendantTasks,
-            supervisorBrief: supervisorBrief,
-            supervisorBriefDate: supervisorBriefDate,
-            supervisorTask: supervisorTask,
-            supervisorClippedTexts: supervisorClippedTexts,
-            supervisorAttachmentPaths: supervisorAttachmentPaths,
-            supervisorProjectFolderURL: supervisorProjectFolderURL,
-            supervisorAuthorLabel: supervisorAuthorLabel,
-            stepArtifactContentCache: stepArtifactContentCache,
-            debugModeEnabled: debugModeEnabled,
-            activeQuestions: activeQuestions,
-            activeQuestionsRenderedElsewhere: activeQuestionsRenderedElsewhere,
+            input: TimelineInput(
+                steps: steps,
+                run: run,
+                teamRoles: teamRoles,
+                activeTaskID: activeTaskID,
+                descendantTasks: descendantTasks,
+                supervisorBrief: supervisorBrief,
+                supervisorBriefDate: supervisorBriefDate,
+                supervisorTask: supervisorTask,
+                supervisorClippedTexts: supervisorClippedTexts,
+                supervisorAttachmentPaths: supervisorAttachmentPaths,
+                supervisorProjectFolderURL: supervisorProjectFolderURL,
+                supervisorAuthorLabel: supervisorAuthorLabel,
+                stepArtifactContentCache: stepArtifactContentCache,
+                debugModeEnabled: debugModeEnabled,
+                activeQuestions: activeQuestions,
+                activeQuestionsRenderedElsewhere: activeQuestionsRenderedElsewhere
+            ),
             isStreaming: isStreamingQuery
         ).items
     }
@@ -293,22 +315,7 @@ nonisolated enum ActivityFeedBuilder {
     /// wrapped in closure literals, for the reason the `isStreaming` local
     /// function below exists.
     static func buildTimeline(
-        steps: [StepExecution],
-        run: Run?,
-        teamRoles: [TeamRoleDefinition] = [],
-        activeTaskID: Int = 0,
-        descendantTasks: [DescendantTask] = [],
-        supervisorBrief: String? = nil,
-        supervisorBriefDate: Date? = nil,
-        supervisorTask: String? = nil,
-        supervisorClippedTexts: [String] = [],
-        supervisorAttachmentPaths: [String] = [],
-        supervisorProjectFolderURL: URL? = nil,
-        supervisorAuthorLabel: String? = nil,
-        stepArtifactContentCache: [String: Set<String>],
-        debugModeEnabled: Bool,
-        activeQuestions: [SupervisorQuestionInbox.PendingQuestion] = [],
-        activeQuestionsRenderedElsewhere: Bool = true,
+        input: TimelineInput,
         askIndex: (Int, StepExecution) -> AskCallIndex = { AskCallIndex(toolCalls: $1.toolCalls) },
         escalationThinking: (TaskStepKey, UUID, () -> String?) -> String? = { _, _, compute in compute() },
         isStreaming isStreamingQuery: (UUID) -> Bool
@@ -340,8 +347,8 @@ nonisolated enum ActivityFeedBuilder {
         // carried prose keeps its bubble: the card renders `question` + `thinking`
         // and nothing else, so suppressing it would leave that prose with no
         // surface at all. Each active question decides independently.
-        let suppressedMessageIDs: Set<UUID> = Set(activeQuestions.compactMap { q -> UUID? in
-            guard let paired = q.paired, paired.isFullyRenderedByQuestionCard else { return nil }
+        let suppressedMessageIDs: Set<UUID> = Set(input.activeQuestions.compactMap { question -> UUID? in
+            guard let paired = question.paired, paired.isFullyRenderedByQuestionCard else { return nil }
             return paired.id
         })
 
@@ -349,14 +356,14 @@ nonisolated enum ActivityFeedBuilder {
         emitItems(
             into: &items,
             implicitStreamTargets: &implicitStreamTargets,
-            steps: steps,
-            run: run,
-            teamRoles: teamRoles,
-            originTaskID: activeTaskID,
-            stepArtifactContentCache: stepArtifactContentCache,
-            debugModeEnabled: debugModeEnabled,
+            steps: input.steps,
+            run: input.run,
+            teamRoles: input.teamRoles,
+            originTaskID: input.activeTaskID,
+            stepArtifactContentCache: input.stepArtifactContentCache,
+            debugModeEnabled: input.debugModeEnabled,
             suppressedMessageIDs: suppressedMessageIDs,
-            activeQuestionsRenderedElsewhere: activeQuestionsRenderedElsewhere,
+            activeQuestionsRenderedElsewhere: input.activeQuestionsRenderedElsewhere,
             askIndex: askIndex,
             escalationThinking: escalationThinking,
             isStreaming: isStreaming
@@ -367,7 +374,7 @@ nonisolated enum ActivityFeedBuilder {
         // and supervisor-input notifications; the builder does NOT emit the
         // descendant's supervisor-task brief (would visually duplicate the
         // parent's `delegate_to_team` tool-call card).
-        for descendant in descendantTasks {
+        for descendant in input.descendantTasks {
             emitItems(
                 into: &items,
                 implicitStreamTargets: &implicitStreamTargets,
@@ -375,10 +382,10 @@ nonisolated enum ActivityFeedBuilder {
                 run: descendant.run,
                 teamRoles: descendant.teamRoles,
                 originTaskID: descendant.task.id,
-                stepArtifactContentCache: stepArtifactContentCache,
-                debugModeEnabled: debugModeEnabled,
+                stepArtifactContentCache: input.stepArtifactContentCache,
+                debugModeEnabled: input.debugModeEnabled,
                 suppressedMessageIDs: suppressedMessageIDs,
-                activeQuestionsRenderedElsewhere: activeQuestionsRenderedElsewhere,
+                activeQuestionsRenderedElsewhere: input.activeQuestionsRenderedElsewhere,
                 askIndex: askIndex,
                 escalationThinking: escalationThinking,
                 isStreaming: isStreaming
@@ -387,28 +394,17 @@ nonisolated enum ActivityFeedBuilder {
 
         // Supervisor task (always first — task.createdAt predates any step execution).
         // Only emitted for the ACTIVE task; descendants don't get their own card.
-        if let brief = supervisorBrief,
-           !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let date = supervisorBriefDate {
-            // Strip embedded file/clip sections from display text (content is inline for LLM only)
-            let rawTask = supervisorTask ?? brief
-            let stripped = stripAttachedFiles(from: rawTask)
-            let displayTask = stripped.text ?? rawTask
-            // Merge clip/attachment paths from both the stripped text and the structured fields
-            let allClips = supervisorClippedTexts.isEmpty ? stripped.clippedTexts : supervisorClippedTexts
-            let allPaths = supervisorAttachmentPaths.isEmpty ? stripped.paths : supervisorAttachmentPaths
-            let trimmedAuthor = supervisorAuthorLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            items.append(.supervisorTask(
-                brief: brief,
-                taskCreatedAt: date,
-                supervisorTask: displayTask,
-                clippedTexts: allClips,
-                attachmentPaths: allPaths,
-                workFolderURL: supervisorProjectFolderURL,
-                originTaskID: activeTaskID,
-                authorLabel: (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
-            ))
-        }
+        appendSupervisorTaskIfPresent(
+            brief: input.supervisorBrief,
+            date: input.supervisorBriefDate,
+            supervisorTask: input.supervisorTask,
+            clippedTexts: input.supervisorClippedTexts,
+            attachmentPaths: input.supervisorAttachmentPaths,
+            workFolderURL: input.supervisorProjectFolderURL,
+            activeTaskID: input.activeTaskID,
+            authorLabel: input.supervisorAuthorLabel,
+            into: &items
+        )
 
         // Two-key sort: (pinnedToEnd ascending, createdAt ascending). The active
         // task's streaming preview bubbles pin to the bottom of the feed even when
@@ -438,7 +434,7 @@ nonisolated enum ActivityFeedBuilder {
         // because "identical by construction" is an argument and a pin is a
         // mechanism.
         let sorted = zip(items, items.map {
-            $0.isStreamingItem(isStreaming: isStreaming) && $0.originTaskID == activeTaskID
+            $0.isStreamingItem(isStreaming: isStreaming) && $0.originTaskID == input.activeTaskID
         })
         .sorted { lhs, rhs in
             if lhs.1 != rhs.1 { return !lhs.1 }
@@ -448,9 +444,9 @@ nonisolated enum ActivityFeedBuilder {
 
         // Index descendants by task ID for boundary annotation lookups.
         var descendantsByID: [Int: DescendantTask] = [:]
-        for d in descendantTasks { descendantsByID[d.task.id] = d }
+        for descendant in input.descendantTasks { descendantsByID[descendant.task.id] = descendant }
         return TimelineBuild(
-            items: annotate(sorted, activeTaskID: activeTaskID, descendantsByID: descendantsByID),
+            items: annotate(sorted, activeTaskID: input.activeTaskID, descendantsByID: descendantsByID),
             implicitStreamTargetIDs: implicitStreamTargets
         )
     }
@@ -496,233 +492,312 @@ nonisolated enum ActivityFeedBuilder {
         escalationThinking: (TaskStepKey, UUID, () -> String?) -> String?,
         isStreaming: (UUID) -> Bool
     ) {
-        var aux: [StepFeedAux] = []
-        aux.reserveCapacity(steps.count)
+        var auxEntries: [StepFeedAux] = []
+        auxEntries.reserveCapacity(steps.count)
 
-        // Step messages, tool calls, and artifacts
         for step in steps {
-            let role = step.role
-            // nil = cache not loaded yet → don't filter (messages stay visible until cache ready)
-            let artifactContents: Set<String> = debugModeEnabled ? [] : (stepArtifactContentCache[step.id] ?? [])
-
-            // Pairing-aware `.supervisorAnswer` suppression. The first
-            // `parkedAsks.count` answer messages (conversation order — the SAME index
-            // rule the answered-notification loop below uses, so the two surfaces
-            // can't disagree) pair with the calls that PARKED the step — a refused
-            // ask asked nothing (`StepToolCall.isRefusedAsk`) — and render
-            // inside their Q&A cards. The escalation card (no parked ask — drift
-            // caps / loop parks; Autovisor idle parks render directly as Supervisor
-            // bubbles) owns at most the LATEST answer, and only
-            // while its gate holds (`escalationCard(for:hasParkedAsk:ownedElsewhere:)`). Every
-            // OTHER answer is UNPAIRED and falls through to a durable Supervisor
-            // bubble — without this, a re-park clearing `step.supervisorAnswer`
-            // (single-slot) made the user's answer vanish from the feed entirely,
-            // even though the LLM had already consumed it.
-            //
-            // One per-step auxiliary, derived here and read by the second loop
-            // through `aux`. This used to be separate passes per step per rebuild
-            // over `toolCalls` / `llmConversation` — a `count`, a `filter`, two
-            // `contains`, two `last(where:)` and two gated `.supervisorAnswer`
-            // filters — plus three `hasActiveSupervisorInput` evaluations (an O(1)
-            // flag check that walks the conversation tail only when the trailing
-            // call is an ask), on receivers with no ceiling
-            // (`LLMConstants.maxToolIterations == 0`) and on the feed's 50 ms
-            // streaming cadence. Now: one `toolCalls` pass (or none, when the
-            // caller's cache already describes the array) and the ONE conversation
-            // walk below that emits the bubbles anyway.
-            let asks = askIndex(originTaskID, step)
-            // Refusals are read off the LIVE array, never from the cache: a call is appended
-            // before it runs and its `isError` lands with the result.
-            let parkedAsks = asks.parkedPositions(in: step.toolCalls)
-            // Suppression needs BOTH halves: the question is live, AND some other surface
-            // is rendering it. The second half is not a given — the docked composer is
-            // hidden for a closed task, a historical run and a read-only board, and
-            // suppressing there deletes the last question from the record with nothing
-            // left to show it. `activeQuestions` is already emptied for those cases (it
-            // feeds `suppressedMessageIDs`), so the bubble half was gated and the CARD
-            // half was not; this is the missing half of the same gate.
-            let questionOwnedElsewhere =
-                activeQuestionsRenderedElsewhere && step.hasActiveSupervisorInput
-            let card = Self.escalationCard(
-                for: step, hasParkedAsk: !parkedAsks.isEmpty, ownedElsewhere: questionOwnedElsewhere)
-            let cardOwnedAnswerID = card?.answerMessage?.id
-            var answerIndices: [Int] = []
-
-            // Implicit stream target: the ONE message a `.running` step streams
-            // into — its latest VISIBLE turn by `createdAt`. Strict `>` keeps the
-            // FIRST maximum; `max(by: createdAt)` and not `last`, because
-            // `commitStreamingContent` re-stamps a committed turn forward and a
-            // tool turn can carry a later timestamp than the assistant turn that
-            // produced it. Folded into this walk — the walk that emits the very
-            // bubbles the pill decorates — so the set and the items can never
-            // describe different steps. The verbatim law survives as the oracle
-            // in `TeamActivityFeedImplicitStreamTargetTests`.
-            let trackImplicitTarget = step.status == .running
-            var latestVisible: LLMMessage?
-            let pendingRevisionRaw = step.revisionComment.map(MessageSourceContext.rawFeedback)
-            var hasRecordedPendingRevisionFeedback = false
-            var lastUtteranceItemIndex: Int?
-
-            for (position, msg) in step.llmConversation.enumerated() {
-                if let pendingRevisionRaw,
-                   msg.sourceContext == .supervisorFeedback,
-                   msg.displayContent == pendingRevisionRaw {
-                    hasRecordedPendingRevisionFeedback = true
-                }
-                // Answer pairing runs over the FULL conversation, before the visible-role guard,
-                // gated on BOTH position and chronology (`msg.createdAt > call.createdAt`,
-                // matching `StepExecution.activeAskCall`). A resolving message written BEFORE
-                // the next parked ask (e.g. a legacy persisted `wait_for_events` `.supervisorAnswer`
-                // or a pre-ask / interleaved escalation answer) cannot answer a question that had
-                // not been asked yet, so it stays unpaired as a durable Supervisor bubble instead
-                // of stealing the later ask's slot. Widened to every `resolvesSupervisorAsk`
-                // context so the `[ Ask as form ]` directive consumes its own park rather than
-                // shifting park k+1 onto park k.
-                var isPairedAnswer = false
-                if msg.sourceContext?.resolvesSupervisorAsk == true,
-                   answerIndices.count < parkedAsks.count,
-                   msg.createdAt > step.toolCalls[parkedAsks[answerIndices.count]].createdAt {
-                    isPairedAnswer = true
-                    answerIndices.append(position)
-                }
-                // `.system` turns are the prompt the app built — except a notice the app wrote for
-                // the PERSON (`.personNotice`: the pre-flight's "LLM server (…) unavailable"), which
-                // is persisted as `.system` and drawn as a one-line notice row.
-                guard msg.role != .tool,
-                      msg.role != .system || msg.sourceContext == .personNotice
-                else { continue }
-                if trackImplicitTarget {
-                    #if DEBUG
-                    ImplicitStreamTargetProbe.noteExamined()
-                    #endif
-                    if latestVisible == nil || msg.createdAt > latestVisible!.createdAt {
-                        latestVisible = msg
-                    }
-                }
-                let hasThinking = msg.thinking.map {
-                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                } ?? false
-                let isActivelyStreaming = isStreaming(msg.id)
-                if msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && !hasThinking && !isActivelyStreaming
-                {
-                    continue
-                }
-                if !debugModeEnabled && msg.role == .user {
-                    if msg.sourceRole == nil && msg.sourceContext == nil { continue }
-                    // `.supervisorAnswer` by NAME, not `resolvesSupervisorAsk`: a card
-                    // absorbs what the SUPERVISOR said, and the `[ Ask as form ]` directive
-                    // exists to be its own `# system: form request` row — the card for the
-                    // park it resolved is not drawn at all (see the notification loop below).
-                    if msg.sourceContext == .supervisorAnswer,
-                       isPairedAnswer || msg.id == cardOwnedAnswerID {
-                        continue  // rendered inside its ask card / the escalation Q&A card
-                    }
-                }
-                // `artifactContents.isEmpty` FIRST: `Set.contains` hashes the whole
-                // message body, so without this the rebuild re-hashed every message of
-                // every step on every appended turn — for a set that is empty on any step
-                // that produced no artifact.
-                if !debugModeEnabled && !artifactContents.isEmpty && !msg.content.isEmpty
-                    && artifactContents.contains(msg.content) && !hasThinking
-                {
-                    continue
-                }
-                // Drop ghost `.supervisorMessage` turns that resolve to
-                // nothing after attribution-prefix strip + marker strip.
-                // Streaming turns are exempt — the indicator row needs
-                // the bubble alive even before first delta lands.
-                if !isActivelyStreaming && shouldSuppressEmptySupervisorMessage(msg) {
-                    continue
-                }
-                // Suppress the assistant turn paired with an active `ask_supervisor`
-                // — but only when the composer's question card renders everything
-                // that turn had to say (see `isFullyRenderedByQuestionCard`, applied
-                // when `suppressedMessageIDs` is built). A turn carrying prose is
-                // never in the set: the card has rendered no body since `cfe23f5b`,
-                // so this bubble is that prose's only surface. Once `supervisorAnswer`
-                // is set, the id drops out of the set and a suppressed bubble
-                // reappears as history. Streaming exemption: while the preview is
-                // live the user is watching the response come in; the composer chip
-                // only takes over after commit. See plan `replied-structured-petal.md`.
-                if !isActivelyStreaming && suppressedMessageIDs.contains(msg.id) {
-                    continue
-                }
-                let displayRole = msg.sourceRole
-                    ?? (msg.sourceContext?.rendersAsSupervisorUtterance == true ? .supervisor : role)
-                if msg.sourceContext?.rendersAsSupervisorUtterance == true {
-                    lastUtteranceItemIndex = items.count
-                }
-                items.append(.llmMessage(message: msg, role: displayRole, stepID: step.id, originTaskID: originTaskID))
-            }
-            if let idx = lastUtteranceItemIndex,
-               !step.needsSupervisorInput,
-               !step.supervisorAnswerAttachmentPaths.isEmpty,
-               step.supervisorQuestion?.trimmingCharacters(in: .whitespacesAndNewlines)
-               == AutovisorConstants.idleParkQuestion {
-                items[idx] = Self.mergingIdleParkAttachmentPaths(
-                    into: items[idx],
-                    structuredPaths: step.supervisorAnswerAttachmentPaths
-                )
-            }
-            if trackImplicitTarget, let id = latestVisible?.id {
-                implicitStreamTargets.insert(id)
-            }
-            // A revision the person did not write is shown before the step re-enters with it —
-            // an external agent's (signed) or the built-in Autovisor's (`auto`, DEBTS D-M15).
-            let pendingRevisionAuthor = step.revisionCommentAuthor?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let signedPendingRevision = pendingRevisionAuthor?.isEmpty == false
-            if let pendingRevisionRaw,
-               !pendingRevisionRaw.isEmpty,
-               signedPendingRevision || step.revisionCommentIsFromAutomatedSupervisor == true,
-               !hasRecordedPendingRevisionFeedback {
-                let pendingFeedbackMessage = LLMMessage(
-                    id: Self.deterministicPendingFeedbackID(for: step.id),
-                    createdAt: step.updatedAt,
-                    role: .user,
-                    content: MessageSourceContext.supervisorFeedbackPrefix + pendingRevisionRaw,
-                    sourceRole: .supervisor,
-                    sourceContext: .supervisorFeedback,
-                    authorLabel: signedPendingRevision ? pendingRevisionAuthor : nil,
-                    isFromAutomatedSupervisor: true
-                )
-                items.append(.llmMessage(
-                    message: pendingFeedbackMessage,
-                    role: .supervisor,
-                    stepID: step.id,
-                    originTaskID: originTaskID
-                ))
-            }
-
-            for call in step.toolCalls {
-                items.append(.toolCall(call: call, role: role, stepID: step.id, originTaskID: originTaskID))
-            }
-
-            for artifact in step.artifacts {
-                items.append(.artifact(artifact: artifact, role: role, stepID: step.id, originTaskID: originTaskID))
-            }
-
-            aux.append(StepFeedAux(
-                parkedAsks: parkedAsks, answerIndices: answerIndices, card: card,
-                ownedElsewhere: questionOwnedElsewhere))
+            let aux = emitStepItems(
+                for: step,
+                into: &items,
+                implicitStreamTargets: &implicitStreamTargets,
+                originTaskID: originTaskID,
+                stepArtifactContentCache: stepArtifactContentCache,
+                debugModeEnabled: debugModeEnabled,
+                suppressedMessageIDs: suppressedMessageIDs,
+                activeQuestionsRenderedElsewhere: activeQuestionsRenderedElsewhere,
+                askIndex: askIndex,
+                isStreaming: isStreaming
+            )
+            auxEntries.append(aux)
         }
 
-        // Meeting messages
+        emitRunOverlays(
+            run: run,
+            teamRoles: teamRoles,
+            originTaskID: originTaskID,
+            into: &items
+        )
+
+        for (stepIndex, step) in steps.enumerated() {
+            emitStepNotifications(
+                for: step,
+                aux: auxEntries[stepIndex],
+                originTaskID: originTaskID,
+                into: &items,
+                escalationThinking: escalationThinking
+            )
+        }
+    }
+
+    private static func emitStepItems(
+        for step: StepExecution,
+        into items: inout [TeamActivityTimelineItem],
+        implicitStreamTargets: inout Set<UUID>,
+        originTaskID: Int,
+        stepArtifactContentCache: [String: Set<String>],
+        debugModeEnabled: Bool,
+        suppressedMessageIDs: Set<UUID>,
+        activeQuestionsRenderedElsewhere: Bool,
+        askIndex: (Int, StepExecution) -> AskCallIndex,
+        isStreaming: (UUID) -> Bool
+    ) -> StepFeedAux {
+        let role = step.role
+        let artifactContents: Set<String> = debugModeEnabled ? [] : (stepArtifactContentCache[step.id] ?? [])
+        let asks = askIndex(originTaskID, step)
+        let parkedAsks = asks.parkedPositions(in: step.toolCalls)
+        let questionOwnedElsewhere = activeQuestionsRenderedElsewhere && step.hasActiveSupervisorInput
+        let card = Self.escalationCard(
+            for: step, hasParkedAsk: !parkedAsks.isEmpty, ownedElsewhere: questionOwnedElsewhere)
+        let pendingRevisionRaw = step.revisionComment.map(MessageSourceContext.rawFeedback)
+
+        let walkResult = emitConversationMessages(
+            for: step,
+            parkedAsks: parkedAsks,
+            cardOwnedAnswerID: card?.answerMessage?.id,
+            artifactContents: artifactContents,
+            debugModeEnabled: debugModeEnabled,
+            suppressedMessageIDs: suppressedMessageIDs,
+            pendingRevisionRaw: pendingRevisionRaw,
+            originTaskID: originTaskID,
+            into: &items,
+            isStreaming: isStreaming
+        )
+        mergeIdleParkPathsIfNeeded(
+            for: step,
+            lastUtteranceItemIndex: walkResult.lastUtteranceItemIndex,
+            into: &items
+        )
+        if let latestID = walkResult.latestVisibleID {
+            implicitStreamTargets.insert(latestID)
+        }
+        appendPendingRevisionFeedbackIfNeeded(
+            for: step,
+            pendingRevisionRaw: pendingRevisionRaw,
+            hasRecordedPendingRevisionFeedback: walkResult.hasRecordedPendingRevisionFeedback,
+            originTaskID: originTaskID,
+            into: &items
+        )
+        for call in step.toolCalls {
+            items.append(.toolCall(call: call, role: role, stepID: step.id, originTaskID: originTaskID))
+        }
+        for artifact in step.artifacts {
+            items.append(.artifact(artifact: artifact, role: role, stepID: step.id, originTaskID: originTaskID))
+        }
+        return StepFeedAux(
+            parkedAsks: parkedAsks,
+            answerIndices: walkResult.answerIndices,
+            card: card,
+            ownedElsewhere: questionOwnedElsewhere
+        )
+    }
+
+    private struct ConversationWalkResult {
+        var answerIndices: [Int] = []
+        var latestVisibleID: UUID?
+        var hasRecordedPendingRevisionFeedback = false
+        var lastUtteranceItemIndex: Int?
+    }
+
+    private static func emitConversationMessages(
+        for step: StepExecution,
+        parkedAsks: [Int],
+        cardOwnedAnswerID: UUID?,
+        artifactContents: Set<String>,
+        debugModeEnabled: Bool,
+        suppressedMessageIDs: Set<UUID>,
+        pendingRevisionRaw: String?,
+        originTaskID: Int,
+        into items: inout [TeamActivityTimelineItem],
+        isStreaming: (UUID) -> Bool
+    ) -> ConversationWalkResult {
+        var result = ConversationWalkResult()
+        let trackImplicitTarget = step.status == .running
+        var latestVisible: LLMMessage?
+
+        for (position, message) in step.llmConversation.enumerated() {
+            if isPendingRevisionFeedback(message, pendingRevisionRaw: pendingRevisionRaw) {
+                result.hasRecordedPendingRevisionFeedback = true
+            }
+            let isPairedAnswer = pairSupervisorAnswer(
+                message,
+                position: position,
+                parkedAsks: parkedAsks,
+                toolCalls: step.toolCalls,
+                answerIndices: &result.answerIndices
+            )
+            guard message.role != .tool,
+                  message.role != .system || message.sourceContext == .personNotice
+            else { continue }
+            if trackImplicitTarget {
+                latestVisible = pickLatestVisible(message, current: latestVisible)
+            }
+            let isActivelyStreaming = isStreaming(message.id)
+            if shouldSkipVisibleMessage(
+                message,
+                isPairedAnswer: isPairedAnswer,
+                cardOwnedAnswerID: cardOwnedAnswerID,
+                artifactContents: artifactContents,
+                debugModeEnabled: debugModeEnabled,
+                suppressedMessageIDs: suppressedMessageIDs,
+                isActivelyStreaming: isActivelyStreaming
+            ) {
+                continue
+            }
+            let isSupervisorUtterance = message.sourceContext?.rendersAsSupervisorUtterance == true
+            let displayRole = message.sourceRole ?? (isSupervisorUtterance ? .supervisor : step.role)
+            if isSupervisorUtterance {
+                result.lastUtteranceItemIndex = items.count
+            }
+            items.append(.llmMessage(message: message, role: displayRole, stepID: step.id, originTaskID: originTaskID))
+        }
+        result.latestVisibleID = latestVisible?.id
+        return result
+    }
+
+    private static func isPendingRevisionFeedback(_ message: LLMMessage, pendingRevisionRaw: String?) -> Bool {
+        guard let pendingRevisionRaw else { return false }
+        return message.sourceContext == .supervisorFeedback && message.displayContent == pendingRevisionRaw
+    }
+
+    private static func pairSupervisorAnswer(
+        _ message: LLMMessage,
+        position: Int,
+        parkedAsks: [Int],
+        toolCalls: [StepToolCall],
+        answerIndices: inout [Int]
+    ) -> Bool {
+        guard message.sourceContext?.resolvesSupervisorAsk == true,
+              answerIndices.count < parkedAsks.count,
+              message.createdAt > toolCalls[parkedAsks[answerIndices.count]].createdAt
+        else { return false }
+        answerIndices.append(position)
+        return true
+    }
+
+    private static func pickLatestVisible(_ candidate: LLMMessage, current: LLMMessage?) -> LLMMessage {
+        #if DEBUG
+        ImplicitStreamTargetProbe.noteExamined()
+        #endif
+        guard let current else { return candidate }
+        return candidate.createdAt > current.createdAt ? candidate : current
+    }
+
+    private static func shouldSkipVisibleMessage(
+        _ message: LLMMessage,
+        isPairedAnswer: Bool,
+        cardOwnedAnswerID: UUID?,
+        artifactContents: Set<String>,
+        debugModeEnabled: Bool,
+        suppressedMessageIDs: Set<UUID>,
+        isActivelyStreaming: Bool
+    ) -> Bool {
+        let hasThinking = hasNonEmptyThinking(message)
+        if isEmptyVisibleMessage(message, hasThinking: hasThinking, isActivelyStreaming: isActivelyStreaming) {
+            return true
+        }
+        if isHiddenUserMessage(message, debugModeEnabled: debugModeEnabled, isPairedAnswer: isPairedAnswer, cardOwnedAnswerID: cardOwnedAnswerID) {
+            return true
+        }
+        if isHiddenArtifactEcho(message, artifactContents: artifactContents, debugModeEnabled: debugModeEnabled, hasThinking: hasThinking) {
+            return true
+        }
+        guard !isActivelyStreaming else { return false }
+        return shouldSuppressEmptySupervisorMessage(message) || suppressedMessageIDs.contains(message.id)
+    }
+
+    private static func hasNonEmptyThinking(_ message: LLMMessage) -> Bool {
+        message.thinking.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+    }
+
+    private static func isEmptyVisibleMessage(_ message: LLMMessage, hasThinking: Bool, isActivelyStreaming: Bool) -> Bool {
+        message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasThinking && !isActivelyStreaming
+    }
+
+    private static func isHiddenArtifactEcho(
+        _ message: LLMMessage,
+        artifactContents: Set<String>,
+        debugModeEnabled: Bool,
+        hasThinking: Bool
+    ) -> Bool {
+        !debugModeEnabled && !hasThinking && !message.content.isEmpty && artifactContents.contains(message.content)
+    }
+
+    private static func isHiddenUserMessage(
+        _ message: LLMMessage,
+        debugModeEnabled: Bool,
+        isPairedAnswer: Bool,
+        cardOwnedAnswerID: UUID?
+    ) -> Bool {
+        guard !debugModeEnabled && message.role == .user else { return false }
+        if message.sourceRole == nil && message.sourceContext == nil { return true }
+        return message.sourceContext == .supervisorAnswer && (isPairedAnswer || message.id == cardOwnedAnswerID)
+    }
+
+    private static func mergeIdleParkPathsIfNeeded(
+        for step: StepExecution,
+        lastUtteranceItemIndex: Int?,
+        into items: inout [TeamActivityTimelineItem]
+    ) {
+        guard let index = lastUtteranceItemIndex,
+              !step.needsSupervisorInput,
+              !step.supervisorAnswerAttachmentPaths.isEmpty,
+              step.supervisorQuestion?.trimmingCharacters(in: .whitespacesAndNewlines)
+              == AutovisorConstants.idleParkQuestion
+        else { return }
+        items[index] = Self.mergingIdleParkAttachmentPaths(
+            into: items[index],
+            structuredPaths: step.supervisorAnswerAttachmentPaths
+        )
+    }
+
+    private static func appendPendingRevisionFeedbackIfNeeded(
+        for step: StepExecution,
+        pendingRevisionRaw: String?,
+        hasRecordedPendingRevisionFeedback: Bool,
+        originTaskID: Int,
+        into items: inout [TeamActivityTimelineItem]
+    ) {
+        let pendingRevisionAuthor = step.revisionCommentAuthor?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let signedPendingRevision = pendingRevisionAuthor?.isEmpty == false
+        guard let pendingRevisionRaw,
+              !pendingRevisionRaw.isEmpty,
+              signedPendingRevision || step.revisionCommentIsFromAutomatedSupervisor == true,
+              !hasRecordedPendingRevisionFeedback
+        else { return }
+        let pendingFeedbackMessage = LLMMessage(
+            id: Self.deterministicPendingFeedbackID(for: step.id),
+            createdAt: step.updatedAt,
+            role: .user,
+            content: MessageSourceContext.supervisorFeedbackPrefix + pendingRevisionRaw,
+            sourceRole: .supervisor,
+            sourceContext: .supervisorFeedback,
+            authorLabel: signedPendingRevision ? pendingRevisionAuthor : nil,
+            isFromAutomatedSupervisor: true
+        )
+        items.append(.llmMessage(
+            message: pendingFeedbackMessage,
+            role: .supervisor,
+            stepID: step.id,
+            originTaskID: originTaskID
+        ))
+    }
+
+    private static func emitRunOverlays(
+        run: Run?,
+        teamRoles: [TeamRoleDefinition],
+        originTaskID: Int,
+        into items: inout [TeamActivityTimelineItem]
+    ) {
         for meeting in run?.meetings ?? [] {
-            for msg in meeting.messages {
-                items.append(.meetingMessage(message: msg, meetingTopic: meeting.topic, originTaskID: originTaskID))
+            for message in meeting.messages {
+                items.append(.meetingMessage(message: message, meetingTopic: meeting.topic, originTaskID: originTaskID))
             }
         }
-
-        // Change requests
         for cr in run?.changeRequests ?? [] {
             let targetName = teamRoles.roleName(for: cr.targetRoleID)
             items.append(.changeRequest(request: cr, targetRoleName: targetName, originTaskID: originTaskID))
         }
-
-        // Supervisor timeline events an automated Supervisor wrote (<agent> accepted / closed /
-        // paused / resumed); the person's own Pause and Resume are not drawn.
         for event in run?.supervisorEvents ?? [] where event.isDrawnInTheFeed {
             let roleName = event.roleID.map { teamRoles.roleName(for: $0) }
             items.append(.notification(
@@ -733,209 +808,161 @@ nonisolated enum ActivityFeedBuilder {
                 originTaskID: originTaskID
             ))
         }
+    }
 
-        // Answered supervisor-input notifications. Active / in-flight questions
-        // (including the multi-round race where `step.supervisorAnswer` is
-        // stale from a previous round) are owned by the docked composer and
-        // skipped here. `StepExecution.hasActiveSupervisorInput` is the shared predicate.
-        for (stepIndex, step) in steps.enumerated() {
-            // Everything derived in the first loop, read back by POSITION (the id
-            // repeats across descendants). The INDEX pairing between the PARK
-            // positions and the answer positions is load-bearing (see the note
-            // above `asks` in the first loop): answer k pairs with park k, and
-            // narrowing either array would silently re-pair them — which is exactly
-            // what a refused ask counted as a park did (MeditationApp task 52 run 9,
-            // 2026-09-11: the answer landed on the refused plain ask and every
-            // refused form drew an "asked … (answered)" card).
-            let a = aux[stepIndex]
-            let questionOwnedElsewhere = a.ownedElsewhere
-
-            // Built LAZILY — only a step that actually renders an ask card pays
-            // the O(k log k) build; steps with no ask calls pay nothing, exactly
-            // as the per-call reverse scans this replaces cost nothing there.
-            var thinkingResolver: ThinkingResolver?
-
-            for (index, position) in a.parkedAsks.enumerated() {
-                let call = step.toolCalls[position]
-                assert(call.isSupervisorAsk && !call.isRefusedAsk,
-                       "AskCallIndex describes a different array — a `toolCalls` writer broke the closed set")
-                let isLast = index == a.parkedAsks.count - 1
-                if isLast && questionOwnedElsewhere { continue }
-
-                // A park the `[ Ask as form ]` directive resolved draws NO Q&A card. The
-                // `$ ask_supervisor` row plus the `# system: form request` row that follows
-                // it IS the record, and a card here would re-render the directive as the
-                // Supervisor's checkmarked reply — the attribution the context exists to
-                // undo. Read off the RESOLVING MESSAGE, never off the step: the step keeps
-                // only the latest resolution and these cards are per park, so a step field
-                // would blank every earlier answered card on a step that was later sent back
-                // to ask as a form.
-                if index < a.answerIndices.count,
-                   step.llmConversation[a.answerIndices[index]].sourceContext
-                   == .questionnaireRequest
-                {
-                    continue
-                }
-
-                let question: String
-                if let parsed = call.parsedSupervisorQuestion {
-                    question = parsed
-                } else if isLast {
-                    question = step.supervisorQuestion
-                        .flatMap { StepToolCall.parseSupervisorQuestion(from: $0) }
-                        ?? step.supervisorQuestion ?? "?"
-                } else {
-                    question = "?"
-                }
-
-                let rawAnswer: String?
-                let answerAuthor: String?
-                // Who answered THIS park — read off its own answer turn (DEBTS D-M15). The step's
-                // flag describes only the latest answer; the turn-less arms below are the only
-                // ones left with nothing better to read.
-                let wasAutoAnswered: Bool
-                if index < a.answerIndices.count {
-                    let answerTurn = step.llmConversation[a.answerIndices[index]]
-                    let content = answerTurn.content
-                    let prefix = MessageSourceContext.supervisorAnswerPrefix
-                    rawAnswer = content.hasPrefix(prefix)
-                        ? String(content.dropFirst(prefix.count))
-                        : content
-                    answerAuthor = answerTurn.authorLabel ?? (isLast ? step.supervisorAnswerAuthor : nil)
-                    wasAutoAnswered = step.supervisorTurnWasAutomated(answerTurn)
-                } else if isLast {
-                    rawAnswer = step.supervisorAnswer
-                    answerAuthor = step.supervisorAnswerAuthor
-                    wasAutoAnswered = step.supervisorAnswerWasAuto
-                } else {
-                    rawAnswer = "(answered)"
-                    answerAuthor = nil
-                    wasAutoAnswered = step.supervisorAnswerWasAuto
-                }
-
-                if thinkingResolver == nil {
-                    thinkingResolver = ThinkingResolver(conversation: step.llmConversation)
-                }
-                let thinking = thinkingResolver?.thinking(atOrBefore: call.createdAt)
-
-                // Use answer timestamp (when Supervisor responded), fall back to call timestamp
-                let answerTimestamp = index < a.answerIndices.count
-                    ? step.llmConversation[a.answerIndices[index]].createdAt
-                    : call.createdAt
-
-                // The questionnaire belongs to the TRAILING ask or to no card at all. `step`
-                // stores one — the latest park's — so attaching it to every ask card would draw
-                // a form over an earlier plain question the role asked and the Supervisor
-                // answered in prose.
-                //
-                // The discriminator is the step HOLDING a questionnaire, deliberately not the
-                // trailing call's NAME. One park can be raised by several calls in one batch:
-                // `accumulateSupervisorQuestion` folds a plain `ask_supervisor` emitted beside
-                // a form into the SAME `SupervisorInquiry` as a free-text question, so the
-                // trailing call is then named `ask_supervisor` while the park it belongs to is
-                // a questionnaire — and a name check drops the whole form from the feed and
-                // the audit log. Every park with no form clears the field
-                // (`setNeedsSupervisorInput` assigns rather than writes conditionally), which
-                // is what makes non-nil mean "this park".
-                let answeredInquiry = isLast
-                    ? step.supervisorInquiry.map {
-                        AnsweredInquiry(inquiry: $0, answer: step.supervisorInquiryAnswer)
-                    }
-                    : nil
-
-                appendSupervisorInputNotification(
-                    into: &items,
-                    step: step,
-                    rawAnswer: rawAnswer,
-                    question: question,
-                    toolCallID: call.id,
-                    thinking: thinking,
-                    timestamp: answerTimestamp,
-                    mergeStructuredAttachmentPaths: isLast,
-                    answeredInquiry: answeredInquiry,
-                    answerAuthor: answerAuthor,
-                    wasAutoAnswered: wasAutoAnswered,
-                    originTaskID: originTaskID
-                )
-            }
-
-            // Escalation-path answered Q&A: `setNeedsSupervisorInput` from a
-            // drift / refusal-loop / parse-failure / thinking-loop cap writes
-            // `supervisorQuestion` + flag-true WITHOUT appending an
-            // `ask_supervisor` tool call, then `answerSupervisorQuestion` writes
-            // `supervisorAnswer` + flips the flag to false. Without this
-            // synthesized notification, the answered Q&A would vanish from feed
-            // history (the inner loop above iterates the ask positions, which are
-            // empty for the escalation path). Active state is owned by
-            // `SupervisorQuestionInbox.pending` (composer chip), so we only emit
-            // history once the step is no longer active.
-            //
-            // Gate + answer message come from `escalationCard(for:hasParkedAsk:ownedElsewhere:)`
-            // — the SAME value the message loop's bubble suppression consulted (via
-            // `aux`), so the card and the durable answer bubble can never both
-            // render (or both drop). Once a re-park clears `supervisorAnswer`, the
-            // helper returns nil: this card yields and the answer survives as a
-            // Supervisor bubble.
-            if let card = a.card {
-                // Latest answer turn = the stable anchor for sort position, item
-                // identity, AND the thinking bound. `step.updatedAt` is re-stamped
-                // by every later mutation (tool calls, messages), which made the
-                // card drift below items that happened AFTER the answer; a fresh
-                // UUID() per rebuild broke item identity + the supervisorThinking
-                // window dedup; an unbounded thinking lookup re-bound the card's
-                // "Thinking" row to post-answer reasoning as the step kept running.
-                // The `??` arms are reachable only for task.json persisted before
-                // `StepMessagingService.answerSupervisorQuestion` started appending
-                // the `.supervisorAnswer` message in the same mutation that sets
-                // `supervisorAnswer` — every live escalation-path writer routes
-                // through it, so legacy data keeps the old behavior and new data
-                // never hits the fallback.
-                //
-                // With an answer turn the resolved thinking is handed to the
-                // caller's `escalationThinking` memo under (step, answer id): the
-                // candidates at or before the answer are frozen once it exists (see
-                // `ThinkingResolver`), so the value cannot change until a NEW answer
-                // changes the key. The legacy nil-answer arm is never memoized —
-                // its anchor moves with `updatedAt`.
-                let answerMsg = card.answerMessage
-                let anchor = answerMsg?.createdAt ?? step.updatedAt
-                let thinking: String?
-                if let answerMsg {
-                    thinking = escalationThinking(
-                        TaskStepKey(taskID: originTaskID, stepID: step.id), answerMsg.id
-                    ) {
-                        ThinkingResolver(conversation: step.llmConversation).thinking(atOrBefore: anchor)
-                    }
-                } else {
-                    thinking = ThinkingResolver(conversation: step.llmConversation)
-                        .thinking(atOrBefore: anchor)
-                }
-                appendSupervisorInputNotification(
-                    into: &items,
-                    step: step,
-                    rawAnswer: step.supervisorAnswer,
-                    question: card.question,
-                    toolCallID: answerMsg?.id ?? UUID(),
-                    thinking: thinking,
-                    timestamp: anchor,
-                    mergeStructuredAttachmentPaths: true,
-                    answerAuthor: answerMsg?.authorLabel ?? step.supervisorAnswerAuthor,
-                    // The latest answer either way: the card renders `step.supervisorAnswer`.
-                    wasAutoAnswered: answerMsg.map(step.supervisorTurnWasAutomated) ?? step.supervisorAnswerWasAuto,
-                    originTaskID: originTaskID
-                )
-            }
-
-            if step.status == .failed {
-                items.append(.notification(
-                    stepID: step.id,
-                    role: step.role,
-                    type: .failed(errorMessage: step.failureReason),
-                    createdAt: step.completedAt ?? step.updatedAt,
-                    originTaskID: originTaskID
-                ))
-            }
+    private static func emitStepNotifications(
+        for step: StepExecution,
+        aux: StepFeedAux,
+        originTaskID: Int,
+        into items: inout [TeamActivityTimelineItem],
+        escalationThinking: (TaskStepKey, UUID, () -> String?) -> String?
+    ) {
+        var thinkingResolver: ThinkingResolver?
+        for (index, position) in aux.parkedAsks.enumerated() {
+            emitParkedAskNotification(
+                step: step,
+                aux: aux,
+                index: index,
+                position: position,
+                originTaskID: originTaskID,
+                thinkingResolver: &thinkingResolver,
+                into: &items
+            )
         }
+        if let card = aux.card {
+            emitEscalationCardNotification(
+                step: step,
+                card: card,
+                originTaskID: originTaskID,
+                into: &items,
+                escalationThinking: escalationThinking
+            )
+        }
+        if step.status == .failed {
+            items.append(.notification(
+                stepID: step.id,
+                role: step.role,
+                type: .failed(errorMessage: step.failureReason),
+                createdAt: step.completedAt ?? step.updatedAt,
+                originTaskID: originTaskID
+            ))
+        }
+    }
+
+    private static func emitParkedAskNotification(
+        step: StepExecution,
+        aux: StepFeedAux,
+        index: Int,
+        position: Int,
+        originTaskID: Int,
+        thinkingResolver: inout ThinkingResolver?,
+        into items: inout [TeamActivityTimelineItem]
+    ) {
+        let call = step.toolCalls[position]
+        assert(call.isSupervisorAsk && !call.isRefusedAsk,
+               "AskCallIndex describes a different array — a `toolCalls` writer broke the closed set")
+        let isLast = index == aux.parkedAsks.count - 1
+        if isLast && aux.ownedElsewhere { return }
+        if index < aux.answerIndices.count,
+           step.llmConversation[aux.answerIndices[index]].sourceContext == .questionnaireRequest
+        {
+            return
+        }
+        let question = resolveParkedAskQuestion(call: call, step: step, isLast: isLast)
+        let resolvedAnswer = resolveParkedAskAnswer(
+            step: step,
+            answerIndex: index < aux.answerIndices.count ? aux.answerIndices[index] : nil,
+            isLast: isLast,
+            fallbackTimestamp: call.createdAt
+        )
+        if thinkingResolver == nil {
+            thinkingResolver = ThinkingResolver(conversation: step.llmConversation)
+        }
+        let thinking = thinkingResolver?.thinking(atOrBefore: call.createdAt)
+        let answeredInquiry = isLast
+            ? step.supervisorInquiry.map { AnsweredInquiry(inquiry: $0, answer: step.supervisorInquiryAnswer) }
+            : nil
+        appendSupervisorInputNotification(
+            into: &items,
+            step: step,
+            rawAnswer: resolvedAnswer.rawAnswer,
+            question: question,
+            toolCallID: call.id,
+            thinking: thinking,
+            timestamp: resolvedAnswer.timestamp,
+            mergeStructuredAttachmentPaths: isLast,
+            answeredInquiry: answeredInquiry,
+            answerAuthor: resolvedAnswer.answerAuthor,
+            wasAutoAnswered: resolvedAnswer.wasAutoAnswered,
+            originTaskID: originTaskID
+        )
+    }
+
+    private static func resolveParkedAskQuestion(call: StepToolCall, step: StepExecution, isLast: Bool) -> String {
+        if let parsed = call.parsedSupervisorQuestion { return parsed }
+        if isLast {
+            return step.supervisorQuestion
+                .flatMap { StepToolCall.parseSupervisorQuestion(from: $0) }
+                ?? step.supervisorQuestion ?? "?"
+        }
+        return "?"
+    }
+
+    private static func resolveParkedAskAnswer(
+        step: StepExecution,
+        answerIndex: Int?,
+        isLast: Bool,
+        fallbackTimestamp: Date
+    ) -> (rawAnswer: String?, answerAuthor: String?, wasAutoAnswered: Bool, timestamp: Date) {
+        if let answerIndex {
+            let answerTurn = step.llmConversation[answerIndex]
+            let content = answerTurn.content
+            let prefix = MessageSourceContext.supervisorAnswerPrefix
+            let rawAnswer = content.hasPrefix(prefix)
+                ? String(content.dropFirst(prefix.count))
+                : content
+            let answerAuthor = answerTurn.authorLabel ?? (isLast ? step.supervisorAnswerAuthor : nil)
+            return (rawAnswer, answerAuthor, step.supervisorTurnWasAutomated(answerTurn), answerTurn.createdAt)
+        }
+        if isLast {
+            return (step.supervisorAnswer, step.supervisorAnswerAuthor, step.supervisorAnswerWasAuto, fallbackTimestamp)
+        }
+        return ("(answered)", nil, step.supervisorAnswerWasAuto, fallbackTimestamp)
+    }
+
+    private static func emitEscalationCardNotification(
+        step: StepExecution,
+        card: EscalationCard,
+        originTaskID: Int,
+        into items: inout [TeamActivityTimelineItem],
+        escalationThinking: (TaskStepKey, UUID, () -> String?) -> String?
+    ) {
+        let answerMessage = card.answerMessage
+        let anchor = answerMessage?.createdAt ?? step.updatedAt
+        let thinking: String?
+        if let answerMessage {
+            thinking = escalationThinking(
+                TaskStepKey(taskID: originTaskID, stepID: step.id), answerMessage.id
+            ) {
+                ThinkingResolver(conversation: step.llmConversation).thinking(atOrBefore: anchor)
+            }
+        } else {
+            thinking = ThinkingResolver(conversation: step.llmConversation)
+                .thinking(atOrBefore: anchor)
+        }
+        appendSupervisorInputNotification(
+            into: &items,
+            step: step,
+            rawAnswer: step.supervisorAnswer,
+            question: card.question,
+            toolCallID: answerMessage?.id ?? UUID(),
+            thinking: thinking,
+            timestamp: anchor,
+            mergeStructuredAttachmentPaths: true,
+            answerAuthor: answerMessage?.authorLabel ?? step.supervisorAnswerAuthor,
+            wasAutoAnswered: answerMessage.map(step.supervisorTurnWasAutomated) ?? step.supervisorAnswerWasAuto,
+            originTaskID: originTaskID
+        )
     }
 
     /// Preserves structured `step.supervisorAnswerAttachmentPaths` on a legacy pre-upgrade
@@ -946,18 +973,18 @@ nonisolated enum ActivityFeedBuilder {
         into item: TeamActivityTimelineItem,
         structuredPaths: [String]
     ) -> TeamActivityTimelineItem {
-        guard case let .llmMessage(msg, role, stepID, originTaskID) = item,
-              msg.sourceContext == .supervisorAnswer,
+        guard case let .llmMessage(message, role, stepID, originTaskID) = item,
+              message.sourceContext == .supervisorAnswer,
               !structuredPaths.isEmpty
         else { return item }
-        let stripped = stripAttachedFiles(from: msg.displayContent)
+        let stripped = stripAttachedFiles(from: message.displayContent)
         let existing = Set(stripped.paths)
         var missingLines: [String] = []
         for path in structuredPaths where !existing.contains(path) {
             missingLines.append("- \(path)")
         }
         guard !missingLines.isEmpty else { return item }
-        var updated = msg
+        var updated = message
         let block = missingLines.joined(separator: "\n")
         if stripped.paths.isEmpty {
             updated.content += "\n\n## Attached Files\n\(block)"
@@ -969,8 +996,8 @@ nonisolated enum ActivityFeedBuilder {
 
     private static func deterministicPendingFeedbackID(for stepID: String) -> UUID {
         var bytes = [UInt8](repeating: 0, count: 16)
-        for (idx, b) in stepID.utf8.prefix(16).enumerated() {
-            bytes[idx] = b
+        for (index, byte) in stepID.utf8.prefix(16).enumerated() {
+            bytes[index] = byte
         }
         return UUID(uuid: (
             bytes[0], bytes[1], bytes[2], bytes[3],
@@ -1162,6 +1189,36 @@ nonisolated enum ActivityFeedBuilder {
     /// Boundary band fires whenever the originTaskID changes between consecutive
     /// items. Direction is `.intoChild` when the new task is a descendant of the
     /// previous item's task (or the active task), `.backToParent` otherwise.
+    private static func appendSupervisorTaskIfPresent(
+        brief: String?,
+        date: Date?,
+        supervisorTask: String?,
+        clippedTexts: [String],
+        attachmentPaths: [String],
+        workFolderURL: URL?,
+        activeTaskID: Int,
+        authorLabel: String?,
+        into items: inout [TeamActivityTimelineItem]
+    ) {
+        guard let brief,
+              !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let date
+        else { return }
+        let rawTask = supervisorTask ?? brief
+        let stripped = stripAttachedFiles(from: rawTask)
+        let trimmedAuthor = authorLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        items.append(.supervisorTask(
+            brief: brief,
+            taskCreatedAt: date,
+            supervisorTask: stripped.text ?? rawTask,
+            clippedTexts: clippedTexts.isEmpty ? stripped.clippedTexts : clippedTexts,
+            attachmentPaths: attachmentPaths.isEmpty ? stripped.paths : attachmentPaths,
+            workFolderURL: workFolderURL,
+            originTaskID: activeTaskID,
+            authorLabel: (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
+        ))
+    }
+
     private static func annotate(
         _ items: [TeamActivityTimelineItem],
         activeTaskID: Int,
@@ -1169,83 +1226,90 @@ nonisolated enum ActivityFeedBuilder {
     ) -> [TaggedItem] {
         var tagged: [TaggedItem] = []
         tagged.reserveCapacity(items.count)
-        var prevRoleID: String? = nil
-        var prevOriginTaskID: Int? = nil
-        var prevAuthor: String? = nil
-        var prevHadRoleID: Bool = false
-        var prevItem: TeamActivityTimelineItem? = nil
-
+        var previous = AnnotationCursor()
         for item in items {
-            let curRoleID = item.roleID
-            let curOriginTaskID = item.originTaskID
-            let curAuthor = Self.headerAuthor(of: item)
-
-            // Section header rule (extended): fire on first item, when curRoleID is
-            // nil (notifications/changeRequests always break grouping), or when
-            // roleID, originTaskID or the header's author differs from the previous item.
-            let showHeader = tagged.isEmpty
-                || curRoleID == nil
-                || !prevHadRoleID
-                || prevRoleID != curRoleID
-                || prevOriginTaskID != curOriginTaskID
-                || prevAuthor != curAuthor
-
-            // Boundary band: emitted on origin-task transitions only (never on
-            // the very first item).
-            let boundary: TeamBoundary?
-            if let prevID = prevOriginTaskID, prevID != curOriginTaskID {
-                if let entered = descendantsByID[curOriginTaskID] {
-                    boundary = TeamBoundary(
-                        direction: .intoChild,
-                        teamName: entered.teamName ?? "Delegated Team",
-                        delegatedFromRoleName: entered.delegatedFromRoleName,
-                        delegationDepth: entered.delegationDepth
-                    )
-                } else if curOriginTaskID == activeTaskID {
-                    // Returning to the active task. Use the leaving descendant's
-                    // team name to label the band ("back from <team>").
-                    let leaving = descendantsByID[prevID]
-                    boundary = TeamBoundary(
-                        direction: .backToParent,
-                        teamName: leaving?.teamName ?? "parent team",
-                        delegatedFromRoleName: leaving?.delegatedFromRoleName,
-                        delegationDepth: leaving?.delegationDepth ?? 0
-                    )
-                } else {
-                    // Cross-descendant transition (deep recursion). Show as
-                    // .intoChild with whatever metadata we have.
-                    let entered = descendantsByID[curOriginTaskID]
-                    boundary = TeamBoundary(
-                        direction: .intoChild,
-                        teamName: entered?.teamName ?? "Delegated Team",
-                        delegatedFromRoleName: entered?.delegatedFromRoleName,
-                        delegationDepth: entered?.delegationDepth ?? 0
-                    )
-                }
-            } else {
-                boundary = nil
-            }
-
-            // Belt and braces: a header or a boundary band already separates the
-            // item visually, and both fire on exactly the role / origin-task
-            // changes `continuesTurn` rejects anyway.
+            let currentRoleID = item.roleID
+            let currentOriginTaskID = item.originTaskID
+            let currentAuthor = Self.headerAuthor(of: item)
+            let showHeader = shouldShowHeader(
+                isEmpty: tagged.isEmpty,
+                currentRoleID: currentRoleID,
+                currentOriginTaskID: currentOriginTaskID,
+                currentAuthor: currentAuthor,
+                previous: previous
+            )
+            let boundary = makeBoundary(
+                previousOriginTaskID: previous.originTaskID,
+                currentOriginTaskID: currentOriginTaskID,
+                activeTaskID: activeTaskID,
+                descendantsByID: descendantsByID
+            )
             let continues = !showHeader
                 && boundary == nil
-                && Self.continuesTurn(item: item, previous: prevItem)
-
+                && Self.continuesTurn(item: item, previous: previous.item)
             tagged.append(TaggedItem(
                 item: item,
                 showSectionHeader: showHeader,
                 boundary: boundary,
                 continuesTurn: continues
             ))
-            prevRoleID = curRoleID
-            prevOriginTaskID = curOriginTaskID
-            prevAuthor = curAuthor
-            prevHadRoleID = curRoleID != nil
-            prevItem = item
+            previous = AnnotationCursor(
+                roleID: currentRoleID,
+                originTaskID: currentOriginTaskID,
+                author: currentAuthor,
+                hadRoleID: currentRoleID != nil,
+                item: item
+            )
         }
         return tagged
+    }
+
+    private struct AnnotationCursor {
+        var roleID: String? = nil
+        var originTaskID: Int? = nil
+        var author: String? = nil
+        var hadRoleID = false
+        var item: TeamActivityTimelineItem? = nil
+    }
+
+    private static func shouldShowHeader(
+        isEmpty: Bool,
+        currentRoleID: String?,
+        currentOriginTaskID: Int,
+        currentAuthor: String?,
+        previous: AnnotationCursor
+    ) -> Bool {
+        isEmpty
+            || currentRoleID == nil
+            || !previous.hadRoleID
+            || previous.roleID != currentRoleID
+            || previous.originTaskID != currentOriginTaskID
+            || previous.author != currentAuthor
+    }
+
+    private static func makeBoundary(
+        previousOriginTaskID: Int?,
+        currentOriginTaskID: Int,
+        activeTaskID: Int,
+        descendantsByID: [Int: DescendantTask]
+    ) -> TeamBoundary? {
+        guard let previousID = previousOriginTaskID, previousID != currentOriginTaskID else { return nil }
+        if currentOriginTaskID == activeTaskID {
+            let leaving = descendantsByID[previousID]
+            return TeamBoundary(
+                direction: .backToParent,
+                teamName: leaving?.teamName ?? "parent team",
+                delegatedFromRoleName: leaving?.delegatedFromRoleName,
+                delegationDepth: leaving?.delegationDepth ?? 0
+            )
+        }
+        let entered = descendantsByID[currentOriginTaskID]
+        return TeamBoundary(
+            direction: .intoChild,
+            teamName: entered?.teamName ?? "Delegated Team",
+            delegatedFromRoleName: entered?.delegatedFromRoleName,
+            delegationDepth: entered?.delegationDepth ?? 0
+        )
     }
 
     /// The author a header's agent mark would show for this item, so a turn is never grouped

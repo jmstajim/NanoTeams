@@ -749,9 +749,9 @@ final class ToolsGitTests: XCTestCase {
 
         // Through ToolRuntime (hits schema minimum: 0)
         let call = StepToolCall(name: ToolNames.gitDiff, argumentsJSON: #"{"max_lines":-1}"#)
-        let runtimeRes = await runtime.executeAll(context: context, toolCalls: [call])
-        XCTAssertTrue(runtimeRes[0].isError, runtimeRes[0].outputJSON)
-        XCTAssertTrue(runtimeRes[0].outputJSON.contains("INVALID_ARGS"), runtimeRes[0].outputJSON)
+        let runtimeResult = await runtime.executeAll(context: context, toolCalls: [call])
+        XCTAssertTrue(runtimeResult[0].isError, runtimeResult[0].outputJSON)
+        XCTAssertTrue(runtimeResult[0].outputJSON.contains("INVALID_ARGS"), runtimeResult[0].outputJSON)
 
         // Direct handler call (defensive guard prevents lines.prefix(-1) fatal trap)
         let direct = await GitDiffTool(
@@ -776,9 +776,9 @@ final class ToolsGitTests: XCTestCase {
 
         for bad in [0, -3] {
             let call = StepToolCall(name: ToolNames.gitLog, argumentsJSON: "{\"max\":\(bad)}")
-            let runtimeRes = await runtime.executeAll(context: context, toolCalls: [call])
-            XCTAssertTrue(runtimeRes[0].isError, "max=\(bad): \(runtimeRes[0].outputJSON)")
-            XCTAssertTrue(runtimeRes[0].outputJSON.contains("INVALID_ARGS"), runtimeRes[0].outputJSON)
+            let runtimeResult = await runtime.executeAll(context: context, toolCalls: [call])
+            XCTAssertTrue(runtimeResult[0].isError, "max=\(bad): \(runtimeResult[0].outputJSON)")
+            XCTAssertTrue(runtimeResult[0].outputJSON.contains("INVALID_ARGS"), runtimeResult[0].outputJSON)
 
             let direct = await GitLogTool(
                 workFolderRoot: tempDir,
@@ -808,14 +808,14 @@ final class ToolsGitTests: XCTestCase {
         let listCall = StepToolCall(
             name: ToolNames.gitStash,
             argumentsJSON: #"{"action":"list","include_untracked":null}"#)
-        let listRes = await runtime.executeAll(context: context, toolCalls: [listCall])
-        XCTAssertFalse(listRes[0].isError, "JSON null include_untracked must count as absent: \(listRes[0].outputJSON)")
+        let listResult = await runtime.executeAll(context: context, toolCalls: [listCall])
+        XCTAssertFalse(listResult[0].isError, "JSON null include_untracked must count as absent: \(listResult[0].outputJSON)")
 
-        let badIdxCall = StepToolCall(
+        let badIndexCall = StepToolCall(
             name: ToolNames.gitStash,
             argumentsJSON: #"{"action":"apply","index":-1}"#)
-        let badIdxRes = await runtime.executeAll(context: context, toolCalls: [badIdxCall])
-        XCTAssertTrue(badIdxRes[0].isError, "negative stash index must be refused: \(badIdxRes[0].outputJSON)")
-        XCTAssertTrue(badIdxRes[0].outputJSON.contains("INVALID_ARGS"), badIdxRes[0].outputJSON)
+        let badIndexResult = await runtime.executeAll(context: context, toolCalls: [badIndexCall])
+        XCTAssertTrue(badIndexResult[0].isError, "negative stash index must be refused: \(badIndexResult[0].outputJSON)")
+        XCTAssertTrue(badIndexResult[0].outputJSON.contains("INVALID_ARGS"), badIndexResult[0].outputJSON)
     }
 }

@@ -100,17 +100,17 @@ final class HostedMCPDispatcherTests: XCTestCase {
           }
         }
         """
-        let discoverReq = makeHTTPRequest(
+        let discoverRequest = makeHTTPRequest(
             headers: [
                 ("MCP-Protocol-Version", "2026-07-28"),
                 ("Mcp-Method", "server/discover"),
             ],
             body: discoverBody
         )
-        let discoverResp = await dispatcher.handlePOST(request: discoverReq, agent: testAgent)
-        XCTAssertEqual(discoverResp.statusCode, 200)
+        let discoverResponse = await dispatcher.handlePOST(request: discoverRequest, agent: testAgent)
+        XCTAssertEqual(discoverResponse.statusCode, 200)
 
-        let discoverJSON = try parseJSONObject(discoverResp.body)
+        let discoverJSON = try parseJSONObject(discoverResponse.body)
         XCTAssertEqual(discoverJSON["jsonrpc"] as? String, "2.0")
         XCTAssertEqual(discoverJSON["id"] as? Int, 1)
         let discoverResult = try XCTUnwrap(discoverJSON["result"] as? [String: Any])
@@ -158,7 +158,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
           }
         }
         """
-        let callReq = makeHTTPRequest(
+        let callRequest = makeHTTPRequest(
             headers: [
                 ("MCP-Protocol-Version", "2026-07-28"),
                 ("Mcp-Method", "tools/call"),
@@ -166,10 +166,10 @@ final class HostedMCPDispatcherTests: XCTestCase {
             ],
             body: callBody
         )
-        let callResp = await dispatcher.handlePOST(request: callReq, agent: testAgent)
-        XCTAssertEqual(callResp.statusCode, 200)
+        let callResponse = await dispatcher.handlePOST(request: callRequest, agent: testAgent)
+        XCTAssertEqual(callResponse.statusCode, 200)
 
-        let callJSON = try parseJSONObject(callResp.body)
+        let callJSON = try parseJSONObject(callResponse.body)
         XCTAssertEqual(callJSON["id"] as? String, "call-42")
         let callResult = try XCTUnwrap(callJSON["result"] as? [String: Any])
         XCTAssertEqual(callResult["resultType"] as? String, "complete")
@@ -205,8 +205,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r1.statusCode, 400)
-        let err1 = try XCTUnwrap(try parseJSONObject(r1.body)["error"] as? [String: Any])
-        XCTAssertEqual(err1["code"] as? Int, -32020)
+        let error1 = try XCTUnwrap(try parseJSONObject(r1.body)["error"] as? [String: Any])
+        XCTAssertEqual(error1["code"] as? Int, -32020)
 
         // 2. Mismatched MCP-Protocol-Version header vs _meta -> 400 -32020
         let r2 = await dispatcher.handlePOST(
@@ -217,8 +217,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r2.statusCode, 400)
-        let err2 = try XCTUnwrap(try parseJSONObject(r2.body)["error"] as? [String: Any])
-        XCTAssertEqual(err2["code"] as? Int, -32020)
+        let error2 = try XCTUnwrap(try parseJSONObject(r2.body)["error"] as? [String: Any])
+        XCTAssertEqual(error2["code"] as? Int, -32020)
 
         // 3. Unsupported version in _meta (matching header) -> 400 -32022 with data.supported
         let unsupportedVersionBody = """
@@ -232,11 +232,11 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r3.statusCode, 400)
-        let err3 = try XCTUnwrap(try parseJSONObject(r3.body)["error"] as? [String: Any])
-        XCTAssertEqual(err3["code"] as? Int, -32022)
-        let err3Data = try XCTUnwrap(err3["data"] as? [String: Any])
+        let error3 = try XCTUnwrap(try parseJSONObject(r3.body)["error"] as? [String: Any])
+        XCTAssertEqual(error3["code"] as? Int, -32022)
+        let error3Data = try XCTUnwrap(error3["data"] as? [String: Any])
         XCTAssertEqual(
-            err3Data["supported"] as? [String],
+            error3Data["supported"] as? [String],
             ["2026-07-28", "2025-11-25", "2025-06-18"]
         )
 
@@ -252,8 +252,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r4.statusCode, 400)
-        let err4 = try XCTUnwrap(try parseJSONObject(r4.body)["error"] as? [String: Any])
-        XCTAssertEqual(err4["code"] as? Int, -32602)
+        let error4 = try XCTUnwrap(try parseJSONObject(r4.body)["error"] as? [String: Any])
+        XCTAssertEqual(error4["code"] as? Int, -32602)
 
         // 5. Modern MCP-Protocol-Version header without _meta -> 400 -32602
         let noMetaBody = """
@@ -267,8 +267,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r5.statusCode, 400)
-        let err5 = try XCTUnwrap(try parseJSONObject(r5.body)["error"] as? [String: Any])
-        XCTAssertEqual(err5["code"] as? Int, -32602)
+        let error5 = try XCTUnwrap(try parseJSONObject(r5.body)["error"] as? [String: Any])
+        XCTAssertEqual(error5["code"] as? Int, -32602)
 
         // 6. Mcp-Method mismatch -> 400 -32020
         let r6 = await dispatcher.handlePOST(
@@ -279,8 +279,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r6.statusCode, 400)
-        let err6 = try XCTUnwrap(try parseJSONObject(r6.body)["error"] as? [String: Any])
-        XCTAssertEqual(err6["code"] as? Int, -32020)
+        let error6 = try XCTUnwrap(try parseJSONObject(r6.body)["error"] as? [String: Any])
+        XCTAssertEqual(error6["code"] as? Int, -32020)
 
         // 7. Mcp-Name mismatch on tools/call -> 400 -32020
         let callBody = """
@@ -298,8 +298,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r7.statusCode, 400)
-        let err7 = try XCTUnwrap(try parseJSONObject(r7.body)["error"] as? [String: Any])
-        XCTAssertEqual(err7["code"] as? Int, -32020)
+        let error7 = try XCTUnwrap(try parseJSONObject(r7.body)["error"] as? [String: Any])
+        XCTAssertEqual(error7["code"] as? Int, -32020)
 
         // 8. Mcp-Name encoded with `=?base64?…?=` sentinel decodes before comparison -> 200 OK
         let b64Name = "=?base64?\(Data("folder_status".utf8).base64EncodedString())?="
@@ -321,7 +321,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
             let unknownBody = """
             {"jsonrpc":"2.0","id":9,"method":"\(unknownMethod)","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
             """
-            let resp = await dispatcher.handlePOST(
+            let response = await dispatcher.handlePOST(
                 request: makeHTTPRequest(
                     headers: [
                         ("MCP-Protocol-Version", "2026-07-28"),
@@ -331,9 +331,9 @@ final class HostedMCPDispatcherTests: XCTestCase {
                 ),
                 agent: testAgent
             )
-            XCTAssertEqual(resp.statusCode, 404, "Modern unknown method \(unknownMethod) must return HTTP 404")
-            let errObj = try XCTUnwrap(try parseJSONObject(resp.body)["error"] as? [String: Any])
-            XCTAssertEqual(errObj["code"] as? Int, -32601)
+            XCTAssertEqual(response.statusCode, 404, "Modern unknown method \(unknownMethod) must return HTTP 404")
+            let errorObject = try XCTUnwrap(try parseJSONObject(response.body)["error"] as? [String: Any])
+            XCTAssertEqual(errorObject["code"] as? Int, -32601)
         }
 
         // 10. Modern notification without Mcp-Method -> 202 empty body
@@ -360,10 +360,10 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agent: testAgent
         )
         XCTAssertEqual(r11.statusCode, 400)
-        let err11JSON = try parseJSONObject(r11.body)
-        XCTAssertNil(err11JSON["id"])
-        let err11 = try XCTUnwrap(err11JSON["error"] as? [String: Any])
-        XCTAssertEqual(err11["code"] as? Int, -32600)
+        let error11JSON = try parseJSONObject(r11.body)
+        XCTAssertNil(error11JSON["id"])
+        let error11 = try XCTUnwrap(error11JSON["error"] as? [String: Any])
+        XCTAssertEqual(error11["code"] as? Int, -32600)
     }
 
     // MARK: - 3. Legacy Era Matrix (§7.3)
@@ -382,14 +382,14 @@ final class HostedMCPDispatcherTests: XCTestCase {
         let init20250618Body = """
         {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"legacy-client","version":"1.0"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
         """
-        let initResp1 = await dispatcher.handlePOST(
+        let initResponse1 = await dispatcher.handlePOST(
             request: makeHTTPRequest(headers: [], body: init20250618Body),
             agent: testAgent
         )
-        XCTAssertEqual(initResp1.statusCode, 200)
-        let session1 = try XCTUnwrap(responseHeader(initResp1, "Mcp-Session-Id"))
+        XCTAssertEqual(initResponse1.statusCode, 200)
+        let session1 = try XCTUnwrap(responseHeader(initResponse1, "Mcp-Session-Id"))
         XCTAssertFalse(session1.isEmpty)
-        let initJSON1 = try parseJSONObject(initResp1.body)
+        let initJSON1 = try parseJSONObject(initResponse1.body)
         let initResult1 = try XCTUnwrap(initJSON1["result"] as? [String: Any])
         XCTAssertEqual(initResult1["protocolVersion"] as? String, "2025-06-18")
         XCTAssertEqual(initResult1["instructions"] as? String, HostedMCPInstructions.text)
@@ -399,37 +399,37 @@ final class HostedMCPDispatcherTests: XCTestCase {
         let init20250326Body = """
         {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"old-client","version":"1.0"}}}
         """
-        let initResp2 = await dispatcher.handlePOST(
+        let initResponse2 = await dispatcher.handlePOST(
             request: makeHTTPRequest(headers: [], body: init20250326Body),
             agent: testAgent
         )
-        XCTAssertEqual(initResp2.statusCode, 200)
-        let initResult2 = try XCTUnwrap(try parseJSONObject(initResp2.body)["result"] as? [String: Any])
+        XCTAssertEqual(initResponse2.statusCode, 200)
+        let initResult2 = try XCTUnwrap(try parseJSONObject(initResponse2.body)["result"] as? [String: Any])
         XCTAssertEqual(initResult2["protocolVersion"] as? String, "2025-11-25")
 
         // 3. `notifications/initialized` -> 202 empty body
-        let notifResp = await dispatcher.handlePOST(
+        let notifResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [("Mcp-Session-Id", session1)],
                 body: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(notifResp.statusCode, 202)
-        XCTAssertTrue(notifResp.body.isEmpty)
+        XCTAssertEqual(notifResponse.statusCode, 202)
+        XCTAssertTrue(notifResponse.body.isEmpty)
 
         // 4. Subsequent legacy request WITHOUT MCP-Protocol-Version header uses session1's remembered version -> 200 OK
         let pingBody = #"{"jsonrpc":"2.0","id":3,"method":"ping"}"#
-        let pingResp = await dispatcher.handlePOST(
+        let pingResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(headers: [("Mcp-Session-Id", session1)], body: pingBody),
             agent: testAgent
         )
-        XCTAssertEqual(pingResp.statusCode, 200)
-        let pingResult = try XCTUnwrap(try parseJSONObject(pingResp.body)["result"] as? [String: Any])
+        XCTAssertEqual(pingResponse.statusCode, 200)
+        let pingResult = try XCTUnwrap(try parseJSONObject(pingResponse.body)["result"] as? [String: Any])
         XCTAssertTrue(pingResult.isEmpty)
 
         // 5. Unknown Mcp-Session-Id WITH valid MCP-Protocol-Version header is accepted as a new session namespace (no 404, D7/E5)
-        let unknownSessionResp = await dispatcher.handlePOST(
+        let unknownSessionResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [
                     ("Mcp-Session-Id", "stale-session-after-app-restart"),
@@ -439,22 +439,22 @@ final class HostedMCPDispatcherTests: XCTestCase {
             ),
             agent: testAgent
         )
-        XCTAssertEqual(unknownSessionResp.statusCode, 200)
+        XCTAssertEqual(unknownSessionResponse.statusCode, 200)
 
         // 6. Subsequent legacy request with NEITHER MCP-Protocol-Version header NOR known session version -> 400 -32022 (E4)
-        let noVersionNoSessionResp = await dispatcher.handlePOST(
+        let noVersionNoSessionResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [("Mcp-Session-Id", "brand-new-unknown-session")],
                 body: pingBody
             ),
             agent: testAgent
         )
-        XCTAssertEqual(noVersionNoSessionResp.statusCode, 400)
-        let errNoVer = try XCTUnwrap(try parseJSONObject(noVersionNoSessionResp.body)["error"] as? [String: Any])
-        XCTAssertEqual(errNoVer["code"] as? Int, -32022)
+        XCTAssertEqual(noVersionNoSessionResponse.statusCode, 400)
+        let errorNoVer = try XCTUnwrap(try parseJSONObject(noVersionNoSessionResponse.body)["error"] as? [String: Any])
+        XCTAssertEqual(errorNoVer["code"] as? Int, -32022)
 
         // 7. Subsequent legacy request with unsupported MCP-Protocol-Version header -> 400 -32022
-        let badVerResp = await dispatcher.handlePOST(
+        let badVerResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [
                     ("Mcp-Session-Id", session1),
@@ -464,9 +464,9 @@ final class HostedMCPDispatcherTests: XCTestCase {
             ),
             agent: testAgent
         )
-        XCTAssertEqual(badVerResp.statusCode, 400)
-        let errBadVer = try XCTUnwrap(try parseJSONObject(badVerResp.body)["error"] as? [String: Any])
-        XCTAssertEqual(errBadVer["code"] as? Int, -32022)
+        XCTAssertEqual(badVerResponse.statusCode, 400)
+        let errorBadVer = try XCTUnwrap(try parseJSONObject(badVerResponse.body)["error"] as? [String: Any])
+        XCTAssertEqual(errorBadVer["code"] as? Int, -32022)
     }
 
     // MARK: - 4. Parse Error (-32700) vs Invalid Request (-32600) Without ID (§7.2, §7.3)
@@ -481,28 +481,28 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agentTextVersion: "deadbeef12345678"
         )
 
-        let badJSONResp = await dispatcher.handlePOST(
+        let badJSONResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(headers: [], body: #"{"jsonrpc":"2.0","id":1"#),
             agent: testAgent
         )
-        XCTAssertEqual(badJSONResp.statusCode, 400)
-        let badJSONObj = try parseJSONObject(badJSONResp.body)
-        XCTAssertNil(badJSONObj["id"])
-        let badJSONErr = try XCTUnwrap(badJSONObj["error"] as? [String: Any])
-        XCTAssertEqual(badJSONErr["code"] as? Int, -32700)
+        XCTAssertEqual(badJSONResponse.statusCode, 400)
+        let badJSONObject = try parseJSONObject(badJSONResponse.body)
+        XCTAssertNil(badJSONObject["id"])
+        let badJSONError = try XCTUnwrap(badJSONObject["error"] as? [String: Any])
+        XCTAssertEqual(badJSONError["code"] as? Int, -32700)
 
-        let batchResp = await dispatcher.handlePOST(
+        let batchResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [],
                 body: #"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(batchResp.statusCode, 400)
-        let batchObj = try parseJSONObject(batchResp.body)
-        XCTAssertNil(batchObj["id"])
-        let batchErr = try XCTUnwrap(batchObj["error"] as? [String: Any])
-        XCTAssertEqual(batchErr["code"] as? Int, -32600)
+        XCTAssertEqual(batchResponse.statusCode, 400)
+        let batchObject = try parseJSONObject(batchResponse.body)
+        XCTAssertNil(batchObject["id"])
+        let batchError = try XCTUnwrap(batchObject["error"] as? [String: Any])
+        XCTAssertEqual(batchError["code"] as? Int, -32600)
     }
 
     // MARK: - 5. Per-Agent Rate Limiting (§7.2)
@@ -544,20 +544,20 @@ final class HostedMCPDispatcherTests: XCTestCase {
         XCTAssertEqual(limitedResult["isError"] as? Bool, true)
         let content = try XCTUnwrap(limitedResult["content"] as? [[String: Any]])
         let envelopeText = try XCTUnwrap(content.first?["text"] as? String)
-        let envelopeObj = try parseJSONObject(Data(envelopeText.utf8))
-        XCTAssertEqual(envelopeObj["ok"] as? Bool, false)
-        let errBlock = try XCTUnwrap(envelopeObj["error"] as? [String: Any])
-        XCTAssertEqual(errBlock["code"] as? String, "RATE_LIMITED")
-        let details = try XCTUnwrap(errBlock["details"] as? [String: String])
+        let envelopeObject = try parseJSONObject(Data(envelopeText.utf8))
+        XCTAssertEqual(envelopeObject["ok"] as? Bool, false)
+        let errorBlock = try XCTUnwrap(envelopeObject["error"] as? [String: Any])
+        XCTAssertEqual(errorBlock["code"] as? String, "RATE_LIMITED")
+        let details = try XCTUnwrap(errorBlock["details"] as? [String: String])
         XCTAssertGreaterThan(Int(details["retry_after_ms"] ?? "") ?? 0, 0)
         // The next call is the refused one, after the wait (F6 L1: it carried none).
-        let next = try XCTUnwrap(envelopeObj["next"] as? [String: Any], envelopeText)
+        let next = try XCTUnwrap(envelopeObject["next"] as? [String: Any], envelopeText)
         XCTAssertEqual(next["suggested_cmd"] as? String, "folder_status")
         XCTAssertTrue((next["reason"] as? String)?.contains("retry_after_ms") == true, "\(next)")
         // One place for the wait: the shared envelope carries no `data` on a refusal and nothing
         // beside `code`/`message`/`details` in `error`.
-        XCTAssertTrue(envelopeObj["data"] == nil || envelopeObj["data"] is NSNull)
-        XCTAssertEqual(Set(errBlock.keys), ["code", "message", "details"])
+        XCTAssertTrue(envelopeObject["data"] == nil || envelopeObject["data"] is NSNull)
+        XCTAssertEqual(Set(errorBlock.keys), ["code", "message", "details"])
 
         // 4th request is `tools/list` -> HTTP 429 Too Many Requests
         let listBody = """
@@ -710,7 +710,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
         // Verify progress notifications are strictly increasing (1, 2, ...) and precede the final result
         var progressValues: [Int] = []
         var finalResultIndex: Int?
-        for (idx, ev) in events.enumerated() {
+        for (index, ev) in events.enumerated() {
             let json = try parseJSONObject(Data(ev.data.utf8))
             if json["method"] as? String == "notifications/progress" {
                 XCTAssertNil(finalResultIndex, "Progress must never be emitted with or after the final response")
@@ -719,7 +719,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
                 let step = try XCTUnwrap(params["progress"] as? Int)
                 progressValues.append(step)
             } else if json["id"] as? Int == 77 {
-                finalResultIndex = idx
+                finalResultIndex = index
             }
         }
 
@@ -766,14 +766,14 @@ final class HostedMCPDispatcherTests: XCTestCase {
 
         // Start a long-running call in sessionA with id 50
         let call50Body = #"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":5}}}"#
-        let req50A = makeHTTPRequest(
+        let request50A = makeHTTPRequest(
             headers: [("Mcp-Session-Id", sessionA), ("MCP-Protocol-Version", "2025-11-25")],
             body: call50Body
         )
         let agent = testAgent
         let inFlightTaskA = Task {
             await dispatcher.handlePOST(
-                request: req50A,
+                request: request50A,
                 agent: agent
             )
         }
@@ -828,24 +828,24 @@ final class HostedMCPDispatcherTests: XCTestCase {
         )
 
         let initBody = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
-        let initRespS1 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
-        let initRespS2 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
-        let s1 = try XCTUnwrap(responseHeader(initRespS1, "Mcp-Session-Id"))
-        let s2 = try XCTUnwrap(responseHeader(initRespS2, "Mcp-Session-Id"))
+        let initResponseS1 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
+        let initResponseS2 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
+        let s1 = try XCTUnwrap(responseHeader(initResponseS1, "Mcp-Session-Id"))
+        let s2 = try XCTUnwrap(responseHeader(initResponseS2, "Mcp-Session-Id"))
 
         let callBody = #"{"jsonrpc":"2.0","id":88,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":5}}}"#
-        let reqS1 = makeHTTPRequest(headers: [("Mcp-Session-Id", s1), ("MCP-Protocol-Version", "2025-11-25")], body: callBody)
-        let reqS2 = makeHTTPRequest(headers: [("Mcp-Session-Id", s2), ("MCP-Protocol-Version", "2025-11-25")], body: callBody)
+        let requestS1 = makeHTTPRequest(headers: [("Mcp-Session-Id", s1), ("MCP-Protocol-Version", "2025-11-25")], body: callBody)
+        let requestS2 = makeHTTPRequest(headers: [("Mcp-Session-Id", s2), ("MCP-Protocol-Version", "2025-11-25")], body: callBody)
         let agent = testAgent
         let t1 = Task {
             await dispatcher.handlePOST(
-                request: reqS1,
+                request: requestS1,
                 agent: agent
             )
         }
         let t2 = Task {
             await dispatcher.handlePOST(
-                request: reqS2,
+                request: requestS2,
                 agent: agent
             )
         }
@@ -893,7 +893,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
         let body = """
         {"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"wait_for_events","arguments":{"timeout_seconds":5},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
         """
-        let req = makeHTTPRequest(
+        let request = makeHTTPRequest(
             headers: [
                 ("MCP-Protocol-Version", "2026-07-28"),
                 ("Mcp-Method", "tools/call"),
@@ -903,7 +903,7 @@ final class HostedMCPDispatcherTests: XCTestCase {
         )
         let agent = testAgent
         let callTask = Task {
-            await dispatcher.handlePOST(request: req, agent: agent)
+            await dispatcher.handlePOST(request: request, agent: agent)
         }
         await fulfillment(of: [readStarted], timeout: 2.0)
         callTask.cancel()
@@ -998,8 +998,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
         XCTAssertTrue(teamsResult.isError)
         let teamsJSON = try parseJSONObject(Data(teamsResult.outputJSON.utf8))
         XCTAssertEqual(teamsJSON["ok"] as? Bool, false)
-        let teamsErr = try XCTUnwrap(teamsJSON["error"] as? [String: Any])
-        XCTAssertEqual(teamsErr["code"] as? String, "COMMAND_FAILED")
+        let teamsError = try XCTUnwrap(teamsJSON["error"] as? [String: Any])
+        XCTAssertEqual(teamsError["code"] as? String, "COMMAND_FAILED")
 
         // Unknown tool returns `isError: true` with `INVALID_ARGS` — an in-app tool the hosted
         // catalog does not publish.
@@ -1012,8 +1012,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
         )
         XCTAssertTrue(unknownResult.isError)
         let unknownJSON = try parseJSONObject(Data(unknownResult.outputJSON.utf8))
-        let unknownErr = try XCTUnwrap(unknownJSON["error"] as? [String: Any])
-        XCTAssertEqual(unknownErr["code"] as? String, "INVALID_ARGS")
+        let unknownError = try XCTUnwrap(unknownJSON["error"] as? [String: Any])
+        XCTAssertEqual(unknownError["code"] as? String, "INVALID_ARGS")
 
         // Open a real folder and exercise read + write + cancelled paths on HostedMCPToolHost
         let tempDir = FileManager.default.temporaryDirectory
@@ -1096,60 +1096,60 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agentTextVersion: "deadbeef12345678"
         )
         let initBody = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
-        let initResp = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
-        let sessionID = try XCTUnwrap(responseHeader(initResp, "Mcp-Session-Id"))
+        let initResponse = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
+        let sessionID = try XCTUnwrap(responseHeader(initResponse, "Mcp-Session-Id"))
 
         // Legacy tools/list
-        let listResp = await dispatcher.handlePOST(
+        let listResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [("Mcp-Session-Id", sessionID), ("MCP-Protocol-Version", "2025-11-25")],
                 body: #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(listResp.statusCode, 200)
+        XCTAssertEqual(listResponse.statusCode, 200)
 
         // Legacy tools/call missing name -> -32602
-        let missingNameResp = await dispatcher.handlePOST(
+        let missingNameResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [("Mcp-Session-Id", sessionID), ("MCP-Protocol-Version", "2025-11-25")],
                 body: #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(missingNameResp.statusCode, 400)
-        let missingNameError = try XCTUnwrap(try parseJSONObject(missingNameResp.body)["error"] as? [String: Any])
+        XCTAssertEqual(missingNameResponse.statusCode, 400)
+        let missingNameError = try XCTUnwrap(try parseJSONObject(missingNameResponse.body)["error"] as? [String: Any])
         XCTAssertEqual(missingNameError["code"] as? Int, -32602)
 
         // A tools/call naming a tool outside the catalog is not refused by the dispatcher: it is
         // forwarded, and the executor answers it (the orchestrator with an INVALID_ARGS tool error).
-        let unknownToolResp = await dispatcher.handlePOST(
+        let unknownToolResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [("Mcp-Session-Id", sessionID), ("MCP-Protocol-Version", "2025-11-25")],
                 body: #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(unknownToolResp.statusCode, 200)
+        XCTAssertEqual(unknownToolResponse.statusCode, 200)
 
         // Start in-flight request and cancel via cancelAllRequests(forAgent:)
         let agent = testAgent
-        let req1 = makeHTTPRequest(
+        let request1 = makeHTTPRequest(
             headers: [("Mcp-Session-Id", sessionID), ("MCP-Protocol-Version", "2025-11-25")],
             body: #"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"wait_for_events","arguments":{}}}"#
         )
-        let t1 = Task { await dispatcher.handlePOST(request: req1, agent: agent) }
+        let t1 = Task { await dispatcher.handlePOST(request: request1, agent: agent) }
         await fulfillment(of: [entered], timeout: 2.0)
         dispatcher.cancelAllRequests(forAgent: agent.id)
         let cancelledForAgent = await t1.value
         XCTAssertEqual(cancelledForAgent.statusCode, 200, "the agent's parked call returned once cancelled")
 
         // Start another in-flight request and cancel via cancelAllRequests()
-        let req2 = makeHTTPRequest(
+        let request2 = makeHTTPRequest(
             headers: [("Mcp-Session-Id", sessionID), ("MCP-Protocol-Version", "2025-11-25")],
             body: #"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}"#
         )
-        let t2 = Task { await dispatcher.handlePOST(request: req2, agent: agent) }
+        let t2 = Task { await dispatcher.handlePOST(request: request2, agent: agent) }
         await fulfillment(of: [entered2], timeout: 2.0)
         dispatcher.cancelAllRequests()
         let cancelledForAll = await t2.value
@@ -1193,8 +1193,8 @@ final class HostedMCPDispatcherTests: XCTestCase {
         XCTAssertEqual(missingVerInit.statusCode, 400)
 
         // Create a fresh session for legacy unknown method, non-object arguments, omitted arguments, and sessionless single-request cancel
-        let initResp2 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
-        let sessionID2 = try XCTUnwrap(responseHeader(initResp2, "Mcp-Session-Id"))
+        let initResponse2 = await dispatcher.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
+        let sessionID2 = try XCTUnwrap(responseHeader(initResponse2, "Mcp-Session-Id"))
 
         let legacyUnknown = await dispatcher.handlePOST(
             request: makeHTTPRequest(
@@ -1235,11 +1235,11 @@ final class HostedMCPDispatcherTests: XCTestCase {
         let disp3 = HostedMCPDispatcher(toolExecutor: stubHost3, serverVersion: "2.0.0", agentTextVersion: "v")
         let init3 = await disp3.handlePOST(request: makeHTTPRequest(headers: [], body: initBody), agent: testAgent)
         let sid3 = try XCTUnwrap(responseHeader(init3, "Mcp-Session-Id"))
-        let req3 = makeHTTPRequest(
+        let request3 = makeHTTPRequest(
             headers: [("Mcp-Session-Id", sid3), ("MCP-Protocol-Version", "2025-11-25")],
             body: #"{"jsonrpc":"2.0","id":"str-req-1","method":"tools/call","params":{"name":"wait_for_events"}}"#
         )
-        let t3 = Task { await disp3.handlePOST(request: req3, agent: agent) }
+        let t3 = Task { await disp3.handlePOST(request: request3, agent: agent) }
         await fulfillment(of: [entered3], timeout: 2.0)
         let cancelNoSession = await disp3.handlePOST(
             request: makeHTTPRequest(
@@ -1289,14 +1289,14 @@ final class HostedMCPDispatcherTests: XCTestCase {
             agentTextVersion: "deadbeef12345678"
         )
         // Call with boolean id (invalid JSON-RPC id):
-        let badIdResp = await dispatcher.handlePOST(
+        let badIdResponse = await dispatcher.handlePOST(
             request: makeHTTPRequest(
                 headers: [],
                 body: #"{"jsonrpc":"2.0","id":true,"method":"ping"}"#
             ),
             agent: testAgent
         )
-        XCTAssertEqual(badIdResp.statusCode, 400)
+        XCTAssertEqual(badIdResponse.statusCode, 400)
     }
 }
 

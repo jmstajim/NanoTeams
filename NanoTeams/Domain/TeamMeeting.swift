@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Team Meeting
 
 /// Represents a formal team meeting initiated via request_team_meeting tool
-nonisolated struct TeamMeeting: Codable, Identifiable {
+nonisolated struct TeamMeeting: Codable, Identifiable, Timestamped {
     var id: UUID
     var createdAt: Date
     var updatedAt: Date
@@ -157,8 +157,8 @@ nonisolated enum MeetingStatus: String, Codable, Hashable {
         .cancelled:              ("Cancelled",                "xmark.circle"),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var icon: String { Self.metadata[self]?.icon ?? "questionmark.circle" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var icon: String { Self.metadata[self]!.icon }
 
     var isActive: Bool {
         self == .pending || self == .inProgress
@@ -170,37 +170,36 @@ nonisolated enum MeetingStatus: String, Codable, Hashable {
 nonisolated extension TeamMeeting {
     /// Add a message to the meeting
     mutating func addMessage(_ message: TeamMessage) {
-        messages.append(message)
-        updatedAt = MonotonicClock.shared.now()
+        append(message, to: \.messages)
     }
 
     /// Add a decision to the meeting
     mutating func addDecision(_ decision: TeamDecision) {
-        decisions.append(decision)
-        updatedAt = MonotonicClock.shared.now()
+        append(decision, to: \.decisions)
     }
 
     /// Start the meeting
     mutating func start() {
-        status = .inProgress
-        updatedAt = MonotonicClock.shared.now()
+        transition(to: .inProgress)
     }
 
     /// Complete the meeting
     mutating func complete() {
-        status = .completed
-        updatedAt = MonotonicClock.shared.now()
+        transition(to: .completed)
     }
 
     /// Escalate to Supervisor
     mutating func escalateToSupervisor() {
-        status = .escalatedToSupervisor
-        updatedAt = MonotonicClock.shared.now()
+        transition(to: .escalatedToSupervisor)
     }
 
     /// Cancel the meeting
     mutating func cancel() {
-        status = .cancelled
+        transition(to: .cancelled)
+    }
+
+    private mutating func transition(to nextStatus: MeetingStatus) {
+        status = nextStatus
         updatedAt = MonotonicClock.shared.now()
     }
 

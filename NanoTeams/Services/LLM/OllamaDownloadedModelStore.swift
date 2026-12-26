@@ -115,22 +115,8 @@ nonisolated struct OllamaDownloadedModelStore: DownloadedModelStore {
     // MARK: - Transport
 
     private func get(path: String, timeout: TimeInterval, config: LLMConfig) async throws -> Data {
-        guard let baseURL = URL(string: config.baseURLString) else {
-            throw LLMClientError.invalidBaseURL(config.baseURLString)
-        }
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = "GET"
-        request.timeoutInterval = timeout
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        let (data, response) = try await session.sessionData(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMClientError.missingResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw LLMClientError.badHTTPStatus(http.statusCode, String(data: data, encoding: .utf8))
-        }
-        return data
+        try await LLMHTTP.getData(
+            path: path, timeout: timeout, config: config, session: session, tokenResolver: tokenResolver)
     }
 
     private struct DeleteRequest: Encodable {

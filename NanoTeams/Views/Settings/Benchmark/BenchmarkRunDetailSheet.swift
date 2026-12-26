@@ -31,12 +31,12 @@ struct BenchmarkRunDetailSheet: View {
                     .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
+            .padding(.vertical, Spacing.medium)
 
             TerminalDivider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.l) {
+                VStack(alignment: .leading, spacing: Spacing.large) {
                     identity
                     section("Rates", help: Self.ratesHelp) {
                         BenchmarkSummaryRows(summary: summary)
@@ -47,14 +47,14 @@ struct BenchmarkRunDetailSheet: View {
                     }
                     section("What the server said", help: Self.serverFieldsHelp) {
                         if run.serverFields.isEmpty {
-                            note(Self.noServerFields)
+                            SettingsCaptionText(text: Self.noServerFields)
                         } else {
                             rows(Self.serverFieldRows(for: run))
                         }
                     }
                     section("Sampling parameters", help: Self.samplingHelp) {
                         if run.samplingParameters.isEmpty {
-                            note(Self.noSamplingParameters(provider: run.provider))
+                            SettingsCaptionText(text: Self.noSamplingParameters(provider: run.provider))
                         } else {
                             rows(Self.samplingParameterRows(for: run))
                         }
@@ -102,7 +102,7 @@ struct BenchmarkRunDetailSheet: View {
     private func section(
         _ title: String, help: String, @ViewBuilder content: () -> some View
     ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: title.uppercased(), marker: false)
                 InfoTip(help, font: Typography.caption)
@@ -115,31 +115,13 @@ struct BenchmarkRunDetailSheet: View {
     private func rows(_ rows: [DetailRow]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             ForEach(rows) { row in
-                HStack(alignment: .top, spacing: Spacing.s) {
-                    Text(row.label)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textSecondary)
-                        .frame(width: 190, alignment: .leading)
-                    Text(row.value)
-                        .font(Typography.termXs)
-                        .foregroundStyle(Colors.textPrimary)
-                        .monospacedDigit()
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                SettingsKeyValueRow(label: row.label, value: row.value, labelWidth: 190)
             }
         }
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     private var sampleTable: some View {
-        Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.xs) {
+        Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.xs) {
             GridRow {
                 ForEach(Self.sampleColumnTitles, id: \.self) { title in
                     Text(title)

@@ -46,11 +46,11 @@ nonisolated struct ThinkingResolver {
 
     private struct Candidate {
         let createdAt: Date
-        let idx: Int
+        let index: Int
         let thinking: String
     }
 
-    /// Candidates sorted by `(createdAt, idx)` ascending.
+    /// Candidates sorted by `(createdAt, index)` ascending.
     private let sorted: [Candidate]
     /// `prefixBest[k]` = position `p ≤ k` in `sorted` whose candidate has the
     /// greatest original index — the array-order winner of the prefix.
@@ -61,17 +61,17 @@ nonisolated struct ThinkingResolver {
         ThinkingResolverBuildProbe.noteBuilt()
         #endif
         var candidates: [Candidate] = []
-        for (idx, message) in conversation.enumerated() {
+        for (index, message) in conversation.enumerated() {
             guard message.role == .assistant, let thinking = message.thinking else { continue }
-            candidates.append(Candidate(createdAt: message.createdAt, idx: idx, thinking: thinking))
+            candidates.append(Candidate(createdAt: message.createdAt, index: index, thinking: thinking))
         }
         candidates.sort {
-            ($0.createdAt, $0.idx) < ($1.createdAt, $1.idx)
+            ($0.createdAt, $0.index) < ($1.createdAt, $1.index)
         }
         var best: [Int] = []
         best.reserveCapacity(candidates.count)
         for position in candidates.indices {
-            if let previous = best.last, candidates[previous].idx > candidates[position].idx {
+            if let previous = best.last, candidates[previous].index > candidates[position].index {
                 best.append(previous)
             } else {
                 best.append(position)

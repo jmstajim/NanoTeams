@@ -131,7 +131,7 @@ final class WatchtowerHeaderTests: XCTestCase {
     }
 
     /// Pins that `WatchtowerHeader.body` renders all three density tiers through `ViewThatFits`
-    /// with a single `Spacing.s` fallback gap (not a dead `quickCaptureShortcuts` constant).
+    /// with a single `Spacing.small` fallback gap (not a dead `quickCaptureShortcuts` constant).
     func testWatchtowerHeaderBody_wiresAllShortcutDensityTiersAndFallback() throws {
         let headerURL = RatchetSourceScan.repoRoot
             .appendingPathComponent("NanoTeams/Views/Watchtower/WatchtowerHeader.swift")
@@ -145,7 +145,7 @@ final class WatchtowerHeaderTests: XCTestCase {
         XCTAssertTrue(body.contains("shortcutStrip(.full)"))
         XCTAssertTrue(body.contains("shortcutStrip(.compact)"))
         XCTAssertTrue(body.contains("shortcutStrip(.keysOnly)"))
-        XCTAssertTrue(body.contains("frame(width: Spacing.s, height: 0)"))
+        XCTAssertTrue(body.contains("frame(width: Spacing.small, height: 0)"))
         XCTAssertTrue(code.contains("Self.quickCaptureShortcuts"))
         XCTAssertTrue(code.contains(".help(hint.help)"))
         XCTAssertTrue(code.contains(".accessibilityLabel(hint.accessibilityLabel)"))

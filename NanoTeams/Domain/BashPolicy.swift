@@ -31,8 +31,8 @@ nonisolated enum BashExecutionMode: String, Codable, CaseIterable, Hashable {
         .auto: ("Auto", "When the LLM judge is enabled, it approves or denies each command for you; when the judge is off, commands not blocked by deny rules run without review."),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
-    var settingDescription: String { Self.metadata[self]?.description ?? "" }
+    var displayName: String { Self.metadata[self]!.displayName }
+    var settingDescription: String { Self.metadata[self]!.description }
 
     /// Whether a command can reach `.allow` in this mode WITHOUT a human being asked.
     ///
@@ -98,11 +98,11 @@ nonisolated enum BashRestrictionLevel: String, Codable, CaseIterable, Hashable {
         ),
     ]
 
-    var displayName: String { Self.metadata[self]?.displayName ?? rawValue }
+    var displayName: String { Self.metadata[self]!.displayName }
     /// Short per-level description shown under the Settings → Bash → Judge picker.
-    var settingDescription: String { Self.metadata[self]?.description ?? "" }
+    var settingDescription: String { Self.metadata[self]!.description }
     /// Injected verbatim into the judge system prompt.
-    var judgeGuidance: String { Self.metadata[self]?.guidance ?? "" }
+    var judgeGuidance: String { Self.metadata[self]!.guidance }
 }
 
 /// Result of evaluating a command against the static rule layer

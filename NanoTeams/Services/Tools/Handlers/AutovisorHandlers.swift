@@ -16,27 +16,29 @@ private typealias JS = JSONSchema
 // `AutovisorCommandExecutor` (`LLMExecutionService+Autovisor.swift` holds the read
 // renderers and the `wait_for_events` step-park flag mutation).
 
-/// `list_tasks` — enumerate every task in the folder with status.
-nonisolated struct ListTasksTool: ToolHandler {
-    static let name = TN.listTasks
-    static let schema = ToolSchema(
-        name: TN.listTasks,
-        description: "List every task in this folder with its id, title, and status.",
-        parameters: JS.object(properties: [:], required: [])
-    )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
+nonisolated private protocol AutovisorToolHandler: SignalToolHandler {}
 
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
+nonisolated extension AutovisorToolHandler {
+    static var category: ToolCategory { .collaboration }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
     }
 }
 
+/// `list_tasks` — enumerate every task in the folder with status.
+nonisolated struct ListTasksTool: AutovisorToolHandler {
+    static let name = TN.listTasks
+    static let schema = ToolSchema(
+        name: TN.listTasks,
+        description: "List every task in this folder with its id, title, and status.",
+        parameters: JS.object(properties: [:], required: [])
+    )
+}
+
 /// `task_status` — detailed status of one task: per-role statuses, produced
 /// artifacts (with content), any pending supervisor question, and last error.
-nonisolated struct TaskStatusTool: ToolHandler {
+nonisolated struct TaskStatusTool: AutovisorToolHandler {
     static let name = TN.taskStatus
     static let schema = ToolSchema(
         name: TN.taskStatus,
@@ -46,18 +48,10 @@ nonisolated struct TaskStatusTool: ToolHandler {
             required: ["task_id"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `create_managed_task` — fire-and-forget create + start of a top-level task.
-nonisolated struct CreateManagedTaskTool: ToolHandler {
+nonisolated struct CreateManagedTaskTool: AutovisorToolHandler {
     static let name = TN.createManagedTask
     static let schema = ToolSchema(
         name: TN.createManagedTask,
@@ -65,8 +59,6 @@ nonisolated struct CreateManagedTaskTool: ToolHandler {
             + "\n\nThe team catalog of valid team_ids is appended to this description at runtime.",
         parameters: parameterSchema
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
 
     private static let baseDescription = """
     Create and start a new top-level task in this folder. It runs independently \
@@ -125,13 +117,13 @@ nonisolated struct CreateManagedTaskTool: ToolHandler {
         var lines: [String] = []
         for team in policy.selectableTeams(from: allTeams) {
             let roleNames = team.nonSupervisorRoles.map(\.name).joined(separator: ", ")
-            let descPart = team.description.isEmpty ? "" : ": \(team.description)"
+            let descriptionPart = team.description.isEmpty ? "" : ": \(team.description)"
             let rolesPart = roleNames.isEmpty ? "" : ". Roles: \(roleNames)"
             // Chat teams are usable (the manager can close them — unlike a blocking
             // delegate_to_team), but marked so the model knows the task won't finish on
             // its own and it must `control_task close` when done.
             let chatPart = team.isChatMode ? " [chat — open-ended dialog, no deliverables; you must control_task close it]" : ""
-            lines.append("- `\(team.id)` — \"\(team.name)\"\(descPart)\(rolesPart)\(chatPart)")
+            lines.append("- `\(team.id)` — \"\(team.name)\"\(descriptionPart)\(rolesPart)\(chatPart)")
         }
         if policy.allowGeneration {
             lines.append("- `\(DelegationConstants.generatedTeamSentinel)` — assemble a fresh team for a novel task (slower; prefer an existing team when one fits).")
@@ -151,16 +143,10 @@ nonisolated struct CreateManagedTaskTool: ToolHandler {
             parameters: parameters(allowGeneration: policy.allowGeneration, omitIsViable: omitIsViable)
         )
     }
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `control_task` — task lifecycle verb dispatcher.
-nonisolated struct ControlTaskTool: ToolHandler {
+nonisolated struct ControlTaskTool: AutovisorToolHandler {
     static let name = TN.controlTask
     static let verbs = ControlVerb.actionNames
     static let schema = ToolSchema(
@@ -188,21 +174,13 @@ nonisolated struct ControlTaskTool: ToolHandler {
             required: ["task_id", "action"]
         )
     )
-    static let category: ToolCategory = .collaboration
     static let undeclaredArguments: [String: UndeclaredArgument] = [
         "timeout_seconds": .alias(of: "arg"),
     ]
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `manage_role` — role-level verb dispatcher within a task.
-nonisolated struct ManageRoleTool: ToolHandler {
+nonisolated struct ManageRoleTool: AutovisorToolHandler {
     static let name = TN.manageRole
     static let verbs = RoleVerb.actionNames
     static let schema = ToolSchema(
@@ -226,18 +204,10 @@ nonisolated struct ManageRoleTool: ToolHandler {
             required: ["task_id", "role_id", "action"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `answer_task_question` — answer a task's pending supervisor question.
-nonisolated struct AnswerTaskQuestionTool: ToolHandler {
+nonisolated struct AnswerTaskQuestionTool: AutovisorToolHandler {
     static let name = TN.answerTaskQuestion
     static let schema = ToolSchema(
         name: TN.answerTaskQuestion,
@@ -251,18 +221,10 @@ nonisolated struct AnswerTaskQuestionTool: ToolHandler {
             required: ["task_id", "answer"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `message_task` — queue a steering message to a running task.
-nonisolated struct MessageTaskTool: ToolHandler {
+nonisolated struct MessageTaskTool: AutovisorToolHandler {
     static let name = TN.messageTask
     static let schema = ToolSchema(
         name: TN.messageTask,
@@ -276,18 +238,10 @@ nonisolated struct MessageTaskTool: ToolHandler {
             required: ["task_id", "message"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `schedule_task` — set a task's review recurrence to a fixed interval.
-nonisolated struct ScheduleTaskTool: ToolHandler {
+nonisolated struct ScheduleTaskTool: AutovisorToolHandler {
     static let name = TN.scheduleTask
     static let schema = ToolSchema(
         name: TN.scheduleTask,
@@ -300,18 +254,10 @@ nonisolated struct ScheduleTaskTool: ToolHandler {
             required: ["task_id", "interval_minutes"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `set_work_folder_context` — replace the folder-wide shared context.
-nonisolated struct SetWorkFolderContextTool: ToolHandler {
+nonisolated struct SetWorkFolderContextTool: AutovisorToolHandler {
     static let name = TN.setWorkFolderContext
     static let schema = ToolSchema(
         name: TN.setWorkFolderContext,
@@ -321,37 +267,21 @@ nonisolated struct SetWorkFolderContextTool: ToolHandler {
             required: ["content"]
         )
     )
-    static let category: ToolCategory = .collaboration
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }
 
 /// `wait_for_events` — end the current review pass and go idle (parked, session
 /// preserved). A Supervisor message continues this same conversation; task events and
 /// the schedule start a fresh pass instead.
-nonisolated struct WaitForEventsTool: ToolHandler {
+nonisolated struct WaitForEventsTool: AutovisorToolHandler {
     static let name = TN.waitForEvents
     static let schema = ToolSchema(
         name: TN.waitForEvents,
         description: "End this review pass and go idle. A message from your Supervisor continues this conversation; task events and the schedule start a fresh pass.",
         parameters: JS.object(properties: [:], required: [])
     )
-    static let category: ToolCategory = .collaboration
     /// The external surface's `wait_for_events` takes a timeout; this one ends the review pass,
     /// and the next event starts the next — there is nothing for a timeout to bound.
     static let undeclaredArguments: [String: UndeclaredArgument] = [
         "timeout_seconds": .ignored(reason: "this wait ends the review pass, and the next event starts the next one"),
     ]
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
-
-    func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
-        AutovisorToolDecoding.decodeToToolResult(tool: Self.name, args: args, surface: .inApp)
-    }
 }

@@ -590,14 +590,14 @@ final class AutovisorTaskTranscriptTests: XCTestCase {
         let invocation = AutovisorTaskTranscript.toolCallInvocationLine(call)
         XCTAssertEqual(invocation, "create_artifact FinalArchitectureReport.md")
 
-        var errCall = StepToolCall(
+        var errorCall = StepToolCall(
             createdAt: at(10),
             name: ToolNames.createArtifact,
             argumentsJSON: "{\"name\":\"FinalArchitectureReport.md\"}"
         )
         let refusalResult = #"{"ok":false,"error":{"code":"DISK_FULL","message":"No space left"}}"#
-        errCall.recordResult(refusalResult, isError: true, at: at(15))
-        let outcome = AutovisorTaskTranscript.toolCallOutcomeLine(errCall)
+        errorCall.recordResult(refusalResult, isError: true, at: at(15))
+        let outcome = AutovisorTaskTranscript.toolCallOutcomeLine(errorCall)
         XCTAssertEqual(outcome, "create_artifact FinalArchitectureReport.md → error DISK_FULL: No space left")
     }
 
@@ -614,8 +614,8 @@ final class AutovisorTaskTranscriptTests: XCTestCase {
 
     func testAutovisorCommandExecutor_unavailableWhenServiceNil() async {
         let executor = AutovisorCommandExecutor(executionService: nil)
-        let res = await executor.execute(.listTasks)
-        XCTAssertTrue(res.contains("COMMAND_FAILED"))
-        XCTAssertTrue(res.contains(LLMExecutionService.autovisorUnavailableMessage))
+        let result = await executor.execute(.listTasks)
+        XCTAssertTrue(result.contains("COMMAND_FAILED"))
+        XCTAssertTrue(result.contains(LLMExecutionService.autovisorUnavailableMessage))
     }
 }

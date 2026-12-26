@@ -242,9 +242,9 @@ final class ReadFileLineLimitTests: XCTestCase {
         let r = await runReadFile(args: "{\"path\": \"hint.txt\"}")
 
         XCTAssertTrue(r.isError)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let next = try XCTUnwrap(object["next"] as? [String: Any])
         let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
         XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
         XCTAssertEqual(suggested["path"] as? String, "hint.txt")
@@ -263,11 +263,11 @@ final class ReadFileLineLimitTests: XCTestCase {
         let r = await runReadFile(args: "{\"path\": \"wide_multi.txt\"}")
 
         XCTAssertTrue(r.isError, "file over readFileMaxBytes must be rejected without truncation")
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        let err = try XCTUnwrap(obj["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
-        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        let next = try XCTUnwrap(object["next"] as? [String: Any])
         XCTAssertEqual(next["suggested_cmd"] as? String, "read_lines")
         let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
         XCTAssertEqual(suggested["path"] as? String, "wide_multi.txt")
@@ -285,11 +285,11 @@ final class ReadFileLineLimitTests: XCTestCase {
         let r = await runReadFile(args: "{\"path\": \"minified.js\"}")
 
         XCTAssertTrue(r.isError)
-        let obj = try XCTUnwrap(
+        let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(r.outputJSON.utf8)) as? [String: Any])
-        let err = try XCTUnwrap(obj["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
-        let next = try XCTUnwrap(obj["next"] as? [String: Any])
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, ToolErrorCode.invalidArgs.rawValue)
+        let next = try XCTUnwrap(object["next"] as? [String: Any])
         XCTAssertEqual(next["suggested_cmd"] as? String, "search")
         let suggested = try XCTUnwrap(next["suggested_args"] as? [String: Any])
         XCTAssertEqual(suggested["paths"] as? [String], ["minified.js"])

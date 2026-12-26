@@ -63,41 +63,8 @@ extension NativeLMStudioClient {
         // server-side `previous_response_id` chain that had been carrying it and
         // re-materialized the envelope on Ollama only.
         let nonSystemMessages = messages.filter { $0.role != .system }
-        var textParts: [String] = []
-
-        for msg in messages {
-            switch msg.role {
-            case .system:
-                // Already merged into `systemPrompt` above.
-                continue
-            case .user:
-                textParts.append(msg.content ?? "")
-            case .assistant:
-                textParts.append("[Assistant]\n" + ChatWireProjection.assistantText(msg))
-            case .tool:
-                textParts.append(ChatWireProjection.toolResultText(msg.content))
-            }
-        }
-
-        let inputString = textParts.joined(separator: "\n\n")
-
-        // Detect multimodal messages (imageContent present) → build array input
-        let hasImages = nonSystemMessages.contains { $0.imageContent != nil && !($0.imageContent!.isEmpty) }
-        let input: NativeChatInput
-        if hasImages {
-            var parts: [MultimodalInputPart] = []
-            if !inputString.isEmpty {
-                parts.append(.text(inputString))
-            }
-            for msg in nonSystemMessages {
-                for img in msg.imageContent ?? [] {
-                    parts.append(.image(dataURL: "data:\(img.mimeType);base64,\(img.base64Data)"))
-                }
-            }
-            input = .multimodal(parts)
-        } else {
-            input = .text(inputString)
-        }
+        let inputString = renderInputText(from: messages)
+        let input = buildNativeInput(nonSystemMessages: nonSystemMessages, inputString: inputString)
 
         return NativeChatRequest(
             model: config.modelName,
@@ -108,6 +75,40 @@ extension NativeLMStudioClient {
             temperature: config.temperature,
             maxOutputTokens: config.maxOutputTokens
         )
+    }
+
+    private static func renderInputText(from messages: [ChatMessage]) -> String {
+        var textParts: [String] = []
+        for message in messages {
+            switch message.role {
+            case .system:
+                continue
+            case .user:
+                textParts.append(message.content ?? "")
+            case .assistant:
+                textParts.append("[Assistant]\n" + ChatWireProjection.assistantText(message))
+            case .tool:
+                textParts.append(ChatWireProjection.toolResultText(message.content))
+            }
+        }
+        return textParts.joined(separator: "\n\n")
+    }
+
+    private static func buildNativeInput(
+        nonSystemMessages: [ChatMessage], inputString: String
+    ) -> NativeChatInput {
+        let hasImages = nonSystemMessages.contains { !($0.imageContent?.isEmpty ?? true) }
+        guard hasImages else { return .text(inputString) }
+        var parts: [MultimodalInputPart] = []
+        if !inputString.isEmpty {
+            parts.append(.text(inputString))
+        }
+        for message in nonSystemMessages {
+            for image in message.imageContent ?? [] {
+                parts.append(.image(dataURL: "data:\(image.mimeType);base64,\(image.base64Data)"))
+            }
+        }
+        return .multimodal(parts)
     }
 
     // MARK: - Tool Schema Section
@@ -396,8 +397,8 @@ extension NativeLMStudioClient {
             // renderer is runtime, so this lands everywhere at once — including folders
             // whose persisted `tools.json` wins over the bundled schema, because
             // `JSONSchemaLeaf` encodes `description` and it survives that round trip.
-            if let desc = prop.description ?? prop.items?.description, !desc.isEmpty {
-                out += " — \(desc)"
+            if let description = prop.description ?? prop.items?.description, !description.isEmpty {
+                out += " — \(description)"
             }
             out += "\n"
         }
@@ -466,26 +467,35 @@ extension NativeLMStudioClient {
     /// copies consistently.
     /// Returns `true` iff `messages[0].content` actually changed so the caller can arm
     /// `expectedPrefixResetPending`.
+    private static func toolCatalogSpans(
+        in messages: [ChatMessage],
+        tools: [ToolSchema],
+        locator: (String, String, String, String) -> [Range<String.Index>]
+    ) -> (content: String, spans: [Range<String.Index>], trimmedMacOS: String, trimmedMCP: String)? {
+        guard !tools.isEmpty,
+              let first = messages.first,
+              first.role == .system,
+              let content = first.content
+        else { return nil }
+        let trimmedInjection = injectionBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMacOS = macOSResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMCP = mcpResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spans = locator(content, trimmedInjection, trimmedMacOS, trimmedMCP)
+        guard !spans.isEmpty else { return nil }
+        return (content, spans, trimmedMacOS, trimmedMCP)
+    }
+
     @discardableResult
     static func refreshPromptTaughtToolCatalogIfExpanded(
         in messages: inout [ChatMessage],
         tools: [ToolSchema]
     ) -> Bool {
-        guard !tools.isEmpty,
-              let first = messages.first,
-              first.role == .system,
-              let content = first.content
+        guard let found = toolCatalogSpans(
+            in: messages, tools: tools,
+            locator: { harmonyBodySpans(in: $0, trimmedInjection: $1, trimmedMacOS: $2, trimmedMCP: $3) })
         else { return false }
-
-        let trimmedInjection = injectionBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMacOS = macOSResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMCP = mcpResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spans = harmonyBodySpans(
-            in: content,
-            trimmedInjection: trimmedInjection,
-            trimmedMacOS: trimmedMacOS,
-            trimmedMCP: trimmedMCP)
-        guard !spans.isEmpty else { return false }
+        let content = found.content
+        let spans = found.spans
 
         let freshBody = TemplateResolver.collapseBlankLines(
             buildToolSchemaBody(tools: tools, mode: .promptTaught)
@@ -516,21 +526,14 @@ extension NativeLMStudioClient {
         in messages: inout [ChatMessage],
         tools: [ToolSchema]
     ) -> Bool {
-        guard !tools.isEmpty,
-              let first = messages.first,
-              first.role == .system,
-              let content = first.content
+        guard let found = toolCatalogSpans(
+            in: messages, tools: tools,
+            locator: { nativeBodySpans(in: $0, trimmedInjection: $1, trimmedMacOS: $2, trimmedMCP: $3) })
         else { return false }
-
-        let trimmedInjection = injectionBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMacOS = macOSResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMCP = mcpResultBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spans = nativeBodySpans(
-            in: content,
-            trimmedInjection: trimmedInjection,
-            trimmedMacOS: trimmedMacOS,
-            trimmedMCP: trimmedMCP)
-        guard !spans.isEmpty else { return false }
+        let content = found.content
+        let spans = found.spans
+        let trimmedMacOS = found.trimmedMacOS
+        let trimmedMCP = found.trimmedMCP
 
         let needsMacOSBoundary = tools.contains { ToolNames.macOSIntegrationTools.contains($0.name) }
         let needsMCPBoundary = tools.contains { MCPToolNaming.isMCPName($0.name) }
@@ -688,9 +691,9 @@ extension NativeLMStudioClient {
 
     /// Renders `minimum`/`maximum` numeric bounds for `.promptTaught` parameter lists (`R3.4.4`).
     private static func numericBoundsAttribute(for prop: JSONSchemaProperty) -> String? {
-        let minVal = prop.minimum ?? (prop.type == "array" ? prop.items?.minimum : nil)
-        let maxVal = prop.maximum ?? (prop.type == "array" ? prop.items?.maximum : nil)
-        switch (minVal, maxVal) {
+        let minimumValue = prop.minimum ?? (prop.type == "array" ? prop.items?.minimum : nil)
+        let maximumValue = prop.maximum ?? (prop.type == "array" ? prop.items?.maximum : nil)
+        switch (minimumValue, maximumValue) {
         case (let lo?, let hi?): return "\(lo)..\(hi)"
         case (let lo?, nil): return "min: \(lo)"
         case (nil, let hi?): return "max: \(hi)"

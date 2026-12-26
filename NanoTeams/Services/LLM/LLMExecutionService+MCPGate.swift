@@ -113,7 +113,7 @@ extension LLMExecutionService {
         var live = MCPLiveCatalogue()
         var synthetic: [Int: ToolExecutionResult] = [:]
 
-        for (idx, call) in resolvedToolCalls.enumerated() {
+        for (index, call) in resolvedToolCalls.enumerated() {
             let name = ToolRegistry.resolveToolName(call.name)
             guard MCPToolNaming.isMCPName(name) else { continue }
             // A name the step did not ship — withheld, drifted, or another role's — belongs
@@ -125,7 +125,7 @@ extension LLMExecutionService {
             // card for minutes. Costs one integer comparison unless the manager rebuilt.
             switch live.refreshed(from: delegate?.mcpTools).standing(of: called) {
             case .refused(let refusal):
-                synthetic[idx] = Self.makeUnavailableToolResult(
+                synthetic[index] = Self.makeUnavailableToolResult(
                     call: call, canonicalName: name, scope: "for this role",
                     reason: ToolUnavailabilityReason(refusal))
             case .published(let current):
@@ -137,7 +137,7 @@ extension LLMExecutionService {
                     humanPresent: humanPresent, isPlanningPhase: isPlanningPhase,
                     stepID: stepID, taskID: taskID,
                     client: client, config: config, networkLogger: networkLogger)
-                synthetic[idx] = intercepted
+                synthetic[index] = intercepted
                 if intercepted == nil,
                    case .sends = MCPDynamicTool.preflight(
                        argumentsJSON: call.argumentsJSON, toolName: name, entry: called)
@@ -276,49 +276,65 @@ extension LLMExecutionService {
             argumentsJSON: call.argumentsJSON, toolName: name, entry: called)
         else { return nil }
         if current.approvalMode == .auto {
-            guard current.judgeEnabled else { return nil }
-            let judgeCall = MCPJudgeCall(
-                entry: current, outgoing: outgoing, priorServerNames: priorServerNames)
-            let override = delegate?.mcpJudgeOverride
-            let ruling = await askApprovalJudge(
-                label: "mcp judge",
-                config: JudgeConfig.forVerdict(config, override: override)
-            ) {
-                await MCPJudgeService.judge(
-                    call: judgeCall,
-                    strictness: current.judgeStrictness,
-                    config: config,
-                    override: override,
-                    client: client,
-                    logger: networkLogger)
-            }
-            switch ruling {
-            case .cancelled:
-                return makeCancelledResult(for: call)
-            case .decided(let verdict) where verdict.allowed:
-                return nil
-            case .decided(let verdict) where JudgeFailClosedReason.isFailClosed(verdict.reason):
-                return makeMCPJudgeUnavailableResult(call: call, reason: verdict.reason)
-            case .decided(let verdict):
-                return makeMCPDeniedResult(
-                    call: call,
-                    reason: MCPJudgeService.deniedEnvelopeMessage(reason: verdict.reason))
-            }
+            return await resolveMCPAutoJudge(
+                call: call, current: current, outgoing: outgoing,
+                priorServerNames: priorServerNames, client: client,
+                config: config, networkLogger: networkLogger)
         }
+        return await resolveMCPHumanApproval(
+            reason: reason, call: call, current: current, outgoing: outgoing,
+            priorServerNames: priorServerNames, humanPresent: humanPresent,
+            isPlanningPhase: isPlanningPhase, stepID: stepID, taskID: taskID)
+    }
+
+    private func resolveMCPAutoJudge(
+        call: StepToolCall,
+        current: MCPToolsSnapshot.Entry,
+        outgoing: MCPDynamicTool.OutgoingCall,
+        priorServerNames: [String],
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        guard current.judgeEnabled else { return nil }
+        let judgeCall = MCPJudgeCall(
+            entry: current, outgoing: outgoing, priorServerNames: priorServerNames)
+        let override = delegate?.mcpJudgeOverride
+        return await runFencedAutoJudge(
+            call: call,
+            label: "mcp judge",
+            config: config,
+            override: override,
+            makeDeniedResult: makeMCPDeniedResult,
+            makeUnavailableResult: makeMCPJudgeUnavailableResult,
+            deniedEnvelopeMessage: MCPJudgeService.deniedEnvelopeMessage
+        ) {
+            await MCPJudgeService.judge(
+                call: judgeCall,
+                strictness: current.judgeStrictness,
+                config: config,
+                override: override,
+                client: client,
+                logger: networkLogger)
+        }
+    }
+
+    private func resolveMCPHumanApproval(
+        reason: String,
+        call: StepToolCall,
+        current: MCPToolsSnapshot.Entry,
+        outgoing: MCPDynamicTool.OutgoingCall,
+        priorServerNames: [String],
+        humanPresent: Bool,
+        isPlanningPhase: Bool,
+        stepID: String,
+        taskID: Int
+    ) async -> ToolExecutionResult? {
         guard humanPresent else {
-            // Nobody decided, so not a denial: `ToolErrorNotePolicy`'s
-            // `approval_unavailable` arm adds the don't-retry half WITHOUT an escalation
-            // channel, because the channel a role holds reaches the same answerer that cannot
-            // approve (KNOWN_ISSUES A15). Third person: the reader is the model.
             return makeApprovalUnavailableResult(call: call, reason: Self.mcpNoApproverMessage(reason: reason))
         }
         let held = await awaitMCPApproval(
             taskID: taskID, stepID: stepID, call: call, entry: current, outgoing: outgoing,
-            // A standing grant takes effect AFTER the planning boundary, under the full
-            // toolset, with no further review — and it is created inside the transcript the
-            // boundary then discards. The same rule the bash gate states for its own Always
-            // button, and for the same reason. A cross-server hold also suppresses the
-            // standing grant: the hold is about the step's prior server contact, not the tool.
             offerAlways: current.approvalMode.allowsStandingGrants
                 && !isPlanningPhase
                 && priorServerNames.isEmpty,
@@ -327,10 +343,6 @@ extension LLMExecutionService {
         case .allow:
             return nil
         case .deny:
-            // Third person, because the reader is the MODEL: "you" everywhere else in this
-            // tree means the model itself, so "You declined" would tell it that it refused the
-            // call it had just asked to make. Terse on purpose — the alternative arrives one
-            // turn later from `ToolErrorNotePolicy`.
             return makeMCPDeniedResult(call: call, reason: "The Supervisor declined this call.")
         case .cancelled:
             return makeCancelledResult(for: call)
@@ -343,22 +355,19 @@ extension LLMExecutionService {
     /// says what the server STATED and what is only treated so). One composer, so the registry
     /// row renders the sentence the model reads rather than a copy of it.
     nonisolated static func mcpNoApproverMessage(reason: String) -> String {
-        "This call needs a person's approval (\(reason)), and this run has none. "
-            + "Nothing inside the run can approve it — take a different step."
+        noApproverMessage(
+            approval: "a person's approval",
+            unavailability: "this run has none",
+            scope: "the run",
+            reason: reason)
     }
 
     func makeMCPDeniedResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
-        ToolExecutionResult.synthetic(
-            for: call,
-            outputJSON: makeErrorEnvelope(code: .mcpDenied, message: reason),
-            isError: true)
+        makeErrorResult(call: call, code: .mcpDenied, message: reason)
     }
 
     func makeMCPJudgeUnavailableResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
-        ToolExecutionResult.synthetic(
-            for: call,
-            outputJSON: makeErrorEnvelope(code: .mcpJudgeUnavailable, message: reason),
-            isError: true)
+        makeErrorResult(call: call, code: .mcpJudgeUnavailable, message: reason)
     }
 }
 

@@ -38,10 +38,7 @@ nonisolated enum TaskOrigin: Codable, Hashable, Sendable {
     }
 
     func matchesExternalAgent(_ id: UUID) -> Bool {
-        if case .externalAgent(let identity) = self {
-            return identity.id == id
-        }
-        return false
+        externalAgentIdentity?.id == id
     }
 
     private enum CodingKeys: String, CodingKey {

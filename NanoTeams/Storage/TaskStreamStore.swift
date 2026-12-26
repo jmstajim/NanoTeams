@@ -120,10 +120,10 @@ nonisolated enum TaskStreamStore {
 
     /// True when both arrays are backed by the same copy-on-write buffer (or are
     /// both empty). Never a value comparison — that is the cost being avoided.
-    private static func sharesStorage<T>(_ a: [T], _ b: [T]) -> Bool {
-        guard a.count == b.count else { return false }
-        return a.withUnsafeBufferPointer { pa in
-            b.withUnsafeBufferPointer { pb in pa.baseAddress == pb.baseAddress }
+    private static func sharesStorage<T>(_ first: [T], _ second: [T]) -> Bool {
+        guard first.count == second.count else { return false }
+        return first.withUnsafeBufferPointer { firstBuffer in
+            second.withUnsafeBufferPointer { secondBuffer in firstBuffer.baseAddress == secondBuffer.baseAddress }
         }
     }
 
@@ -149,7 +149,7 @@ nonisolated enum TaskStreamStore {
         let e = entry(forKey: key)
         return e.queue.sync {
             guard let base = baseline(forKey: key)?.streams else {
-                return rewriteWholeFile(streams, e: e, key: key, url: url,
+                return rewriteWholeFile(streams, entry: e, key: key, url: url,
                                         fileManager: fileManager,
                                         directoryAttributes: directoryAttributes)
             }
@@ -172,14 +172,14 @@ nonisolated enum TaskStreamStore {
                 // the baseline on THIS value so the next flush's storage-identity
                 // gate can answer without a diff (a replaced-but-equal array
                 // arrives here, and only this assignment makes it cheap next time).
-                let stamp = commit(for: streams, e: e)
+                let stamp = commit(for: streams, entry: e)
                 setBaseline(streams, commit: stamp, forKey: key)
                 return stamp
             }
 
             let compactionDue = (e.deadRecords + dead) > max(64, liveCount(streams))
             if compactionDue {
-                return rewriteWholeFile(streams, e: e, key: key, url: url,
+                return rewriteWholeFile(streams, entry: e, key: key, url: url,
                                         fileManager: fileManager,
                                         directoryAttributes: directoryAttributes)
             }
@@ -204,7 +204,7 @@ nonisolated enum TaskStreamStore {
             }
             e.deadRecords += dead
             e.liveRecords = liveCount(streams)
-            let stamp = commit(for: streams, e: e)
+            let stamp = commit(for: streams, entry: e)
             setBaseline(streams, commit: stamp, forKey: key)
             return stamp
         }
@@ -233,34 +233,23 @@ nonisolated enum TaskStreamStore {
             countHydrate(entries.count)
             #endif
             var streams = StepStreams()
-            var convIndex: [UUID: Int] = [:]
             var callIndex: [UUID: Int] = [:]
-            var msgIndex: [UUID: Int] = [:]
+            var indexes = ReplayIndexes()
             var live = 0
             for entry in entries {
                 switch entry.record {
                 case .conversation(let m):
-                    replayByID(m, into: &streams.conversation, index: &convIndex)
+                    replayByID(m, into: &streams.conversation, index: &indexes.conv)
                 case .toolCall(let t):
                     replayByID(t, into: &streams.toolCalls, index: &callIndex)
                 case .message(let m):
-                    replayByID(m, into: &streams.messages, index: &msgIndex)
+                    replayByID(m, into: &streams.messages, index: &indexes.message)
                 case .wire(let w):
                     streams.wire.append(w)
                 case .truncate(let stream, let keep):
-                    switch stream {
-                    case .conversation:
-                        streams.conversation = Array(streams.conversation.prefix(keep))
-                        convIndex = rebuildIndex(streams.conversation)
-                    case .wire:
-                        streams.wire = Array(streams.wire.prefix(keep))
-                    case .toolCalls:
-                        streams.toolCalls = Array(streams.toolCalls.prefix(keep))
-                        callIndex = rebuildIndex(streams.toolCalls)
-                    case .messages:
-                        streams.messages = Array(streams.messages.prefix(keep))
-                        msgIndex = rebuildIndex(streams.messages)
-                    }
+                    applyTruncate(
+                        stream, keep: keep, streams: &streams,
+                        callIndex: &callIndex, indexes: &indexes)
                 }
                 live = liveCount(streams)
             }
@@ -301,7 +290,7 @@ nonisolated enum TaskStreamStore {
     nonisolated(unsafe) private static var _bytesWritten = 0
     static func _testBytesWritten() -> Int { registryLock.withLock { _bytesWritten } }
     static func _testResetBytesWritten() { registryLock.withLock { _bytesWritten = 0 } }
-    private static func countBytes(_ n: Int) { registryLock.withLock { _bytesWritten += n } }
+    private static func countBytes(_ count: Int) { registryLock.withLock { _bytesWritten += count } }
 
     /// Work-bound seam: log files actually READ back, and the entries replayed out of
     /// them, since reset. The read twin of `_bytesWritten`, added 2026-08-30 because the
@@ -315,10 +304,16 @@ nonisolated enum TaskStreamStore {
     static func _testHydrateReads() -> Int { registryLock.withLock { _hydrateReads } }
     static func _testHydrateEntries() -> Int { registryLock.withLock { _hydrateEntries } }
     static func _testResetHydrateCounters() {
-        registryLock.withLock { _hydrateReads = 0; _hydrateEntries = 0 }
+        registryLock.withLock {
+            _hydrateReads = 0
+            _hydrateEntries = 0
+        }
     }
     private static func countHydrate(_ entries: Int) {
-        registryLock.withLock { _hydrateReads += 1; _hydrateEntries += entries }
+        registryLock.withLock {
+            _hydrateReads += 1
+            _hydrateEntries += entries
+        }
     }
 
     /// Work-bound seam: stream ELEMENTS examined by the diff passes since reset.
@@ -331,32 +326,52 @@ nonisolated enum TaskStreamStore {
     nonisolated(unsafe) private static var _diffWork = 0
     static func _testDiffWork() -> Int { registryLock.withLock { _diffWork } }
     static func _testResetDiffWork() { registryLock.withLock { _diffWork = 0 } }
-    private static func countDiffWork(_ n: Int) { registryLock.withLock { _diffWork += n } }
+    private static func countDiffWork(_ count: Int) { registryLock.withLock { _diffWork += count } }
     #endif
 
     // MARK: - Private
 
-    private static func commit(for streams: StepStreams, e: Entry) -> StepLogCommit {
+    private static func commit(for streams: StepStreams, entry: Entry) -> StepLogCommit {
         StepLogCommit(
-            seq: e.nextSeq - 1,
+            seq: entry.nextSeq - 1,
             conversation: streams.conversation.count,
             wire: streams.wire.count,
             toolCalls: streams.toolCalls.count,
             messages: streams.messages.count)
     }
 
-    private static func liveCount(_ s: StepStreams) -> Int {
-        s.conversation.count + s.wire.count + s.toolCalls.count + s.messages.count
+    private static func liveCount(_ streams: StepStreams) -> Int {
+        streams.conversation.count + streams.wire.count + streams.toolCalls.count + streams.messages.count
     }
 
-    /// Whole-file atomic rewrite from the current arrays — the cold-entry path,
-    /// the compaction path, and the recovery path after a failed append. One
-    /// implementation on purpose.
-    private static func rewriteWholeFile(
-        _ streams: StepStreams, e: Entry, key: String, url: URL,
-        fileManager: FileManager,
-        directoryAttributes: [FileAttributeKey: Any]?
-    ) -> StepLogCommit? {
+    private struct ReplayIndexes {
+        var conv: [UUID: Int] = [:]
+        var message: [UUID: Int] = [:]
+    }
+
+    private static func applyTruncate(
+        _ stream: StepLogStream,
+        keep: Int,
+        streams: inout StepStreams,
+        callIndex: inout [UUID: Int],
+        indexes: inout ReplayIndexes
+    ) {
+        switch stream {
+        case .conversation:
+            streams.conversation = Array(streams.conversation.prefix(keep))
+            indexes.conv = rebuildIndex(streams.conversation)
+        case .wire:
+            streams.wire = Array(streams.wire.prefix(keep))
+        case .toolCalls:
+            streams.toolCalls = Array(streams.toolCalls.prefix(keep))
+            callIndex = rebuildIndex(streams.toolCalls)
+        case .messages:
+            streams.messages = Array(streams.messages.prefix(keep))
+            indexes.message = rebuildIndex(streams.messages)
+        }
+    }
+
+    private static func encodeStreams(_ streams: StepStreams) -> (payload: Data, count: Int)? {
         var payload = Data()
         var seq = 0
         func emit(_ record: StepLogRecord) -> Bool {
@@ -367,22 +382,46 @@ nonisolated enum TaskStreamStore {
             payload.append(0x0A)
             return true
         }
-        for m in streams.conversation { guard emit(.conversation(m)) else { return nil } }
-        for w in streams.wire { guard emit(.wire(w)) else { return nil } }
-        for t in streams.toolCalls { guard emit(.toolCall(t)) else { return nil } }
-        for m in streams.messages { guard emit(.message(m)) else { return nil } }
+        guard encodeAll(streams.conversation, as: StepLogRecord.conversation, emit: emit),
+              encodeAll(streams.wire, as: StepLogRecord.wire, emit: emit),
+              encodeAll(streams.toolCalls, as: StepLogRecord.toolCall, emit: emit),
+              encodeAll(streams.messages, as: StepLogRecord.message, emit: emit)
+        else { return nil }
+        return (payload, seq)
+    }
+
+    private static func encodeAll<Element>(
+        _ elements: [Element],
+        as makeRecord: (Element) -> StepLogRecord,
+        emit: (StepLogRecord) -> Bool
+    ) -> Bool {
+        for element in elements {
+            guard emit(makeRecord(element)) else { return false }
+        }
+        return true
+    }
+
+    /// Whole-file atomic rewrite from the current arrays — the cold-entry path,
+    /// the compaction path, and the recovery path after a failed append. One
+    /// implementation on purpose.
+    private static func rewriteWholeFile(
+        _ streams: StepStreams, entry: Entry, key: String, url: URL,
+        fileManager: FileManager,
+        directoryAttributes: [FileAttributeKey: Any]?
+    ) -> StepLogCommit? {
+        guard let encoded = encodeStreams(streams) else { return nil }
         #if DEBUG
-        countBytes(payload.count)
+        countBytes(encoded.payload.count)
         #endif
-        guard JSONLFileLog.rewrite(url, with: payload, fileManager: fileManager,
+        guard JSONLFileLog.rewrite(url, with: encoded.payload, fileManager: fileManager,
                                    directoryAttributes: directoryAttributes) else {
             clearBaseline(forKey: key)
             return nil
         }
-        e.nextSeq = seq + 1
-        e.liveRecords = seq
-        e.deadRecords = 0
-        let stamp = commit(for: streams, e: e)
+        entry.nextSeq = encoded.count + 1
+        entry.liveRecords = encoded.count
+        entry.deadRecords = 0
+        let stamp = commit(for: streams, entry: entry)
         setBaseline(streams, commit: stamp, forKey: key)
         return stamp
     }

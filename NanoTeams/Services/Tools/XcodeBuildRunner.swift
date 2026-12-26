@@ -176,9 +176,7 @@ nonisolated enum XcodeBuildRunner {
             let detected = detectSchemes(
                 xcodeRef: xcodeRef, workFolderRoot: workFolderRoot,
                 runner: runner, fileManager: fileManager)
-            if !detected.isEmpty {
-                schemes = [detected[0]]
-            } else {
+            if detected.isEmpty {
                 // Same reason as the decode arm above: a missing scheme is a work-folder
                 // precondition the model cannot supply through its arguments.
                 return .error(makeErrorResult(
@@ -188,10 +186,12 @@ nonisolated enum XcodeBuildRunner {
                     """
                     No scheme configured in project settings.
                     Detected Xcode project: \(xcodeRef.path)
-                    \(detected.isEmpty ? "No schemes could be auto-detected." : "Available schemes: \(detected.joined(separator: ", "))")
+                    No schemes could be auto-detected.
                     The user needs to select a scheme in NanoTeams settings before \(toolName == ToolNames.runXcodebuild ? "building" : "running tests").
                     """
                 ))
+            } else {
+                schemes = [detected[0]]
             }
         }
 
@@ -381,8 +381,8 @@ nonisolated enum XcodeBuildRunner {
                 failure["line"] = String(output[lineRange])
             }
             if match.range(at: 3).location != NSNotFound,
-               let msgRange = Range(match.range(at: 3), in: output) {
-                failure["message"] = String(output[msgRange])
+               let messageRange = Range(match.range(at: 3), in: output) {
+                failure["message"] = String(output[messageRange])
             }
             outcome.failures.append(failure)
         }

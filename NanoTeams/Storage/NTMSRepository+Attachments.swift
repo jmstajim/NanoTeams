@@ -74,14 +74,14 @@ nonisolated extension NTMSRepository {
         stagedRelativePath: String
     ) throws -> String {
         let paths = try preparePaths(at: workFolderRoot)
-        let destDir = paths.autovisorAttachmentsDir
-        try fileManager.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let destinationDir = paths.autovisorAttachmentsDir
+        try fileManager.createDirectory(at: destinationDir, withIntermediateDirectories: true)
 
         let stagedURL = try resolvedProjectRelativeURL(
             workFolderRoot: workFolderRoot,
             relativePath: stagedRelativePath
         )
-        let destinationURL = uniqueFileURL(in: destDir, preferredName: stagedURL.lastPathComponent)
+        let destinationURL = uniqueFileURL(in: destinationDir, preferredName: stagedURL.lastPathComponent)
         try fileManager.copyItem(at: stagedURL, to: destinationURL)
         return paths.relativePathFromProjectRoot(for: destinationURL)
     }

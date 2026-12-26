@@ -56,8 +56,8 @@ nonisolated enum ArtifactConstants {
     static func isValidArtifactName(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        guard let dotIdx = trimmed.lastIndex(of: ".") else { return true }
-        let ext = trimmed[trimmed.index(after: dotIdx)...]
+        guard let dotIndex = trimmed.lastIndex(of: ".") else { return true }
+        let ext = trimmed[trimmed.index(after: dotIndex)...]
         guard ext.count >= 1, ext.count <= 5,
               ext.allSatisfy({ $0.isLetter })
         else { return true }  // not a file-extension shape — accept

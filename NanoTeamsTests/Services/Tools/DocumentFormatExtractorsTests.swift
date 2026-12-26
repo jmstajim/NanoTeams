@@ -29,8 +29,8 @@ final class DocumentFormatExtractorsTests: XCTestCase {
 
     func testOutcome_messageCarriesPrefixAndFilenameAndReason() {
         let url = URL(fileURLWithPath: "/tmp/report.pdf")
-        let msg = DocumentExtractionOutcome.failure(reason: "could not open PDF").message(for: url)
-        XCTAssertEqual(msg, "[Could not extract text from report.pdf: could not open PDF]")
+        let message = DocumentExtractionOutcome.failure(reason: "could not open PDF").message(for: url)
+        XCTAssertEqual(message, "[Could not extract text from report.pdf: could not open PDF]")
     }
 
     func testOutcome_textOutcome_hasNoMessageEvenWhenItsBodyReadsLikeOne() {
@@ -388,15 +388,15 @@ final class DocumentFormatExtractorsTests: XCTestCase {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
         let consumer = CGDataConsumer(data: data as CFMutableData)!
-        let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
-        ctx.beginPDFPage(nil)
+        let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
+        context.beginPDFPage(nil)
         let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
-        let attr = NSAttributedString(string: text, attributes: [.font: font])
-        let line = CTLineCreateWithAttributedString(attr)
-        ctx.textPosition = CGPoint(x: 72, y: 700)
-        CTLineDraw(line, ctx)
-        ctx.endPDFPage()
-        ctx.closePDF()
+        let attribute = NSAttributedString(string: text, attributes: [.font: font])
+        let line = CTLineCreateWithAttributedString(attribute)
+        context.textPosition = CGPoint(x: 72, y: 700)
+        CTLineDraw(line, context)
+        context.endPDFPage()
+        context.closePDF()
         try! (data as Data).write(to: url)
         return url
     }

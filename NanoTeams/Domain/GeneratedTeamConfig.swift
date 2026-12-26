@@ -183,68 +183,98 @@ nonisolated struct GeneratedTeamConfig: Codable, Hashable {
     /// in both Swift 5 and Swift 6 language modes once the type has any
     /// non-default isolation. Functionally identical to the prior init.
     private static func decode(from decoder: Decoder) throws -> GeneratedTeamConfig {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawName = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        let rawDescription = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName: String
-        if !trimmedName.isEmpty {
-            resolvedName = trimmedName
-        } else if let synthesized = synthesizedTeamName(from: rawDescription) {
-            resolvedName = synthesized
-        } else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .name, in: c,
-                debugDescription: "Team name missing and no description to synthesize from."
-            )
-        }
-        let rawRoles = try c.decode([RoleConfig].self, forKey: .roles)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawDescription = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+        let resolvedName = try decodeTeamName(from: container, description: rawDescription)
+        let rawRoles = try container.decode([RoleConfig].self, forKey: .roles)
         guard !rawRoles.isEmpty else {
             throw DecodingError.dataCorruptedError(
-                forKey: .roles, in: c,
+                forKey: .roles, in: container,
                 debugDescription: "Team must have at least one role."
             )
         }
-        let rawArts = try c.decodeIfPresent([Failable<ArtifactConfig>].self, forKey: .artifacts) ?? []
-        var decodedArtifacts: [ArtifactConfig] = rawArts.compactMap(\.value).filter {
+        let rawArtifacts = try container.decodeIfPresent([Failable<ArtifactConfig>].self, forKey: .artifacts) ?? []
+        var decodedArtifacts = rawArtifacts.compactMap(\.value).filter {
             !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        var decodedSupervisorRequires = try c.decodeIfPresent([String].self, forKey: .supervisorRequires) ?? []
+        var decodedSupervisorRequires = try container.decodeIfPresent([String].self, forKey: .supervisorRequires) ?? []
 
-        let alreadyDeclared = Set(decodedArtifacts.map(\.name))
-        var seen = alreadyDeclared
-        for role in rawRoles {
-            for name in role.producesArtifacts where !seen.contains(name) {
-                decodedArtifacts.append(ArtifactConfig(
+        appendMissingProducedArtifacts(from: rawRoles, into: &decodedArtifacts)
+        appendUnconsumedArtifacts(from: rawRoles, into: &decodedSupervisorRequires)
+        let normalizedRoles = normalizeRoleRequirements(rawRoles)
+        let supervisorMode = try decodeSupervisorMode(from: container)
+        let acceptanceMode = try decodeAcceptanceMode(from: container)
+        try validateArtifactReferences(
+            roles: normalizedRoles,
+            artifacts: decodedArtifacts,
+            supervisorRequires: decodedSupervisorRequires,
+            container: container
+        )
+
+        return GeneratedTeamConfig(
+            name: resolvedName,
+            description: rawDescription,
+            supervisorMode: supervisorMode,
+            acceptanceMode: acceptanceMode,
+            roles: normalizedRoles,
+            artifacts: decodedArtifacts,
+            supervisorRequires: decodedSupervisorRequires
+        )
+    }
+
+    private static func decodeTeamName(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        description: String
+    ) throws -> String {
+        let rawName = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { return trimmedName }
+        if let synthesized = synthesizedTeamName(from: description) { return synthesized }
+        throw DecodingError.dataCorruptedError(
+            forKey: .name, in: container,
+            debugDescription: "Team name missing and no description to synthesize from."
+        )
+    }
+
+    private static func appendMissingProducedArtifacts(
+        from roles: [RoleConfig],
+        into artifacts: inout [ArtifactConfig]
+    ) {
+        var seen = Set(artifacts.map(\.name))
+        for role in roles {
+            for name in role.producesArtifacts where seen.insert(name).inserted {
+                artifacts.append(ArtifactConfig(
                     name: name,
                     description: derivedDescription(producedBy: role),
                     icon: nil
                 ))
-                seen.insert(name)
             }
         }
+    }
 
-        let consumers = Set(rawRoles.flatMap(\.requiresArtifacts))
-        var supReqSet = Set(decodedSupervisorRequires)
-        for role in rawRoles {
-            for produced in role.producesArtifacts {
-                if !consumers.contains(produced)
-                    && !supReqSet.contains(produced)
-                    && produced != SystemTemplates.supervisorTaskArtifactName
-                {
-                    decodedSupervisorRequires.append(produced)
-                    supReqSet.insert(produced)
-                }
+    private static func appendUnconsumedArtifacts(
+        from roles: [RoleConfig],
+        into supervisorRequires: inout [String]
+    ) {
+        let consumers = Set(roles.flatMap(\.requiresArtifacts))
+        var requiredSet = Set(supervisorRequires)
+        for role in roles {
+            for produced in role.producesArtifacts
+            where !consumers.contains(produced)
+                && produced != SystemTemplates.supervisorTaskArtifactName
+                && requiredSet.insert(produced).inserted
+            {
+                supervisorRequires.append(produced)
             }
         }
+    }
 
-        let producers = Set(rawRoles.flatMap(\.producesArtifacts))
+    private static func normalizeRoleRequirements(_ roles: [RoleConfig]) -> [RoleConfig] {
+        let producers = Set(roles.flatMap(\.producesArtifacts))
         let supervisorTask = SystemTemplates.supervisorTaskArtifactName
-        let normalizedRoles: [RoleConfig] = rawRoles.map { role in
+        return roles.map { role in
             let normalizedRequires = role.requiresArtifacts.map { name -> String in
-                if name == supervisorTask { return name }
-                if producers.contains(name) { return name }
-                return supervisorTask
+                (name == supervisorTask || producers.contains(name)) ? name : supervisorTask
             }
             if normalizedRequires == role.requiresArtifacts { return role }
             return RoleConfig(
@@ -258,62 +288,60 @@ nonisolated struct GeneratedTeamConfig: Codable, Hashable {
                 iconBackground: role.iconBackground
             )
         }
+    }
 
-        let supervisorMode: SupervisorMode?
-        if let s = try c.decodeIfPresent(String.self, forKey: .supervisorMode),
-           !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // `.off` is a per-team human choice, not a generation option (see
-            // `SupervisorMode.generationModes`) — a generated chat-mode team with it would
-            // have no reply channel.
-            guard let mode = SupervisorMode(rawValue: s.lowercased()),
-                  SupervisorMode.generationModes.contains(mode) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .supervisorMode, in: c,
-                    debugDescription: "Unknown supervisor_mode '\(s)'. Allowed: manual, autonomous."
-                )
-            }
-            supervisorMode = mode
-        } else {
-            supervisorMode = nil
+    private static func decodeSupervisorMode(
+        from container: KeyedDecodingContainer<CodingKeys>
+    ) throws -> SupervisorMode? {
+        guard let raw = try container.decodeIfPresent(String.self, forKey: .supervisorMode),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        // `.off` is a per-team human choice, not a generation option.
+        guard let mode = SupervisorMode(rawValue: raw.lowercased()),
+              SupervisorMode.generationModes.contains(mode)
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .supervisorMode, in: container,
+                debugDescription: "Unknown supervisor_mode '\(raw)'. Allowed: manual, autonomous."
+            )
         }
+        return mode
+    }
 
-        let acceptanceMode: AcceptanceMode?
-        if let s = try c.decodeIfPresent(String.self, forKey: .acceptanceMode),
-           !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let mode = AcceptanceMode.fromLooseString(s) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .acceptanceMode, in: c,
-                    debugDescription: "Unknown acceptance_mode '\(s)'. Allowed: finalOnly, afterEachRole, afterEachArtifact."
-                )
-            }
-            acceptanceMode = mode
-        } else {
-            acceptanceMode = nil
+    private static func decodeAcceptanceMode(
+        from container: KeyedDecodingContainer<CodingKeys>
+    ) throws -> AcceptanceMode? {
+        guard let raw = try container.decodeIfPresent(String.self, forKey: .acceptanceMode),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        guard let mode = AcceptanceMode.fromLooseString(raw) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .acceptanceMode, in: container,
+                debugDescription: "Unknown acceptance_mode '\(raw)'. Allowed: finalOnly, afterEachRole, afterEachArtifact."
+            )
         }
+        return mode
+    }
 
-        let declared = Set(decodedArtifacts.map(\.name) + [SystemTemplates.supervisorTaskArtifactName])
+    private static func validateArtifactReferences(
+        roles: [RoleConfig],
+        artifacts: [ArtifactConfig],
+        supervisorRequires: [String],
+        container: KeyedDecodingContainer<CodingKeys>
+    ) throws {
+        let declared = Set(artifacts.map(\.name) + [SystemTemplates.supervisorTaskArtifactName])
         var unknown = Set<String>()
-        for role in normalizedRoles {
+        for role in roles {
             for name in role.requiresArtifacts where !declared.contains(name) { unknown.insert(name) }
             for name in role.producesArtifacts where !declared.contains(name) { unknown.insert(name) }
         }
-        for name in decodedSupervisorRequires where !declared.contains(name) { unknown.insert(name) }
+        for name in supervisorRequires where !declared.contains(name) { unknown.insert(name) }
         if !unknown.isEmpty {
             throw DecodingError.dataCorruptedError(
-                forKey: .artifacts, in: c,
+                forKey: .artifacts, in: container,
                 debugDescription: "Unknown artifact reference(s): \(unknown.sorted().joined(separator: ", ")). Add to artifacts[] or use \"Supervisor Task\"."
             )
         }
-
-        return GeneratedTeamConfig(
-            name: resolvedName,
-            description: rawDescription,
-            supervisorMode: supervisorMode,
-            acceptanceMode: acceptanceMode,
-            roles: normalizedRoles,
-            artifacts: decodedArtifacts,
-            supervisorRequires: decodedSupervisorRequires
-        )
     }
 
     /// Fallback team name when the LLM omitted the `name` field. Returns `nil`

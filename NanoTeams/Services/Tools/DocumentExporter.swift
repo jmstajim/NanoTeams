@@ -14,10 +14,10 @@ nonisolated enum DocumentExporter {
         case .pdf:
             return exportPDF(text: text)
         case .rtf, .docx:
-            let attr = NSAttributedString(string: text)
-            let range = NSRange(location: 0, length: attr.length)
+            let attributedString = NSAttributedString(string: text)
+            let range = NSRange(location: 0, length: attributedString.length)
             let docType: NSAttributedString.DocumentType = format == .rtf ? .rtf : .officeOpenXML
-            return try? attr.data(from: range, documentAttributes: [.documentType: docType])
+            return try? attributedString.data(from: range, documentAttributes: [.documentType: docType])
         }
     }
 

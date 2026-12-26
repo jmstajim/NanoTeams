@@ -73,8 +73,8 @@ final class ExternalFolderStatusAndListingTests: NTMSOrchestratorTestBase, @unch
             $0.settings.contextUpdatedAt = Date()
         }
 
-        let ctx = try await context()
-        XCTAssertNil(ctx["stale"], "nothing to compare: not 'fresh'")
+        let contextPayload = try await context()
+        XCTAssertNil(contextPayload["stale"], "nothing to compare: not 'fresh'")
     }
 
     /// RED before D2: `stale: false` for a context written before the field existed.
@@ -89,8 +89,8 @@ final class ExternalFolderStatusAndListingTests: NTMSOrchestratorTestBase, @unch
             $0.settings.contextUpdatedAt = nil
         }
 
-        let ctx = try await context()
-        XCTAssertNil(ctx["stale"])
+        let contextPayload = try await context()
+        XCTAssertNil(contextPayload["stale"])
     }
 
     // MARK: - C16

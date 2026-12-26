@@ -69,7 +69,7 @@ struct PrefixCacheStatusIndicator: View {
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             Text("PROMPT CACHE MISSES")
                 .font(Typography.term2xs)
                 .lineLimit(1)
@@ -111,12 +111,12 @@ struct PrefixCacheStatusIndicator: View {
     }
 
     private func row(label: String, count: Int) -> some View {
-        HStack(alignment: .top, spacing: Spacing.s) {
+        HStack(alignment: .top, spacing: Spacing.small) {
             Text(label)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
             Text("×\(count)")
                 .font(Typography.caption)
                 .monospacedDigit()

@@ -36,7 +36,7 @@ struct TemplateCard: View {
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xsPlus)
             .background(cardBackground)
             .overlay(
@@ -69,9 +69,9 @@ struct TemplateCard: View {
 
 #Preview("Template Cards") {
     LazyVGrid(columns: [
-        GridItem(.flexible(), spacing: Spacing.s),
-        GridItem(.flexible(), spacing: Spacing.s)
-    ], spacing: Spacing.s) {
+        GridItem(.flexible(), spacing: Spacing.small),
+        GridItem(.flexible(), spacing: Spacing.small)
+    ], spacing: Spacing.small) {
         TemplateCard(
             name: "FAANG",
             icon: "building.2",

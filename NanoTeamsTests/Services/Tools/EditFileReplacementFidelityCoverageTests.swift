@@ -347,4 +347,14 @@ final class EditFileReplacementFidelityCoverageTests: XCTestCase {
         XCTAssertEqual(try read("ra.swift"), "qux()\nbar()\nqux()\n")
         XCTAssertTrue(result.outputJSON.contains("\"replacements_made\":2"), result.outputJSON)
     }
+
+    func testTrailingWhitespaceOnlyEdit_emitsNoOpWarningAndLeavesFileUnchanged() async throws {
+        try writeFile("tw.txt", "hello\n")
+
+        let result = await runEdit(path: "tw.txt", oldText: "hello  ", newText: "hello")
+
+        XCTAssertFalse(result.isError, result.outputJSON)
+        XCTAssertEqual(try read("tw.txt"), "hello\n")
+        XCTAssertTrue(result.outputJSON.contains("trailing whitespace"), result.outputJSON)
+    }
 }

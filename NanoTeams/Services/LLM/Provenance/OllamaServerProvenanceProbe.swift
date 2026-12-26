@@ -30,17 +30,9 @@ nonisolated struct OllamaServerProvenanceProbe: ServerProvenanceProbe {
     func probeServingEngine(config _: LLMConfig) async -> ServerProvenance.Engine? { nil }
 
     private func version(config: LLMConfig) async -> String? {
-        guard let baseURL = URL(string: config.baseURLString) else { return nil }
-        var request = URLRequest(url: baseURL.appendingPathComponent("api/version"))
-        request.httpMethod = "GET"
-        request.timeoutInterval = 5
-        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
-
-        guard let (data, response) = try? await session.sessionData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let decoded = try? JSONCoderFactory.makeWireDecoder()
-                  .decode(VersionResponse.self, from: data)
+        guard let decoded = await LLMHTTP.getDecoded(
+            VersionResponse.self, path: "api/version", config: config,
+            session: session, tokenResolver: tokenResolver)
         else { return nil }
         let trimmed = decoded.version.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed

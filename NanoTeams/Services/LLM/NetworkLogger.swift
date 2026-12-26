@@ -83,15 +83,13 @@ nonisolated struct NetworkLogRecord: Codable, Hashable {
 }
 
 nonisolated final class NetworkLogger: @unchecked Sendable {
-    let logURL: URL
-    private let encoder: JSONEncoder
-    private let fileManager: FileManager
+    var logURL: URL { writer.url }
+    private let writer: JSONLFileLog.Writer
 
     init(logURL: URL, fileManager: FileManager = .default) {
-        self.logURL = logURL
-        self.fileManager = fileManager
-
-        self.encoder = JSONCoderFactory.makeJSONLEncoder()
+        self.writer = JSONLFileLog.Writer(
+            url: logURL, fileManager: fileManager,
+            directoryAttributes: NTMSRepository.internalDirAttributes)
     }
 
     /// The one constructor the APP uses for a run's log. On the main actor because it
@@ -119,9 +117,7 @@ nonisolated final class NetworkLogger: @unchecked Sendable {
     /// feed), owned by `NTMSOrchestrator+ConversationLog`, so it can be diffed
     /// against this wire log.
     func append(_ record: NetworkLogRecord) {
-        JSONLFileLog.append(
-            record, to: logURL, encoder: encoder, fileManager: fileManager,
-            directoryAttributes: NTMSRepository.internalDirAttributes)
+        writer.append(record)
     }
 
     // MARK: - Provenance

@@ -45,18 +45,18 @@ final class BashSandboxPermissionsTests: XCTestCase {
                 credentialRead: bit(4), homeRead: bit(5), homeWrite: bit(6),
                 everythingElseRead: bit(7), everythingElseWrite: bit(1) && bit(3))
             let narrowed = base.withWritesDisabled()
-            let ctx = "bits=\(bits)"
+            let context = "bits=\(bits)"
 
-            XCTAssertFalse(narrowed.workFolderWrite, ctx)
-            XCTAssertFalse(narrowed.tempWrite, ctx)
-            XCTAssertFalse(narrowed.homeWrite, ctx)
-            XCTAssertFalse(narrowed.everythingElseWrite, ctx)
+            XCTAssertFalse(narrowed.workFolderWrite, context)
+            XCTAssertFalse(narrowed.tempWrite, context)
+            XCTAssertFalse(narrowed.homeWrite, context)
+            XCTAssertFalse(narrowed.everythingElseWrite, context)
 
-            XCTAssertEqual(narrowed.workFolderRead, base.workFolderRead, ctx)
-            XCTAssertEqual(narrowed.tempRead, base.tempRead, ctx)
-            XCTAssertEqual(narrowed.homeRead, base.homeRead, ctx)
-            XCTAssertEqual(narrowed.everythingElseRead, base.everythingElseRead, ctx)
-            XCTAssertEqual(narrowed.credentialRead, base.credentialRead, ctx)
+            XCTAssertEqual(narrowed.workFolderRead, base.workFolderRead, context)
+            XCTAssertEqual(narrowed.tempRead, base.tempRead, context)
+            XCTAssertEqual(narrowed.homeRead, base.homeRead, context)
+            XCTAssertEqual(narrowed.everythingElseRead, base.everythingElseRead, context)
+            XCTAssertEqual(narrowed.credentialRead, base.credentialRead, context)
         }
     }
 

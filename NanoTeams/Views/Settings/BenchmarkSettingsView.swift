@@ -39,7 +39,7 @@ struct BenchmarkSettingsView: View {
         @Bindable var config = config
 
         ScrollView {
-            VStack(spacing: Spacing.s) {
+            VStack(spacing: Spacing.small) {
                 switch mode {
                 case .single:
                     BenchmarkRunCard(
@@ -123,7 +123,7 @@ struct BenchmarkSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Colors.surfacePrimary)

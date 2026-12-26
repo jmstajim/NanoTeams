@@ -45,7 +45,7 @@ struct BashRulesTable: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             ForEach($rows) { $row in
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     TextField("command or pattern", text: $row.pattern)
                         .textFieldStyle(.plain)
                         .terminalField()

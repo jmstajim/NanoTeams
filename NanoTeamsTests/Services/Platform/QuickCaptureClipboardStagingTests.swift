@@ -228,4 +228,12 @@ final class QuickCaptureClipboardStagingTests: NTMSOrchestratorTestBase, @unchec
 
         XCTAssertEqual(formState.answerClippedTexts.texts, ["note"])
     }
+
+    func testStagedAttachment_extensionlessFile_reportsNotImage() throws {
+        let url = try makeFile("README")
+        let attachment = try StagedAttachment(url: url, stagedRelativePath: "README")
+        XCTAssertFalse(attachment.isImage)
+        XCTAssertNil(attachment.fileType)
+        XCTAssertEqual(attachment.fileSize, 5)
+    }
 }

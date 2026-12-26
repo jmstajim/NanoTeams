@@ -255,6 +255,10 @@ final class TaskSnapshotGitFailureTests: XCTestCase {
 
         await assertFails("Snapshot diff failed") { _ = try await self.changes(svc) }
     }
+
+    func testGitSubcommand_onlyOptionsAndFlags_returnsNil() {
+        XCTAssertNil(TaskSnapshotService.gitSubcommand(["-c", "core.quotePath=false", "--no-pager"]))
+    }
 }
 
 /// A git that fails — `fatal:` on stderr, exit 128 — when its arguments contain `marker`, and

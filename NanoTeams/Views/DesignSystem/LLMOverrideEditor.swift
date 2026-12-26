@@ -77,7 +77,7 @@ struct LLMOverrideEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // A newer build's override kept on this slot: said before the first change replaces it.
             UnreadableSettingNoticeRow(keptProvider: config[keyPath: keyPath]?.unreadable?.provider)
 
@@ -124,11 +124,15 @@ struct LLMOverrideEditor: View {
         }
     }
 
-    private var baseURLBinding: Binding<String> {
+    private func stringOverrideBinding(_ field: WritableKeyPath<LLMOverride, String?>) -> Binding<String> {
         Binding(
-            get: { config[keyPath: keyPath]?.baseURLString ?? "" },
-            set: { config.writeOverride(keyPath, \.baseURLString, $0.isEmpty ? nil : $0) }
+            get: { config[keyPath: keyPath]?[keyPath: field] ?? "" },
+            set: { config.writeOverride(keyPath, field, $0.isEmpty ? nil : $0) }
         )
+    }
+
+    private var baseURLBinding: Binding<String> {
+        stringOverrideBinding(\.baseURLString)
     }
 
     private var providerBinding: Binding<LLMProvider?> {
@@ -139,10 +143,7 @@ struct LLMOverrideEditor: View {
     }
 
     private var modelNameBinding: Binding<String> {
-        Binding(
-            get: { config[keyPath: keyPath]?.modelName ?? "" },
-            set: { config.writeOverride(keyPath, \.modelName, $0.isEmpty ? nil : $0) }
-        )
+        stringOverrideBinding(\.modelName)
     }
 }
 

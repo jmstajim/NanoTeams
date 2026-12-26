@@ -127,11 +127,27 @@ nonisolated enum AgentInstructionsScanner {
         walk(dir: root, resolvedRoot: resolvedRoot, paths: paths,
              fileManager: fileManager, visited: &visited, hits: &rawHits)
 
-        // Dedup by relativePath: an in-root symlink with a well-known name
-        // resolves to its target's path (NTMSPaths resolves symlinks), so the
-        // alias and the real file collapse to one identity — two items with
-        // the same relativePath would break grid `Identifiable` uniqueness.
-        // The better (lower) priority rank wins.
+        let hits = deduplicatedHits(from: rawHits)
+        let excluded = Set(excludedPaths)
+        let (mainPath, mainContent) = selectMainHit(from: hits, excluded: excluded)
+        let injectedSet = Set(injectedPaths)
+        var items = makeDiscoveredItems(
+            hits: hits, mainPath: mainPath, mainContent: mainContent,
+            excluded: excluded, injectedSet: injectedSet)
+        appendManualItems(
+            manualPaths: manualPaths,
+            discoveredPaths: Set(hits.map(\.relativePath)),
+            excluded: excluded,
+            root: root,
+            resolvedRoot: resolvedRoot,
+            paths: paths,
+            fileManager: fileManager,
+            into: &items
+        )
+        return AgentInstructionsSnapshot(items: items)
+    }
+
+    private static func deduplicatedHits(from rawHits: [Hit]) -> [Hit] {
         var bestByPath: [String: Hit] = [:]
         for hit in rawHits {
             if let existing = bestByPath[hit.relativePath], existing.priorityRank <= hit.priorityRank {
@@ -139,12 +155,13 @@ nonisolated enum AgentInstructionsScanner {
             }
             bestByPath[hit.relativePath] = hit
         }
-        let hits = Array(bestByPath.values)
+        return Array(bestByPath.values)
+    }
 
-        let excluded = Set(excludedPaths)
-
-        // MAIN selection among non-excluded discovered hits: root tier (by
-        // canonicalRootPath order), then nested tier by (rank, depth, path).
+    private static func selectMainHit(
+        from hits: [Hit],
+        excluded: Set<String>
+    ) -> (path: String?, content: String?) {
         let selectable = hits.filter { !excluded.contains($0.relativePath) }
         let rootTier: [Hit] = wellKnown.compactMap { entry in
             selectable.first { $0.lowerPath == entry.canonicalRootPath }
@@ -152,24 +169,25 @@ nonisolated enum AgentInstructionsScanner {
         let rootTierPaths = Set(rootTier.map(\.relativePath))
         let nestedTier: [Hit] = selectable
             .filter { !rootTierPaths.contains($0.relativePath) }
-            .sorted { a, b in
-                if a.priorityRank != b.priorityRank { return a.priorityRank < b.priorityRank }
-                if a.depth != b.depth { return a.depth < b.depth }
-                return a.relativePath < b.relativePath
+            .sorted { first, second in
+                if first.priorityRank != second.priorityRank { return first.priorityRank < second.priorityRank }
+                if first.depth != second.depth { return first.depth < second.depth }
+                return first.relativePath < second.relativePath
             }
-
-        var mainPath: String?
-        var mainContent: String?
         for candidate in rootTier + nestedTier {
             guard let content = readInjectableText(at: candidate.url) else { continue }
-            mainPath = candidate.relativePath
-            mainContent = content
-            break
+            return (candidate.relativePath, content)
         }
+        return (nil, nil)
+    }
 
-        // Assemble items: discovered main first, remaining discovered sorted,
-        // then manual attachments in stored order.
-        let injectedSet = Set(injectedPaths)
+    private static func makeDiscoveredItems(
+        hits: [Hit],
+        mainPath: String?,
+        mainContent: String?,
+        excluded: Set<String>,
+        injectedSet: Set<String>
+    ) -> [AgentInstructionsSnapshot.Item] {
         var items: [AgentInstructionsSnapshot.Item] = []
         if let mainPath, let mainContent {
             items.append(.init(relativePath: mainPath, source: .discovered,
@@ -177,8 +195,6 @@ nonisolated enum AgentInstructionsScanner {
         }
         for hit in hits.sorted(by: { $0.relativePath < $1.relativePath }) where hit.relativePath != mainPath {
             let isExcluded = excluded.contains(hit.relativePath)
-            // User-promoted listed file → content-injected too (readable text
-            // only; a binary silently stays listed). Exclusion wins.
             let content: String? = (!isExcluded && injectedSet.contains(hit.relativePath))
                 ? readInjectableText(at: hit.url)
                 : nil
@@ -186,27 +202,32 @@ nonisolated enum AgentInstructionsScanner {
                                isExcluded: isExcluded,
                                injectedContent: content))
         }
+        return items
+    }
 
-        let discoveredPaths = Set(hits.map(\.relativePath))
+    private static func appendManualItems(
+        manualPaths: [String],
+        discoveredPaths: Set<String>,
+        excluded: Set<String>,
+        root: URL,
+        resolvedRoot: URL,
+        paths: NTMSPaths,
+        fileManager: FileManager,
+        into items: inout [AgentInstructionsSnapshot.Item]
+    ) {
         for manual in manualPaths {
             guard !discoveredPaths.contains(manual), !items.contains(where: { $0.relativePath == manual }) else { continue }
             let url = root.appendingPathComponent(manual)
-            // Defense in depth (the add API validates too): the file must still
-            // exist, resolve inside the folder, and stay out of `internal/`.
             var isDir: ObjCBool = false
             guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
             let resolved = url.resolvingSymlinksInPath().standardizedFileURL
             guard SandboxPathResolver.isWithin(candidate: resolved, container: resolvedRoot),
                   !paths.isInternalURL(resolved) else { continue }
-            // Text → content-injected (unless the user toggled injection off);
-            // image/binary/empty → path-listed.
             let isExcluded = excluded.contains(manual)
             let content = isExcluded ? nil : readInjectableText(at: url)
             items.append(.init(relativePath: manual, source: .manual,
                                isExcluded: isExcluded, injectedContent: content))
         }
-
-        return AgentInstructionsSnapshot(items: items)
     }
 
     /// Re-reads the CONTENT of an existing snapshot's items without walking the
@@ -283,8 +304,8 @@ nonisolated enum AgentInstructionsScanner {
         return nil
     }
 
-    private static func isAllWhitespace(_ s: String) -> Bool {
-        s.allSatisfy { $0.isWhitespace }
+    private static func isAllWhitespace(_ text: String) -> Bool {
+        text.allSatisfy { $0.isWhitespace }
     }
 
     // MARK: - Walk
@@ -297,51 +318,56 @@ nonisolated enum AgentInstructionsScanner {
         visited: inout Set<String>,
         hits: inout [Hit]
     ) {
-        // Symlink-cycle guard: track canonical (symlink-resolved) dir paths.
         let canonical = dir.resolvingSymlinksInPath().standardizedFileURL.path
-        guard !visited.contains(canonical) else { return }
-        visited.insert(canonical)
-
-        let contents: [String]
-        do {
-            contents = try fileManager.contentsOfDirectory(atPath: dir.path)
-        } catch {
-            // Unreadable subdir (EACCES, EIO): skip this subtree, don't crash.
-            return
-        }
-
+        guard visited.insert(canonical).inserted else { return }
+        guard let contents = try? fileManager.contentsOfDirectory(atPath: dir.path) else { return }
         for name in contents {
-            guard !WalkSkipRules.shouldSkip(name: name) else { continue }
-            // App storage is never an instruction source (a CLAUDE.md attached
-            // to a task must not govern the folder).
-            guard name != ".nanoteams" else { continue }
-            let itemURL = dir.appendingPathComponent(name)
-
-            var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: itemURL.path, isDirectory: &isDir) else { continue }
-
-            // Symlink-escape guard: skip anything whose resolved location is
-            // outside the work folder — the sandbox would refuse `read_file`
-            // on it, so the prompt must not inject or list it either.
-            let resolved = itemURL.resolvingSymlinksInPath().standardizedFileURL
-            guard SandboxPathResolver.isWithin(candidate: resolved, container: resolvedRoot) else { continue }
-
-            if isDir.boolValue {
-                walk(dir: itemURL, resolvedRoot: resolvedRoot, paths: paths,
+            let lowerName = name.lowercased()
+            switch classifyInstructionEntry(name: name, in: dir, resolvedRoot: resolvedRoot, fileManager: fileManager) {
+            case .skip:
+                continue
+            case .descend(let subdir):
+                walk(dir: subdir, resolvedRoot: resolvedRoot, paths: paths,
                      fileManager: fileManager, visited: &visited, hits: &hits)
-            } else {
-                let lowerName = name.lowercased()
+            case .file(let itemURL):
                 guard let rank = wellKnown.firstIndex(where: { $0.basename == lowerName }) else { continue }
-                let rel = paths.relativePathFromProjectRoot(for: itemURL)
-                guard !rel.isEmpty else { continue }
-                hits.append(Hit(
-                    relativePath: rel,
-                    url: itemURL,
-                    lowerPath: rel.lowercased(),
-                    priorityRank: rank,
-                    depth: rel.count { $0 == "/" }
-                ))
+                appendWellKnownHit(itemURL: itemURL, rank: rank, paths: paths, hits: &hits)
             }
         }
+    }
+
+    private enum InstructionEntryKind {
+        case skip
+        case descend(URL)
+        case file(URL)
+    }
+
+    private static func classifyInstructionEntry(
+        name: String,
+        in dir: URL,
+        resolvedRoot: URL,
+        fileManager: FileManager
+    ) -> InstructionEntryKind {
+        guard !WalkSkipRules.shouldSkip(name: name), name != ".nanoteams" else { return .skip }
+        let itemURL = dir.appendingPathComponent(name)
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: itemURL.path, isDirectory: &isDir) else { return .skip }
+        let resolved = itemURL.resolvingSymlinksInPath().standardizedFileURL
+        guard SandboxPathResolver.isWithin(candidate: resolved, container: resolvedRoot) else { return .skip }
+        return isDir.boolValue ? .descend(itemURL) : .file(itemURL)
+    }
+
+    private static func appendWellKnownHit(
+        itemURL: URL, rank: Int, paths: NTMSPaths, hits: inout [Hit]
+    ) {
+        let rel = paths.relativePathFromProjectRoot(for: itemURL)
+        guard !rel.isEmpty else { return }
+        hits.append(Hit(
+            relativePath: rel,
+            url: itemURL,
+            lowerPath: rel.lowercased(),
+            priorityRank: rank,
+            depth: rel.count { $0 == "/" }
+        ))
     }
 }

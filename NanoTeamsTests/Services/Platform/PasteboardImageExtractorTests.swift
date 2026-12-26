@@ -268,10 +268,10 @@ final class PasteboardImageExtractorTests: XCTestCase {
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data) else { return Data() }
         var mediaBox = CGRect.zero
-        guard let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else { return Data() }
-        ctx.beginPDFPage(nil)
-        ctx.endPDFPage()
-        ctx.closePDF()
+        guard let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else { return Data() }
+        context.beginPDFPage(nil)
+        context.endPDFPage()
+        context.closePDF()
         return data as Data
     }
 }

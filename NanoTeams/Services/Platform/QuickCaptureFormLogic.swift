@@ -1,4 +1,3 @@
-import AppKit
 import CoreGraphics
 import Foundation
 
@@ -114,22 +113,5 @@ enum QuickCaptureFormLogic {
             return incoming
         }
         return nil
-    }
-
-    /// Pixel cap for the QuickCapture message field, derived from the panel's
-    /// measured height. Seeded from `QuickCapturePanel.panelMinSize` for any
-    /// non-finite or non-positive input (`onGeometryChange` can emit `.nan` /
-    /// `.infinity` during speculative layout passes — either would propagate
-    /// into `.frame(height:)` and collapse the field or trigger a SwiftUI
-    /// layout assertion).
-    static func taskFieldMaxHeight(measuredFormHeight: CGFloat) -> CGFloat {
-        let panelHeight: CGFloat = (measuredFormHeight.isFinite && measuredFormHeight > 0)
-            ? measuredFormHeight
-            : QuickCapturePanel.panelMinSize.height
-        let halfPanel = panelHeight * 0.5
-        return max(
-            MessageComposerLayout.minPaneAnchoredFieldHeight,
-            halfPanel - MessageComposerLayout.paneAnchoredFieldChrome
-        )
     }
 }

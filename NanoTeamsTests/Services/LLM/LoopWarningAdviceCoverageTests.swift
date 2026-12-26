@@ -48,14 +48,14 @@ final class LoopWarningAdviceCoverageTests: XCTestCase {
     /// RED: append an unconditional "submit with create_artifact" tail → this fires.
     func testReadLoop_readOnlyRole_namesNoToolItLacks() {
         let schema: Set<String> = [TN.readFile, TN.listFiles, TN.search]
-        let msg = Svc.loopWarningMessage(
+        let message = Svc.loopWarningMessage(
             loopDetection: .repetitiveTool(tool: TN.readFile, count: 3),
             allowedToolNames: schema)
 
         for absent in [TN.editFile, TN.writeFile, TN.createArtifact, TN.gitCommit, TN.askSupervisor] {
-            XCTAssertFalse(msg.contains(absent), "named \(absent), which is absent: \(msg)")
+            XCTAssertFalse(message.contains(absent), "named \(absent), which is absent: \(message)")
         }
-        XCTAssertTrue(msg.contains("identical arguments"), msg)
+        XCTAssertTrue(message.contains("identical arguments"), message)
     }
 
     // MARK: - The self-contradicting GUI message
@@ -68,22 +68,22 @@ final class LoopWarningAdviceCoverageTests: XCTestCase {
     /// exactly that, one sentence later. The model received both instructions in the same
     /// turn.
     func testComputerUseLoop_doesNotContradictItsOwnAdvice() {
-        let msg = Svc.loopWarningMessage(
+        let message = Svc.loopWarningMessage(
             loopDetection: .repetitiveTool(tool: TN.uiClick, count: 3),
             allowedToolNames: [TN.uiClick, TN.screenCapture])
 
-        XCTAssertTrue(msg.contains(TN.screenCapture), msg)
-        XCTAssertFalse(msg.lowercased().contains("change the arguments"), msg)
+        XCTAssertTrue(message.contains(TN.screenCapture), message)
+        XCTAssertFalse(message.lowercased().contains("change the arguments"), message)
     }
 
     /// `screen_capture` is a SIBLING tool, and per-role toolsets differ: a role may hold
     /// `ui_click` without it. Naming it there teaches a vocabulary the runtime rejects.
     func testComputerUseLoop_withoutScreenCapture_doesNotNameIt() {
-        let msg = Svc.loopWarningMessage(
+        let message = Svc.loopWarningMessage(
             loopDetection: .repetitiveTool(tool: TN.uiClick, count: 3),
             allowedToolNames: [TN.uiClick])
-        XCTAssertFalse(msg.contains(TN.screenCapture), msg)
-        XCTAssertTrue(msg.lowercased().contains("different element"), msg)
+        XCTAssertFalse(message.contains(TN.screenCapture), message)
+        XCTAssertTrue(message.lowercased().contains("different element"), message)
     }
 
     // MARK: - The plan spin
@@ -106,11 +106,11 @@ final class LoopWarningAdviceCoverageTests: XCTestCase {
         }
         XCTAssertEqual(count, 6)
 
-        let msg = Svc.loopWarningMessage(
+        let message = Svc.loopWarningMessage(
             loopDetection: .repetitivePlanning(count: count),
             allowedToolNames: [TN.updateScratchpad, TN.editFile])
-        XCTAssertTrue(msg.contains("Plan already recorded"), msg)
-        XCTAssertTrue(msg.contains(TN.editFile), msg)
+        XCTAssertTrue(message.contains("Plan already recorded"), message)
+        XCTAssertTrue(message.contains(TN.editFile), message)
     }
 
     /// The narrow arm stays narrow: a window that MIXES planning with real work is not a

@@ -84,10 +84,10 @@ class QuickCapturePanel: NSPanel, NSWindowDelegate {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
 
-        // Appearance — clear window background + AppKit shadow. The DS-aligned
-        // `CornerRadius.large` (4pt) rounding is provided by the SwiftUI content's
-        // own rounded-rect background fill in `setContent` (a static shape layer),
-        // NOT by masking the AppKit theme-frame layer.
+        // Appearance — clear window background + AppKit shadow. The rounded
+        // surface fill is painted by the hosted SwiftUI content (a static shape
+        // layer), NOT by masking the AppKit theme-frame layer or referencing
+        // view-layer design tokens here.
         //
         // We deliberately do NOT set `masksToBounds + cornerRadius` on the theme
         // frame: that layer is an ancestor of the panel-hosted `NSScrollView`
@@ -137,32 +137,14 @@ class QuickCapturePanel: NSPanel, NSWindowDelegate {
     var _testHasContent: Bool { _testSetContentCount > 0 }
     #endif
 
-    /// Sets the SwiftUI content view for this panel.
-    /// Pass `paintsSurface: false` when `view` already paints its own `CornerRadius.large`
-    /// `Colors.surfacePrimary` squircle under the active theme's color scheme, avoiding a
-    /// duplicate un-themed outer squircle fringe.
-    func setContent<Content: View>(_ view: Content, paintsSurface: Bool = true) {
+    /// Sets the SwiftUI content view for this panel. The hosted view owns its
+    /// own rounded surface fill under the active theme so this platform panel
+    /// does not depend on view-layer design tokens.
+    func setContent<Content: View>(_ view: Content) {
         #if DEBUG
         _testSetContentCount += 1
         #endif
-        // Provide the DS surface fill + 4pt rounded corners via a static SwiftUI
-        // `.fill` background (NOT a `.clipShape` and NOT an AppKit layer mask —
-        // both force a per-CA-frame offscreen mask pass over the hosted
-        // NSScrollView; see `configure()` + CLAUDE.md #50). The corners outside the
-        // rounded rect stay transparent over the clear window, and `hasShadow`
-        // follows the rounded opaque region.
-        let rounded = Group {
-            if paintsSurface {
-                view.background(
-                    RoundedRectangle.squircle(CornerRadius.large)
-                        .fill(Colors.surfacePrimary)
-                )
-            } else {
-                view
-            }
-        }
-        .ignoresSafeArea()
-        let hosting = NSHostingView(rootView: rounded)
+        let hosting = NSHostingView(rootView: view.ignoresSafeArea())
         // Pin the panel to the user-resized frame: don't let SwiftUI's intrinsic
         // content size drive a window resize. Without this, `onGeometryChange`
         // measurements inside the form (e.g. MessageComposer's auto-grow field)
@@ -266,24 +248,12 @@ class QuickCapturePanel: NSPanel, NSWindowDelegate {
     // override getters return at least `panelMinSize` so live-resize keeps
     // honoring the floor regardless of internal resets.
     override var minSize: NSSize {
-        get {
-            let base = super.minSize
-            return NSSize(
-                width: max(base.width, Self.panelMinSize.width),
-                height: max(base.height, Self.panelMinSize.height)
-            )
-        }
+        get { clampSize(super.minSize) }
         set { super.minSize = newValue }
     }
 
     override var contentMinSize: NSSize {
-        get {
-            let base = super.contentMinSize
-            return NSSize(
-                width: max(base.width, Self.panelMinSize.width),
-                height: max(base.height, Self.panelMinSize.height)
-            )
-        }
+        get { clampSize(super.contentMinSize) }
         set { super.contentMinSize = newValue }
     }
 

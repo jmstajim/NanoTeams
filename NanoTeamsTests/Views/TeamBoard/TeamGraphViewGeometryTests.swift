@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class TeamGraphViewGeometryTests: XCTestCase {
 
-    private func pos(_ id: String, _ x: CGFloat, _ y: CGFloat) -> TeamNodePosition {
+    private func position(_ id: String, _ x: CGFloat, _ y: CGFloat) -> TeamNodePosition {
         TeamNodePosition(roleID: id, x: x, y: y)
     }
 
@@ -28,7 +28,7 @@ final class TeamGraphViewGeometryTests: XCTestCase {
         let roster = [role(id: "sup", isSupervisor: true), role(id: "eng"), role(id: "ghost")]
         let index = RoleRosterIndex(roster: roster)
         let visible = TeamGraphView.visibleNodePositions(
-            [pos("sup", 0, 0), pos("eng", 10, 0), pos("ghost", 20, 0)],
+            [position("sup", 0, 0), position("eng", 10, 0), position("ghost", 20, 0)],
             index: index, teamMembers: ["eng"])
         XCTAssertEqual(visible.map(\.roleID), ["sup", "eng"],
                        "Supervisor is kept by its own flag, members by the set; a node "
@@ -40,16 +40,16 @@ final class TeamGraphViewGeometryTests: XCTestCase {
         // this node against an unrelated role and could flip `isSupervisor`.
         let index = RoleRosterIndex(roster: [role(id: "sup", isSupervisor: true)])
         XCTAssertTrue(TeamGraphView.visibleNodePositions(
-            [pos("orphan", 0, 0)], index: index, teamMembers: []).isEmpty)
+            [position("orphan", 0, 0)], index: index, teamMembers: []).isEmpty)
     }
 
     // MARK: - nodeBounds
 
     func testNodeBounds_nilOnEmpty_andSpansNegativeCoordinates() {
         XCTAssertNil(TeamGraphView.nodeBounds(of: []))
-        let single = TeamGraphView.nodeBounds(of: [pos("a", 5, 7)])
+        let single = TeamGraphView.nodeBounds(of: [position("a", 5, 7)])
         XCTAssertEqual(single, TeamGraphView.Bounds(minX: 5, maxX: 5, minY: 7, maxY: 7))
-        let spread = TeamGraphView.nodeBounds(of: [pos("a", -30, 4), pos("b", 12, -9)])
+        let spread = TeamGraphView.nodeBounds(of: [position("a", -30, 4), position("b", 12, -9)])
         XCTAssertEqual(spread, TeamGraphView.Bounds(minX: -30, maxX: 12, minY: -9, maxY: 4))
     }
 
@@ -138,5 +138,156 @@ final class RoleRosterIndexExactIDTests: XCTestCase {
                        "`first(where:)` semantics; last-wins would be a different answer "
                            + "on a team with two same-id roles, which is reachable because "
                            + "ids are name-derived")
+    }
+}
+
+@MainActor
+final class TeamGraphCanvasGeometryControlXTests: XCTestCase {
+
+    func testControlX_adjacentConnection_returnsTargetXEvenWithNodeBetween() {
+        let obstacle = TeamNodePosition(roleID: "middle", x: 100, y: 90)
+        let control = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 180),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [obstacle],
+            drawingOffset: .zero
+        )
+        XCTAssertEqual(control, 100)
+    }
+
+    func testControlX_skipLevelWithClearPathOrEndpointNodes_returnsTargetX() {
+        let producer = TeamNodePosition(roleID: "start", x: 100, y: 200)
+        let consumer = TeamNodePosition(roleID: "end", x: 100, y: 220)
+        let farAway = TeamNodePosition(roleID: "side", x: 500, y: 200)
+        let control = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [producer, consumer, farAway],
+            drawingOffset: .zero
+        )
+        XCTAssertEqual(control, 100)
+    }
+
+    func testControlX_skipLevelCollision_routesAroundCloserSide() {
+        let paddedHalfWidth = GraphTokens.nodeMaxWidth / 2 + 20
+
+        // Obstacle shifted left (x=80) of the x=100 path: routing RIGHT clears with smaller deviation (86.67 vs 140).
+        let leftShifted = TeamNodePosition(roleID: "mid", x: 80, y: 200)
+        let routeAroundLeftNode = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [leftShifted],
+            drawingOffset: .zero
+        )
+        XCTAssertGreaterThan(routeAroundLeftNode, 100)
+        let rightMidX = TeamGraphCanvasGeometry.cubicBezierX(
+            progress: 0.5, fromX: 100, controlX: routeAroundLeftNode, toX: 100
+        )
+        XCTAssertGreaterThanOrEqual(rightMidX, leftShifted.x + paddedHalfWidth - 0.01)
+
+        // Obstacle shifted right (x=120) of the x=100 path: routing LEFT clears with smaller deviation (86.67 vs 140).
+        let rightShifted = TeamNodePosition(roleID: "mid", x: 120, y: 200)
+        let routeAroundRightNode = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [rightShifted],
+            drawingOffset: .zero
+        )
+        XCTAssertLessThan(routeAroundRightNode, 100)
+        let leftMidX = TeamGraphCanvasGeometry.cubicBezierX(
+            progress: 0.5, fromX: 100, controlX: routeAroundRightNode, toX: 100
+        )
+        XCTAssertLessThanOrEqual(leftMidX, rightShifted.x - paddedHalfWidth + 0.01)
+    }
+
+    func testControlX_appliesDrawingOffsetAndHandlesCenteredTieAndMultipleNodes() {
+        let paddedHalfWidth = GraphTokens.nodeMaxWidth / 2 + 20
+        let offset = CGPoint(x: 40, y: 60)
+        let centered = TeamNodePosition(roleID: "mid", x: 60, y: 140)
+        let control = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [centered],
+            drawingOffset: offset
+        )
+        // Obstacle lands at (100, 200) after offset; whichever side wins the 1-ULP tie clears it.
+        let midX = TeamGraphCanvasGeometry.cubicBezierX(
+            progress: 0.5, fromX: 100, controlX: control, toX: 100
+        )
+        XCTAssertGreaterThanOrEqual(abs(midX - (centered.x + offset.x)), paddedHalfWidth - 0.01)
+        XCTAssertEqual(abs(control - 100), 113.33, accuracy: 0.01)
+
+        // Node just outside the 0.01...0.99 vertical guard is ignored.
+        let nearEndpoint = TeamNodePosition(roleID: "edge", x: 100, y: 2)
+        let unaffected = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 100, y: 0),
+            to: CGPoint(x: 100, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [nearEndpoint],
+            drawingOffset: .zero
+        )
+        XCTAssertEqual(unaffected, 100)
+    }
+
+    func testControlX_exactSymmetricTieBreaksRight() {
+        // At x = 0 with progress = 0.5, right/left deviations differ only in sign bit
+        // (+113.3333... vs -113.3333...), pinning `rightDeviation <= leftDeviation`.
+        let centered = TeamNodePosition(roleID: "mid", x: 0, y: 200)
+        let control = TeamGraphCanvasGeometry.controlX(
+            from: CGPoint(x: 0, y: 0),
+            to: CGPoint(x: 0, y: 400),
+            producerID: "start",
+            consumerID: "end",
+            nodePositions: [centered],
+            drawingOffset: .zero
+        )
+        XCTAssertGreaterThan(control, 0)
+        XCTAssertEqual(control, 85.0 / 0.75, accuracy: 0.0001)
+    }
+
+    func testCollectConnections_matchesExactRoleIDsAndSkipsUnknownNodes() {
+        let producer = TeamRoleDefinition(
+            id: "producer",
+            name: "Producer",
+            prompt: "",
+            toolIDs: [],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Spec"])
+        )
+        let consumer = TeamRoleDefinition(
+            id: "consumer",
+            name: "Consumer",
+            prompt: "",
+            toolIDs: [],
+            usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: ["Spec"], producesArtifacts: [])
+        )
+        let positions = [
+            TeamNodePosition(roleID: "producer", x: 0, y: 0),
+            TeamNodePosition(roleID: "consumer", x: 0, y: 180),
+            TeamNodePosition(roleID: "unknown", x: 100, y: 180),
+        ]
+
+        let connections = TeamGraphCanvasGeometry.collectConnections(
+            nodePositions: positions,
+            roleDefinitions: [producer, consumer],
+            teamMembers: ["producer", "consumer", "unknown"]
+        )
+
+        XCTAssertEqual(connections.count, 1)
+        XCTAssertEqual(connections.first?.producerID, "producer")
+        XCTAssertEqual(connections.first?.consumerID, "consumer")
+        XCTAssertEqual(connections.first?.artifactName, "Spec")
     }
 }

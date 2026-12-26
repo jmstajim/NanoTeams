@@ -38,7 +38,7 @@ struct SupervisorInputCard: View {
     var body: some View {
         let isResolved = answer != nil
 
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             if let thinking, !thinking.isEmpty {
                 thinkingRow(thinking: thinking)
             }
@@ -106,7 +106,7 @@ struct SupervisorInputCard: View {
                 .font(Typography.termXs.weight(.medium))
                 .foregroundStyle(Colors.textSecondary)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .background(
             Rectangle()
                 .fill(Colors.surfaceOverlay)

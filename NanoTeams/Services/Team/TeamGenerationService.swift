@@ -13,8 +13,8 @@ nonisolated enum TeamGenerationService {
             switch self {
             case .noResponse:
                 return "AI did not return a team configuration. Try again or rephrase the task."
-            case .invalidResponse(let msg):
-                return "AI returned invalid team configuration: \(msg)"
+            case .invalidResponse(let message):
+                return "AI returned invalid team configuration: \(message)"
             }
         }
     }
@@ -145,6 +145,24 @@ nonisolated enum TeamGenerationService {
     /// with empty `content` on open-ended prompts). Once any token of
     /// `content`/`tool_calls` arrives the deadline stops applying and the stream
     /// runs to completion. `nil` (default) disables the deadline entirely.
+    private struct StreamCollectionState {
+        let startedAt = Date()
+        var toolAccumulator = ToolCallAccumulator()
+        var fullContent = ""
+        var fullReasoning = ""
+        var ending = ModelReplyEnding()
+        var sawContent = false
+        var firstContentTimedOut = false
+
+        var parseSource: String {
+            ModelReplyChannels.answer(
+                content: fullContent,
+                reasoning: fullReasoning,
+                ending: ending,
+                prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        }
+    }
+
     static func generateWithDiagnostics(
         taskDescription: String,
         config: LLMConfig,
@@ -155,7 +173,6 @@ nonisolated enum TeamGenerationService {
         stepID: String? = nil,
         priorAttempt: (arguments: String, reason: String)? = nil
     ) async -> GenerationOutcome {
-        let startedAt = Date()
         var diagnostics = GenerationDiagnostics(
             parsingPath: .none,
             rawContent: "",
@@ -164,61 +181,13 @@ nonisolated enum TeamGenerationService {
             elapsedSeconds: 0,
             lastArgumentsJSON: nil
         )
-
-        var messages: [ChatMessage] = [
-            ChatMessage(role: .system, content: systemPrompt ?? Self.defaultSystemPrompt),
-            // `## Task`, the marker family the `## `-sectioned system prompt above uses — a
-            // bare `Task:` label was a second family in one call until 2026-09-07 (R1.3.2).
-            ChatMessage(role: .user, content: """
-            ## Task
-            \(taskDescription)
-            
-            Analyze this task and call create_team ONCE with the optimal team configuration.
-            """),
-        ]
-        if let priorAttempt {
-            // Show the model its own payload back, then name the single defect. Anything
-            // vaguer ("that failed, try again") reproduces the same config.
-            messages.append(ChatMessage(role: .assistant, content: priorAttempt.arguments))
-            messages.append(ChatMessage(role: .user, content: """
-            That config was rejected: \(priorAttempt.reason)
-            
-            Call create_team once more. Keep everything that was fine and fix only that.
-            """))
-        }
-
-        var toolAccumulator = ToolCallAccumulator()
-        var fullContent = ""
-        var fullReasoning = ""
-        var ending = ModelReplyEnding()
-
-        /// What the parse cascade below actually consumes, and what the diagnostics must
-        /// therefore record. `prepare` only trims: `ModelTokenCleaner.clean` would strip the
-        /// very `<|channel|>…<|call|>` envelope path 2 exists to read, and path 3 cleans for
-        /// itself. Reading it at call time, so it sees whatever has streamed in so far.
-        func parseSource() -> String {
-            ModelReplyChannels.answer(
-                content: fullContent,
-                reasoning: fullReasoning,
-                ending: ending,
-                prepare: { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-        }
-
-        // Wire `logger` + `stepID` through to the streaming call so the
-        // request/response land in the per-task `network_log.json`. Pre-fix
-        // the team-generation LLM call was invisible to operators — when the
-        // model emits an unparseable `create_team` envelope, the only
-        // surfaced signal was a generic `COMMAND_FAILED: Could not parse
-        // tool arguments as JSON` with no payload to diagnose. Per
-        // CORE_PRINCIPLES the program LEARNS from model behavior; that
-        // requires recording the behavior in the first place. `roleName`
-        // is fixed to "Team Generator" so the log row is attributable
-        // separately from the delegating role's own calls.
+        let messages = makeInitialGenerationMessages(
+            taskDescription: taskDescription, systemPrompt: systemPrompt, priorAttempt: priorAttempt
+        )
+        var state = StreamCollectionState()
         // prefix-cache-owner: registered by each caller — `+DelegateToTeam`,
         // `NTMSOrchestrator+TeamGeneration` and `TeamEditorView+Actions` note
         // `.oneShot("team generation")`.
-        var sawContent = false
-        var firstContentTimedOut = false
         do {
             let effectiveConfig = try await client.resolvingServedModel(for: config)
             let stream = client.streamChat(
@@ -230,51 +199,24 @@ nonisolated enum TeamGenerationService {
                 roleName: "Team Generator"
             )
             for try await event in stream {
-                // Cooperative cancellation — lets `withTimeout` actually stop the request
-                // instead of letting tokens stream into a discarded outcome.
                 try Task.checkCancellation()
-                guard ending.note(event) else { break }
-                if !event.contentDelta.isEmpty || !event.toolCallDeltas.isEmpty {
-                    sawContent = true
-                }
-                fullContent += event.contentDelta
-                // Collected but deliberately NOT counted towards `sawContent`: that guard
-                // exists to catch a model stuck emitting reasoning and nothing else, so
-                // feeding this channel into it would disable the one detector aimed at it.
-                fullReasoning += event.thinkingDelta
-                if !event.toolCallDeltas.isEmpty {
-                    toolAccumulator.absorb(event.toolCallDeltas)
-                }
-                if let usage = event.tokenUsage {
-                    diagnostics.inputTokens = usage.inputTokens
-                    diagnostics.outputTokens = usage.outputTokens
-                }
-                if !sawContent,
-                   let deadline = firstContentDeadlineSeconds,
-                   Date().timeIntervalSince(startedAt) > deadline
-                {
-                    firstContentTimedOut = true
+                if !consumeGenerationEvent(
+                    event, into: &state, diagnostics: &diagnostics,
+                    firstContentDeadlineSeconds: firstContentDeadlineSeconds
+                ) {
                     break
                 }
             }
-            // The in-loop `checkCancellation` only fires when ANOTHER event is delivered,
-            // so a stream that ends right after the cancel lands falls through here. Without
-            // this guard the parse cascade below runs on a truncated payload:
-            // `ToolCallAccumulator.finalize` returns a call for any non-empty NAME regardless
-            // of whether its arguments are complete JSON, so a cancelled run would set
-            // `lastArgumentsJSON`, throw a parse error, and be reported to the user as a bad
-            // config for an action they took themselves. Mirrors the role-step streaming
-            // path, which carries the same post-loop guard beside its in-loop one.
             try Task.checkCancellation()
         } catch {
-            diagnostics.rawContent = parseSource()
-            diagnostics.elapsedSeconds = Date().timeIntervalSince(startedAt)
+            diagnostics.rawContent = state.parseSource
+            diagnostics.elapsedSeconds = Date().timeIntervalSince(state.startedAt)
             return GenerationOutcome(result: .failure(error), diagnostics: diagnostics)
         }
 
-        if firstContentTimedOut {
-            diagnostics.rawContent = parseSource()
-            diagnostics.elapsedSeconds = Date().timeIntervalSince(startedAt)
+        diagnostics.rawContent = state.parseSource
+        diagnostics.elapsedSeconds = Date().timeIntervalSince(state.startedAt)
+        if state.firstContentTimedOut {
             let seconds = firstContentDeadlineSeconds ?? 0
             return GenerationOutcome(
                 result: .failure(GenerationError.invalidResponse(
@@ -283,62 +225,120 @@ nonisolated enum TeamGenerationService {
                 diagnostics: diagnostics
             )
         }
+        return decodeGenerationOutcome(from: state, diagnostics: &diagnostics)
+    }
 
-        diagnostics.rawContent = parseSource()
-        diagnostics.elapsedSeconds = Date().timeIntervalSince(startedAt)
+    private static func makeInitialGenerationMessages(
+        taskDescription: String,
+        systemPrompt: String?,
+        priorAttempt: (arguments: String, reason: String)?
+    ) -> [ChatMessage] {
+        var messages: [ChatMessage] = [
+            ChatMessage(role: .system, content: systemPrompt ?? Self.defaultSystemPrompt),
+            ChatMessage(role: .user, content: """
+            ## Task
+            \(taskDescription)
+            
+            Analyze this task and call create_team ONCE with the optimal team configuration.
+            """),
+        ]
+        if let priorAttempt {
+            messages.append(ChatMessage(role: .assistant, content: priorAttempt.arguments))
+            messages.append(ChatMessage(role: .user, content: """
+            That config was rejected: \(priorAttempt.reason)
+            
+            Call create_team once more. Keep everything that was fine and fix only that.
+            """))
+        }
+        return messages
+    }
 
-        // Cascade through all three parsing paths. A path that extracts an arguments
-        // string but fails to decode (e.g. Harmony grabs a partial envelope for a model
-        // that emits the full config in the content stream) should not block the next
-        // path from attempting its own decode — only the FINAL path's error is surfaced.
+    private static func consumeGenerationEvent(
+        _ event: StreamEvent,
+        into state: inout StreamCollectionState,
+        diagnostics: inout GenerationDiagnostics,
+        firstContentDeadlineSeconds: Double?
+    ) -> Bool {
+        guard state.ending.note(event) else { return false }
+        if !event.contentDelta.isEmpty || !event.toolCallDeltas.isEmpty {
+            state.sawContent = true
+        }
+        state.fullContent += event.contentDelta
+        state.fullReasoning += event.thinkingDelta
+        if !event.toolCallDeltas.isEmpty {
+            state.toolAccumulator.absorb(event.toolCallDeltas)
+        }
+        if let usage = event.tokenUsage {
+            diagnostics.inputTokens = usage.inputTokens
+            diagnostics.outputTokens = usage.outputTokens
+        }
+        if !state.sawContent,
+           let deadline = firstContentDeadlineSeconds,
+           Date().timeIntervalSince(state.startedAt) > deadline
+        {
+            state.firstContentTimedOut = true
+            return false
+        }
+        return true
+    }
+
+    private static func decodeGenerationOutcome(
+        from state: StreamCollectionState,
+        diagnostics: inout GenerationDiagnostics
+    ) -> GenerationOutcome {
+        let source = state.parseSource
         var lastError: Error?
 
-        // 1. Resolved OpenAI-style tool calls.
-        let resolved = toolAccumulator.finalize()
+        let resolved = state.toolAccumulator.finalize()
         if let call = resolved.first(where: { $0.name == ToolNames.createTeam }) {
-            diagnostics.parsingPath = .toolCall
-            diagnostics.lastArgumentsJSON = call.argumentsJSON
-            do {
-                let build = try TeamConfigParser.decodeTeamConfig(from: call.argumentsJSON)
-                return GenerationOutcome(result: .success(build), diagnostics: diagnostics)
-            } catch {
-                lastError = error
+            if let outcome = tryDecodeTeamArguments(
+                call.argumentsJSON, path: .toolCall, diagnostics: &diagnostics, lastError: &lastError
+            ) {
+                return outcome
             }
         }
 
-        // 2. Harmony-format tool call.
-        let harmony = HarmonyToolCallParser().extractAllToolCalls(from: parseSource())
+        let harmony = HarmonyToolCallParser().extractAllToolCalls(from: source)
         if let call = harmony.first(where: { $0.name == ToolNames.createTeam }) {
-            diagnostics.parsingPath = .harmony
-            diagnostics.lastArgumentsJSON = call.argumentsJSON
-            do {
-                let build = try TeamConfigParser.decodeTeamConfig(from: call.argumentsJSON)
-                return GenerationOutcome(result: .success(build), diagnostics: diagnostics)
-            } catch {
-                lastError = error
+            if let outcome = tryDecodeTeamArguments(
+                call.argumentsJSON, path: .harmony, diagnostics: &diagnostics, lastError: &lastError
+            ) {
+                return outcome
             }
         }
 
-        // 3. Balanced JSON object scanned from the content — handles models that
-        //    return JSON as prose instead of calling the tool.
-        let cleanedContent = ModelTokenCleaner.clean(parseSource())
+        let cleanedContent = ModelTokenCleaner.clean(source)
         if let json = TeamConfigParser.extractJSONObject(from: cleanedContent) {
-            diagnostics.parsingPath = .jsonExtract
-            diagnostics.lastArgumentsJSON = json
-            do {
-                let build = try TeamConfigParser.decodeTeamConfig(from: json)
-                return GenerationOutcome(result: .success(build), diagnostics: diagnostics)
-            } catch {
-                lastError = error
+            if let outcome = tryDecodeTeamArguments(
+                json, path: .jsonExtract, diagnostics: &diagnostics, lastError: &lastError
+            ) {
+                return outcome
             }
         }
 
-        if let err = lastError {
-            return GenerationOutcome(result: .failure(err), diagnostics: diagnostics)
+        if let error = lastError {
+            return GenerationOutcome(result: .failure(error), diagnostics: diagnostics)
         }
         return GenerationOutcome(
             result: .failure(GenerationError.noResponse), diagnostics: diagnostics
         )
+    }
+
+    private static func tryDecodeTeamArguments(
+        _ argumentsJSON: String,
+        path: GenerationDiagnostics.ParsingPath,
+        diagnostics: inout GenerationDiagnostics,
+        lastError: inout Error?
+    ) -> GenerationOutcome? {
+        diagnostics.parsingPath = path
+        diagnostics.lastArgumentsJSON = argumentsJSON
+        do {
+            let build = try TeamConfigParser.decodeTeamConfig(from: argumentsJSON)
+            return GenerationOutcome(result: .success(build), diagnostics: diagnostics)
+        } catch {
+            lastError = error
+            return nil
+        }
     }
 
     // MARK: - System Prompt

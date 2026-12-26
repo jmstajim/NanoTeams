@@ -18,8 +18,8 @@ struct KeyboardShortcutsSheetView: View {
                     Button("Done") { dismiss() }
                         .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
                 }
-                .padding(.horizontal, Spacing.m)
-                .padding(.vertical, Spacing.s)
+                .padding(.horizontal, Spacing.medium)
+                .padding(.vertical, Spacing.small)
                 .background(Colors.surfacePrimary)
                 .overlay(alignment: .bottom) { TerminalDivider() }
             }
@@ -29,7 +29,7 @@ struct KeyboardShortcutsSheetView: View {
             } else {
                 ScrollView {
                     shortcutsContent
-                        .padding(Spacing.m)
+                        .padding(Spacing.medium)
                 }
             }
         }
@@ -43,7 +43,7 @@ struct KeyboardShortcutsSheetView: View {
     }
 
     private var shortcutsContent: some View {
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             shortcutSection(title: "General", shortcuts: [
                 ("Command Palette", "⌘K"),
                 ("New Task or Chat", "⌘N"),
@@ -108,7 +108,7 @@ struct KeyboardShortcutsSheetView: View {
                         KeyboardKeysView(shortcut: key)
                     }
                     .padding(.vertical, Spacing.xs)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                 }
             }
             .padding(.vertical, Spacing.xxs)
@@ -177,7 +177,7 @@ struct KeyboardKeyView: View {
 
 #Preview("Embedded") {
     KeyboardShortcutsSheetView(embedInSettings: true)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 400, height: 500)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

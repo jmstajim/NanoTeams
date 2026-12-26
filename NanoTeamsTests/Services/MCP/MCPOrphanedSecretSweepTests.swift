@@ -252,6 +252,18 @@ final class MCPOrphanedSecretSweepTests: XCTestCase {
         XCTAssertEqual(manager.serverRows.map(\.config.id), [configured.id])
     }
 
+    func testARefusedDeleteCompletesSweepWithoutThrowing() async throws {
+        let (configured, orphan) = try aServerAndAnOrphan()
+        storage.deleteError = .unhandled(-25308)
+
+        await manager.setWorkFolder(paths: nil)
+
+        XCTAssertEqual(storage.listings, 1)
+        XCTAssertNil(manager.lastError)
+        XCTAssertEqual(held, [configured.bearerSecretKey, orphan].sorted())
+        XCTAssertEqual(manager.serverRows.map(\.config.id), [configured.id])
+    }
+
     // MARK: - A skipped sweep says why (fifth pass of group D's review, 2026-09-24)
     //
     // The sweep logs through `print`, as every console line of the app does — there is no log
@@ -370,6 +382,7 @@ private nonisolated final class SweepProbeStorage: SecureTokenStorage, @unchecke
     private var count = 0
     private var hook: (@Sendable () -> Void)?
     private var refusal: KeychainError?
+    private var deletionRefusal: KeychainError?
 
     var listings: Int { lock.withLock { count } }
 
@@ -386,7 +399,15 @@ private nonisolated final class SweepProbeStorage: SecureTokenStorage, @unchecke
         set { lock.withLock { refusal = newValue } }
     }
 
-    func setToken(_ token: String?, forKey key: String) throws { try inner.setToken(token, forKey: key) }
+    var deleteError: KeychainError? {
+        get { lock.withLock { deletionRefusal } }
+        set { lock.withLock { deletionRefusal = newValue } }
+    }
+
+    func setToken(_ token: String?, forKey key: String) throws {
+        if token == nil, let error = deleteError { throw error }
+        try inner.setToken(token, forKey: key)
+    }
 
     func loadToken(forKey key: String) throws -> String? { try inner.loadToken(forKey: key) }
 

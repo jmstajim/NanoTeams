@@ -63,9 +63,7 @@ nonisolated final class HostedMCPCancellationToken: @unchecked Sendable {
     private var handlers: [@Sendable () -> Void] = []
 
     var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+        lock.withLock { cancelled }
     }
 
     func cancel() {
@@ -175,12 +173,12 @@ nonisolated final class HostedMCPToolHost: HostedMCPToolExecuting {
             return d
         case .bool(let b):
             return b
-        case .array(let arr):
-            return arr.map { toNativeValue($0) }
-        case .object(let obj):
+        case .array(let array):
+            return array.map { toNativeValue($0) }
+        case .object(let object):
             var dict: [String: Any] = [:]
-            dict.reserveCapacity(obj.count)
-            for (k, v) in obj {
+            dict.reserveCapacity(object.count)
+            for (k, v) in object {
                 dict[k] = toNativeValue(v)
             }
             return dict

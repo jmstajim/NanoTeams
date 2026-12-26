@@ -230,17 +230,17 @@ actor VocabVectorIndexService {
                     vectorsCount: $0.meta.tokenMap.count
                 )
             } ?? .missing
-        } catch let err as EmbeddingClientError {
-            if case .modelNotLoaded(let name) = err {
+        } catch let error as EmbeddingClientError {
+            if case .modelNotLoaded(let name) = error {
                 state = .modelUnavailable(
                     reason: "Embedding model '\(name)' is not loaded in LM Studio."
                 )
-            } else if case .serverUnreachable = err {
+            } else if case .serverUnreachable = error {
                 state = .modelUnavailable(
                     reason: "Could not connect to the embedding server."
                 )
             } else {
-                state = .error(err.errorDescription ?? "Embedding error")
+                state = .error(error.errorDescription ?? "Embedding error")
             }
         } catch {
             state = .error(error.localizedDescription)
@@ -256,122 +256,131 @@ actor VocabVectorIndexService {
         perTokenThreshold: Float,
         phraseThreshold: Float
     ) async -> ExpansionResult {
-
-        // Empty / whitespace-only query: no expansion, no error. Critical
-        // guard — without it the whole-phrase path below ships only the
-        // query prefix to the embedding model and gets back a garbage
-        // vector that pollutes nearest-neighbor matches.
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .empty }
-
-        // Punctuation-only queries tokenize to `[]`. Per-token tier is a
-        // no-op; whole-phrase tier would burn a `/v1/embeddings` call on
-        // junk. Same semantics as `trimmed.isEmpty`: return `.empty`.
-        guard !tokens.isEmpty else { return .empty }
-
-        // Check the state machine.
-        switch state {
-        case .missing:
-            return .unavailable(reason: Self.reasonMissing)
-        case .building:
-            return .unavailable(reason: Self.reasonBuilding)
-        case .modelUnavailable:
-            return .unavailable(reason: EmbeddingClientError.modelNotLoaded("").envelopeReason)
-        case .error:
-            return .unavailable(reason: Self.reasonInternalError)
-        case .loading:
-            return .unavailable(reason: Self.reasonLoading)
-        case .ready:
-            break
+        guard !trimmed.isEmpty, !tokens.isEmpty else { return .empty }
+        if let unavailable = unavailableReasonForCurrentState() {
+            return .unavailable(reason: unavailable)
         }
         guard let index = cached else {
             return .unavailable(reason: Self.reasonMissing)
         }
-
-        // Empty index (no vectors after vocab filter) — no candidates to
-        // match against and `index.meta.dims` is 0, which would mis-fire as
-        // `vector_index_dim_mismatch` against the live phrase vector. This
-        // is a clean "no close matches" result, not an error state.
         guard index.meta.dims > 0, !index.meta.tokenMap.isEmpty else {
             return .empty
         }
 
-        // Excluded: the original query tokens themselves (lowercased to match
-        // stored token casing) so they don't dominate their own expansion.
         let loweredQueryTokens = VocabExpansionScorer.excludedTokens(tokens)
-
-        // Tier 1: per-token expansion via precomputed vectors. Zero network.
         var related = VocabExpansionScorer.tier1PerToken(
             index: index, tokens: tokens,
             excluding: loweredQueryTokens, threshold: perTokenThreshold
         )
-
-        // Tier 2: whole-phrase expansion. Skip when the whole query is a
-        // single vocab token — per-token already covered it. Otherwise fire
-        // one `/v1/embeddings` call (~10-20ms locally).
-        let needsPhraseEmbed = VocabExpansionScorer.needsPhraseEmbedding(
-            index: index, tokens: tokens
+        guard VocabExpansionScorer.needsPhraseEmbedding(index: index, tokens: tokens) else {
+            return .expanded(terms: VocabExpansionScorer.finalize(related))
+        }
+        return await expandWithPhraseEmbedding(
+            trimmedQuery: trimmed,
+            index: index,
+            excluding: loweredQueryTokens,
+            config: config,
+            phraseThreshold: phraseThreshold,
+            related: &related
         )
-        var liveError: String?
+    }
 
-        if needsPhraseEmbed {
-            let cappedQuery = String(trimmed.prefix(Self.maxQueryLength))
-            do {
-                // Query prefix is per-model — see `EmbeddingConfig.queryPrefix`.
-                let vectors = try await client.embed(
-                    texts: [config.queryPrefix + cappedQuery],
-                    config: config
-                )
-                if let raw = vectors.first {
-                    // Dim mismatch = live model differs from the model that
-                    // built the persisted vectors (e.g. user swapped
-                    // `EmbeddingConfig.modelName` mid-session). Surfacing the
-                    // reason explicitly lets the UI prompt a rebuild and the
-                    // LLM know this isn't a clean "no close matches" result.
-                    // Return the per-token terms already collected — they came
-                    // from the persisted index and remain valid.
-                    switch VocabExpansionScorer.tier2FromPhraseVector(
-                        rawVector: raw, index: index,
-                        excluding: loweredQueryTokens, threshold: phraseThreshold
-                    ) {
-                    case .dimMismatch:
-                        return .transientError(
-                            terms: VocabExpansionScorer.finalize(related),
-                            reason: Self.reasonDimMismatch
-                        )
-                    case .hits(let hits):
-                        related.formUnion(hits)
-                    }
-                }
-            } catch is CancellationError {
-                // Caller's tree was cancelled — propagate upward is handled
-                // by Swift concurrency automatically; we just return what we
-                // have so far. Don't mark as error.
-            } catch let err as EmbeddingClientError {
-                // On terminal mid-query failures, update state so the UI card
-                // shows the right message instead of leaving us in `.ready`.
-                if case .modelNotLoaded(let name) = err {
-                    state = .modelUnavailable(
-                        reason: "Embedding model '\(name)' is not loaded in LM Studio."
-                    )
-                    return .unavailable(reason: err.envelopeReason)
-                }
-                if case .serverUnreachable = err {
-                    state = .modelUnavailable(
-                        reason: "Could not connect to the embedding server."
-                    )
-                    return .unavailable(reason: err.envelopeReason)
-                }
-                liveError = err.envelopeReason
-            } catch {
-                liveError = EmbeddingClientError.transportError("").envelopeReason
+    private func unavailableReasonForCurrentState() -> String? {
+        switch state {
+        case .missing:
+            return Self.reasonMissing
+        case .building:
+            return Self.reasonBuilding
+        case .modelUnavailable:
+            return EmbeddingClientError.modelNotLoaded("").envelopeReason
+        case .error:
+            return Self.reasonInternalError
+        case .loading:
+            return Self.reasonLoading
+        case .ready:
+            return nil
+        }
+    }
+
+    private func expandWithPhraseEmbedding(
+        trimmedQuery: String,
+        index: VocabVectorIndex,
+        excluding loweredQueryTokens: Set<String>,
+        config: EmbeddingConfig,
+        phraseThreshold: Float,
+        related: inout Set<String>
+    ) async -> ExpansionResult {
+        let cappedQuery = String(trimmedQuery.prefix(Self.maxQueryLength))
+        do {
+            let vectors = try await client.embed(
+                texts: [config.queryPrefix + cappedQuery],
+                config: config
+            )
+            if let raw = vectors.first,
+               let mismatch = mergePhraseVector(
+                   rawVector: raw,
+                   index: index,
+                   excluding: loweredQueryTokens,
+                   threshold: phraseThreshold,
+                   into: &related
+               ) {
+                return mismatch
             }
+            return .expanded(terms: VocabExpansionScorer.finalize(related))
+        } catch is CancellationError {
+            return .expanded(terms: VocabExpansionScorer.finalize(related))
+        } catch let error as EmbeddingClientError {
+            return handleEmbeddingClientError(error, related: related)
+        } catch {
+            return .transientError(
+                terms: VocabExpansionScorer.finalize(related),
+                reason: EmbeddingClientError.transportError("").envelopeReason
+            )
         }
+    }
 
-        if let liveError {
-            return .transientError(terms: VocabExpansionScorer.finalize(related), reason: liveError)
+    private func mergePhraseVector(
+        rawVector: [Float],
+        index: VocabVectorIndex,
+        excluding loweredQueryTokens: Set<String>,
+        threshold: Float,
+        into related: inout Set<String>
+    ) -> ExpansionResult? {
+        switch VocabExpansionScorer.tier2FromPhraseVector(
+            rawVector: rawVector,
+            index: index,
+            excluding: loweredQueryTokens,
+            threshold: threshold
+        ) {
+        case .dimMismatch:
+            return .transientError(
+                terms: VocabExpansionScorer.finalize(related),
+                reason: Self.reasonDimMismatch
+            )
+        case .hits(let hits):
+            related.formUnion(hits)
+            return nil
         }
-        return .expanded(terms: VocabExpansionScorer.finalize(related))
+    }
+
+    private func handleEmbeddingClientError(
+        _ error: EmbeddingClientError,
+        related: Set<String>
+    ) -> ExpansionResult {
+        if case .modelNotLoaded(let name) = error {
+            state = .modelUnavailable(
+                reason: "Embedding model '\(name)' is not loaded in LM Studio."
+            )
+            return .unavailable(reason: error.envelopeReason)
+        }
+        if case .serverUnreachable = error {
+            state = .modelUnavailable(
+                reason: "Could not connect to the embedding server."
+            )
+            return .unavailable(reason: error.envelopeReason)
+        }
+        return .transientError(terms: VocabExpansionScorer.finalize(related), reason: error.envelopeReason)
     }
 
     // MARK: - Canonical envelope reasons

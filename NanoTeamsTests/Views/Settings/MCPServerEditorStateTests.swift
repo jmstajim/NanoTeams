@@ -569,4 +569,22 @@ final class MCPServerEditorStateTests: XCTestCase {
             }
         }
     }
+
+    func testProblemMessages_coverEveryProblemCaseWithActionableCopy() {
+        let cases: [(MCPServerEditorState.Problem, String)] = [
+            (.slugMissing, "short name"),
+            (.slugMalformed, "\(MCPToolNaming.maxSlugLength)"),
+            (.slugTaken("folio"), "“folio”"),
+            (.urlRejected("Scheme must be https."), "Scheme must be https."),
+            (.headerNameMalformed("Bad Header"), "“Bad Header”"),
+            (.headerNameReserved("Authorization"), "“Authorization”"),
+            (.headerNameRepeated("X-Tenant"), "“X-Tenant”"),
+            (.headerValueMissing("X-Tenant"), "“X-Tenant”"),
+            (.bearerMissing, "token"),
+        ]
+        for (problem, expectedFragment) in cases {
+            XCTAssertFalse(problem.message.isEmpty, "\(problem) must produce non-empty copy")
+            XCTAssertTrue(problem.message.contains(expectedFragment), "\(problem): \(problem.message)")
+        }
+    }
 }

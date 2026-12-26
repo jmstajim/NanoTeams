@@ -72,52 +72,68 @@ nonisolated extension OpenAIChatWire {
     }
 
     private static func nativeTurns(_ messages: [ChatMessage]) -> [ChatCompletionRequest.Message] {
+        var accumulator = OpenAITurnAccumulator(pairs: NativeToolTurnPairing.pairs(in: messages))
+        for (index, message) in messages.enumerated() {
+            accumulator.append(message, at: index)
+        }
+        accumulator.flushUser()
+        return accumulator.out
+    }
+
+    private struct OpenAITurnAccumulator {
+        let pairs: [Int: NativeToolTurnPairing.Pair]
         var out: [ChatCompletionRequest.Message] = []
-        var pendingUserParts: [String] = []
-        func flushUser() {
+        private var pendingUserParts: [String] = []
+
+        mutating func flushUser() {
             guard !pendingUserParts.isEmpty else { return }
             out.append(.init(role: "user", content: .text(pendingUserParts.joined(separator: "\n\n"))))
             pendingUserParts = []
         }
 
-        let pairs = NativeToolTurnPairing.pairs(in: messages)
-
-        for (index, msg) in messages.enumerated() {
-            let images = msg.imageContent ?? []
-            switch msg.role {
+        mutating func append(_ message: ChatMessage, at index: Int) {
+            let images = message.imageContent ?? []
+            switch message.role {
             case .system:
-                // Already merged into the first message by the caller.
-                continue
+                return
             case .user:
-                if images.isEmpty {
-                    pendingUserParts.append(msg.content ?? "")
-                } else {
-                    flushUser()
-                    out.append(.init(role: "user", content: content(text: msg.content ?? "", images: images)))
-                }
+                appendUser(message, images: images)
             case .tool:
-                flushUser()
-                out.append(.init(
-                    role: "tool",
-                    content: .text(msg.content ?? ""),
-                    toolCallID: pairs[index]?.id ?? msg.toolCallID ?? "unpaired_tool_\(index)"))
-                if !images.isEmpty {
-                    out.append(.init(
-                        role: "user",
-                        content: .parts(images.map { .imageURL(dataURL(for: $0)) })))
-                }
+                appendTool(message, at: index, images: images)
             case .assistant:
                 flushUser()
-                let calls = (msg.toolCalls ?? []).map(ChatCompletionRequest.ToolCall.init)
+                let calls = (message.toolCalls ?? []).map(ChatCompletionRequest.ToolCall.init)
                 out.append(.init(
                     role: "assistant",
-                    content: .text(msg.content ?? ""),
+                    content: .text(message.content ?? ""),
                     toolCalls: calls.isEmpty ? nil : calls,
-                    reasoningContent: msg.reasoning))
+                    reasoningContent: message.reasoning))
             }
         }
-        flushUser()
-        return out
+
+        private mutating func appendUser(_ message: ChatMessage, images: [ImageContent]) {
+            guard !images.isEmpty else {
+                pendingUserParts.append(message.content ?? "")
+                return
+            }
+            flushUser()
+            out.append(.init(role: "user", content: OpenAIChatWire.content(text: message.content ?? "", images: images)))
+        }
+
+        private mutating func appendTool(
+            _ message: ChatMessage, at index: Int, images: [ImageContent]
+        ) {
+            flushUser()
+            out.append(.init(
+                role: "tool",
+                content: .text(message.content ?? ""),
+                toolCallID: pairs[index]?.id ?? message.toolCallID ?? "unpaired_tool_\(index)"))
+            if !images.isEmpty {
+                out.append(.init(
+                    role: "user",
+                    content: .parts(images.map { .imageURL(OpenAIChatWire.dataURL(for: $0)) })))
+            }
+        }
     }
 
     private static func content(

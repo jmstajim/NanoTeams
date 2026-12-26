@@ -765,8 +765,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
         role.prompt = ""
         // Replace the PM in the team so findRole(byIdentifier:) returns the empty-prompt version.
         var team = faang!
-        if let idx = team.roles.firstIndex(where: { $0.id == role.id }) {
-            team.roles[idx] = role
+        if let index = team.roles.firstIndex(where: { $0.id == role.id }) {
+            team.roles[index] = role
         }
         let inputs = makeInputs(role: role, team: team)
 
@@ -853,9 +853,9 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
             PromptBuilder.WirePreviewError.generatedTeamNotRenderable.description.contains("Generated Team"),
             "generatedTeamNotRenderable description must name the placeholder"
         )
-        let roleErr = PromptBuilder.WirePreviewError.roleNotFoundInTeam(roleID: "abc123", teamName: "FAANG")
-        XCTAssertTrue(roleErr.description.contains("abc123"), "Must include the missing role id")
-        XCTAssertTrue(roleErr.description.contains("FAANG"), "Must include the team name")
+        let roleError = PromptBuilder.WirePreviewError.roleNotFoundInTeam(roleID: "abc123", teamName: "FAANG")
+        XCTAssertTrue(roleError.description.contains("abc123"), "Must include the missing role id")
+        XCTAssertTrue(roleError.description.contains("FAANG"), "Must include the team name")
     }
 
     // MARK: - Attributed / plain equivalence
@@ -926,11 +926,11 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
     /// `error != nil` together with non-empty content.
     func testWirePreviewRender_successCarriesBothEncodings() {
         let plain = "hello"
-        let attr = NSAttributedString(string: "hello")
-        let render = WirePreviewRender.success(plain: plain, attributed: attr)
+        let attribute = NSAttributedString(string: "hello")
+        let render = WirePreviewRender.success(plain: plain, attributed: attribute)
         if case .success(let p, let a) = render {
             XCTAssertEqual(p, plain)
-            XCTAssertEqual(a, attr)
+            XCTAssertEqual(a, attribute)
         } else {
             XCTFail("Expected .success case")
         }
@@ -938,8 +938,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
 
     func testWirePreviewRender_failureCarriesError() {
         let render = WirePreviewRender.failure(.generatedTeamNotRenderable)
-        if case .failure(let err) = render {
-            XCTAssertEqual(err, .generatedTeamNotRenderable)
+        if case .failure(let error) = render {
+            XCTAssertEqual(error, .generatedTeamNotRenderable)
         } else {
             XCTFail("Expected .failure case")
         }
@@ -1098,8 +1098,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
 
         // Label colour — sample the foreground at the label's first char.
         let labelAttrs = attributed.attributes(at: labelStart, effectiveRange: nil)
-        let labelColour = labelAttrs[.foregroundColor] as? NSColor
-        XCTAssertEqual(labelColour, Colors.nsTextPrimary,
+        let labelColor = labelAttrs[.foregroundColor] as? NSColor
+        XCTAssertEqual(labelColor, Colors.nsTextPrimary,
                        "`Team purpose:` label must render in default text colour, "
                            + "not the `\"role\"` category colour")
 
@@ -1110,8 +1110,8 @@ final class PromptBuilderWirePreviewTests: XCTestCase {
         XCTAssertLessThan(valueStart, attributed.length,
                           "label must be followed by the resolved description text")
         let valueAttrs = attributed.attributes(at: valueStart, effectiveRange: nil)
-        let valueColour = valueAttrs[.foregroundColor] as? NSColor
-        XCTAssertEqual(valueColour, PlaceholderAttachment.color(for: "role"),
+        let valueColor = valueAttrs[.foregroundColor] as? NSColor
+        XCTAssertEqual(valueColor, PlaceholderAttachment.color(for: "role"),
                        "resolved `{teamDescription}` value must carry the `\"role\"` "
                            + "category colour (indigo)")
     }

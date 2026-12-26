@@ -15,7 +15,7 @@ struct RoleEditorDependenciesTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 HStack(spacing: Spacing.xs) {
                     MonoLabel(text: "Artifact Dependencies")
                     InfoTip(
@@ -25,7 +25,7 @@ struct RoleEditorDependenciesTab: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, Spacing.standard)
-                .padding(.top, Spacing.m)
+                .padding(.top, Spacing.medium)
                 .infoTipHoverScope()
 
                 if isEditingSupervisor {
@@ -45,7 +45,7 @@ struct RoleEditorDependenciesTab: View {
 
                 roleTypeBanner
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.bottom, Spacing.m)
+                    .padding(.bottom, Spacing.medium)
             }
         }
         .sheet(isPresented: $showingNewArtifact) {
@@ -89,7 +89,7 @@ struct RoleEditorDependenciesTab: View {
 
     private var supervisorDependenciesView: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     Text("↓").font(Typography.termSm).foregroundStyle(Colors.info)
                     MonoLabel(text: "Required Artifacts")
@@ -103,7 +103,7 @@ struct RoleEditorDependenciesTab: View {
                 )
             }
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack {
                     Text("↑").font(Typography.termSm).foregroundStyle(Colors.artifact)
                     MonoLabel(text: "Produced Artifacts")
@@ -114,14 +114,14 @@ struct RoleEditorDependenciesTab: View {
 
                 Text(SystemTemplates.supervisorTaskArtifactName)
                     .font(Typography.caption)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.vertical, Spacing.xs)
                     .background(Colors.surfaceCard)
                     .overlay(
                         Rectangle()
                             .strokeBorder(Colors.borderSubtle, lineWidth: Spacing.hairline)
                     )
-                    .padding(Spacing.m)
+                    .padding(Spacing.medium)
             }
         }
     }

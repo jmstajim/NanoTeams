@@ -62,81 +62,72 @@ nonisolated struct SSEEventParser {
         guard !dataString.isEmpty else { return [] }
 
         let data = Data(dataString.utf8)
+        return parseEventData(data, eventType: currentEventType ?? "")
+    }
 
-        switch currentEventType ?? "" {
+    private mutating func parseEventData(_ data: Data, eventType: String) -> [ParsedEvent] {
+        switch eventType {
         case "message.delta":
-            if let event = try? decoder.decode(NativeLMStudioClient.MessageDeltaEvent.self, from: data),
-               let content = event.content, !content.isEmpty {
-                let routed = route(splitter.feed(content))
-                if !routed.isEmpty { return routed }
-            }
-            return [.ignored]
-
+            return parseMessageDelta(data)
         case "reasoning.delta":
-            if let event = try? decoder.decode(NativeLMStudioClient.MessageDeltaEvent.self, from: data) {
-                let content = event.content ?? ""
-                if !content.isEmpty { return [.thinkingDelta(content)] }
-            }
-            return [.ignored]
-
+            return parseReasoningDelta(data)
         case "chat.end":
-            if let event = try? decoder.decode(NativeLMStudioClient.ChatEndEvent.self, from: data) {
-                let stats = event.stats
-                // Built only when the server actually counted something. A `stats` object
-                // carrying no token keys must NOT become `TokenUsage(0, 0)`: downstream a
-                // fabricated zero is indistinguishable from a measurement, and it is what turns
-                // a benchmark run that measured nothing into a finished run of dashes. Ollama's
-                // parser guards the same corner.
-                let usage: TokenUsage? =
-                    (stats?.inputTokens == nil && stats?.outputTokens == nil)
-                        ? nil
-                        : TokenUsage(
-                            inputTokens: stats?.inputTokens ?? 0,
-                            outputTokens: stats?.outputTokens ?? 0)
-                // `prefillNs` stays nil on this provider: LM Studio reports
-                // `time_to_first_token_seconds`, which includes queue time, and parallel roles
-                // against one model are this app's normal mode — so a queued warm request would
-                // be indistinguishable from a cold one. Only the model-load signal, which needs
-                // no calibration, is taken from here.
-                let prefill = stats.map {
-                    ServerPrefillReport(
-                        modelLoadMs: $0.modelLoadTimeSeconds.map { $0 * 1000 },
-                        promptTokens: $0.inputTokens)
-                }
-                // Drain a held-back tag prefix BEFORE the end event so no trailing text
-                // is lost on the final frame.
-                return route(splitter.flush()) + [.chatEnd(
-                    usage: usage,
-                    prefill: prefill.flatMap { $0.isEmpty ? nil : $0 },
-                    generationTokensPerSecond: stats?.tokensPerSecond,
-                    reasoningOutputTokens: stats?.reasoningOutputTokens)]
-            }
-            return [.ignored]
-
+            return parseChatEnd(data)
         case "error":
-            if let event = try? decoder.decode(NativeLMStudioClient.ErrorEvent.self, from: data) {
-                return [.error(event.message ?? "Stream error")]
-            }
-            return [.error("Stream error")]
-
+            let event = try? decoder.decode(NativeLMStudioClient.ErrorEvent.self, from: data)
+            return [.error(event?.message ?? "Stream error")]
         case "prompt_processing.start":
             return [.processingProgress(0.0)]
-
         case "prompt_processing.progress":
-            if let event = try? decoder.decode(NativeLMStudioClient.PromptProcessingProgressEvent.self, from: data) {
-                return [.processingProgress(event.progress)]
-            }
-            return [.ignored]
-
+            return parseProcessingProgress(data)
         case "prompt_processing.end":
             return [.processingProgress(1.0)]
-
         default:
-            // Skip: chat.start, model_load.*,
-            //       reasoning.start/end, message.start/end,
-            //       tool_call.* (MCP server-side events, not client tools)
             return [.ignored]
         }
+    }
+
+    private mutating func parseMessageDelta(_ data: Data) -> [ParsedEvent] {
+        guard let event = try? decoder.decode(NativeLMStudioClient.MessageDeltaEvent.self, from: data),
+              let content = event.content, !content.isEmpty
+        else { return [.ignored] }
+        let routed = route(splitter.feed(content))
+        return routed.isEmpty ? [.ignored] : routed
+    }
+
+    private func parseReasoningDelta(_ data: Data) -> [ParsedEvent] {
+        guard let event = try? decoder.decode(NativeLMStudioClient.MessageDeltaEvent.self, from: data),
+              let content = event.content, !content.isEmpty
+        else { return [.ignored] }
+        return [.thinkingDelta(content)]
+    }
+
+    private mutating func parseChatEnd(_ data: Data) -> [ParsedEvent] {
+        guard let event = try? decoder.decode(NativeLMStudioClient.ChatEndEvent.self, from: data)
+        else { return [.ignored] }
+        let stats = event.stats
+        let hasTokens = stats?.inputTokens != nil || stats?.outputTokens != nil
+        let usage = hasTokens
+            ? TokenUsage(inputTokens: stats?.inputTokens ?? 0, outputTokens: stats?.outputTokens ?? 0)
+            : nil
+        let prefill = stats.flatMap { statsValue -> ServerPrefillReport? in
+            let report = ServerPrefillReport(
+                modelLoadMs: statsValue.modelLoadTimeSeconds.map { $0 * 1000 },
+                promptTokens: statsValue.inputTokens)
+            return report.isEmpty ? nil : report
+        }
+        return route(splitter.flush()) + [.chatEnd(
+            usage: usage,
+            prefill: prefill,
+            generationTokensPerSecond: stats?.tokensPerSecond,
+            reasoningOutputTokens: stats?.reasoningOutputTokens)]
+    }
+
+    private func parseProcessingProgress(_ data: Data) -> [ParsedEvent] {
+        guard let event = try? decoder.decode(
+            NativeLMStudioClient.PromptProcessingProgressEvent.self, from: data)
+        else { return [.ignored] }
+        return [.processingProgress(event.progress)]
     }
 
     /// Drain at transport end — a stream that dies without `chat.end` (connection drop)
@@ -146,9 +137,6 @@ nonisolated struct SSEEventParser {
     }
 
     private func route(_ split: ThinkTagSplitter.Output) -> [ParsedEvent] {
-        var events: [ParsedEvent] = []
-        if !split.thinking.isEmpty { events.append(.thinkingDelta(split.thinking)) }
-        if !split.content.isEmpty { events.append(.contentDelta(split.content)) }
-        return events
+        split.routeEvents(thinking: ParsedEvent.thinkingDelta, content: ParsedEvent.contentDelta)
     }
 }

@@ -65,22 +65,22 @@ extension TaskSnapshotService {
     /// What a new store is: `git init` and the one setting the service adds, then the
     /// attributes override. The reference config is this, replayed beside the store.
     func initializeStore(at gitDir: URL, workFolder: URL) async throws {
-        let initRes = try await runPrivateGit(
+        let initResult = try await runPrivateGit(
             ["init", "--bare", "--template=", "--shared=0600", gitDir.path],
             in: workFolder,
             gitDir: nil
         )
-        if initRes.exitCode != 0 {
-            throw ExternalAutovisorError("Failed to initialize snapshots repository: \(initRes.stderr)", code: .commandFailed)
+        if initResult.exitCode != 0 {
+            throw ExternalAutovisorError("Failed to initialize snapshots repository: \(initResult.stderr)", code: .commandFailed)
         }
         try? fileManager.setAttributes(NTMSRepository.internalDirAttributes, ofItemAtPath: gitDir.path)
-        let configRes = try await runPrivateGit(
+        let configResult = try await runPrivateGit(
             ["--git-dir=\(gitDir.path)", "config", "core.sharedRepository", "0600"],
             in: workFolder,
             gitDir: gitDir
         )
-        if configRes.exitCode != 0 {
-            throw ExternalAutovisorError("Failed to configure snapshots repository: \(configRes.stderr)", code: .commandFailed)
+        if configResult.exitCode != 0 {
+            throw ExternalAutovisorError("Failed to configure snapshots repository: \(configResult.stderr)", code: .commandFailed)
         }
         try writeOwnedFile(Data(Self.attributesOverride.utf8), to: infoDirectory(of: gitDir, creating: true)
             .appendingPathComponent("attributes"))
@@ -107,50 +107,14 @@ extension TaskSnapshotService {
     func restoreStore(gitDir: URL, workFolder: URL) async throws -> [String] {
         var repaired: [String] = []
         do {
-            let reference = try await referenceConfig(for: gitDir, workFolder: workFolder)
-            let config = gitDir.appendingPathComponent("config")
-            if !isPlainFile(config) || (try? Data(contentsOf: config)) != reference {
-                try removeIfPresent(config)
-                try writeOwnedFile(reference, to: config)
-                repaired.append("config")
-            }
-
+            try await restoreConfigFile(gitDir: gitDir, workFolder: workFolder, repaired: &repaired)
             for relative in Self.foreignStoreEntries {
                 if try removeIfPresent(gitDir.appendingPathComponent(relative)) {
                     repaired.append(relative)
                 }
             }
-
-            let info = gitDir.appendingPathComponent("info", isDirectory: true)
-            if exists(info), !isPlainDirectory(info) {
-                try removeIfPresent(info)
-                repaired.append("info")
-            }
-            let infoDir = try infoDirectory(of: gitDir, creating: true)
-            var foundUnknown = false
-            for name in (try? fileManager.contentsOfDirectory(atPath: infoDir.path)) ?? [] {
-                let entry = infoDir.appendingPathComponent(name)
-                if Self.ownInfoEntries.contains(name) {
-                    guard !isPlainFile(entry) else { continue }
-                    try removeIfPresent(entry)
-                    repaired.append("info/\(name)")
-                } else {
-                    try removeIfPresent(entry)
-                    foundUnknown = true
-                }
-            }
-            if foundUnknown { repaired.append(Self.unknownInfoEntryLabel) }
-
-            // A store from before the override has none: written, not reported.
-            let attributes = infoDir.appendingPathComponent("attributes")
-            let override = Data(Self.attributesOverride.utf8)
-            if exists(attributes), (try? Data(contentsOf: attributes)) != override {
-                try removeIfPresent(attributes)
-                repaired.append("info/attributes")
-            }
-            if !exists(attributes) {
-                try writeOwnedFile(override, to: attributes)
-            }
+            let infoDir = try restoreInfoDirectory(in: gitDir, repaired: &repaired)
+            try restoreAttributesOverride(in: infoDir, repaired: &repaired)
         } catch let error as ExternalAutovisorError {
             throw error
         } catch {
@@ -158,6 +122,61 @@ extension TaskSnapshotService {
                 "Snapshot store could not be restored: \(error.localizedDescription)", code: .commandFailed)
         }
         return Array(Set(repaired)).sorted()
+    }
+
+    private func restoreConfigFile(
+        gitDir: URL,
+        workFolder: URL,
+        repaired: inout [String]
+    ) async throws {
+        let reference = try await referenceConfig(for: gitDir, workFolder: workFolder)
+        let config = gitDir.appendingPathComponent("config")
+        if !isPlainFile(config) || (try? Data(contentsOf: config)) != reference {
+            try removeIfPresent(config)
+            try writeOwnedFile(reference, to: config)
+            repaired.append("config")
+        }
+    }
+
+    private func restoreInfoDirectory(
+        in gitDir: URL,
+        repaired: inout [String]
+    ) throws -> URL {
+        let info = gitDir.appendingPathComponent("info", isDirectory: true)
+        if exists(info), !isPlainDirectory(info) {
+            try removeIfPresent(info)
+            repaired.append("info")
+        }
+        let infoDir = try infoDirectory(of: gitDir, creating: true)
+        var foundUnknown = false
+        for name in (try? fileManager.contentsOfDirectory(atPath: infoDir.path)) ?? [] {
+            let entry = infoDir.appendingPathComponent(name)
+            if Self.ownInfoEntries.contains(name) {
+                guard !isPlainFile(entry) else { continue }
+                try removeIfPresent(entry)
+                repaired.append("info/\(name)")
+            } else {
+                try removeIfPresent(entry)
+                foundUnknown = true
+            }
+        }
+        if foundUnknown { repaired.append(Self.unknownInfoEntryLabel) }
+        return infoDir
+    }
+
+    private func restoreAttributesOverride(
+        in infoDir: URL,
+        repaired: inout [String]
+    ) throws {
+        let attributes = infoDir.appendingPathComponent("attributes")
+        let override = Data(Self.attributesOverride.utf8)
+        if exists(attributes), (try? Data(contentsOf: attributes)) != override {
+            try removeIfPresent(attributes)
+            repaired.append("info/attributes")
+        }
+        if !exists(attributes) {
+            try writeOwnedFile(override, to: attributes)
+        }
     }
 
     // MARK: - The record
@@ -168,12 +187,12 @@ extension TaskSnapshotService {
         let scratch = gitDir.appendingPathComponent("nanoteams-repair-\(UUID().uuidString).json")
         defer { try? fileManager.removeItem(at: scratch) }
         guard (try? json.write(to: scratch, options: .atomic)) != nil,
-              let hashRes = try? await runPrivateGit(
+              let hashResult = try? await runPrivateGit(
                   ["--git-dir=\(gitDir.path)", "hash-object", "-w", "--no-filters", scratch.path],
                   in: workFolder, gitDir: gitDir),
-              hashRes.exitCode == 0
+              hashResult.exitCode == 0
         else { return }
-        let sha = hashRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sha = hashResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let moment = Self.snapshotMomentMilliseconds()
         let id = UUID().uuidString.prefix(8).lowercased()
         _ = try? await runPrivateGit(
@@ -182,19 +201,18 @@ extension TaskSnapshotService {
     }
 
     nonisolated static func storeRepairedTrailerLine(_ repairs: [String]) -> String? {
-        guard !repairs.isEmpty, let json = try? JSONEncoder().encode(repairs) else { return nil }
-        return storeRepairedTrailer + json.base64EncodedString()
+        base64TrailerLine(prefix: storeRepairedTrailer, items: repairs)
     }
 
     /// What was put back while a round was open: the repairs its own snapshots' checks made,
     /// and every repair recorded from its start to its end — to now, for a round still open.
     func storeRepairs(startRef: String, endRef: String?, workFolder: URL, gitDir: URL) async -> [String] {
-        guard let listRes = try? await runPrivateGit(
+        guard let listResult = try? await runPrivateGit(
                   ["--git-dir=\(gitDir.path)", "for-each-ref", "--format=%(refname)", Self.repairRefPrefix],
                   in: workFolder, gitDir: gitDir),
-            listRes.exitCode == 0
+            listResult.exitCode == 0
         else { return [] }
-        let refs = listRes.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        let refs = listResult.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
         guard !refs.isEmpty else { return [] }
 
         let start = await commitRecord(startRef, workFolder: workFolder, gitDir: gitDir)
@@ -212,10 +230,10 @@ extension TaskSnapshotService {
                 guard let raw = name.split(separator: "-").first.flatMap({ Int64($0) }),
                       case let moment = Self.momentMilliseconds(fromRefMoment: raw),
                       startTime < moment, moment <= endTime,
-                      let blobRes = try? await runPrivateGit(
+                      let blobResult = try? await runPrivateGit(
                           ["--git-dir=\(gitDir.path)", "cat-file", "blob", ref], in: workFolder, gitDir: gitDir),
-                      blobRes.exitCode == 0,
-                      let recorded = try? JSONDecoder().decode([String].self, from: blobRes.stdoutData)
+                      blobResult.exitCode == 0,
+                      let recorded = try? JSONDecoder().decode([String].self, from: blobResult.stdoutData)
                 else { continue }
                 repairs.formUnion(recorded)
             }
@@ -226,14 +244,14 @@ extension TaskSnapshotService {
     /// A snapshot commit's moment in milliseconds — its `Snapshot-Moment-Ms:` line, else (a
     /// commit written before 2026-11-12) git's committer seconds — and the repairs its line names.
     func commitRecord(_ ref: String, workFolder: URL, gitDir: URL) async -> (time: Int64?, repairs: [String]) {
-        guard let res = try? await runPrivateGit(
+        guard let result = try? await runPrivateGit(
                   ["--git-dir=\(gitDir.path)", "cat-file", "commit", ref], in: workFolder, gitDir: gitDir),
-            res.exitCode == 0
+            result.exitCode == 0
         else { return (nil, []) }
         var committerTime: Int64?
         var stampedTime: Int64?
         var repairs: [String] = []
-        for line in res.stdout.split(separator: "\n") {
+        for line in result.stdout.split(separator: "\n") {
             if committerTime == nil, line.hasPrefix("committer ") {
                 // `committer <name> <<email>> <unix seconds> <zone>`
                 let fields = line.split(separator: " ")

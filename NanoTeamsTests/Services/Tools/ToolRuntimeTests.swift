@@ -9,9 +9,9 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
     private var logURL: URL!
     private var context: ToolExecutionContext!
 
-    private func jsonString(_ obj: Any) -> String {
-        guard JSONSerialization.isValidJSONObject(obj),
-              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+    private func jsonString(_ object: Any) -> String {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else {
             return "{}"
         }
@@ -20,8 +20,8 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
 
     private func decodeJSONObject(_ text: String) -> [String: Any] {
         guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data, options: []),
-              let dict = obj as? [String: Any] else {
+              let object = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = object as? [String: Any] else {
             return [:]
         }
         return dict
@@ -61,15 +61,15 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         process.currentDirectoryURL = directory
 
         let outPipe = Pipe()
-        let errPipe = Pipe()
+        let errorPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = errPipe
+        process.standardError = errorPipe
 
         try process.run()
         process.waitUntilExit()
 
         let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let stderr = String(data: errorPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         return (Int(process.terminationStatus), stdout, stderr)
     }
 
@@ -85,9 +85,9 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         let text = try String(contentsOf: logURL, encoding: .utf8)
         return text.split(separator: "\n").compactMap { line in
             guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return nil }
-            return obj
+            return object
         }
     }
 
@@ -323,8 +323,8 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
 
         XCTAssertEqual(results.count, calls.count,
                        "Cancellation must preserve 1:1 result-per-call mapping; the interleave at LLMExecutionService+ToolExecution depends on this invariant.")
-        for (idx, r) in results.enumerated() {
-            XCTAssertTrue(r.isError, "Cancelled result #\(idx) must be marked isError=true")
+        for (index, r) in results.enumerated() {
+            XCTAssertTrue(r.isError, "Cancelled result #\(index) must be marked isError=true")
             // Unified envelope shape: `{ok:false, error:{code:"CANCELLED", ...}}`.
             // The same shape is emitted by `ToolErrorHandler` when it catches
             // `ProcessRunnerError.cancelled` — downstream classifiers
@@ -333,15 +333,15 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
             // must see one signal regardless of the cancel source.
             XCTAssertTrue(
                 r.outputJSON.contains(#""ok":false"#),
-                "Cancelled result #\(idx) must use the unified error envelope shape; got: \(r.outputJSON)"
+                "Cancelled result #\(index) must use the unified error envelope shape; got: \(r.outputJSON)"
             )
             XCTAssertTrue(
                 r.outputJSON.contains(#""code":"CANCELLED""#),
-                "Cancelled result #\(idx) must carry CANCELLED code (matches ToolErrorCode.cancelled.rawValue); got: \(r.outputJSON)"
+                "Cancelled result #\(index) must carry CANCELLED code (matches ToolErrorCode.cancelled.rawValue); got: \(r.outputJSON)"
             )
-            XCTAssertEqual(r.toolName, calls[idx].name,
+            XCTAssertEqual(r.toolName, calls[index].name,
                            "Envelope must carry the original tool name so the conversation feedback names what the model called.")
-            XCTAssertEqual(r.argumentsJSON, calls[idx].argumentsJSON,
+            XCTAssertEqual(r.argumentsJSON, calls[index].argumentsJSON,
                            "Envelope must echo the original arguments so the conversation history stays consistent.")
         }
     }
@@ -360,12 +360,12 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         ]
         let results = await runtime.executeAll(context: context, toolCalls: calls)
         XCTAssertEqual(results.count, 2)
-        for (idx, r) in results.enumerated() {
+        for (index, r) in results.enumerated() {
             XCTAssertFalse(r.isError,
-                           "Uncancelled call #\(idx) must succeed; got envelope: \(r.outputJSON)")
+                           "Uncancelled call #\(index) must succeed; got envelope: \(r.outputJSON)")
             XCTAssertFalse(
                 r.outputJSON.contains("\"error\":\"cancelled\""),
-                "Uncancelled call #\(idx) must NOT carry a cancellation envelope; got: \(r.outputJSON)"
+                "Uncancelled call #\(index) must NOT carry a cancellation envelope; got: \(r.outputJSON)"
             )
         }
     }
@@ -373,7 +373,7 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
     func testEscapeJSON_ControlCharacters_ProducesValidJSON() async throws {
         let root = try makeTempProjectRoot()
         let (rt, _) = makeRegistryAndRuntime(workFolderRoot: root)
-        let ctx = makeContext(workFolderRoot: root)
+        let context = makeContext(workFolderRoot: root)
 
         // Create .nanoteams directory
         let paths = NTMSPaths(workFolderRoot: root)
@@ -382,7 +382,7 @@ final class ToolRuntimeTests: XCTestCase, @unchecked Sendable {
         // Call a non-existent tool whose name contains ANSI escape and null chars
         let badName = "tool\u{1b}_test\u{0}_end\u{1f}"
         let call = StepToolCall(name: badName, argumentsJSON: "{}")
-        let result = await rt.executeAll(context: ctx, toolCalls: [call]).first!
+        let result = await rt.executeAll(context: context, toolCalls: [call]).first!
 
         // The outputJSON must be valid JSON (parseable by JSONSerialization)
         let data = result.outputJSON.data(using: .utf8)!

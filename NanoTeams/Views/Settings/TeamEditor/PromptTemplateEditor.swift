@@ -133,9 +133,9 @@ struct PromptTemplateEditor: NSViewRepresentable {
             let selectedRange = textView.selectedRange()
             let attributed = PlaceholderParser.attributedString(from: template, placeholders: placeholders)
             storage.setAttributedString(attributed)
-            let maxLen = storage.length
-            if selectedRange.location <= maxLen {
-                textView.setSelectedRange(NSRange(location: min(selectedRange.location, maxLen), length: 0))
+            let maxLength = storage.length
+            if selectedRange.location <= maxLength {
+                textView.setSelectedRange(NSRange(location: min(selectedRange.location, maxLength), length: 0))
             }
         }
 

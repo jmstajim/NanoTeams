@@ -150,53 +150,41 @@ nonisolated enum QuickCapturePresentationPolicy {
     /// Fields are `\u{1F}`-separated so two different splits of the same characters cannot
     /// smear into one identity.
     static func renderIdentity(of mode: QuickCaptureMode) -> String {
-        let sep = "\u{1F}"
+        let separator = "\u{1F}"
         switch mode {
         case .overlay:
-            // The new-task surface renders nothing out of `mode` — everything it shows is
-            // read live through `formState` or the injected store.
             return "overlay"
         case .supervisorAnswer(let session):
-            let p = session.selected
-            return ([
-                "answer",
-                // The ROW, ordered, and then the selection. Both are needed and neither
-                // implies the other: a second role parking a question changes the row while
-                // the selected question is untouched, and tapping another chip changes the
-                // selection while the row is untouched. The panel prints both, so a rebuild
-                // decision blind to either shows a stale one — which for the row means the
-                // chip the user is reaching for is not on screen yet.
-                //
-                // A record separator inside a unit-separated field: joining ids with the same
-                // character the fields use would let a row of two smear into one field of a
-                // different shape.
-                session.stepIDs.joined(separator: "\u{1E}"),
-                p.stepID,
-                String(p.taskID),
-                p.role.baseID,
-                p.roleDefinition?.id ?? "",
-                p.question,
-                // Structural, from the Domain (`SupervisorInquiry.identity`) rather than a fold
-                // spelled here: the card compares the SAME string to decide whether the ticks
-                // in hand answer the form on screen, and two spellings of "which questionnaire
-                // is this" would let the panel rebuild for one and the card for the other.
-                p.inquiry?.identity ?? "",
-                p.messageContent ?? "",
-                p.thinking ?? "",
-                p.isChatMode ? "1" : "0",
-            ] as [String]).joined(separator: sep)
+            return supervisorAnswerIdentity(session: session, separator: separator)
         case .taskWorking(let roleName, let isChatMode):
-            return (["working", roleName, isChatMode ? "1" : "0"] as [String]).joined(separator: sep)
+            return ["working", roleName, isChatMode ? "1" : "0"].joined(separator: separator)
         case .taskInitializing(let isChatMode):
-            // A separate identity from "working with no role name", not a synonym: the
-            // two render different captions, so collapsing them would leave the panel
-            // showing `Initializing…` after the engine came up.
-            return (["initializing", isChatMode ? "1" : "0"] as [String]).joined(separator: sep)
+            return ["initializing", isChatMode ? "1" : "0"].joined(separator: separator)
         case .autovisorReady(let taskID, let lastMessage):
-            return (["autovisorReady", String(taskID), lastMessage ?? ""] as [String]).joined(separator: sep)
+            return ["autovisorReady", String(taskID), lastMessage ?? ""].joined(separator: separator)
         case .autovisorUnavailable(let reason):
-            return (["autovisorUnavailable", reason.rawValue] as [String]).joined(separator: sep)
+            return ["autovisorUnavailable", reason.rawValue].joined(separator: separator)
         }
+    }
+
+    private static func supervisorAnswerIdentity(
+        session: SupervisorAnswerSession, separator: String
+    ) -> String {
+        let selected = session.selected
+        let fields: [String] = [
+            "answer",
+            session.stepIDs.joined(separator: "\u{1E}"),
+            selected.stepID,
+            String(selected.taskID),
+            selected.role.baseID,
+            selected.roleDefinition?.id ?? "",
+            selected.question,
+            selected.inquiry?.identity ?? "",
+            selected.messageContent ?? "",
+            selected.thinking ?? "",
+            selected.isChatMode ? "1" : "0",
+        ]
+        return fields.joined(separator: separator)
     }
 
     // MARK: - Aim

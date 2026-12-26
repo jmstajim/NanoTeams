@@ -58,10 +58,10 @@ nonisolated enum HarmonyCallExample {
         let properties = schema.properties ?? [:]
         guard !properties.isEmpty else { return "{}" }
         let required = Set(schema.required ?? [])
-        let reqKeys = properties.keys.filter { required.contains($0) }.sorted()
-        let keys: [String] = reqKeys.isEmpty
+        let requiredKeys = properties.keys.filter { required.contains($0) }.sorted()
+        let keys: [String] = requiredKeys.isEmpty
             ? Array(properties.keys.sorted().prefix(2))
-            : reqKeys
+            : requiredKeys
         let parts: [String] = keys.compactMap { key in
             guard let prop = properties[key] else { return nil }
             return "\"\(key)\":\(placeholder(for: prop))"

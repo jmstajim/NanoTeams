@@ -44,7 +44,7 @@ final class BenchmarkRowBandGeometryHarnessTests: XCTestCase, @unchecked Sendabl
                 VStack(alignment: .leading, spacing: Spacing.xl) {
                     table
                 }
-                .padding(Spacing.l)
+                .padding(Spacing.large)
             }
             .background(Colors.surfacePrimary)
             .coordinateSpace(.named(Self.rootSpace))
@@ -52,7 +52,7 @@ final class BenchmarkRowBandGeometryHarnessTests: XCTestCase, @unchecked Sendabl
 
         private var table: some View {
             let ids = BenchmarkRowBandGeometryHarnessTests.ids
-            return Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
+            return Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.small) {
                 GridRow {
                     Image(systemName: "chevron.right").font(Typography.caption2).hidden()
                     Text("Date").font(Typography.caption)
@@ -106,7 +106,7 @@ final class BenchmarkRowBandGeometryHarnessTests: XCTestCase, @unchecked Sendabl
                         table
                     }
                 }
-                .padding(Spacing.l)
+                .padding(Spacing.large)
             }
             .background(Colors.surfacePrimary)
             .coordinateSpace(.named(Fixture.rootSpace))
@@ -114,7 +114,7 @@ final class BenchmarkRowBandGeometryHarnessTests: XCTestCase, @unchecked Sendabl
 
         private var table: some View {
             let ids = BenchmarkRowBandGeometryHarnessTests.ids
-            return Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
+            return Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.small) {
                 ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                     GridRow {
                         Text("\(index + 1)").font(Typography.caption)

@@ -178,9 +178,9 @@ nonisolated extension StepExecution {
     /// read it until then: an answer by the step's `supervisorAnswerWasAuto`, everything else as
     /// the person's. That flag describes only the step's LATEST answer, which is why a recorded
     /// turn never consults it.
-    func supervisorTurnWasAutomated(_ msg: LLMMessage) -> Bool {
-        if let recorded = msg.isFromAutomatedSupervisor { return recorded }
-        return msg.sourceContext == .supervisorAnswer && supervisorAnswerWasAuto
+    func supervisorTurnWasAutomated(_ message: LLMMessage) -> Bool {
+        if let recorded = message.isFromAutomatedSupervisor { return recorded }
+        return message.sourceContext == .supervisorAnswer && supervisorAnswerWasAuto
     }
 }
 

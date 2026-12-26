@@ -243,9 +243,9 @@ nonisolated enum InputControlService {
     }
 
     static func click(globalPoint: CGPoint, button: MouseButton = .left, double: Bool = false) {
-        let src = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .hidSystemState)
         for step in mouseEventPlan(button: button, double: double) {
-            guard let event = CGEvent(mouseEventSource: src, mouseType: step.type,
+            guard let event = CGEvent(mouseEventSource: source, mouseType: step.type,
                                       mouseCursorPosition: globalPoint, mouseButton: step.button)
             else { continue }
             event.setIntegerValueField(.mouseEventClickState, value: step.clickState)
@@ -263,9 +263,9 @@ nonisolated enum InputControlService {
 
     static func scroll(globalPoint: CGPoint, dx: Int, dy: Int) {
         CGWarpMouseCursorPosition(globalPoint)
-        let src = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .hidSystemState)
         let deltas = scrollDeltas(dx: dx, dy: dy)
-        if let ev = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2,
+        if let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                             wheel1: deltas.wheel1, wheel2: deltas.wheel2, wheel3: 0) {
             ev.post(tap: .cghidEventTap)
         }
@@ -276,15 +276,15 @@ nonisolated enum InputControlService {
     /// Types arbitrary Unicode text via a single synthesized event carrying the UTF-16 string.
     static func typeText(_ text: String) {
         guard !text.isEmpty else { return }
-        let src = CGEventSource(stateID: .hidSystemState)
+        let source = CGEventSource(stateID: .hidSystemState)
         let utf16 = Array(text.utf16)
         utf16.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
-            if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true) {
+            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) {
                 down.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
                 down.post(tap: .cghidEventTap)
             }
-            if let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+            if let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
                 up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
                 up.post(tap: .cghidEventTap)
             }
@@ -294,9 +294,9 @@ nonisolated enum InputControlService {
     /// Presses a key combo such as `"cmd+s"`, `"return"`, `"cmd+shift+4"`.
     static func pressKeys(_ combo: String) throws {
         guard let parsed = parseKeyCombo(combo) else { throw InputControlError.unknownKeyCombo(combo) }
-        let src = CGEventSource(stateID: .hidSystemState)
-        guard let down = CGEvent(keyboardEventSource: src, virtualKey: parsed.keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: src, virtualKey: parsed.keyCode, keyDown: false) else { return }
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: parsed.keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: parsed.keyCode, keyDown: false) else { return }
         down.flags = parsed.flags
         up.flags = parsed.flags
         down.post(tap: .cghidEventTap)
@@ -305,18 +305,22 @@ nonisolated enum InputControlService {
 
     /// Pure parse of a `"mod+mod+key"` combo → (modifier flags, virtual keycode). Unit-tested.
     static func parseKeyCombo(_ combo: String) -> (flags: CGEventFlags, keyCode: CGKeyCode)? {
-        let raw = combo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !raw.isEmpty else { return nil }
+        let parts = tokenizeKeyCombo(combo)
+        guard let keyToken = parts.last,
+              let flags = modifierFlags(for: Array(parts.dropLast())) else {
+            return nil
+        }
+        if keyToken == "+" {
+            guard let equals = keyCode(for: "=") else { return nil }
+            return (flags.union(.maskShift), equals)
+        }
+        guard let code = keyCode(for: keyToken) else { return nil }
+        return (flags, code)
+    }
 
-        // Split on "+", where "+" is BOTH the separator and a legitimate key ("cmd++" = zoom in).
-        // The two cases are told apart by how many empty tokens trail: `"shift+"` splits to
-        // ["shift", ""] — one trailing empty, i.e. a stray separator, which must stay a
-        // modifier-only combo and be rejected. `"cmd++"` splits to ["cmd", "", ""] — two, the
-        // second of which IS the key.
-        //
-        // The previous rule turned ANY single trailing empty into a "+" key token, which no
-        // keycode table has an entry for, so the branch could not end in a successful parse:
-        // `"cmd++"` returned `unknownKeyCombo` while the code read as if "+" were supported.
+    private static func tokenizeKeyCombo(_ combo: String) -> [String] {
+        let raw = combo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return [] }
         var parts = raw.components(separatedBy: "+")
         var trailingEmpties = 0
         while parts.last == "" {
@@ -324,27 +328,23 @@ nonisolated enum InputControlService {
             trailingEmpties += 1
         }
         if trailingEmpties >= 2 { parts.append("+") }
-        parts = parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard let keyToken = parts.last else { return nil }
+        return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 
+    private static let modifierFlagByToken: [String: CGEventFlags] = [
+        "cmd": .maskCommand, "command": .maskCommand, "⌘": .maskCommand,
+        "shift": .maskShift, "⇧": .maskShift,
+        "ctrl": .maskControl, "control": .maskControl, "⌃": .maskControl,
+        "opt": .maskAlternate, "option": .maskAlternate, "alt": .maskAlternate, "⌥": .maskAlternate,
+    ]
+
+    private static func modifierFlags(for tokens: [String]) -> CGEventFlags? {
         var flags: CGEventFlags = []
-        for mod in parts.dropLast() {
-            switch mod {
-            case "cmd", "command", "⌘": flags.insert(.maskCommand)
-            case "shift", "⇧": flags.insert(.maskShift)
-            case "ctrl", "control", "⌃": flags.insert(.maskControl)
-            case "opt", "option", "alt", "⌥": flags.insert(.maskAlternate)
-            default: return nil
-            }
+        for token in tokens {
+            guard let flag = modifierFlagByToken[token] else { return nil }
+            flags.insert(flag)
         }
-        // "+" is shift+"=" on US-ANSI — there is no key of its own to name, so the shift is
-        // implicit and must be OR-ed in rather than required from the caller.
-        if keyToken == "+" {
-            guard let equals = keyCode(for: "=") else { return nil }
-            return (flags.union(.maskShift), equals)
-        }
-        guard let code = keyCode(for: keyToken) else { return nil }
-        return (flags, code)
+        return flags
     }
 
     // MARK: - App resolution / activation

@@ -41,10 +41,10 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     }
 
     private func wire(
-        speaker: Role, _ meeting: TeamMeeting, _ ctx: TeamMeetingService.MeetingContext
+        speaker: Role, _ meeting: TeamMeeting, _ meetingContext: TeamMeetingService.MeetingContext
     ) -> [ChatMessage] {
         MeetingStreamingService.buildMeetingMessages(
-            speaker: speaker, meeting: meeting, context: ctx)
+            speaker: speaker, meeting: meeting, context: meetingContext)
     }
 
     // MARK: - The property
@@ -53,18 +53,18 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// previous request's directive must be byte-identical — that is the discussion staying cached.
     func testSameSpeakerAcrossTurns_reusesEverythingBeforeTheDirective() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
         let first = wire(
             speaker: .softwareEngineer,
-            meeting(turns: [(.productManager, "I propose REST.")]), ctx)
+            meeting(turns: [(.productManager, "I propose REST.")]), meetingContext)
         let second = wire(
             speaker: .softwareEngineer,
             meeting(turns: [
                 (.productManager, "I propose REST."),
                 (.softwareEngineer, "REST is fine, but versioning matters."),
                 (.productManager, "Agreed, let's version from day one."),
-            ]), ctx)
+            ]), meetingContext)
 
         // Everything except the previous request's trailing directive survives verbatim.
         let reusable = Array(first.dropLast())
@@ -79,17 +79,17 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// never earlier.
     func testTheOnlyDivergenceIsTheTrailingDirective() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
         let first = wire(
             speaker: .softwareEngineer,
-            meeting(turns: [(.productManager, "I propose REST.")]), ctx)
+            meeting(turns: [(.productManager, "I propose REST.")]), meetingContext)
         let second = wire(
             speaker: .softwareEngineer,
             meeting(turns: [
                 (.productManager, "I propose REST."),
                 (.softwareEngineer, "REST is fine."),
-            ]), ctx)
+            ]), meetingContext)
 
         let before = PromptPrefixFingerprint.chain(messages: first, toolSchemaText: "")
         let after = PromptPrefixFingerprint.chain(messages: second, toolSchemaText: "")
@@ -106,15 +106,15 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// showing the measurement can distinguish the two designs.
     func testTheOldConsolidatedShapeWouldDivergeAtTheFirstUserSegment() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
         func consolidated(_ m: TeamMeeting) -> [ChatMessage] {
-            var text = MeetingCoordinator.buildMeetingHeader(meeting: m, context: ctx)
+            var text = MeetingCoordinator.buildMeetingHeader(meeting: m, context: meetingContext)
             for line in m.messages {
-                text += "\n" + MeetingCoordinator.buildTranscriptLine(line, context: ctx)
+                text += "\n" + MeetingCoordinator.buildTranscriptLine(line, context: meetingContext)
             }
             text += "\n" + MeetingCoordinator.buildTurnDirective(
-                speaker: .softwareEngineer, meeting: m, context: ctx)
+                speaker: .softwareEngineer, meeting: m, context: meetingContext)
             return [
                 ChatMessage(role: .system, content: "sys"),
                 ChatMessage(role: .user, content: text),
@@ -144,15 +144,15 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// everything. Same shape as the retired `{stepInfo}`.
     func testTheSystemPromptIsIdenticalAcrossTurns() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
-        let early = wire(speaker: .softwareEngineer, meeting(turns: []), ctx).first?.content
+        let early = wire(speaker: .softwareEngineer, meeting(turns: []), meetingContext).first?.content
         let mid = wire(
             speaker: .softwareEngineer,
-            meeting(turns: [(.productManager, "a"), (.softwareEngineer, "b")]), ctx).first?.content
+            meeting(turns: [(.productManager, "a"), (.softwareEngineer, "b")]), meetingContext).first?.content
         let late = wire(
             speaker: .softwareEngineer,
-            meeting(turns: (0..<8).map { (Role.productManager, "turn \($0)") }), ctx).first?.content
+            meeting(turns: (0..<8).map { (Role.productManager, "turn \($0)") }), meetingContext).first?.content
 
         XCTAssertNotNil(early)
         XCTAssertEqual(early, mid, "a turn counter in segment 0 invalidates the whole conversation")
@@ -163,12 +163,12 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// meeting progressed — the worst case, since it changed at two different thresholds.
     func testTheCoordinatorsSystemPromptIsAlsoIdenticalAcrossTurns() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
-        let early = wire(speaker: .productManager, meeting(turns: []), ctx).first?.content
+        let early = wire(speaker: .productManager, meeting(turns: []), meetingContext).first?.content
         let late = wire(
             speaker: .productManager,
-            meeting(turns: (0..<9).map { (Role.softwareEngineer, "turn \($0)") }), ctx).first?.content
+            meeting(turns: (0..<9).map { (Role.softwareEngineer, "turn \($0)") }), meetingContext).first?.content
 
         XCTAssertEqual(early, late)
     }
@@ -176,9 +176,9 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// …and the information is not lost: the counter and the steering both ride the directive now.
     func testTheDirectiveCarriesTheTurnCounterAndCoordinatorSteering() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
 
-        let firstTurn = wire(speaker: .productManager, meeting(turns: []), ctx).last?.content ?? ""
+        let firstTurn = wire(speaker: .productManager, meeting(turns: []), meetingContext).last?.content ?? ""
         XCTAssertTrue(firstTurn.contains("Turn 1 of"), "the counter moved here, it did not vanish")
         XCTAssertTrue(
             firstTurn.contains("coordinator"),
@@ -186,7 +186,7 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
 
         let lateTurn = wire(
             speaker: .productManager,
-            meeting(turns: (0..<9).map { (Role.softwareEngineer, "t\($0)") }), ctx).last?.content ?? ""
+            meeting(turns: (0..<9).map { (Role.softwareEngineer, "t\($0)") }), meetingContext).last?.content ?? ""
         XCTAssertTrue(
             lateTurn.contains("conclude_meeting"),
             "and so did the wrap-up — the last turn names the call that ends the meeting")
@@ -196,10 +196,10 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
 
     func testTheDirectiveIsAlwaysLast() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
         for turnCount in 0..<4 {
             let turns = (0..<turnCount).map { (Role.productManager, "turn \($0)") }
-            let messages = wire(speaker: .softwareEngineer, meeting(turns: turns), ctx)
+            let messages = wire(speaker: .softwareEngineer, meeting(turns: turns), meetingContext)
             XCTAssertTrue(
                 messages.last?.content?.contains("Provide your input") ?? false,
                 "turnCount \(turnCount): the volatile element must hold the recency slot")
@@ -208,13 +208,13 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
 
     func testTheHeaderIsIdenticalAcrossTurnsAndSpeakers() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
         let early = meeting(turns: [])
         let late = meeting(turns: [(.productManager, "a"), (.softwareEngineer, "b")])
 
         XCTAssertEqual(
-            MeetingCoordinator.buildMeetingHeader(meeting: early, context: ctx),
-            MeetingCoordinator.buildMeetingHeader(meeting: late, context: ctx),
+            MeetingCoordinator.buildMeetingHeader(meeting: early, context: meetingContext),
+            MeetingCoordinator.buildMeetingHeader(meeting: late, context: meetingContext),
             "the header must not carry anything that changes as the meeting proceeds")
     }
 
@@ -223,24 +223,24 @@ final class MeetingWireAppendOnlyTests: XCTestCase {
     /// manufacture a `systemPromptChanged` on every rotation.
     func testDifferentSpeakers_haveDifferentSystemPrompts() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
         let m = meeting(turns: [(.productManager, "a")])
 
-        let pm = wire(speaker: .productManager, m, ctx).first?.content
-        let swe = wire(speaker: .softwareEngineer, m, ctx).first?.content
+        let pm = wire(speaker: .productManager, m, meetingContext).first?.content
+        let swe = wire(speaker: .softwareEngineer, m, meetingContext).first?.content
         XCTAssertNotNil(pm)
         XCTAssertNotEqual(pm, swe)
     }
 
     func testTranscriptLinesAreOneMessageEach() {
         let team = TeamTemplateFactory.faang()
-        let ctx = context(team: team)
+        let meetingContext = context(team: team)
         let messages = wire(
             speaker: .softwareEngineer,
             meeting(turns: [
                 (.productManager, "first"), (.softwareEngineer, "second"),
                 (.productManager, "third"),
-            ]), ctx)
+            ]), meetingContext)
 
         let lines = messages.filter { $0.content?.hasPrefix("[") ?? false }
         XCTAssertEqual(lines.count, 3, "folding them back together re-arms the whole defect")

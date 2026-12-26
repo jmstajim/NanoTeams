@@ -51,28 +51,34 @@ extension LLMExecutionService {
     /// child reaches a terminal state or the Supervisor interrupts again.
     /// Returns the same envelope shape as the original `delegate_to_team`
     /// terminal outcomes.
-    func handleResumeDelegation(
+    private typealias ReentryContext = (parentRoleDef: TeamRoleDefinition, parentTeam: Team, childTeam: Team)
+
+    private enum ReentryResolution {
+        case resolved(delegate: any LLMStateDelegate, parentTID: Int, context: ReentryContext)
+        case failed(String)
+    }
+
+    private func resolveDelegationReentry(
+        verb: String,
         stepID: String,
         childTaskID: Int,
         initiatingRole: Role,
-        task: NTMSTask,
-        client: any LLMClient,
-        config: LLMConfig
-    ) async -> String {
+        task: NTMSTask
+    ) -> ReentryResolution {
         guard let delegate else {
-            return makeErrorEnvelope(code: .commandFailed, message: "delegate unavailable")
+            return .failed(makeErrorEnvelope(code: .commandFailed, message: "delegate unavailable"))
         }
         let parentTID = task.id
         guard isExecutionLive(stepID: stepID, taskID: parentTID) else {
-            return makeErrorEnvelope(code: .commandFailed, message: "no task context for step \(stepID)")
+            return .failed(makeErrorEnvelope(code: .commandFailed, message: "no task context for step \(stepID)"))
         }
         guard let activeChildID = delegate.activeDelegationChildID(taskID: parentTID, roleID: stepID),
               activeChildID == childTaskID
         else {
-            return makeErrorEnvelope(
+            return .failed(makeErrorEnvelope(
                 code: .invalidArgs,
                 message: "child_task_id \(childTaskID) is not the in-flight delegation for this role. Re-check the paused envelope's child_task_id."
-            )
+            ))
         }
         guard let context = makeReentryContext(
             childTID: childTaskID,
@@ -81,14 +87,73 @@ extension LLMExecutionService {
             task: task,
             delegate: delegate
         ) else {
-            return makeErrorEnvelope(
+            return .failed(makeErrorEnvelope(
                 code: .commandFailed,
-                message: "Could not resolve teams for resume — child task #\(childTaskID) may have been unloaded."
-            )
+                message: "Could not resolve teams for \(verb) — child task #\(childTaskID) may have been unloaded."
+            ))
         }
-        // Read before the resume suspends — the handler runs synchronously from the dispatcher,
-        // past its cancellation gate — and asked before the wait, which reads its own afresh.
+        return .resolved(delegate: delegate, parentTID: parentTID, context: context)
+    }
+
+    func handleResumeDelegation(
+        stepID: String,
+        childTaskID: Int,
+        initiatingRole: Role,
+        task: NTMSTask,
+        client: any LLMClient,
+        config: LLMConfig
+    ) async -> String {
+        await reentryAndResume(
+            verb: "resume", stepID: stepID, childTaskID: childTaskID,
+            initiatingRole: initiatingRole, task: task, client: client, config: config)
+    }
+
+    private func reentryAndResume(
+        verb: String,
+        stepID: String,
+        childTaskID: Int,
+        initiatingRole: Role,
+        task: NTMSTask,
+        client: any LLMClient,
+        config: LLMConfig,
+        beforeResume: ((WorkFolderLifecycle, any LLMStateDelegate) async -> String?)? = nil
+    ) async -> String {
+        let delegate: any LLMStateDelegate
+        let parentTID: Int
+        let context: ReentryContext
+        switch resolveDelegationReentry(
+            verb: verb, stepID: stepID, childTaskID: childTaskID,
+            initiatingRole: initiatingRole, task: task)
+        {
+        case .resolved(let resolvedDelegate, let resolvedParentTID, let resolvedContext):
+            delegate = resolvedDelegate
+            parentTID = resolvedParentTID
+            context = resolvedContext
+        case .failed(let errorEnvelope):
+            return errorEnvelope
+        }
+        // Read before the first suspension (the resume, or a forward's injection write) and
+        // checked after each one so a folder transition cannot touch the next folder's task.
         let lifecycle = delegate.currentFolderLifecycle
+        if let beforeResume, let failure = await beforeResume(lifecycle, delegate) {
+            return failure
+        }
+        return await resumeAndAwaitDelegation(
+            childTaskID: childTaskID, parentTID: parentTID, stepID: stepID,
+            context: context, lifecycle: lifecycle,
+            client: client, config: config, delegate: delegate)
+    }
+
+    private func resumeAndAwaitDelegation(
+        childTaskID: Int,
+        parentTID: Int,
+        stepID: String,
+        context: ReentryContext,
+        lifecycle: WorkFolderLifecycle,
+        client: any LLMClient,
+        config: LLMConfig,
+        delegate: any LLMStateDelegate
+    ) async -> String {
         await delegate.resumeRun(taskID: childTaskID)
         guard delegate.isCurrentFolderLifecycle(lifecycle) else {
             return makeErrorEnvelope(code: .commandFailed, message: DeferredCallReplies.folderChanged)
@@ -123,44 +188,26 @@ extension LLMExecutionService {
         client: any LLMClient,
         config: LLMConfig
     ) async -> String {
-        guard let delegate else {
-            return makeErrorEnvelope(code: .commandFailed, message: "delegate unavailable")
+        await reentryAndResume(
+            verb: "forward", stepID: stepID, childTaskID: childTaskID,
+            initiatingRole: initiatingRole, task: task, client: client, config: config
+        ) { lifecycle, delegate in
+            await self.injectAndValidateForwardMessage(
+                childTaskID: childTaskID, message: message,
+                lifecycle: lifecycle, delegate: delegate)
         }
-        let parentTID = task.id
-        guard isExecutionLive(stepID: stepID, taskID: parentTID) else {
-            return makeErrorEnvelope(code: .commandFailed, message: "no task context for step \(stepID)")
-        }
-        guard let activeChildID = delegate.activeDelegationChildID(taskID: parentTID, roleID: stepID),
-              activeChildID == childTaskID
-        else {
-            return makeErrorEnvelope(
-                code: .invalidArgs,
-                message: "child_task_id \(childTaskID) is not the in-flight delegation for this role. Re-check the paused envelope's child_task_id."
-            )
-        }
-        guard let context = makeReentryContext(
-            childTID: childTaskID,
-            parentTID: parentTID,
-            initiatingRole: initiatingRole,
-            task: task,
-            delegate: delegate
-        ) else {
-            return makeErrorEnvelope(
-                code: .commandFailed,
-                message: "Could not resolve teams for forward — child task #\(childTaskID) may have been unloaded."
-            )
-        }
-        // The folder lifecycle the forward runs in, read before its first suspension (the
-        // injection's write) and asked after each one — the injection, the resume — so a
-        // forward a folder transition overtook resumes and waits on nothing of the next folder's.
-        let lifecycle = delegate.currentFolderLifecycle
+    }
+
+    private func injectAndValidateForwardMessage(
+        childTaskID: Int,
+        message: String,
+        lifecycle: WorkFolderLifecycle,
+        delegate: any LLMStateDelegate
+    ) async -> String? {
         // Inject the message into the child task's run as a Supervisor turn
-        // on the child's most-recently-streamed step. The child team's tool
-        // loop picks it up on its next iteration via the same
-        // queued-supervisor-message path used for normal queued chat
-        // delivery. Failure surfaces with mode-specific diagnostics so the
-        // LLM knows whether the child has wedged before producing a run
-        // (retry possible) vs has no eligible step (re-plan likely).
+        // on the child's most-recently-streamed step. Failure surfaces with
+        // mode-specific diagnostics so the LLM knows whether the child wedged
+        // before producing a run vs has no eligible step.
         let injectionOutcome = await injectForwardedMessageIntoChild(
             childTaskID: childTaskID,
             message: message,
@@ -171,7 +218,7 @@ extension LLMExecutionService {
         }
         switch injectionOutcome {
         case .injected:
-            break
+            return nil
         case .noRun:
             return makeErrorEnvelope(
                 code: .commandFailed,
@@ -183,23 +230,6 @@ extension LLMExecutionService {
                 message: "Could not inject forwarded message — child task #\(childTaskID) has no working/paused/pending step (it may have already finished, been cancelled, or you have the wrong child_task_id). Verify the id against the most recent delegate_to_team result envelope; if the child has terminated, abandon the follow-up and proceed."
             )
         }
-        await delegate.resumeRun(taskID: childTaskID)
-        guard delegate.isCurrentFolderLifecycle(lifecycle) else {
-            return makeErrorEnvelope(code: .commandFailed, message: DeferredCallReplies.folderChanged)
-        }
-        return await awaitDelegationCompletion(
-            childTID: childTaskID,
-            parentTID: parentTID,
-            stepID: stepID,
-            parentRoleDef: context.parentRoleDef,
-            parentTeam: context.parentTeam,
-            targetTeam: context.childTeam,
-            isGeneratedFlow: false,
-            generationWarnings: [],
-            client: client,
-            config: config,
-            delegate: delegate
-        )
     }
 
     /// Resolves the contextual structs (parent role def, parent team, child
@@ -261,9 +291,9 @@ extension LLMExecutionService {
         var injectedStepID: String?
         var sawRun = false
         await delegate.mutateTask(taskID: childTaskID) { task in
-            guard let runIdx = task.runs.indices.last else { return }
+            guard let runIndex = task.runs.indices.last else { return }
             sawRun = true
-            let steps = task.runs[runIdx].steps
+            let steps = task.runs[runIndex].steps
             // Priority 1: most-recently-updated `.running` or `.paused` step.
             // Priority 2: most-recently-updated `.pending` step (for forwards
             // that arrive between iterations).
@@ -274,12 +304,12 @@ extension LLMExecutionService {
             let pending = steps.indices
                 .filter { steps[$0].status == .pending }
                 .max(by: { steps[$0].updatedAt < steps[$1].updatedAt })
-            guard let stepIdx = live ?? pending else { return }
+            guard let stepIndex = live ?? pending else { return }
             let prefix = MessageSourceContext.supervisorMessagePrefix
             let body = "\(prefix)\(message)"
             // The parent ROLE wrote this — an LLM standing in for the child's Supervisor —
             // so the child's feed must not show it as the person's words (DEBTS D-M15).
-            task.runs[runIdx].steps[stepIdx].llmConversation.append(LLMMessage(
+            task.runs[runIndex].steps[stepIndex].llmConversation.append(LLMMessage(
                 role: .user,
                 content: body,
                 sourceRole: .supervisor,
@@ -287,7 +317,7 @@ extension LLMExecutionService {
                 authorLabel: nil,
                 isFromAutomatedSupervisor: true
             ))
-            injectedStepID = task.runs[runIdx].steps[stepIdx].id
+            injectedStepID = task.runs[runIndex].steps[stepIndex].id
         }
         if let id = injectedStepID {
             return .injected(stepID: id)

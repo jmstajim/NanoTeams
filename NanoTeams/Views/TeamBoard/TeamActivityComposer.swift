@@ -189,7 +189,7 @@ struct TeamActivityComposer: View {
     /// would clamp the frame to `maxPreviewHeight` until the next geometry callback.
     @State private var questionContentHeight: CGFloat = .infinity
     /// Last measured height of the question body excluding dynamic bottom fade padding,
-    /// kept separate so toggling `Spacing.s` ↔ `Spacing.xl` cannot feed back into overflow.
+    /// kept separate so toggling `Spacing.small` ↔ `Spacing.xl` cannot feed back into overflow.
     @State private var questionUnpaddedHeight: CGFloat? = nil
     /// Latched overflow flag with hysteresis for the bottom fade and `Spacing.xl` clearance.
     @State private var isQuestionOverflowing: Bool = false
@@ -295,7 +295,7 @@ struct TeamActivityComposer: View {
 
     var body: some View {
         contentColumn
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xsPlus)
     }
 
@@ -497,7 +497,7 @@ struct TeamActivityComposer: View {
     private static let overflowHysteresis: CGFloat = 2
 
     private func updateQuestionOverflow(unpaddedHeight: CGFloat, maxPreviewHeight: CGFloat) {
-        let baseHeight = unpaddedHeight + Spacing.s
+        let baseHeight = unpaddedHeight + Spacing.small
         let nextOverflow: Bool
         if isQuestionOverflowing {
             nextOverflow = baseHeight > maxPreviewHeight - Self.overflowHysteresis
@@ -507,34 +507,34 @@ struct TeamActivityComposer: View {
         if nextOverflow != isQuestionOverflowing {
             isQuestionOverflowing = nextOverflow
         }
-        let bottomPad = nextOverflow ? Spacing.xl : Spacing.s
+        let bottomPad = nextOverflow ? Spacing.xl : Spacing.small
         questionContentHeight = unpaddedHeight + bottomPad
     }
 
-    private func idleParkStrip(_ q: TeamActivityActiveQuestion) -> some View {
+    private func idleParkStrip(_ question: TeamActivityActiveQuestion) -> some View {
         HStack(spacing: Spacing.xs) {
             StatusGlyph(
                 glyph: TerminalGlyph.queued,
                 color: Colors.textSecondary,
                 font: Typography.termXs
             )
-            Text(q.question)
+            Text(question.question)
                 .font(Typography.termXs)
                 .foregroundStyle(Colors.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .padding(.vertical, Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceElevatedSubtle)
-        .help(q.question)
+        .help(question.question)
         .accessibilityElement(children: .combine)
     }
 
-    private func questionPreviewCard(_ q: TeamActivityActiveQuestion) -> some View {
-        let askingColor = roleDefinitions.first(where: { $0.id == q.askingRoleID })?.resolvedTintColor ?? Colors.accent
+    private func questionPreviewCard(_ question: TeamActivityActiveQuestion) -> some View {
+        let askingColor = roleDefinitions.first(where: { $0.id == question.askingRoleID })?.resolvedTintColor ?? Colors.accent
         // The SAME budget a plain question gets, questionnaire or not. A per-question
         // allowance was written and then deleted: `questionPreviewChrome` already means
         // "everything the message field does not need", so a form cannot be given more
@@ -542,7 +542,7 @@ struct TeamActivityComposer: View {
         // that fits inside that bound is TIGHTER than this one at any pane over ~430pt —
         // a budget whose every setting shrank the form it was written to enlarge.
         let maxPreviewHeight = MessageComposerLayout.questionPreviewMaxHeight(maxHeight: maxHeight)
-        let thinking = q.cardThinking
+        let thinking = question.cardThinking
 
         return VStack(alignment: .leading, spacing: 0) {
             // Header: role icon + "Role asks:" + [ Ask as form ] + collapse chevron.
@@ -557,14 +557,14 @@ struct TeamActivityComposer: View {
             HStack(spacing: Spacing.xs) {
                 Button(action: toggleQuestion) {
                     HStack(spacing: Spacing.xs) {
-                        Image(systemName: roleIcon(q.askingRoleID))
+                        Image(systemName: roleIcon(question.askingRoleID))
                             .font(Typography.captionSemibold)
                             .foregroundStyle(askingColor)
                         // One line, truncating: the row used to be a single HStack where a
                         // long custom role name WRAPPED, which on a narrow board pushed the
                         // chevron and the button down a line. `fixedSize()` would trade that
                         // for overflow instead.
-                        Text("\(roleName(q.askingRoleID)) asks:")
+                        Text("\(roleName(question.askingRoleID)) asks:")
                             .font(Typography.captionSemibold)
                             .foregroundStyle(askingColor)
                             .lineLimit(1)
@@ -580,17 +580,17 @@ struct TeamActivityComposer: View {
                 // control that vanishes on fold reads as a bug — and the one-line preview
                 // beside it truncates a little earlier for it.
                 if SupervisorQuestionnaireRequest.isAvailable(
-                    inquiry: q.inquiry, askCallID: q.askCallID)
+                    inquiry: question.inquiry, askCallID: question.askCallID)
                 {
                     QuestionnaireRequestButton {
-                        requestQuestionnaire(stepID: q.stepID)
+                        requestQuestionnaire(stepID: question.stepID)
                     }
                 }
 
                 Button(action: toggleQuestion) {
                     HStack(spacing: Spacing.xs) {
                         if isQuestionCollapsed {
-                            Text(q.question)
+                            Text(question.question)
                                 .font(Typography.caption)
                                 .foregroundStyle(Colors.textSecondary)
                                 .lineLimit(1)
@@ -603,7 +603,7 @@ struct TeamActivityComposer: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xsPlus)
 
             // Body (hidden when collapsed): optional Thinking disclosure + question text.
@@ -619,7 +619,7 @@ struct TeamActivityComposer: View {
                             if let thinking {
                                 thinkingDisclosure(thinking: thinking, tint: askingColor)
                             }
-                            Text(q.question)
+                            Text(question.question)
                                 .font(Typography.termBase)
                                 .foregroundStyle(Colors.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -629,11 +629,11 @@ struct TeamActivityComposer: View {
                         // The questionnaire, when the role asked one. Inside the same scroll
                         // area as the headline above it, because the two are one question —
                         // and the headline is the sentence the form is the detail of.
-                        if let inquiry = q.inquiry {
+                        if let inquiry = question.inquiry {
                             SupervisorInquiryCard(inquiry: inquiry, draft: $inquiryDraft)
                         }
                     }
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                     .padding(.top, Spacing.xxs)
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.size.height
@@ -642,7 +642,7 @@ struct TeamActivityComposer: View {
                         questionUnpaddedHeight = newHeight
                         updateQuestionOverflow(unpaddedHeight: newHeight, maxPreviewHeight: maxPreviewHeight)
                     }
-                    .padding(.bottom, isQuestionOverflowing ? Spacing.xl : Spacing.s)
+                    .padding(.bottom, isQuestionOverflowing ? Spacing.xl : Spacing.small)
                 }
                 .onChange(of: maxPreviewHeight) { _, newMax in
                     if let unpadded = questionUnpaddedHeight {
@@ -675,7 +675,7 @@ struct TeamActivityComposer: View {
         // questionnaire's free-text answer is an `NSScrollView`-backed representable INSIDE this
         // card, and #50's correct pattern names `.clipShape` as the offscreen mask pass per CA
         // frame such an editor emits. It was clipping nothing anyway — both the header row and
-        // the scroll content carry `Spacing.s` of horizontal padding, so no ink reaches a 2pt
+        // the scroll content carry `Spacing.small` of horizontal padding, so no ink reaches a 2pt
         // corner. The static `.background` above stays: a constant shape layer is the ancestor
         // form the lineage explicitly blesses (docs/architecture/swiftui-appkit-lineage.md#rule-50).
     }
@@ -712,7 +712,7 @@ struct TeamActivityComposer: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, Spacing.s)
+                    .padding(.leading, Spacing.small)
                     .padding(.top, Spacing.xxs)
                     .overlay(alignment: .leading) {
                         Rectangle()
@@ -787,7 +787,7 @@ struct TeamActivityComposer: View {
             .help("Discard this queued message")
             .accessibilityLabel("Discard queued message to \(recipient)")
         }
-        .padding(.horizontal, Spacing.s - 2)
+        .padding(.horizontal, Spacing.small - 2)
         .padding(.vertical, Spacing.xxs)
         .background(
             Rectangle()
@@ -884,7 +884,7 @@ struct TeamActivityComposer: View {
             .help("Discard this unsent draft")
             .accessibilityLabel("Discard unsent draft to \(recipientName)")
         }
-        .padding(.horizontal, Spacing.s - 2)
+        .padding(.horizontal, Spacing.small - 2)
         .padding(.vertical, Spacing.xxs)
         .background(
             Rectangle()
@@ -1103,22 +1103,13 @@ struct BashApprovalCardList: View {
 
     @Environment(NTMSOrchestrator.self) private var store
 
-    /// Held requests for `taskID`, oldest first. Pure (no view state) so the
-    /// task-isolation + ordering is unit-testable without rendering.
-    nonisolated static func sortedRequests(
-        for taskID: Int, from all: [TaskStepKey: BashApprovalRequest]
-    ) -> [BashApprovalRequest] {
-        all.filter { $0.key.taskID == taskID }
-            .map(\.value)
-            .sorted { $0.createdAt < $1.createdAt }
-    }
-
     var body: some View {
-        ForEach(Self.sortedRequests(for: taskID, from: store.bashApprovalRequests)) { request in
-            BashApprovalCard(
-                taskID: taskID,
-                request: request,
-                roleName: roleDefinitions.first(where: { $0.id == request.stepID })?.name ?? request.stepID)
+        ApprovalCardListView(
+            taskID: taskID,
+            requests: store.bashApprovalRequests,
+            roleDefinitions: roleDefinitions
+        ) { request, roleName in
+            BashApprovalCard(taskID: taskID, request: request, roleName: roleName)
         }
     }
 }
@@ -1192,15 +1183,7 @@ private struct BashApprovalCard: View {
                 onAlways: { resolve(.alwaysAllow) })
                 .id(request.createdAt)
         }
-        .padding(Spacing.s)
-        .padding(.leading, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Rectangle().fill(Colors.surfaceElevated))
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Colors.warning)
-                .frame(width: 2)
-        }
+        .modifier(ApprovalCardSurface())
     }
 
     private func resolve(_ choice: BashApprovalChoice) {
@@ -1258,7 +1241,7 @@ private struct BashApprovalAdviceView: View {
                 grant: alwaysLabel.map { ApprovalGrant(label: $0) }, onAllow: onAllow, onDeny: onDeny,
                 onAlways: onAlways
             ) {
-                askAIButton
+                ApprovalAskAIButton(isLoading: isLoading) { toggle() }
             }
 
             if let verdicts {
@@ -1272,7 +1255,11 @@ private struct BashApprovalAdviceView: View {
                 } else {
                     VStack(alignment: .leading, spacing: Spacing.xs) {
                         ForEach(verdicts) { verdict in
-                            row(verdict)
+                            ApprovalVerdictRow(
+                                allowed: verdict.allowed,
+                                reason: verdict.reason,
+                                explanation: verdict.explanation
+                            )
                         }
                     }
                 }
@@ -1283,66 +1270,10 @@ private struct BashApprovalAdviceView: View {
         .onDisappear { cancelAdvice() }
     }
 
-    private var askAIButton: some View {
-        // While loading the button stays tappable so a second tap stops Ask AI.
-        Button { toggle() } label: {
-            HStack(spacing: Spacing.xxs) {
-                if isLoading {
-                    NTMSLoader(font: Typography.termXs, color: Colors.accent)
-                } else {
-                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
-                }
-                Text(isLoading ? "Stop" : "Ask AI")
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.terminalSecondary)
-        .fixedSize()
-        .layoutProbe("approval-action:Ask AI")
-    }
-
-    private func row(_ verdict: BashAdvice) -> some View {
-        HStack(alignment: .top, spacing: Spacing.xs) {
-            StatusGlyph(
-                glyph: verdict.allowed ? TerminalGlyph.done : TerminalGlyph.failed,
-                color: verdict.allowed ? Colors.success : Colors.error)
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                // The AI's read — what the command does + a safety opinion. Marked with
-                // the Ask AI sparkles so it's clearly the SECOND OPINION; the ✅/❌ glyph
-                // and the gate rationale below are the authoritative verdict. Hidden when
-                // the explainer returned nothing (fail-soft empty).
-                if !verdict.explanation.isEmpty {
-                    Text(verdict.explanation)
-                        .font(Typography.caption)
-                        .foregroundStyle(Colors.textPrimary)
-                        .lineLimit(4)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                // The authoritative gate verdict's rationale (basis for the status glyph).
-                Text(verdict.reason)
-                    .font(Typography.caption)
-                    .foregroundStyle(Colors.textSecondary)
-                    .lineLimit(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     /// Tap handler: start Ask AI when idle, or stop it when already running.
     private func toggle() {
-        if isLoading {
-            cancelAdvice()
-            return
-        }
-        // Keep any prior verdict visible while re-asking — it's replaced when the new
-        // result lands. Blanking it here would leave the user with nothing if they then
-        // tap Stop mid-refresh.
-        adviceTask = Task {
+        ApprovalCardSupport.toggleAdvice(task: &adviceTask, cancel: cancelAdvice) {
             let result = await store.requestBashJudgeAdvice(taskID: taskID, stepID: stepID)
-            // A second tap / Allow / Deny cancels us mid-flight — drop the result
-            // so a stale verdict can't land after the user moved on.
             if Task.isCancelled { return }
             verdicts = result
             adviceTask = nil
@@ -1360,7 +1291,7 @@ private struct BashApprovalAdviceView: View {
     let previewDate = Calendar.current.date(
         from: DateComponents(year: 2026, month: 12, day: 7, hour: 22, minute: 30)
     ) ?? Date()
-    let req = BashApprovalRequest(
+    let request = BashApprovalRequest(
         taskID: 1,
         stepID: "software_engineer",
         commandKey: "preview-bash-1",
@@ -1373,9 +1304,9 @@ private struct BashApprovalAdviceView: View {
         offerAlways: true,
         createdAt: previewDate
     )
-    BashApprovalCard(taskID: 1, request: req, roleName: "Software Engineer")
+    BashApprovalCard(taskID: 1, request: request, roleName: "Software Engineer")
         .environment(store)
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 480)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)

@@ -92,4 +92,17 @@ final class StepToolCallQuestionTextTests: XCTestCase {
     func testKeyPresentButValueNotYetStartedYieldsNil() {
         XCTAssertNil(StepToolCall.parseSupervisorQuestion(from: #"{"question":"#))
     }
+
+    func testTruncatedTrailingQuoteBraceAndQuoteAreTrimmed() {
+        XCTAssertEqual(
+            StepToolCall.parseSupervisorQuestion(from: #"bad {"question":"hello\"}"#),
+            #"hello\"#)
+        XCTAssertEqual(
+            StepToolCall.parseSupervisorQuestion(from: #"bad {"question":"hello\""#),
+            #"hello\"#)
+    }
+
+    func testTruncatedEmptyValueYieldsNil() {
+        XCTAssertNil(StepToolCall.parseSupervisorQuestion(from: #"bad {"question":""#))
+    }
 }

@@ -51,19 +51,21 @@ nonisolated enum AutovisorEventKind: String, CaseIterable, Codable, Hashable, Se
         case moment(Moment)
     }
 
-    /// The one switch that sorts the nine kinds into the two shapes.
+    private static let shapesByKind: [AutovisorEventKind: Shape] = [
+        .question: .standing(.question),
+        .acceptanceGate: .standing(.acceptanceGate),
+        .review: .standing(.review),
+        .failed: .standing(.failed),
+        .paused: .standing(.paused),
+        .stuck: .standing(.stuck),
+        .resumed: .moment(.resumed),
+        .closed: .moment(.closed),
+        .deleted: .moment(.deleted),
+    ]
+
+    /// The one lookup that sorts the nine kinds into the two shapes.
     var shape: Shape {
-        switch self {
-        case .question: .standing(.question)
-        case .acceptanceGate: .standing(.acceptanceGate)
-        case .review: .standing(.review)
-        case .failed: .standing(.failed)
-        case .paused: .standing(.paused)
-        case .stuck: .standing(.stuck)
-        case .resumed: .moment(.resumed)
-        case .closed: .moment(.closed)
-        case .deleted: .moment(.deleted)
-        }
+        Self.shapesByKind[self]!
     }
 
     /// Whether a condition of this kind can wait on the agent to act. Every standing kind can and
@@ -143,16 +145,19 @@ nonisolated enum AutovisorPauseReason: String, CaseIterable, Codable, Hashable, 
         if liveIterationLimitPause || run?.pauseCause == .iterationLimit {
             return .iterationLimit
         }
+        return resolveRecordedPauseReason(run: run, taskStatus: taskStatus)
+    }
+
+    private static func resolveRecordedPauseReason(
+        run: Run?,
+        taskStatus: TaskStatus
+    ) -> AutovisorPauseReason? {
         if run?.latestPauseIsItsTimeout == true { return .timedOut }
         if run?.pauseCause == .requested {
             if case .externalAgent = run?.pauseRequestedBy { return .byAgent }
             return .byPerson
         }
         if run?.pauseCause == .recovered || taskStatus == .paused { return .recovered }
-        // A Resume lifted the latest pause and no pause recorded since: steps still parked are the
-        // ones it is restarting. Read by the fall-through below, the Resume's own write told a
-        // wait open across it `paused(by_person)` — the agent's own Resume too — and the person's
-        // gate refused the agent for a pause nobody pressed (2026-11-12).
         if run?.pauseCause == .resumed { return nil }
         if let run, !run.stepStatusSummary().hasPaused,
            AcceptanceService.hasAcceptanceGate(run: run) {
@@ -549,85 +554,53 @@ final class AutovisorEventFeed {
 
     /// Synchronous O(1) row-edge hook called by `TaskFactsProjection.apply` and `replaceAll` (§9).
     func handleRowUpdated(from previous: TaskSummary?, to current: TaskSummary) {
-        guard isArmed else { return }
-        guard current.parentTaskID == nil else { return }
-
+        guard isArmed, current.parentTaskID == nil else { return }
         if current.status != .running {
             activeStuckEpisodeStartByTaskID.removeValue(forKey: current.id)
         }
+        recordQuestionEdge(from: previous, to: current)
+        recordTriggerEdge(.acceptanceGate, trigger: .acceptanceGate, from: previous, to: current)
+        recordTriggerEdge(.review, trigger: .completed, from: previous, to: current)
+        recordTriggerEdge(.failed, trigger: .failed, from: previous, to: current)
+        recordPausedEdge(from: previous, to: current)
+    }
 
-        // 1. question
+    private func recordQuestionEdge(from previous: TaskSummary?, to current: TaskSummary) {
         let wasWaiting = previous.map { $0.isWaitingForSupervisor && $0.status != .running } ?? false
         let isWaiting = current.isWaitingForSupervisor && current.status != .running
-        let prevCount = previous?.pendingSupervisorQuestionCount ?? (wasWaiting ? 1 : 0)
-        let currCount = current.pendingSupervisorQuestionCount ?? (isWaiting ? 1 : 0)
-        if isWaiting && (!wasWaiting || currCount > prevCount || current.updatedAt != previous?.updatedAt) {
-            appendCandidate(
-                taskID: current.id,
-                kind: .question,
-                rowStamp: current.updatedAt,
-                origin: current.origin,
-                title: current.title
-            )
-        }
+        let previousCount = previous?.pendingSupervisorQuestionCount ?? (wasWaiting ? 1 : 0)
+        let currentCount = current.pendingSupervisorQuestionCount ?? (isWaiting ? 1 : 0)
+        let stampChanged = current.updatedAt != previous?.updatedAt
+        guard isWaiting, (!wasWaiting || currentCount > previousCount || stampChanged) else { return }
+        appendCandidate(
+            taskID: current.id, kind: .question, rowStamp: current.updatedAt,
+            origin: current.origin, title: current.title
+        )
+    }
 
-        // 2. acceptance_gate
-        let wasGate = previous.map {
-            NTMSOrchestrator.AutovisorAttentionTrigger.acceptanceGate.levelHolds(for: $0)
-        } ?? false
-        let isGate = NTMSOrchestrator.AutovisorAttentionTrigger.acceptanceGate.levelHolds(for: current)
-        if isGate && (!wasGate || current.updatedAt != previous?.updatedAt) {
-            appendCandidate(
-                taskID: current.id,
-                kind: .acceptanceGate,
-                rowStamp: current.updatedAt,
-                origin: current.origin,
-                title: current.title
-            )
+    private func recordTriggerEdge(
+        _ kind: AutovisorEventKind,
+        trigger: NTMSOrchestrator.AutovisorAttentionTrigger,
+        from previous: TaskSummary?,
+        to current: TaskSummary
+    ) {
+        let wasHolding = previous.map { trigger.levelHolds(for: $0) } ?? false
+        guard trigger.levelHolds(for: current), (!wasHolding || current.updatedAt != previous?.updatedAt) else {
+            return
         }
+        appendCandidate(
+            taskID: current.id, kind: kind, rowStamp: current.updatedAt,
+            origin: current.origin, title: current.title
+        )
+    }
 
-        // 3. review
-        let wasReview = previous.map {
-            NTMSOrchestrator.AutovisorAttentionTrigger.completed.levelHolds(for: $0)
-        } ?? false
-        let isReview = NTMSOrchestrator.AutovisorAttentionTrigger.completed.levelHolds(for: current)
-        if isReview && (!wasReview || current.updatedAt != previous?.updatedAt) {
-            appendCandidate(
-                taskID: current.id,
-                kind: .review,
-                rowStamp: current.updatedAt,
-                origin: current.origin,
-                title: current.title
-            )
-        }
-
-        // 4. failed
-        let wasFailed = previous.map {
-            NTMSOrchestrator.AutovisorAttentionTrigger.failed.levelHolds(for: $0)
-        } ?? false
-        let isFailed = NTMSOrchestrator.AutovisorAttentionTrigger.failed.levelHolds(for: current)
-        if isFailed && (!wasFailed || current.updatedAt != previous?.updatedAt) {
-            appendCandidate(
-                taskID: current.id,
-                kind: .failed,
-                rowStamp: current.updatedAt,
-                origin: current.origin,
-                title: current.title
-            )
-        }
-
-        // 5. paused
-        let wasPaused = (previous?.status == .paused)
-        let isPaused = (current.status == .paused)
-        if isPaused && (!wasPaused || current.updatedAt != previous?.updatedAt) {
-            appendCandidate(
-                taskID: current.id,
-                kind: .paused,
-                rowStamp: current.updatedAt,
-                origin: current.origin,
-                title: current.title
-            )
-        }
+    private func recordPausedEdge(from previous: TaskSummary?, to current: TaskSummary) {
+        let wasPaused = previous?.status == .paused
+        guard current.status == .paused, (!wasPaused || current.updatedAt != previous?.updatedAt) else { return }
+        appendCandidate(
+            taskID: current.id, kind: .paused, rowStamp: current.updatedAt,
+            origin: current.origin, title: current.title
+        )
     }
 
     /// `actor` resumed a paused task (`resumeRun`).
@@ -722,6 +695,31 @@ final class AutovisorEventFeed {
 
     // MARK: - Waiting & Delivery
 
+    private struct WaitEntryContext {
+        let agentID: UUID
+        let taskIDs: Set<Int>?
+        let initialFolderID: UUID
+        let initialEpoch: String
+        let initialLifecycle: WorkFolderLifecycle
+        let initialDriver: AutovisorDriver
+        let initialEnabled: Bool
+        let startedAt: Date
+        let store: NTMSOrchestrator
+
+        var elapsedSeconds: Double { max(0, Date().timeIntervalSince(startedAt)) }
+
+        func cursor(at sequence: Int) -> String {
+            AutovisorEventFeed.formatCursor(
+                folderID: initialFolderID, epoch: initialEpoch, seq: sequence, taskIDs: taskIDs
+            )
+        }
+    }
+
+    private enum InitialCursorOutcome {
+        case scan(Int)
+        case immediate(AutovisorWaitResult)
+    }
+
     func waitForEvents(
         agentID: UUID,
         sessionID: String? = nil,
@@ -730,244 +728,255 @@ final class AutovisorEventFeed {
         timeoutSeconds: TimeInterval = 50
     ) async -> AutovisorWaitResult {
         let startedAt = Date()
-        func elapsed() -> Double { max(0, Date().timeIntervalSince(startedAt)) }
-
-        if isShuttingDown {
-            return AutovisorWaitResult(waitedSeconds: elapsed(), stopReason: .shuttingDown)
+        if let early = earlyWaitStopResult(startedAt: startedAt) { return early }
+        guard let initialFolderID = folderID, let store else {
+            return AutovisorWaitResult(waitedSeconds: max(0, Date().timeIntervalSince(startedAt)), stopReason: .notReady)
         }
-        guard isArmed, let initialFolderID = folderID, let store else {
-            return AutovisorWaitResult(waitedSeconds: elapsed(), stopReason: .notReady)
-        }
-        let initialEpoch = epochToken
-        // The state this wait answers for, compared with the current state after every wake
-        // (§9). A wake reaches only the bridges registered at that moment, and a waiter that a
-        // candidate woke stays unregistered until its continuation runs: a folder switch, a lost
-        // readiness or the app quitting in that gap reaches it as one more candidate, or not at
-        // all. That gap is the common case, not a race — `apply` appends candidates for lagging
-        // rows just before the readiness signal fires.
-        let initialLifecycle = store.currentFolderLifecycle
         let initialSettings = store.snapshot?.workFolder.settings
-        let initialDriver = initialSettings?.autovisorDriver ?? .builtInModel
-        let initialEnabled = initialSettings?.autovisorEnabled ?? false
+        let entry = WaitEntryContext(
+            agentID: agentID,
+            taskIDs: taskIDs,
+            initialFolderID: initialFolderID,
+            initialEpoch: epochToken,
+            initialLifecycle: store.currentFolderLifecycle,
+            initialDriver: initialSettings?.autovisorDriver ?? .builtInModel,
+            initialEnabled: initialSettings?.autovisorEnabled ?? false,
+            startedAt: startedAt,
+            store: store
+        )
 
-        func stopSinceEntry() -> AutovisorWaitStopReason? {
-            if isShuttingDown { return .shuttingDown }
-            if !isArmed || folderID != initialFolderID || !store.isCurrentFolderLifecycle(initialLifecycle) {
-                return .folderChanged
-            }
-            let settings = store.snapshot?.workFolder.settings
-            if (settings?.autovisorDriver ?? .builtInModel) != initialDriver { return .driverChanged }
-            if initialEnabled && settings?.autovisorEnabled != true { return .notReady }
-            return nil
-        }
-
-        // Every cursor this call returns carries its `task_ids`: its scan skips the candidates of
-        // the agent's other tasks, so its position holds only for these (`formatCursor`).
-        func cursor(at seq: Int) -> String {
-            Self.formatCursor(folderID: initialFolderID, epoch: initialEpoch, seq: seq, taskIDs: taskIDs)
-        }
-        func headCursor() -> String? {
-            guard isArmed, let folderID else { return nil }
-            return Self.formatCursor(folderID: folderID, epoch: epochToken, seq: headSeq, taskIDs: taskIDs)
-        }
-
-        // 1. Classify cursor (`after`).
-        var scanSeq = headSeq
-        if let after, !after.isEmpty {
-            let minSeq = ring.first?.seq
-            var resetReason: AutovisorCursorResetReason?
-            if let parsed = Self.parseCursor(after) {
-                if parsed.folderID != initialFolderID {
-                    resetReason = .folderChanged
-                } else if parsed.epoch != initialEpoch {
-                    resetReason = .restarted
-                } else if (minSeq != nil && parsed.seq + 1 < minSeq!) || parsed.seq > headSeq {
-                    resetReason = .gap
-                } else if let watched = parsed.taskIDs, !(taskIDs.map { $0.isSubset(of: watched) } ?? false) {
-                    // The cursor's call watched only `watched` and skipped the rest, so a call
-                    // that watches a task outside it would never see that task's candidates up
-                    // to here. Narrowing loses nothing; a cursor without a filter skipped no task.
-                    resetReason = .filterChanged
-                } else {
-                    scanSeq = parsed.seq
-                }
-            } else {
-                resetReason = .restarted
-            }
-            if let resetReason {
-                let snapshot = buildSnapshot(for: agentID, taskIDs: taskIDs, store: store)
-                return AutovisorWaitResult(
-                    events: snapshot,
-                    cursor: headCursor(),
-                    waitedSeconds: elapsed(),
-                    timedOut: false,
-                    cursorResetReason: resetReason
-                )
-            }
-        } else {
-            // No cursor passed: synthesize snapshot of current standing conditions.
-            let snapshot = buildSnapshot(for: agentID, taskIDs: taskIDs, store: store)
-            if !snapshot.isEmpty || timeoutSeconds <= 0 {
-                return AutovisorWaitResult(
-                    events: snapshot,
-                    cursor: headCursor(),
-                    waitedSeconds: elapsed(),
-                    timedOut: false,
-                    cursorResetReason: nil
-                )
-            }
+        var scanSequence: Int
+        switch resolveInitialWaitCursor(after: after, entry: entry, timeoutSeconds: timeoutSeconds) {
+        case .immediate(let result):
+            return result
+        case .scan(let sequence):
+            scanSequence = sequence
         }
 
         let clampedTimeout = max(0, min(TimeInterval(HostedMCPConstants.maxWaitSeconds), timeoutSeconds))
         let deadline = startedAt.addingTimeInterval(clampedTimeout)
-        let scope: AutovisorWaitConcurrencyScope = if let sessionID, !sessionID.isEmpty {
-            .legacySession(agentID: agentID, sessionID: sessionID)
-        } else {
-            .modernAgent(agentID: agentID)
-        }
+        let scope = Self.waitConcurrencyScope(agentID: agentID, sessionID: sessionID)
         let callID = UUID()
         nextWaiterRegistrationSeq &+= 1
-        let registrationSeq = nextWaiterRegistrationSeq
-
-        // A stopped wait hands back the position it scanned, never the head, so a candidate that
-        // landed with the stop reaches the next call (`AutovisorWaitResult.stopped`).
-        func stopped(_ reason: AutovisorWaitStopReason) -> AutovisorWaitResult {
-            AutovisorWaitResult.stopped(reason, keeping: cursor(at: scanSeq), waitedSeconds: elapsed())
-        }
-
-        // In progress from here to whichever return ends the loop (`hasWaitInProgress`). The agent's
-        // presence turns on this count, so the end of its last wait moves the revision the panes
-        // re-read presence on: it may come after a wake or `cancelWaiters` has already emptied the
-        // registry, and then nothing else says the agent stopped waiting. The start needs no bump
-        // of its own — a wait that suspends parks on a bridge first, and registering one bumps.
-        let inProgress = WaitInProgressKey(folderID: initialFolderID, agentID: agentID)
-        waitsInProgress[inProgress, default: 0] += 1
-        defer {
-            // The count a wait leaves behind is the count it found less one; the LAST wait of this
-            // agent in this folder removes the key and is the one whose end moves presence.
-            if let count = waitsInProgress[inProgress], count > 1 {
-                waitsInProgress[inProgress] = count - 1
-            } else {
-                waitsInProgress[inProgress] = nil
-                store.hostedMCPAgentsRevision &+= 1
-            }
-        }
+        let registrationSequence = nextWaiterRegistrationSeq
+        let inProgressKey = WaitInProgressKey(folderID: initialFolderID, agentID: agentID)
+        waitsInProgress[inProgressKey, default: 0] += 1
+        defer { finishWaitInProgress(inProgressKey, store: store) }
 
         var deadlineReached = false
         while true {
-            if let reason = stopSinceEntry() { return stopped(reason) }
-            let hasRingGap = ring.first.map { scanSeq + 1 < $0.seq } ?? false
-            if epochToken != initialEpoch || hasRingGap {
-                let snapshot = buildSnapshot(for: agentID, taskIDs: taskIDs, store: store)
-                return AutovisorWaitResult(
-                    events: snapshot,
-                    cursor: headCursor(),
-                    waitedSeconds: elapsed(),
-                    timedOut: false,
-                    cursorResetReason: epochToken != initialEpoch ? .restarted : .gap
-                )
+            if let result = evaluateWaitLoopStep(
+                entry: entry,
+                scanSequence: &scanSequence,
+                clampedTimeout: clampedTimeout,
+                deadline: deadline,
+                deadlineReached: deadlineReached
+            ) {
+                return result
             }
-
-            if headSeq > scanSeq {
-                let targetHead = headSeq
-                let slice = candidatesSlice(after: scanSeq, upTo: targetHead)
-                scanSeq = targetHead
-                let delivered = collectValidatedEvents(
-                    from: slice,
-                    agentID: agentID,
-                    taskIDs: taskIDs,
-                    store: store
-                )
-                if !delivered.isEmpty {
-                    return AutovisorWaitResult(
-                        events: delivered,
-                        cursor: cursor(at: scanSeq),
-                        waitedSeconds: elapsed(),
-                        timedOut: false
-                    )
-                }
-            }
-
-            if Task.isCancelled {
-                return AutovisorWaitResult(
-                    events: [],
-                    cursor: cursor(at: headSeq),
-                    waitedSeconds: elapsed(),
-                    timedOut: false
-                )
-            }
-
-            let remaining = deadline.timeIntervalSinceNow
-            if clampedTimeout <= 0 || deadlineReached || remaining <= 0 {
-                return AutovisorWaitResult(
-                    events: [],
-                    cursor: cursor(at: scanSeq),
-                    waitedSeconds: elapsed(),
-                    timedOut: clampedTimeout > 0
-                )
-            }
-
-            let bridgeID = UUID()
-            let bridge = ApprovalWaiter<WaitResolution>()
-            let waiter = ActiveWaiter(
-                bridgeID: bridgeID,
-                callID: callID,
-                registrationSeq: registrationSeq,
-                scope: scope,
-                agentID: agentID,
-                bridge: bridge
+            let resolution = await awaitWaitWake(
+                scope: scope, callID: callID, registrationSequence: registrationSequence,
+                agentID: agentID, remaining: deadline.timeIntervalSinceNow
             )
-            registerActiveWaiter(waiter)
-
-            let timeoutTask = Task {
-                try? await Task.sleep(for: .seconds(remaining))
-                guard !Task.isCancelled else { return }
-                bridge.resolve(.timedOut)
+            if let result = handleWaitResolution(
+                resolution, entry: entry, scanSequence: scanSequence, deadlineReached: &deadlineReached
+            ) {
+                return result
             }
-            defer {
-                timeoutTask.cancel()
-                removeActiveWaiter(scope: scope, bridgeID: bridgeID)
-            }
+        }
+    }
 
-            let resolution = await withTaskCancellationHandler {
-                await withCheckedContinuation { (cont: CheckedContinuation<WaitResolution, Never>) in
-                    bridge.attach(cont)
-                }
-            } onCancel: {
-                bridge.resolve(.cancelled)
-            }
+    private func earlyWaitStopResult(startedAt: Date) -> AutovisorWaitResult? {
+        let elapsed = max(0, Date().timeIntervalSince(startedAt))
+        if isShuttingDown { return AutovisorWaitResult(waitedSeconds: elapsed, stopReason: .shuttingDown) }
+        guard isArmed else { return AutovisorWaitResult(waitedSeconds: elapsed, stopReason: .notReady) }
+        return nil
+    }
 
+    private static func waitConcurrencyScope(agentID: UUID, sessionID: String?) -> AutovisorWaitConcurrencyScope {
+        if let sessionID, !sessionID.isEmpty {
+            return .legacySession(agentID: agentID, sessionID: sessionID)
+        }
+        return .modernAgent(agentID: agentID)
+    }
+
+    private func headCursor(for entry: WaitEntryContext) -> String? {
+        guard isArmed, let folderID else { return nil }
+        return Self.formatCursor(folderID: folderID, epoch: epochToken, seq: headSeq, taskIDs: entry.taskIDs)
+    }
+
+    private func stopReasonSinceEntry(_ entry: WaitEntryContext) -> AutovisorWaitStopReason? {
+        if isShuttingDown { return .shuttingDown }
+        if !isArmed || folderID != entry.initialFolderID || !entry.store.isCurrentFolderLifecycle(entry.initialLifecycle) {
+            return .folderChanged
+        }
+        let settings = entry.store.snapshot?.workFolder.settings
+        if (settings?.autovisorDriver ?? .builtInModel) != entry.initialDriver { return .driverChanged }
+        if entry.initialEnabled && settings?.autovisorEnabled != true { return .notReady }
+        return nil
+    }
+
+    private func classifyCursorResetReason(_ after: String, entry: WaitEntryContext) -> (scanSequence: Int?, resetReason: AutovisorCursorResetReason?) {
+        guard let parsed = Self.parseCursor(after) else { return (nil, .restarted) }
+        if parsed.folderID != entry.initialFolderID { return (nil, .folderChanged) }
+        if parsed.epoch != entry.initialEpoch { return (nil, .restarted) }
+        if let minSeq = ring.first?.seq, parsed.seq + 1 < minSeq { return (nil, .gap) }
+        if parsed.seq > headSeq { return (nil, .gap) }
+        if let watched = parsed.taskIDs, !(entry.taskIDs.map { $0.isSubset(of: watched) } ?? false) {
+            return (nil, .filterChanged)
+        }
+        return (parsed.seq, nil)
+    }
+
+    private func resolveInitialWaitCursor(
+        after: String?,
+        entry: WaitEntryContext,
+        timeoutSeconds: TimeInterval
+    ) -> InitialCursorOutcome {
+        guard let after, !after.isEmpty else {
+            let snapshot = buildSnapshot(for: entry.agentID, taskIDs: entry.taskIDs, store: entry.store)
+            if !snapshot.isEmpty || timeoutSeconds <= 0 {
+                return .immediate(AutovisorWaitResult(
+                    events: snapshot, cursor: headCursor(for: entry),
+                    waitedSeconds: entry.elapsedSeconds, timedOut: false, cursorResetReason: nil
+                ))
+            }
+            return .scan(headSeq)
+        }
+        let classified = classifyCursorResetReason(after, entry: entry)
+        if let resetReason = classified.resetReason {
+            let snapshot = buildSnapshot(for: entry.agentID, taskIDs: entry.taskIDs, store: entry.store)
+            return .immediate(AutovisorWaitResult(
+                events: snapshot, cursor: headCursor(for: entry),
+                waitedSeconds: entry.elapsedSeconds, timedOut: false, cursorResetReason: resetReason
+            ))
+        }
+        return .scan(classified.scanSequence ?? headSeq)
+    }
+
+    private func finishWaitInProgress(_ key: WaitInProgressKey, store: NTMSOrchestrator) {
+        if let count = waitsInProgress[key], count > 1 {
+            waitsInProgress[key] = count - 1
+        } else {
+            waitsInProgress[key] = nil
+            store.hostedMCPAgentsRevision &+= 1
+        }
+    }
+
+    private func evaluateWaitLoopStep(
+        entry: WaitEntryContext,
+        scanSequence: inout Int,
+        clampedTimeout: TimeInterval,
+        deadline: Date,
+        deadlineReached: Bool
+    ) -> AutovisorWaitResult? {
+        if let reason = stopReasonSinceEntry(entry) {
+            return AutovisorWaitResult.stopped(
+                reason, keeping: entry.cursor(at: scanSequence), waitedSeconds: entry.elapsedSeconds
+            )
+        }
+        if let resetResult = ringResetResult(entry: entry, scanSequence: scanSequence) { return resetResult }
+        if let delivered = deliverPendingCandidates(entry: entry, scanSequence: &scanSequence) { return delivered }
+        if Task.isCancelled {
+            return AutovisorWaitResult(
+                events: [], cursor: entry.cursor(at: headSeq),
+                waitedSeconds: entry.elapsedSeconds, timedOut: false
+            )
+        }
+        if clampedTimeout <= 0 || deadlineReached || deadline.timeIntervalSinceNow <= 0 {
+            return AutovisorWaitResult(
+                events: [], cursor: entry.cursor(at: scanSequence),
+                waitedSeconds: entry.elapsedSeconds, timedOut: clampedTimeout > 0
+            )
+        }
+        return nil
+    }
+
+    private func ringResetResult(entry: WaitEntryContext, scanSequence: Int) -> AutovisorWaitResult? {
+        let hasRingGap = ring.first.map { scanSequence + 1 < $0.seq } ?? false
+        guard epochToken != entry.initialEpoch || hasRingGap else { return nil }
+        let snapshot = buildSnapshot(for: entry.agentID, taskIDs: entry.taskIDs, store: entry.store)
+        return AutovisorWaitResult(
+            events: snapshot,
+            cursor: headCursor(for: entry),
+            waitedSeconds: entry.elapsedSeconds,
+            timedOut: false,
+            cursorResetReason: epochToken != entry.initialEpoch ? .restarted : .gap
+        )
+    }
+
+    private func deliverPendingCandidates(entry: WaitEntryContext, scanSequence: inout Int) -> AutovisorWaitResult? {
+        guard headSeq > scanSequence else { return nil }
+        let targetHead = headSeq
+        let slice = candidatesSlice(after: scanSequence, upTo: targetHead)
+        scanSequence = targetHead
+        let delivered = collectValidatedEvents(
+            from: slice, agentID: entry.agentID, taskIDs: entry.taskIDs, store: entry.store
+        )
+        guard !delivered.isEmpty else { return nil }
+        return AutovisorWaitResult(
+            events: delivered, cursor: entry.cursor(at: scanSequence),
+            waitedSeconds: entry.elapsedSeconds, timedOut: false
+        )
+    }
+
+    private func awaitWaitWake(
+        scope: AutovisorWaitConcurrencyScope,
+        callID: UUID,
+        registrationSequence: Int,
+        agentID: UUID,
+        remaining: TimeInterval
+    ) async -> WaitResolution {
+        let bridgeID = UUID()
+        let bridge = ApprovalWaiter<WaitResolution>()
+        registerActiveWaiter(ActiveWaiter(
+            bridgeID: bridgeID, callID: callID, registrationSeq: registrationSequence,
+            scope: scope, agentID: agentID, bridge: bridge
+        ))
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            bridge.resolve(.timedOut)
+        }
+        defer {
             timeoutTask.cancel()
             removeActiveWaiter(scope: scope, bridgeID: bridgeID)
-
-            switch resolution {
-            case .superseded:
-                return AutovisorWaitResult(
-                    events: [],
-                    cursor: headCursor(),
-                    waitedSeconds: elapsed(),
-                    timedOut: false,
-                    superseded: true,
-                    stopReason: .superseded
-                )
-            case .interrupted(let reason):
-                return stopped(reason)
-            case .cancelled:
-                return AutovisorWaitResult(
-                    events: [],
-                    cursor: cursor(at: headSeq),
-                    waitedSeconds: elapsed(),
-                    timedOut: false
-                )
-            case .timedOut:
-                // Reported from the loop's top, after the same checks as any other wake: the
-                // state may have moved with no wake left to say so, and a candidate may have
-                // landed after the timer resolved the bridge.
-                deadlineReached = true
-                continue
-            case .candidateArrived:
-                continue
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<WaitResolution, Never>) in
+                bridge.attach(continuation)
             }
+        } onCancel: {
+            bridge.resolve(.cancelled)
+        }
+    }
+
+    private func handleWaitResolution(
+        _ resolution: WaitResolution,
+        entry: WaitEntryContext,
+        scanSequence: Int,
+        deadlineReached: inout Bool
+    ) -> AutovisorWaitResult? {
+        switch resolution {
+        case .superseded:
+            return AutovisorWaitResult(
+                events: [], cursor: headCursor(for: entry), waitedSeconds: entry.elapsedSeconds,
+                timedOut: false, superseded: true, stopReason: .superseded
+            )
+        case .interrupted(let reason):
+            return AutovisorWaitResult.stopped(
+                reason, keeping: entry.cursor(at: scanSequence), waitedSeconds: entry.elapsedSeconds
+            )
+        case .cancelled:
+            return AutovisorWaitResult(
+                events: [], cursor: entry.cursor(at: headSeq),
+                waitedSeconds: entry.elapsedSeconds, timedOut: false
+            )
+        case .timedOut:
+            deadlineReached = true
+            return nil
+        case .candidateArrived:
+            return nil
         }
     }
 
@@ -986,8 +995,8 @@ final class AutovisorEventFeed {
         let overflowCount = (bucket.count + 1) - waiter.scope.maxConcurrentWaits
         if overflowCount > 0 {
             let countToEvict = min(overflowCount, bucket.count)
-            for idx in 0..<countToEvict {
-                bucket[idx].bridge.resolve(.superseded)
+            for index in 0..<countToEvict {
+                bucket[index].bridge.resolve(.superseded)
             }
             bucket.removeFirst(countToEvict)
             waiterCount = max(0, waiterCount - countToEvict)
@@ -1096,15 +1105,18 @@ final class AutovisorEventFeed {
         case .failed:
             return NTMSOrchestrator.AutovisorAttentionTrigger.failed.levelHolds(for: summary)
         case .paused:
-            if store.taskEngines[summary.id]?.pausedIterationLimit != nil { return true }
-            guard summary.status == .paused else { return false }
-            if summary.hasRoleAtAcceptanceGate {
-                return (readHydratedTask(summary.id, from: store).flatMap { store.autovisorPauseReason(of: $0) }) != nil
-            }
-            return true
+            return isPausedConditionHolding(for: summary, store: store)
         case .stuck:
             return activeStuckEpisodeStartByTaskID[summary.id] != nil
         }
+    }
+
+    private func isPausedConditionHolding(for summary: TaskSummary, store: NTMSOrchestrator) -> Bool {
+        if store.taskEngines[summary.id]?.pausedIterationLimit != nil { return true }
+        guard summary.status == .paused else { return false }
+        guard summary.hasRoleAtAcceptanceGate else { return true }
+        return readHydratedTask(summary.id, from: store)
+            .flatMap { store.autovisorPauseReason(of: $0) } != nil
     }
 
     /// The tasks whose standing conditions are read: top-level, not the built-in manager's, created
@@ -1434,10 +1446,10 @@ final class AutovisorEventFeed {
                 hasStepStamp = true
             }
         }
-        var errText: String?
+        var errorText: String?
         if let messages = failedStep?.messages {
-            for msg in messages.reversed() where msg.content.hasPrefix(StepExecution.llmErrorNotePrefix) {
-                errText = msg.content
+            for message in messages.reversed() where message.content.hasPrefix(StepExecution.llmErrorNotePrefix) {
+                errorText = message.content
                 break
             }
         }
@@ -1449,7 +1461,7 @@ final class AutovisorEventFeed {
                 kind: .failed,
                 title: task.title,
                 roleID: failedStep?.effectiveRoleID,
-                errorMessage: errText
+                errorMessage: errorText
             )
         )]
     }

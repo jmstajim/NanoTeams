@@ -882,9 +882,9 @@ final class AutovisorHandlerEnvelopeTests: XCTestCase {
 
         let json = await service.handleCreateManagedTask(title: "T", brief: "B", teamID: nil)
 
-        let err = try? Self.decodeError(json)
-        XCTAssertEqual(err?.code, "COMMAND_FAILED")
-        XCTAssertEqual(err?.message, "Concurrent managed-task cap reached.")
+        let error = try? Self.decodeError(json)
+        XCTAssertEqual(error?.code, "COMMAND_FAILED")
+        XCTAssertEqual(error?.message, "Concurrent managed-task cap reached.")
         XCTAssertTrue(json.contains("\"ok\":false"), "got: \(json)")
     }
 
@@ -1243,7 +1243,7 @@ final class AutovisorHandlerEnvelopeTests: XCTestCase {
     // Decoding DTOs — deliberately narrow so unrelated envelope fields can grow.
 
     private struct OKDTO: Decodable { let status: String; let message: String; let task_id: Int? }
-    private struct ErrDTO: Decodable { let code: String; let message: String }
+    private struct ErrorDTO: Decodable { let code: String; let message: String }
     private struct TaskRowDTO: Decodable {
         let id: Int
         let title: String
@@ -1272,8 +1272,8 @@ final class AutovisorHandlerEnvelopeTests: XCTestCase {
         return try JSONDecoder().decode(Envelope.self, from: Data(json.utf8)).data
     }
 
-    private static func decodeError(_ json: String) throws -> ErrDTO {
-        struct Envelope: Decodable { let error: ErrDTO }
+    private static func decodeError(_ json: String) throws -> ErrorDTO {
+        struct Envelope: Decodable { let error: ErrorDTO }
         return try JSONDecoder().decode(Envelope.self, from: Data(json.utf8)).error
     }
 

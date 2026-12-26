@@ -59,8 +59,8 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
             // Without the typed throw, the executor would silently filter every
             // candidate to false and return zero matches with no signal. The
             // human Supervisor would just see an empty result.
-            guard let searchErr = err as? SearchExecutorError,
-                  case .invalidFileGlob(let pattern, _) = searchErr
+            guard let searchError = err as? SearchExecutorError,
+                  case .invalidFileGlob(let pattern, _) = searchError
             else {
                 XCTFail("expected SearchExecutorError.invalidFileGlob, got \(err)")
                 return
@@ -70,7 +70,7 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
             // `search_error` field — assert the model sees corrective glob
             // vocabulary, not the raw compile detail.
             XCTAssertEqual(
-                searchErr.errorDescription,
+                searchError.errorDescription,
                 "file_glob '\(CompiledGlob._testUncompilableGlobSentinel)' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b})."
             )
         }
@@ -83,16 +83,16 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
     /// compile: …"), which taught weaker models nothing (globs aren't regex to
     /// them) and drove self-correction loops. Playbook §1 (corrective errors).
     func testInvalidFileGlob_errorDescription_isCorrectiveGlobWording() {
-        let desc = SearchExecutorError
+        let description = SearchExecutorError
             .invalidFileGlob(pattern: "[bad", message: "raw regex detail")
             .errorDescription
         XCTAssertEqual(
-            desc,
+            description,
             "file_glob '[bad' is not a valid glob — check for unclosed braces or brackets (supports *, ?, [abc], {a,b}).")
         // Corner: neither the regex-leaking phrasing nor the raw compile detail
         // may reach the model.
-        XCTAssertFalse(desc?.contains("did not compile") ?? true)
-        XCTAssertFalse(desc?.contains("raw regex detail") ?? true)
+        XCTAssertFalse(description?.contains("did not compile") ?? true)
+        XCTAssertFalse(description?.contains("raw regex detail") ?? true)
     }
 
     // MARK: - Empty input
@@ -261,8 +261,8 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
                 internalDir: internalDir
             ))
         ) { err in
-            guard let searchErr = err as? SearchExecutorError,
-                  case .invalidFileGlob = searchErr
+            guard let searchError = err as? SearchExecutorError,
+                  case .invalidFileGlob = searchError
             else {
                 XCTFail("expected SearchExecutorError.invalidFileGlob, got \(err)")
                 return
@@ -363,15 +363,15 @@ final class SearchExecutorEdgeCasesTests: XCTestCase {
                 internalDir: internalDir
             ))
         ) { err in
-            guard let searchErr = err as? SearchExecutorError,
-                  case .pathsNotFound(let missing) = searchErr
+            guard let searchError = err as? SearchExecutorError,
+                  case .pathsNotFound(let missing) = searchError
             else {
                 XCTFail("expected SearchExecutorError.pathsNotFound, got \(err)")
                 return
             }
             XCTAssertEqual(missing, ["doesnotexist"])
             XCTAssertEqual(
-                searchErr.errorDescription,
+                searchError.errorDescription,
                 "Path not found: doesnotexist. Check the path spelling, or omit paths to search the work folder.")
         }
     }

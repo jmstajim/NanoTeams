@@ -995,10 +995,10 @@ final class QueuedSupervisorInjectionGateCoverageTests: XCTestCase {
             return XCTFail("The tool loop no longer injects queued Supervisor messages")
         }
         // Look back a bounded window so the pin survives reflowing but not removal.
-        let lookbackStart = source.index(
+        let windowStart = source.index(
             callSite.lowerBound, offsetBy: -400, limitedBy: iterationStart.upperBound)
             ?? iterationStart.upperBound
-        let preceding = String(source[lookbackStart..<callSite.lowerBound])
+        let preceding = String(source[windowStart..<callSite.lowerBound])
         XCTAssertTrue(
             preceding.contains("isExecutionLive"),
             "The injection call site must be gated on isExecutionLive — the function itself "

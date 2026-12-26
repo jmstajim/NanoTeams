@@ -142,32 +142,28 @@ nonisolated struct EmbeddingConfig: Sendable, Codable, Equatable {
     /// prefix is needed there.
     var queryPrefix: String { Self.prefixes(for: modelName).query }
 
+    private static let emptyPrefixesModels = ["bge-m3", "bge-large", "bge-base", "granite-embedding"]
+
     private static func prefixes(for modelName: String) -> (document: String, query: String) {
         let lower = modelName.lowercased()
         if lower.contains("nomic-embed") {
             return ("search_document: ", "search_query: ")
         }
         if lower.contains("mxbai-embed") {
-            // Mixedbread mxbai-embed — query-only prompt, no document prefix.
-            // Source: https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1
             return ("", "Represent this sentence for searching relevant passages: ")
         }
-        if lower.contains("multilingual-e5") || lower.hasPrefix("e5-") || lower.contains("/e5-") {
-            // intfloat/e5-* family — symmetric "query: " / "passage: ".
+        if isE5EmbeddingModel(lower) {
             return ("passage: ", "query: ")
         }
-        if lower.contains("bge-m3") || lower.contains("bge-large") || lower.contains("bge-base") {
-            // BAAI bge-* — no prefixes.
+        if emptyPrefixesModels.contains(where: { lower.contains($0) }) {
             return ("", "")
         }
-        if lower.contains("granite-embedding") {
-            // IBM granite-embedding-* — symmetric sentence-transformer,
-            // multilingual variants included. No prompt template.
-            return ("", "")
-        }
-        // Unknown model: assume nomic-style. Safe default for LM Studio
-        // since nomic-embed-text-v1.5 is the most common preset.
+        // Unknown model: assume nomic-style default for LM Studio.
         return ("search_document: ", "search_query: ")
+    }
+
+    private static func isE5EmbeddingModel(_ lowerName: String) -> Bool {
+        lowerName.contains("multilingual-e5") || lowerName.hasPrefix("e5-") || lowerName.contains("/e5-")
     }
 }
 
@@ -231,21 +227,22 @@ enum EmbeddingClientError: LocalizedError, Equatable {
         case .timeout:
             return "Embedding request timed out."
         case .httpError(let status, let message):
-            // 401 / 403: route through the auth classifier so the user sees
-            // the actionable "add your API token" message instead of the raw
-            // LM Studio JSON envelope. Mirrors `LLMClientError.errorDescription`.
-            if LLMAuthErrorClassifier.isAuthFailure(status: status) {
-                return LLMAuthErrorClassifier.message(forStatus: status, body: message)
-            }
-            if let message, !message.isEmpty {
-                return "Embedding HTTP \(status): \(message.prefix(160))"
-            }
-            return "Embedding HTTP \(status)."
+            return Self.httpErrorDescription(status: status, message: message)
         case .transportError(let detail):
             return "Embedding transport error: \(detail.prefix(160))"
         case .serverUnreachable(let detail):
             return "Could not connect to the embedding server: \(detail.prefix(160))"
         }
+    }
+
+    private static func httpErrorDescription(status: Int, message: String?) -> String {
+        if LLMAuthErrorClassifier.isAuthFailure(status: status) {
+            return LLMAuthErrorClassifier.message(forStatus: status, body: message)
+        }
+        if let message, !message.isEmpty {
+            return "Embedding HTTP \(status): \(message.prefix(160))"
+        }
+        return "Embedding HTTP \(status)."
     }
 
     /// Canonical string used as `expansion_error` reason in the `expand`

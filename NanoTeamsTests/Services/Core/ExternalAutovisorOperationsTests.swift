@@ -163,7 +163,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         // WorkFolderLifecycle, a call carrying folder A's folder_id after switching to folder B
         // could either fail with a generic stub or act on folder B's task #1.
         let folderAID = try await openReadyExternalFolder(tempDir)
-        let createResA = await sut.executeExternalAutovisorTool(
+        let createResultA = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderAID,
@@ -172,8 +172,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(createResA.isError, createResA.outputJSON)
-        let dataA = try XCTUnwrap((try parseJSONObject(createResA.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(createResultA.isError, createResultA.outputJSON)
+        let dataA = try XCTUnwrap((try parseJSONObject(createResultA.outputJSON))["data"] as? [String: Any])
         let taskAID = try XCTUnwrap(dataA["task_id"] as? Int)
 
         let secondDir = FileManager.default.temporaryDirectory
@@ -184,7 +184,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let folderBID = try await openReadyExternalFolder(secondDir)
         XCTAssertNotEqual(folderAID, folderBID)
 
-        let createResB = await sut.executeExternalAutovisorTool(
+        let createResultB = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderBID,
@@ -193,8 +193,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(createResB.isError, createResB.outputJSON)
-        let dataB = try XCTUnwrap((try parseJSONObject(createResB.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(createResultB.isError, createResultB.outputJSON)
+        let dataB = try XCTUnwrap((try parseJSONObject(createResultB.outputJSON))["data"] as? [String: Any])
         let taskBID = try XCTUnwrap(dataB["task_id"] as? Int)
         XCTAssertEqual(taskAID, taskBID, "Both folders assign sequential task ID 1")
 
@@ -244,7 +244,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         ]
 
         for badPath in invalidPaths {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.createManagedTask,
                 args: [
                     "folder_id": folderID,
@@ -254,7 +254,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 ],
                 agent: agentA
             )
-            XCTAssertTrue(res.isError, "Expected failure for attachment path \(badPath)")
+            XCTAssertTrue(result.isError, "Expected failure for attachment path \(badPath)")
             XCTAssertNil(sut.lastErrorMessage, "External tool refusal must never leave a UI error banner")
         }
 
@@ -263,7 +263,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertTrue(tasksAfterFailed.isEmpty, "Failed attachment validation must not create a task or leak a slot")
 
         // Valid in-folder attachment succeeds and attaches to the created task.
-        let okRes = await sut.executeExternalAutovisorTool(
+        let okResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -273,8 +273,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(okRes.isError, okRes.outputJSON)
-        let okData = try XCTUnwrap((try parseJSONObject(okRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(okResult.isError, okResult.outputJSON)
+        let okData = try XCTUnwrap((try parseJSONObject(okResult.outputJSON))["data"] as? [String: Any])
         let createdID = try XCTUnwrap(okData["task_id"] as? Int)
         XCTAssertEqual(sut.loadedTask(createdID)?.attachmentPaths, ["README.md"])
     }
@@ -287,7 +287,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         // consuming a second creation slot; pre-commit cancellation must roll back the slot.
         let folderID = try await openReadyExternalFolder()
 
-        let cancelledRes = await sut.executeExternalAutovisorTool(
+        let cancelledResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -298,7 +298,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA,
             isCancelled: { true }
         )
-        XCTAssertTrue(cancelledRes.isError)
+        XCTAssertTrue(cancelledResult.isError)
         XCTAssertEqual(
             sut.autovisorCreationLedger.externalWindowCount(for: agentA.id, windowMinutes: 15),
             0,
@@ -389,32 +389,32 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // Agent A cannot control, message, schedule, read result, read artifact, or read log of Human or Agent B tasks.
         for foreignID in [humanTaskID, agentBTaskID] {
-            let controlRes = await sut.executeExternalAutovisorTool(
+            let controlResult = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.controlTask,
                 args: ["folder_id": folderID, "task_id": foreignID, "action": "stop"],
                 agent: agentA
             )
-            XCTAssertTrue(controlRes.isError)
-            XCTAssertTrue(controlRes.outputJSON.contains("not created by this agent"), controlRes.outputJSON)
+            XCTAssertTrue(controlResult.isError)
+            XCTAssertTrue(controlResult.outputJSON.contains("not created by this agent"), controlResult.outputJSON)
             XCTAssertNil(sut.lastErrorMessage)
 
-            let resultRes = await sut.executeExternalAutovisorTool(
+            let resultResponse = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.taskResult,
                 args: ["folder_id": folderID, "task_id": foreignID],
                 agent: agentA
             )
-            XCTAssertTrue(resultRes.isError)
-            XCTAssertTrue(resultRes.outputJSON.contains("not created by this agent"), resultRes.outputJSON)
+            XCTAssertTrue(resultResponse.isError)
+            XCTAssertTrue(resultResponse.outputJSON.contains("not created by this agent"), resultResponse.outputJSON)
         }
 
         // Delegation child is hidden from list_tasks and rejected in task_status.
-        let listRes = await sut.executeExternalAutovisorTool(
+        let listResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTasks,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(listRes.isError, listRes.outputJSON)
-        let listData = try XCTUnwrap((try parseJSONObject(listRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(listResult.isError, listResult.outputJSON)
+        let listData = try XCTUnwrap((try parseJSONObject(listResult.outputJSON))["data"] as? [String: Any])
         XCTAssertEqual(listData["folder_id"] as? String, folderID)
         let rows = try XCTUnwrap(listData["tasks"] as? [[String: Any]])
         let listedIDs = rows.compactMap { $0["id"] as? Int }
@@ -515,16 +515,16 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             task.runs = [Run(id: 0, steps: [step], roleStatuses: [roleID: .done], teamID: team.id)]
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskResult,
             args: ["folder_id": folderID, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(res.isError, res.outputJSON)
+        XCTAssertFalse(result.isError, result.outputJSON)
 
-        let indexRange = try XCTUnwrap(res.outputJSON.range(of: "\"index\""))
-        let deliverablesRange = try XCTUnwrap(res.outputJSON.range(of: "\"deliverables\""))
-        let changedFilesRange = try XCTUnwrap(res.outputJSON.range(of: "\"changed_files\""))
+        let indexRange = try XCTUnwrap(result.outputJSON.range(of: "\"index\""))
+        let deliverablesRange = try XCTUnwrap(result.outputJSON.range(of: "\"deliverables\""))
+        let changedFilesRange = try XCTUnwrap(result.outputJSON.range(of: "\"changed_files\""))
         XCTAssertLessThan(
             indexRange.lowerBound,
             deliverablesRange.lowerBound,
@@ -536,7 +536,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             "`deliverables` must precede `changed_files`"
         )
 
-        let root = try parseJSONObject(res.outputJSON)
+        let root = try parseJSONObject(result.outputJSON)
         let data = try XCTUnwrap(root["data"] as? [String: Any])
         let indexRows = try XCTUnwrap(data["index"] as? [[String: Any]])
         XCTAssertFalse(indexRows.isEmpty)
@@ -604,30 +604,30 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         }
 
         for badName in ["Escaped Artifact", "Traversal Artifact"] {
-            let escapedRes = await sut.executeExternalAutovisorTool(
+            let escapedResult = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.readArtifact,
                 args: ["folder_id": folderID, "task_id": taskID, "name": badName],
                 agent: agentA
             )
-            XCTAssertTrue(escapedRes.isError, "Expected rejection for \(badName)")
+            XCTAssertTrue(escapedResult.isError, "Expected rejection for \(badName)")
             XCTAssertNil(sut.lastErrorMessage)
         }
 
-        let binRes = await sut.executeExternalAutovisorTool(
+        let binResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.readArtifact,
             args: ["folder_id": folderID, "task_id": taskID, "name": "Compiled Binary"],
             agent: agentA
         )
-        XCTAssertTrue(binRes.isError)
-        XCTAssertTrue(binRes.outputJSON.contains("artifact_compiled_binary.bin"), binRes.outputJSON)
+        XCTAssertTrue(binResult.isError)
+        XCTAssertTrue(binResult.outputJSON.contains("artifact_compiled_binary.bin"), binResult.outputJSON)
 
-        let okRes = await sut.executeExternalAutovisorTool(
+        let okResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.readArtifact,
             args: ["folder_id": folderID, "task_id": taskID, "name": "Design Spec"],
             agent: agentA
         )
-        XCTAssertFalse(okRes.isError, okRes.outputJSON)
-        let okData = try XCTUnwrap((try parseJSONObject(okRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(okResult.isError, okResult.outputJSON)
+        let okData = try XCTUnwrap((try parseJSONObject(okResult.outputJSON))["data"] as? [String: Any])
         XCTAssertEqual(okData["content"] as? String, "Clean markdown spec")
         XCTAssertTrue((okData["path"] as? String)?.hasPrefix("/") == true)
     }
@@ -650,11 +650,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
         _ = await sut.mutateTask(taskID: taskID) { task in
             var messages: [StepMessage] = []
-            for idx in 0..<5 {
+            for index in 0..<5 {
                 messages.append(StepMessage(
-                    createdAt: baseDate.addingTimeInterval(Double(idx)),
+                    createdAt: baseDate.addingTimeInterval(Double(index)),
                     role: .softwareEngineer,
-                    content: idx == 2 ? longText : "Message #\(idx)"
+                    content: index == 2 ? longText : "Message #\(index)"
                 ))
             }
             let step = StepExecution(
@@ -674,13 +674,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         while true {
             var args: [String: Any] = ["folder_id": folderID, "task_id": taskID, "limit": 2]
             if let cursor { args["before"] = cursor }
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.taskLog,
                 args: args,
                 agent: agentA
             )
-            XCTAssertFalse(res.isError, res.outputJSON)
-            let data = try XCTUnwrap((try parseJSONObject(res.outputJSON))["data"] as? [String: Any])
+            XCTAssertFalse(result.isError, result.outputJSON)
+            let data = try XCTUnwrap((try parseJSONObject(result.outputJSON))["data"] as? [String: Any])
             let pageMessages = try XCTUnwrap(data["messages"] as? [[String: Any]])
             let texts = pageMessages.compactMap { $0["text"] as? String }
             collected.insert(contentsOf: texts, at: 0)
@@ -751,13 +751,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         // and `answer_task_question` with `role_id` must record `StepExecution.supervisorAnswerAuthor`.
         let folderID = try await openReadyExternalFolder()
 
-        let teamsRes = await sut.executeExternalAutovisorTool(
+        let teamsResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTeams,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(teamsRes.isError, teamsRes.outputJSON)
-        let teamsData = try XCTUnwrap((try parseJSONObject(teamsRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(teamsResult.isError, teamsResult.outputJSON)
+        let teamsData = try XCTUnwrap((try parseJSONObject(teamsResult.outputJSON))["data"] as? [String: Any])
         let teams = try XCTUnwrap(teamsData["teams"] as? [[String: Any]])
         XCTAssertFalse(teams.isEmpty)
         let firstRoles = try XCTUnwrap(teams.first?["roles"] as? [[String: Any]])
@@ -796,7 +796,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["architect": .working])]
         }
 
-        let answerRes = await sut.executeExternalAutovisorTool(
+        let answerResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.answerTaskQuestion,
             args: [
                 "folder_id": folderID,
@@ -806,7 +806,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(answerRes.isError, answerRes.outputJSON)
+        XCTAssertFalse(answerResult.isError, answerResult.outputJSON)
         let answeredStep = try XCTUnwrap(sut.loadedTask(taskID)?.runs.last?.steps.first)
         XCTAssertEqual(answeredStep.supervisorAnswer, "Use SQLite.")
         XCTAssertEqual(answeredStep.supervisorAnswerAuthor, "Claude Code")
@@ -933,7 +933,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 createdAt: now,
                 updatedAt: now
             )
-            let changeReq = ChangeRequest(
+            let changeRequest = ChangeRequest(
                 createdAt: now,
                 requestingRoleID: roleA.id,
                 targetRoleID: roleB.id,
@@ -948,7 +948,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                     updatedAt: now,
                     steps: [stepA, stepB, stepC],
                     meetings: [meeting],
-                    changeRequests: [changeReq],
+                    changeRequests: [changeRequest],
                     consultationChats: [roleA.id: consultChat],
                     roleStatuses: [roleA.id: .working, roleB.id: .needsAcceptance],
                     teamID: team.id
@@ -959,24 +959,24 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         sut.autovisorEventFeed.recordStuckTasks([taskID], now: now)
 
         // 1. task_status on rich task
-        let statusRes = await sut.executeExternalAutovisorTool(
+        let statusResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus,
             args: ["folder_id": folderID, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(statusRes.isError, statusRes.outputJSON)
-        let statusData = try XCTUnwrap((try parseJSONObject(statusRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(statusResult.isError, statusResult.outputJSON)
+        let statusData = try XCTUnwrap((try parseJSONObject(statusResult.outputJSON))["data"] as? [String: Any])
         XCTAssertNotNil(statusData[" pending_question".trimmingCharacters(in: .whitespaces)])
         XCTAssertEqual(statusData["last_error"] as? String, "LLM error: recoverable warning")
 
         // 2. task_log without role filter (includes meetings, decisions, consultations, changeRequests, toolCalls, answers)
-        let logAllRes = await sut.executeExternalAutovisorTool(
+        let logAllResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskLog,
             args: ["folder_id": folderID, "task_id": taskID, "limit": 100],
             agent: agentA
         )
-        XCTAssertFalse(logAllRes.isError, logAllRes.outputJSON)
-        let logAllData = try XCTUnwrap((try parseJSONObject(logAllRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(logAllResult.isError, logAllResult.outputJSON)
+        let logAllData = try XCTUnwrap((try parseJSONObject(logAllResult.outputJSON))["data"] as? [String: Any])
         let logMessages = try XCTUnwrap(logAllData["messages"] as? [[String: Any]])
         let kinds = Set(logMessages.compactMap { $0["kind"] as? String })
         XCTAssertTrue(kinds.contains("message"))
@@ -991,13 +991,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         // 3. task_log filtered by role_id: that role's messages, tool calls, question and the
         // answer it received — and nothing of another step, a meeting, a consultation or a
         // change request.
-        let logRoleRes = await sut.executeExternalAutovisorTool(
+        let logRoleResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskLog,
             args: ["folder_id": folderID, "task_id": taskID, "role_id": roleA.id],
             agent: agentA
         )
-        XCTAssertFalse(logRoleRes.isError, logRoleRes.outputJSON)
-        let logRoleData = try XCTUnwrap((try parseJSONObject(logRoleRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(logRoleResult.isError, logRoleResult.outputJSON)
+        let logRoleData = try XCTUnwrap((try parseJSONObject(logRoleResult.outputJSON))["data"] as? [String: Any])
         let roleEntries = try XCTUnwrap(logRoleData["messages"] as? [[String: Any]])
         XCTAssertEqual(Set(roleEntries.compactMap { $0["kind"] as? String }), ["message", "question", "tool_call", "answer"])
         XCTAssertEqual(roleEntries.filter { $0["kind"] as? String == "message" }.count, 12)
@@ -1009,13 +1009,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // 4. task_result keeps the ten most recent messages across the run's steps, and counts a
         // file written twice once.
-        let resultRes = await sut.executeExternalAutovisorTool(
+        let resultResponse = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskResult,
             args: ["folder_id": folderID, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(resultRes.isError, resultRes.outputJSON)
-        let resultData = try XCTUnwrap((try parseJSONObject(resultRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(resultResponse.isError, resultResponse.outputJSON)
+        let resultData = try XCTUnwrap((try parseJSONObject(resultResponse.outputJSON))["data"] as? [String: Any])
         let changedFiles = try XCTUnwrap(resultData["changed_files"] as? [[String: Any]])
         XCTAssertEqual(changedFiles.first?["path"] as? String, "src/db.swift")
         XCTAssertEqual(changedFiles.first?["count"] as? Int, 2)
@@ -1032,13 +1032,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // 5. read_artifact by role_id reads that role's artifact, and finds none under a role that
         // produced none; a blank name is refused.
-        let readByRoleRes = await sut.executeExternalAutovisorTool(
+        let readByRoleResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.readArtifact,
             args: ["folder_id": folderID, "task_id": taskID, "name": "Design Doc", "role_id": roleA.id],
             agent: agentA
         )
-        XCTAssertFalse(readByRoleRes.isError, readByRoleRes.outputJSON)
-        let readByRoleData = try XCTUnwrap((try parseJSONObject(readByRoleRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(readByRoleResult.isError, readByRoleResult.outputJSON)
+        let readByRoleData = try XCTUnwrap((try parseJSONObject(readByRoleResult.outputJSON))["data"] as? [String: Any])
         XCTAssertEqual(readByRoleData["name"] as? String, "Design Doc")
         XCTAssertEqual(readByRoleData["role_id"] as? String, roleA.id)
         XCTAssertEqual(readByRoleData["task_id"] as? Int, taskID)
@@ -1088,13 +1088,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertTrue(waitBadTimeout.isError)
 
         // 7. list_tasks lists the agent's task as its own; a folder_id that is no folder is refused.
-        let listRes = await sut.executeExternalAutovisorTool(
+        let listResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTasks,
             args: ["folder_id": folderID],
             agent: agentA
         )
-        XCTAssertFalse(listRes.isError, listRes.outputJSON)
-        let listData = try XCTUnwrap((try parseJSONObject(listRes.outputJSON))["data"] as? [String: Any])
+        XCTAssertFalse(listResult.isError, listResult.outputJSON)
+        let listData = try XCTUnwrap((try parseJSONObject(listResult.outputJSON))["data"] as? [String: Any])
         XCTAssertEqual(listData["folder_id"] as? String, folderID)
         let listedRows = try XCTUnwrap(listData["tasks"] as? [[String: Any]])
         let listedRow = try XCTUnwrap(listedRows.first { $0["id"] as? Int == taskID })
@@ -1128,12 +1128,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": taskID, "clear": true],
         ]
         for args in validSchedules {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.scheduleTask,
                 args: args,
                 agent: agentA
             )
-            XCTAssertFalse(res.isError, "Expected schedule_task to succeed for \(args): \(res.outputJSON)")
+            XCTAssertFalse(result.isError, "Expected schedule_task to succeed for \(args): \(result.outputJSON)")
         }
 
         // Strict rejection: repeat_every_minutes: 0 must be rejected with INVALID_ARGS
@@ -1144,8 +1144,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         XCTAssertTrue(clearZeroSchedule.isError, "repeat_every_minutes: 0 must be rejected as INVALID_ARGS")
         let clearZeroEnv = try parseJSONObject(clearZeroSchedule.outputJSON)
-        let clearZeroErr = try XCTUnwrap(clearZeroEnv["error"] as? [String: Any])
-        XCTAssertEqual(clearZeroErr["code"] as? String, "INVALID_ARGS")
+        let clearZeroError = try XCTUnwrap(clearZeroEnv["error"] as? [String: Any])
+        XCTAssertEqual(clearZeroError["code"] as? String, "INVALID_ARGS")
 
         // Invalid schedule inputs
         let invalidSchedules: [[String: Any]] = [
@@ -1162,12 +1162,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": taskID, "run_once_at": "not-a-date"],
         ]
         for args in invalidSchedules {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.scheduleTask,
                 args: args,
                 agent: agentA
             )
-            XCTAssertTrue(res.isError, "Expected schedule_task to fail for \(args)")
+            XCTAssertTrue(result.isError, "Expected schedule_task to fail for \(args)")
         }
 
         // create_managed_task invalid args, explicit team_id, limit rejection, and pre-commit cancellation
@@ -1180,12 +1180,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "title": "T", "brief": "B", "attachments": [123]],
             ["folder_id": folderID, "title": "T", "brief": "B", "attachments": ["missing-file.txt"]],
         ] {
-            let badRes = await sut.executeExternalAutovisorTool(
+            let badResult = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.createManagedTask,
                 args: badCreateArgs,
                 agent: agentA
             )
-            XCTAssertTrue(badRes.isError)
+            XCTAssertTrue(badResult.isError)
         }
 
         await sut.mutateWorkFolder { folder in
@@ -1206,12 +1206,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         await sut.mutateWorkFolder { folder in
             folder.settings.autovisorTuning.maxConcurrentManagedTasks = 1
         }
-        let runningLimitRes = await sut.executeExternalAutovisorTool(
+        let runningLimitResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "RunLimit", "brief": "B"],
             agent: agentA
         )
-        XCTAssertTrue(runningLimitRes.isError)
+        XCTAssertTrue(runningLimitResult.isError)
 
         await sut.mutateWorkFolder { folder in
             folder.settings.autovisorTuning.maxConcurrentManagedTasks = 10
@@ -1221,12 +1221,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             args: ["folder_id": folderID, "title": "Open3", "brief": "B"],
             agent: agentA
         )
-        let limitRes = await sut.executeExternalAutovisorTool(
+        let limitResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Open4", "brief": "B"],
             agent: agentA
         )
-        XCTAssertTrue(limitRes.isError)
+        XCTAssertTrue(limitResult.isError)
 
         // Close taskID so subsequent create_managed_task cancellation check can reserve a slot
         _ = await sut.closeTask(taskID: taskID)
@@ -1263,13 +1263,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let nextID = try AtomicJSONStore().read(TasksIndex.self, from: paths.tasksIndexJSON).nextTaskID
         let blockedTaskDir = paths.internalTaskDir(taskID: nextID)
         try Data("x".utf8).write(to: blockedTaskDir)
-        let notCreatedRes = await sut.executeExternalAutovisorTool(
+        let notCreatedResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "DiskFail", "brief": "B"],
             agent: agentA
         )
         try FileManager.default.removeItem(at: blockedTaskDir)
-        XCTAssertTrue(notCreatedRes.isError, notCreatedRes.outputJSON)
+        XCTAssertTrue(notCreatedResult.isError, notCreatedResult.outputJSON)
 
         let autoTaskID = try XCTUnwrap(sut.autovisorTaskID)
 
@@ -1280,12 +1280,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": taskID, "action": "invalid_action"],
             ["folder_id": folderID, "task_id": taskID, "action": "pause"],
         ] {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.controlTask,
                 args: badControlArgs,
                 agent: agentA
             )
-            XCTAssertTrue(res.isError)
+            XCTAssertTrue(result.isError)
         }
 
         let badScheduleAutoTask = await sut.executeExternalAutovisorTool(
@@ -1305,12 +1305,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ["folder_id": folderID, "task_id": autoTaskID],
             ["folder_id": folderID, "task_id": 99999],
         ] {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.taskStatus,
                 args: badStatusArgs,
                 agent: agentA
             )
-            XCTAssertTrue(res.isError)
+            XCTAssertTrue(result.isError)
         }
 
         let badReadArtAutoTask = await sut.executeExternalAutovisorTool(
@@ -1399,9 +1399,9 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             (ExternalAutovisorToolNames.scheduleTask, ["folder_id": folderID, "task_id": taskID, "clear": true]),
         ]
         for (tool, toolArgs) in ownArguments {
-            let disabledRes = await sut.executeExternalAutovisorTool(name: tool, args: toolArgs, agent: agentA)
-            XCTAssertTrue(disabledRes.isError, "\(tool): \(disabledRes.outputJSON)")
-            let disabledError = try XCTUnwrap((try parseJSONObject(disabledRes.outputJSON))["error"] as? [String: Any])
+            let disabledResult = await sut.executeExternalAutovisorTool(name: tool, args: toolArgs, agent: agentA)
+            XCTAssertTrue(disabledResult.isError, "\(tool): \(disabledResult.outputJSON)")
+            let disabledError = try XCTUnwrap((try parseJSONObject(disabledResult.outputJSON))["error"] as? [String: Any])
             XCTAssertEqual(disabledError["message"] as? String, readinessRefusal, "\(tool) is refused by the gate")
         }
 
@@ -1511,12 +1511,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertEqual(NTMSOrchestrator.scheduleApplication(for: .clear), .setInterval(minutes: 0))
 
         guard case .success(let every30) = NTMSOrchestrator.parseFlatSchedule(
-            from: ["repeat_every_minutes": 30], allowClearFlag: true
+            from: ["repeat_every_minutes": 30], allowsClear: true
         ) else { return XCTFail("premise: repeat_every_minutes parses") }
         XCTAssertEqual(NTMSOrchestrator.scheduleApplication(for: every30), .setInterval(minutes: 30))
 
         guard case .success(let daily) = NTMSOrchestrator.parseFlatSchedule(
-            from: ["repeat_daily_at": "01:30"], allowClearFlag: true
+            from: ["repeat_daily_at": "01:30"], allowsClear: true
         ), case .set(let recurrence) = daily else { return XCTFail("premise: repeat_daily_at parses") }
         XCTAssertEqual(NTMSOrchestrator.scheduleApplication(for: daily), .setRecurrence(recurrence))
     }
@@ -1702,7 +1702,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         cal.timeZone = TimeZone.current
 
         for mapping in expectedCalendarMapping {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.scheduleTask,
                 args: [
                     "folder_id": folderID,
@@ -1712,7 +1712,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 ],
                 agent: agentA
             )
-            XCTAssertFalse(res.isError, "schedule_task failed for ISO weekday \(mapping.iso) (\(mapping.dayName)): \(res.outputJSON)")
+            XCTAssertFalse(result.isError, "schedule_task failed for ISO weekday \(mapping.iso) (\(mapping.dayName)): \(result.outputJSON)")
 
             await sut.ensureTaskLoaded(taskID)
             let task = try XCTUnwrap(sut.loadedTask(taskID))
@@ -1756,13 +1756,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         ]
 
         for args in conflictingArgSets {
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.scheduleTask,
                 args: args,
                 agent: agentA
             )
-            XCTAssertTrue(res.isError, "Expected conflict error for \(args)")
-            let env = try parseJSONObject(res.outputJSON)
+            XCTAssertTrue(result.isError, "Expected conflict error for \(args)")
+            let env = try parseJSONObject(result.outputJSON)
             let error = try XCTUnwrap(env["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? String, "INVALID_ARGS", "Expected INVALID_ARGS for \(args)")
         }
@@ -1778,7 +1778,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -1788,8 +1788,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA
         )
 
-        XCTAssertTrue(res.isError, "Expected error when repeat_weekdays passed without repeat_daily_at")
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertTrue(result.isError, "Expected error when repeat_weekdays passed without repeat_daily_at")
+        let env = try parseJSONObject(result.outputJSON)
         let error = try XCTUnwrap(env["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
     }
@@ -1805,7 +1805,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let taskID = try XCTUnwrap(created)
 
         let pastISO = "2020-01-01T22:00:00Z"
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -1815,8 +1815,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA
         )
 
-        XCTAssertTrue(res.isError, "Expected past run_once_at to be rejected")
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertTrue(result.isError, "Expected past run_once_at to be rejected")
+        let env = try parseJSONObject(result.outputJSON)
         let error = try XCTUnwrap(env["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
     }
@@ -1843,7 +1843,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertTrue(mutated)
 
         // Set timeout to 300 seconds (greater than elapsed 100s)
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -1854,8 +1854,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA
         )
 
-        XCTAssertFalse(res.isError, "set_timeout failed: \(res.outputJSON)")
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertFalse(result.isError, "set_timeout failed: \(result.outputJSON)")
+        let env = try parseJSONObject(result.outputJSON)
         let data = try XCTUnwrap(env["data"] as? [String: Any])
 
         let timeoutPayload = (data["timeout"] as? [String: Any]) ?? data
@@ -1871,7 +1871,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertNotNil(taskAfter.runs.last?.timedOutAt, "Run.timedOutAt MUST NOT be cleared when new timeout > elapsed")
 
         // Resuming the task now should succeed without immediate timed_out re-pause
-        let resumeRes = await sut.executeExternalAutovisorTool(
+        let resumeResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -1880,7 +1880,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(resumeRes.isError, "resume failed after resetting timeout: \(resumeRes.outputJSON)")
+        XCTAssertFalse(resumeResult.isError, "resume failed after resetting timeout: \(resumeResult.outputJSON)")
     }
 
     func testControlTask_setTimeout_rejectsNegativeTimeout() async throws {
@@ -1893,7 +1893,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -1904,8 +1904,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA
         )
 
-        XCTAssertTrue(res.isError, "Expected negative timeout to be rejected")
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertTrue(result.isError, "Expected negative timeout to be rejected")
+        let env = try parseJSONObject(result.outputJSON)
         let error = try XCTUnwrap(env["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
     }
@@ -1920,25 +1920,25 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        for invalidVal in ["invalid", "600s"] {
-            let res = await sut.executeExternalAutovisorTool(
+        for invalidValue in ["invalid", "600s"] {
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.controlTask,
                 args: [
                     "folder_id": folderID,
                     "task_id": taskID,
                     "action": "set_timeout",
-                    "timeout_seconds": invalidVal
+                    "timeout_seconds": invalidValue
                 ],
                 agent: agentA
             )
 
-            XCTAssertTrue(res.isError, "Expected unparseable timeout '\(invalidVal)' to be rejected")
-            let env = try parseJSONObject(res.outputJSON)
+            XCTAssertTrue(result.isError, "Expected unparseable timeout '\(invalidValue)' to be rejected")
+            let env = try parseJSONObject(result.outputJSON)
             XCTAssertEqual(env["ok"] as? Bool, false)
             let error = try XCTUnwrap(env["error"] as? [String: Any])
             XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
             let message = try XCTUnwrap(error["message"] as? String)
-            XCTAssertTrue(message.contains(invalidVal), "Refusal should echo invalid value '\(invalidVal)': \(message)")
+            XCTAssertTrue(message.contains(invalidValue), "Refusal should echo invalid value '\(invalidValue)': \(message)")
         }
     }
 
@@ -1981,14 +1981,14 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             now: { t0.addingTimeInterval(35) }
         )
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
 
-        XCTAssertFalse(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertFalse(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
         let data = try XCTUnwrap(env["data"] as? [String: Any])
         let llm = try XCTUnwrap(data["llm"] as? [String: Any])
 
@@ -2004,7 +2004,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             return LLMReachabilityStatus(reachable: false, checkedAt: Date())
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -2014,8 +2014,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             agent: agentA
         )
 
-        XCTAssertFalse(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertFalse(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
         let meta = try XCTUnwrap(env["meta"] as? [String: Any])
         let warnings = try XCTUnwrap(meta["warnings"] as? [String])
         XCTAssertFalse(warnings.isEmpty, "meta.warnings must contain a warning when LLM is unreachable")
@@ -2042,13 +2042,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         for (mode, expectedWire) in bashModeCases {
             sut.configuration.bashMode = mode
 
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.folderStatus,
                 args: [:],
                 agent: agentA
             )
-            XCTAssertFalse(res.isError)
-            let data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+            XCTAssertFalse(result.isError)
+            let data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
             let approvals = try XCTUnwrap(data["approvals"] as? [String: Any])
             let bash = try XCTUnwrap(approvals["bash"] as? [String: Any])
             XCTAssertEqual(bash["mode"] as? String, expectedWire,
@@ -2066,13 +2066,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         for (mode, expectedWire) in cuModeCases {
             sut.configuration.computerUseMode = mode
 
-            let res = await sut.executeExternalAutovisorTool(
+            let result = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.folderStatus,
                 args: [:],
                 agent: agentA
             )
-            XCTAssertFalse(res.isError)
-            let data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+            XCTAssertFalse(result.isError)
+            let data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
             let approvals = try XCTUnwrap(data["approvals"] as? [String: Any])
             let cu = try XCTUnwrap(approvals["computer_use"] as? [String: Any])
             XCTAssertEqual(cu["mode"] as? String, expectedWire,
@@ -2087,12 +2087,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         sut.configuration.bashMode = .semiAutomatic
         sut.configuration.bashAllowRules = ["swift test", "git status"]
 
-        var res = await sut.executeExternalAutovisorTool(
+        var result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        var data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        var data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         var bash = try XCTUnwrap((data["approvals"] as? [String: Any])?["bash"] as? [String: Any])
         XCTAssertEqual(bash["mode"] as? String, "semi_automatic")
         XCTAssertEqual(bash["availability"] as? String, "read_only_and_allow_rules")
@@ -2102,12 +2102,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // Case B: Bash mode .off -> availability withheld, reason switched_off, what_the_person_must_do present
         sut.configuration.bashMode = .off
-        res = await sut.executeExternalAutovisorTool(
+        result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         bash = try XCTUnwrap((data["approvals"] as? [String: Any])?["bash"] as? [String: Any])
         XCTAssertEqual(bash["mode"] as? String, "off")
         XCTAssertEqual(bash["availability"] as? String, "withheld")
@@ -2117,12 +2117,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
         // Case C: Bash mode .manual (alwaysConfirm) -> availability withheld, reason no_approver, what_the_person_must_do present
         sut.configuration.bashMode = .manual
-        res = await sut.executeExternalAutovisorTool(
+        result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         bash = try XCTUnwrap((data["approvals"] as? [String: Any])?["bash"] as? [String: Any])
         XCTAssertEqual(bash["mode"] as? String, "manual")
         XCTAssertEqual(bash["availability"] as? String, "withheld")
@@ -2135,12 +2135,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         _ = try await openReadyExternalFolder()
 
         // When no MCP servers configured -> top-level cross_server_transfer is omitted, servers is empty
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        let data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        let data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         let mcp = try XCTUnwrap((data["approvals"] as? [String: Any])?["mcp"] as? [String: Any])
         XCTAssertNil(mcp["cross_server_transfer"])
         let serversList = try XCTUnwrap(mcp["servers"] as? [[String: Any]])
@@ -2189,13 +2189,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let issued = try sut.hostedMCPAgentStore.createAgent(label: "Claude Code Live")
         let liveAgent = AgentIdentity(id: issued.record.id, label: "Claude Code Live")
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: liveAgent
         )
-        XCTAssertFalse(res.isError)
-        let data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(result.isError)
+        let data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         let agentInfo = try XCTUnwrap(data["agent"] as? [String: Any])
         XCTAssertEqual(agentInfo["id"] as? String, issued.record.id.uuidString)
         XCTAssertEqual(agentInfo["label"] as? String, "Claude Code Live")
@@ -2212,30 +2212,30 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         }
 
         // 1. folder_status with default args returns text, updated_at, stale: false
-        let resFull = await sut.executeExternalAutovisorTool(
+        let resultFull = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(resFull.isError)
-        let dataFull = try XCTUnwrap(try parseJSONObject(resFull.outputJSON)["data"] as? [String: Any])
-        let ctxFull = try XCTUnwrap(dataFull["work_folder_context"] as? [String: Any])
-        XCTAssertEqual(ctxFull["text"] as? String, "Strict guidelines for tests.")
-        XCTAssertEqual(ctxFull["updated_at"] as? String, JSONCoderFactory.iso8601Formatter.string(from: updateTimestamp))
-        XCTAssertNil(ctxFull["stale"], "stale must be omitted when search index coordinator is disabled")
+        XCTAssertFalse(resultFull.isError)
+        let dataFull = try XCTUnwrap(try parseJSONObject(resultFull.outputJSON)["data"] as? [String: Any])
+        let contextFull = try XCTUnwrap(dataFull["work_folder_context"] as? [String: Any])
+        XCTAssertEqual(contextFull["text"] as? String, "Strict guidelines for tests.")
+        XCTAssertEqual(contextFull["updated_at"] as? String, JSONCoderFactory.iso8601Formatter.string(from: updateTimestamp))
+        XCTAssertNil(contextFull["stale"], "stale must be omitted when search index coordinator is disabled")
 
         // 2. folder_status with include_context: false omits text but keeps updated_at and stale
-        let resSlim = await sut.executeExternalAutovisorTool(
+        let resultSlim = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: ["include_context": false],
             agent: agentA
         )
-        XCTAssertFalse(resSlim.isError)
-        let dataSlim = try XCTUnwrap(try parseJSONObject(resSlim.outputJSON)["data"] as? [String: Any])
-        let ctxSlim = try XCTUnwrap(dataSlim["work_folder_context"] as? [String: Any])
-        XCTAssertNil(ctxSlim["text"], "include_context: false must omit context text")
-        XCTAssertEqual(ctxSlim["updated_at"] as? String, JSONCoderFactory.iso8601Formatter.string(from: updateTimestamp))
-        XCTAssertNil(ctxSlim["stale"], "stale must be omitted when search index coordinator is disabled")
+        XCTAssertFalse(resultSlim.isError)
+        let dataSlim = try XCTUnwrap(try parseJSONObject(resultSlim.outputJSON)["data"] as? [String: Any])
+        let contextSlim = try XCTUnwrap(dataSlim["work_folder_context"] as? [String: Any])
+        XCTAssertNil(contextSlim["text"], "include_context: false must omit context text")
+        XCTAssertEqual(contextSlim["updated_at"] as? String, JSONCoderFactory.iso8601Formatter.string(from: updateTimestamp))
+        XCTAssertNil(contextSlim["stale"], "stale must be omitted when search index coordinator is disabled")
     }
 
     func testWave5_projectSettings_contextUpdatedAt_backwardsCompatibleDecode() throws {
@@ -2309,19 +2309,19 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             projection.settings.contextUpdatedAt = olderTimestamp
         }
 
-        let resStale = await sut.executeExternalAutovisorTool(
+        let resultStale = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(resStale.isError)
-        let envStale = try parseJSONObject(resStale.outputJSON)
+        XCTAssertFalse(resultStale.isError)
+        let envStale = try parseJSONObject(resultStale.outputJSON)
         let dataStale = try XCTUnwrap(envStale["data"] as? [String: Any])
-        let ctxStale = try XCTUnwrap(dataStale["work_folder_context"] as? [String: Any])
-        XCTAssertEqual(ctxStale["stale"] as? Bool, true, "stale must be true when files are newer than contextUpdatedAt")
+        let contextStale = try XCTUnwrap(dataStale["work_folder_context"] as? [String: Any])
+        XCTAssertEqual(contextStale["stale"] as? Bool, true, "stale must be true when files are newer than contextUpdatedAt")
         // No remedy for the person beside it since 2026-11-13: an agent the person allows may
         // replace the text itself, and one they do not is told so by `set_work_folder_context`.
-        XCTAssertFalse(ctxStale.keys.contains("what_the_person_must_do"), "\(ctxStale)")
+        XCTAssertFalse(contextStale.keys.contains("what_the_person_must_do"), "\(contextStale)")
 
         // Case 2: Context updated AFTER files (stale == false)
         let newerTimestamp = maxMTime.addingTimeInterval(120)
@@ -2330,17 +2330,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             projection.settings.contextUpdatedAt = newerTimestamp
         }
 
-        let resFresh = await sut.executeExternalAutovisorTool(
+        let resultFresh = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(resFresh.isError)
-        let envFresh = try parseJSONObject(resFresh.outputJSON)
+        XCTAssertFalse(resultFresh.isError)
+        let envFresh = try parseJSONObject(resultFresh.outputJSON)
         let dataFresh = try XCTUnwrap(envFresh["data"] as? [String: Any])
-        let ctxFresh = try XCTUnwrap(dataFresh["work_folder_context"] as? [String: Any])
-        XCTAssertEqual(ctxFresh["stale"] as? Bool, false, "stale must be false when context is newer than files")
-        XCTAssertFalse(ctxFresh.keys.contains("what_the_person_must_do"), "\(ctxFresh)")
+        let contextFresh = try XCTUnwrap(dataFresh["work_folder_context"] as? [String: Any])
+        XCTAssertEqual(contextFresh["stale"] as? Bool, false, "stale must be false when context is newer than files")
+        XCTAssertFalse(contextFresh.keys.contains("what_the_person_must_do"), "\(contextFresh)")
     }
 
     func testWave5_listTeams_includesUnmaskedToolsAndTeamLevelModelWithOverride() async throws {
@@ -2354,13 +2354,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             projection.teams[teamIndex].updateRole(role)
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTeams,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(res.isError)
-        let data = try XCTUnwrap(try parseJSONObject(res.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(result.isError)
+        let data = try XCTUnwrap(try parseJSONObject(result.outputJSON)["data"] as? [String: Any])
         let teams = try XCTUnwrap(data["teams"] as? [[String: Any]])
         XCTAssertFalse(teams.isEmpty)
 
@@ -2526,13 +2526,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             )]
         }
 
-        let statusRes = await sut.executeExternalAutovisorTool(
+        let statusResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus,
             args: ["folder_id": folderID, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(statusRes.isError)
-        let data = try XCTUnwrap(try parseJSONObject(statusRes.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(statusResult.isError)
+        let data = try XCTUnwrap(try parseJSONObject(statusResult.outputJSON)["data"] as? [String: Any])
         XCTAssertEqual(data["status"] as? String, "acceptance_gate", "Sole/final role at acceptance gate must report acceptance_gate")
         XCTAssertNil(data["pause_reason"], "pause_reason must be nil at acceptance gate")
         let rolesNeeding = try XCTUnwrap(data["roles_needing_acceptance"] as? [String])
@@ -2563,13 +2563,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             )]
         }
 
-        let listRes = await sut.executeExternalAutovisorTool(
+        let listResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTasks,
             args: ["folder_id": folderID],
             agent: agentA
         )
-        XCTAssertFalse(listRes.isError)
-        let data = try XCTUnwrap(try parseJSONObject(listRes.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(listResult.isError)
+        let data = try XCTUnwrap(try parseJSONObject(listResult.outputJSON)["data"] as? [String: Any])
         let tasks = try XCTUnwrap(data["tasks"] as? [[String: Any]])
         let targetTask = try XCTUnwrap(tasks.first(where: { ($0["id"] as? Int) == taskID }))
         XCTAssertEqual(targetTask["status"] as? String, "acceptance_gate", "List tasks must report acceptance_gate instead of review for sole role at acceptance gate")
@@ -2602,31 +2602,31 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
     func testScheduleTaskValidation_missingTaskID_andEmptySchedule() async throws {
         let folderID = try await openReadyExternalFolder()
         // Missing task_id:
-        let missingIDRes = await sut.executeExternalAutovisorTool(
+        let missingIDResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "repeat_every_minutes": 10],
             agent: agentA
         )
-        XCTAssertTrue(missingIDRes.isError)
-        XCTAssertTrue(missingIDRes.outputJSON.contains("task_id"))
+        XCTAssertTrue(missingIDResult.isError)
+        XCTAssertTrue(missingIDResult.outputJSON.contains("task_id"))
 
         // Empty schedule:
-        let emptySchedRes = await sut.executeExternalAutovisorTool(
+        let emptySchedResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": 1],
             agent: agentA
         )
-        XCTAssertTrue(emptySchedRes.isError)
-        XCTAssertTrue(emptySchedRes.outputJSON.contains("Specify a schedule"))
+        XCTAssertTrue(emptySchedResult.isError)
+        XCTAssertTrue(emptySchedResult.outputJSON.contains("Specify a schedule"))
 
         // Invalid attachments type:
-        let badAttachmentsRes = await sut.executeExternalAutovisorTool(
+        let badAttachmentsResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "brief": "test", "attachments": "not_an_array"],
             agent: agentA
         )
-        XCTAssertTrue(badAttachmentsRes.isError)
-        XCTAssertTrue(badAttachmentsRes.outputJSON.contains("attachments"))
+        XCTAssertTrue(badAttachmentsResult.isError)
+        XCTAssertTrue(badAttachmentsResult.outputJSON.contains("attachments"))
     }
 
     // MARK: - Contract Extensions: Boundary, Schedule & Next Hints (TEST_INFRA §2)
@@ -2643,7 +2643,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         await sut.ensureTaskLoaded(taskID)
 
         // 1. Setting timeout to 0 clears the timeout (sets runTimeoutSeconds to nil)
-        let clearRes = await sut.executeExternalAutovisorTool(
+        let clearResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -2653,13 +2653,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(clearRes.isError, "set_timeout with 0 should succeed: \(clearRes.outputJSON)")
+        XCTAssertFalse(clearResult.isError, "set_timeout with 0 should succeed: \(clearResult.outputJSON)")
         await sut.ensureTaskLoaded(taskID)
         let clearTask = try XCTUnwrap(sut.loadedTask(taskID))
         XCTAssertNil(clearTask.runTimeoutSeconds, "timeout_seconds: 0 must clear runTimeoutSeconds")
 
         // 2. Supplying timeout_seconds when action is NOT set_timeout must be rejected
-        let pauseWithTimeoutRes = await sut.executeExternalAutovisorTool(
+        let pauseWithTimeoutResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -2669,16 +2669,16 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(pauseWithTimeoutRes.isError, "Expected rejection when timeout_seconds passed to pause")
-        let pauseErrEnv = try parseJSONObject(pauseWithTimeoutRes.outputJSON)
-        let pauseErr = try XCTUnwrap(pauseErrEnv["error"] as? [String: Any])
-        XCTAssertEqual(pauseErr["code"] as? String, "INVALID_ARGS")
-        let pauseErrMsg = try XCTUnwrap(pauseErr["message"] as? String)
-        XCTAssertTrue(pauseErrMsg.contains("timeout_seconds applies only with action: \"set_timeout\""), "Message was: \(pauseErrMsg)")
+        XCTAssertTrue(pauseWithTimeoutResult.isError, "Expected rejection when timeout_seconds passed to pause")
+        let pauseErrorEnv = try parseJSONObject(pauseWithTimeoutResult.outputJSON)
+        let pauseError = try XCTUnwrap(pauseErrorEnv["error"] as? [String: Any])
+        XCTAssertEqual(pauseError["code"] as? String, "INVALID_ARGS")
+        let pauseErrorMessage = try XCTUnwrap(pauseError["message"] as? String)
+        XCTAssertTrue(pauseErrorMessage.contains("timeout_seconds applies only with action: \"set_timeout\""), "Message was: \(pauseErrorMessage)")
 
         // 3. Unparseable string in timeout_seconds must be rejected
         for badTimeout in ["invalid", "600s"] {
-            let badRes = await sut.executeExternalAutovisorTool(
+            let badResult = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.controlTask,
                 args: [
                     "folder_id": folderID,
@@ -2688,10 +2688,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 ],
                 agent: agentA
             )
-            XCTAssertTrue(badRes.isError, "Expected rejection for bad timeout \(badTimeout)")
-            let badErrEnv = try parseJSONObject(badRes.outputJSON)
-            let badErr = try XCTUnwrap(badErrEnv["error"] as? [String: Any])
-            XCTAssertEqual(badErr["code"] as? String, "INVALID_ARGS")
+            XCTAssertTrue(badResult.isError, "Expected rejection for bad timeout \(badTimeout)")
+            let badErrorEnv = try parseJSONObject(badResult.outputJSON)
+            let badError = try XCTUnwrap(badErrorEnv["error"] as? [String: Any])
+            XCTAssertEqual(badError["code"] as? String, "INVALID_ARGS")
         }
 
         // 4. Extending timeout to a value less than or equal to elapsed must NOT clear timedOutAt
@@ -2705,7 +2705,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         }
         XCTAssertTrue(mutated)
 
-        let smallTimeoutRes = await sut.executeExternalAutovisorTool(
+        let smallTimeoutResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -2715,10 +2715,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(smallTimeoutRes.isError, "New timeout <= elapsed must be rejected with INVALID_ARGS")
-        let smallTimeoutEnv = try parseJSONObject(smallTimeoutRes.outputJSON)
-        let smallTimeoutErr = try XCTUnwrap(smallTimeoutEnv["error"] as? [String: Any])
-        XCTAssertEqual(smallTimeoutErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(smallTimeoutResult.isError, "New timeout <= elapsed must be rejected with INVALID_ARGS")
+        let smallTimeoutEnv = try parseJSONObject(smallTimeoutResult.outputJSON)
+        let smallTimeoutError = try XCTUnwrap(smallTimeoutEnv["error"] as? [String: Any])
+        XCTAssertEqual(smallTimeoutError["code"] as? String, "INVALID_ARGS")
         await sut.ensureTaskLoaded(taskID)
         let taskAfterSmall = try XCTUnwrap(sut.loadedTask(taskID))
         XCTAssertNotNil(taskAfterSmall.runs.last?.timedOutAt, "timedOutAt must NOT be cleared when new timeout <= elapsed")
@@ -2728,7 +2728,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let folderID = try await openReadyExternalFolder()
 
         // 1. create_managed_task with repeat_every_minutes: 0 must be rejected
-        let zeroIntervalRes = await sut.executeExternalAutovisorTool(
+        let zeroIntervalResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -2738,13 +2738,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(zeroIntervalRes.isError, "repeat_every_minutes: 0 in create_managed_task must be rejected")
-        let zeroEnv = try parseJSONObject(zeroIntervalRes.outputJSON)
-        let zeroErr = try XCTUnwrap(zeroEnv["error"] as? [String: Any])
-        XCTAssertEqual(zeroErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(zeroIntervalResult.isError, "repeat_every_minutes: 0 in create_managed_task must be rejected")
+        let zeroEnv = try parseJSONObject(zeroIntervalResult.outputJSON)
+        let zeroError = try XCTUnwrap(zeroEnv["error"] as? [String: Any])
+        XCTAssertEqual(zeroError["code"] as? String, "INVALID_ARGS")
 
         // 2. create_managed_task with negative repeat_every_minutes must be rejected
-        let negIntervalRes = await sut.executeExternalAutovisorTool(
+        let negIntervalResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -2754,11 +2754,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(negIntervalRes.isError, "negative interval must be rejected")
+        XCTAssertTrue(negIntervalResult.isError, "negative interval must be rejected")
 
         // 3. schedule_task with out-of-range repeat_monthly_day (0 or 32)
         for badDay in [0, 32] {
-            let badDayRes = await sut.executeExternalAutovisorTool(
+            let badDayResult = await sut.executeExternalAutovisorTool(
                 name: ExternalAutovisorToolNames.scheduleTask,
                 args: [
                     "folder_id": folderID,
@@ -2767,14 +2767,14 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
                 ],
                 agent: agentA
             )
-            XCTAssertTrue(badDayRes.isError, "repeat_monthly_day \(badDay) must be rejected")
-            let env = try parseJSONObject(badDayRes.outputJSON)
-            let err = try XCTUnwrap(env["error"] as? [String: Any])
-            XCTAssertEqual(err["code"] as? String, "INVALID_ARGS")
+            XCTAssertTrue(badDayResult.isError, "repeat_monthly_day \(badDay) must be rejected")
+            let env = try parseJSONObject(badDayResult.outputJSON)
+            let error = try XCTUnwrap(env["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
         }
 
         // 4. schedule_task with invalid repeat_daily_at format
-        let badTimeRes = await sut.executeExternalAutovisorTool(
+        let badTimeResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -2783,10 +2783,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(badTimeRes.isError, "invalid repeat_daily_at time must be rejected")
+        XCTAssertTrue(badTimeResult.isError, "invalid repeat_daily_at time must be rejected")
 
         // 5. schedule_task with clear: true combined with another schedule parameter must be rejected
-        let conflictRes = await sut.executeExternalAutovisorTool(
+        let conflictResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -2796,48 +2796,48 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(conflictRes.isError, "clear: true with interval must be rejected")
-        let conflictEnv = try parseJSONObject(conflictRes.outputJSON)
-        let conflictErr = try XCTUnwrap(conflictEnv["error"] as? [String: Any])
-        XCTAssertEqual(conflictErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(conflictResult.isError, "clear: true with interval must be rejected")
+        let conflictEnv = try parseJSONObject(conflictResult.outputJSON)
+        let conflictError = try XCTUnwrap(conflictEnv["error"] as? [String: Any])
+        XCTAssertEqual(conflictError["code"] as? String, "INVALID_ARGS")
     }
 
     func testRefusalNextHints_everyRefusalCarriesActionableNextHint() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
 
         // 1. Foreign folder_id refusal: carries NextHint suggesting folder_status
-        let wrongFolderRes = await sut.executeExternalAutovisorTool(
+        let wrongFolderResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": "00000000-0000-0000-0000-000000000000", "task_id": 1, "action": "pause"],
             agent: agentA
         )
-        XCTAssertTrue(wrongFolderRes.isError)
-        let wrongFolderEnv = try parseJSONObject(wrongFolderRes.outputJSON)
+        XCTAssertTrue(wrongFolderResult.isError)
+        let wrongFolderEnv = try parseJSONObject(wrongFolderResult.outputJSON)
         let wrongFolderNext = try XCTUnwrap(wrongFolderEnv["next"] as? [String: Any], "Wrong folder refusal must carry next hint")
         XCTAssertEqual(wrongFolderNext["suggested_cmd"] as? String, ExternalAutovisorToolNames.folderStatus)
 
         // 2. ControlTask on non-existent task: carries NextHint suggesting list_tasks
-        let notFoundRes = await sut.executeExternalAutovisorTool(
+        let notFoundResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": 999_999, "action": "pause"],
             agent: agentA
         )
-        XCTAssertTrue(notFoundRes.isError)
-        let notFoundEnv = try parseJSONObject(notFoundRes.outputJSON)
-        let nextObj = try XCTUnwrap(notFoundEnv["next"] as? [String: Any], "Task not found refusal must carry next hint")
-        XCTAssertEqual(nextObj["suggested_cmd"] as? String, ExternalAutovisorToolNames.listTasks)
-        let reason = try XCTUnwrap(nextObj["reason"] as? String)
+        XCTAssertTrue(notFoundResult.isError)
+        let notFoundEnv = try parseJSONObject(notFoundResult.outputJSON)
+        let nextObject = try XCTUnwrap(notFoundEnv["next"] as? [String: Any], "Task not found refusal must carry next hint")
+        XCTAssertEqual(nextObject["suggested_cmd"] as? String, ExternalAutovisorToolNames.listTasks)
+        let reason = try XCTUnwrap(nextObject["reason"] as? String)
         XCTAssertFalse(reason.isEmpty)
 
         // 3. Autovisor disabled write refusal: carries NextHint suggesting folder_status
         await sut.setAutovisorEnabled(false)
-        let disabledRes = await sut.executeExternalAutovisorTool(
+        let disabledResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "brief": "Will be refused"],
             agent: agentA
         )
-        XCTAssertTrue(disabledRes.isError)
-        let disabledEnv = try parseJSONObject(disabledRes.outputJSON)
+        XCTAssertTrue(disabledResult.isError)
+        let disabledEnv = try parseJSONObject(disabledResult.outputJSON)
         let disabledNext = try XCTUnwrap(disabledEnv["next"] as? [String: Any], "Disabled refusal must carry next hint")
         XCTAssertEqual(disabledNext["suggested_cmd"] as? String, ExternalAutovisorToolNames.folderStatus)
     }
@@ -2856,43 +2856,43 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let taskID = try XCTUnwrap(tData["task_id"] as? Int)
 
         // 1. set_timeout rejects `arg` parameter on .externalMCP
-        let argRes = await sut.executeExternalAutovisorTool(
+        let argResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "set_timeout", "arg": "600"],
             agent: agentA
         )
-        XCTAssertTrue(argRes.isError, "set_timeout with `arg` must be rejected on .externalMCP")
-        let argErr = try XCTUnwrap(try parseJSONObject(argRes.outputJSON)["error"] as? [String: Any])
-        XCTAssertEqual(argErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(argResult.isError, "set_timeout with `arg` must be rejected on .externalMCP")
+        let argError = try XCTUnwrap(try parseJSONObject(argResult.outputJSON)["error"] as? [String: Any])
+        XCTAssertEqual(argError["code"] as? String, "INVALID_ARGS")
 
         // 2. set_timeout rejects fractional timeout_seconds on .externalMCP
-        let floatRes = await sut.executeExternalAutovisorTool(
+        let floatResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "set_timeout", "timeout_seconds": 600.5],
             agent: agentA
         )
-        XCTAssertTrue(floatRes.isError, "set_timeout with fractional timeout_seconds must be rejected")
-        let floatErr = try XCTUnwrap(try parseJSONObject(floatRes.outputJSON)["error"] as? [String: Any])
-        XCTAssertEqual(floatErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(floatResult.isError, "set_timeout with fractional timeout_seconds must be rejected")
+        let floatError = try XCTUnwrap(try parseJSONObject(floatResult.outputJSON)["error"] as? [String: Any])
+        XCTAssertEqual(floatError["code"] as? String, "INVALID_ARGS")
 
         // 3. set_timeout rejects missing timeout_seconds on .externalMCP
-        let missingRes = await sut.executeExternalAutovisorTool(
+        let missingResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "set_timeout"],
             agent: agentA
         )
-        XCTAssertTrue(missingRes.isError, "set_timeout with missing timeout_seconds must be rejected")
-        let missingErr = try XCTUnwrap(try parseJSONObject(missingRes.outputJSON)["error"] as? [String: Any])
-        XCTAssertEqual(missingErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(missingResult.isError, "set_timeout with missing timeout_seconds must be rejected")
+        let missingError = try XCTUnwrap(try parseJSONObject(missingResult.outputJSON)["error"] as? [String: Any])
+        XCTAssertEqual(missingError["code"] as? String, "INVALID_ARGS")
 
         // 4. set_timeout clean single reply shape
-        let cleanRes = await sut.executeExternalAutovisorTool(
+        let cleanResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "set_timeout", "timeout_seconds": 300],
             agent: agentA
         )
-        XCTAssertFalse(cleanRes.isError, "set_timeout 300 should succeed: \(cleanRes.outputJSON)")
-        let cleanData = try XCTUnwrap(try parseJSONObject(cleanRes.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(cleanResult.isError, "set_timeout 300 should succeed: \(cleanResult.outputJSON)")
+        let cleanData = try XCTUnwrap(try parseJSONObject(cleanResult.outputJSON)["data"] as? [String: Any])
         let timeoutDict = try XCTUnwrap(cleanData["timeout"] as? [String: Any])
         XCTAssertEqual(timeoutDict["value"] as? Int, 300)
         XCTAssertNotNil(timeoutDict["deadline_at"])
@@ -2903,17 +2903,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertNil(cleanData["remaining"], "duplicate top-level remaining must be omitted")
 
         // 5. schedule_task repeat_every_minutes: 0 combined with other schedule rejected
-        let comboRes = await sut.executeExternalAutovisorTool(
+        let comboResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 0, "repeat_daily_at": "22:00"],
             agent: agentA
         )
-        XCTAssertTrue(comboRes.isError, "repeat_every_minutes: 0 combined with daily must be rejected")
-        let comboErr = try XCTUnwrap(try parseJSONObject(comboRes.outputJSON)["error"] as? [String: Any])
-        XCTAssertEqual(comboErr["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(comboResult.isError, "repeat_every_minutes: 0 combined with daily must be rejected")
+        let comboError = try XCTUnwrap(try parseJSONObject(comboResult.outputJSON)["error"] as? [String: Any])
+        XCTAssertEqual(comboError["code"] as? String, "INVALID_ARGS")
 
         // 6. schedule_task with NSNull() treated as absent
-        let nullArgsRes = await sut.executeExternalAutovisorTool(
+        let nullArgsResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -2924,10 +2924,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(nullArgsRes.isError, "NSNull fields must be treated as absent: \(nullArgsRes.outputJSON)")
+        XCTAssertFalse(nullArgsResult.isError, "NSNull fields must be treated as absent: \(nullArgsResult.outputJSON)")
 
         // 7. schedule_task clear with NSNull optional fields
-        let clearNullRes = await sut.executeExternalAutovisorTool(
+        let clearNullResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -2937,16 +2937,16 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(clearNullRes.isError, "clear with null optional fields must succeed: \(clearNullRes.outputJSON)")
+        XCTAssertFalse(clearNullResult.isError, "clear with null optional fields must succeed: \(clearNullResult.outputJSON)")
 
         // 8. folder_status include_context coerces string "false"
-        let noContextRes = await sut.executeExternalAutovisorTool(
+        let noContextResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: ["include_context": "false"],
             agent: agentA
         )
-        XCTAssertFalse(noContextRes.isError)
-        let noContextData = try XCTUnwrap(try parseJSONObject(noContextRes.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(noContextResult.isError)
+        let noContextData = try XCTUnwrap(try parseJSONObject(noContextResult.outputJSON)["data"] as? [String: Any])
         XCTAssertNil(noContextData["work_folder_context"], "include_context 'false' must omit context")
 
         // 9. create_managed_task with run_once_at reports status waiting, not running
@@ -2964,13 +2964,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         XCTAssertFalse(createdScheduled.isError)
         let scheduledData = try XCTUnwrap(try parseJSONObject(createdScheduled.outputJSON)["data"] as? [String: Any])
         let scheduledTaskID = try XCTUnwrap(scheduledData["task_id"] as? Int)
-        let statusRes = await sut.executeExternalAutovisorTool(
+        let statusResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus,
             args: ["folder_id": folderID, "task_id": scheduledTaskID],
             agent: agentA
         )
-        XCTAssertFalse(statusRes.isError)
-        let statusData = try XCTUnwrap(try parseJSONObject(statusRes.outputJSON)["data"] as? [String: Any])
+        XCTAssertFalse(statusResult.isError)
+        let statusData = try XCTUnwrap(try parseJSONObject(statusResult.outputJSON)["data"] as? [String: Any])
         XCTAssertEqual(statusData["status"] as? String, "waiting", "scheduled task without runs must be reported as waiting, not running")
 
         // 10. list_tasks does not hydrate closed tasks from disk
@@ -2981,27 +2981,27 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         sut.evictLoadedTask(scheduledTaskID)
         XCTAssertNil(sut.loadedTask(scheduledTaskID), "Task must be evicted from memory")
-        let listTasksRes = await sut.executeExternalAutovisorTool(
+        let listTasksResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTasks,
             args: ["folder_id": folderID],
             agent: agentA
         )
-        XCTAssertFalse(listTasksRes.isError)
+        XCTAssertFalse(listTasksResult.isError)
         XCTAssertNil(sut.loadedTask(scheduledTaskID), "list_tasks must not hydrate closed tasks into memory")
 
         // 11. folder_status staleness omitted without search index, and unnamed constants removed
         await sut.mutateWorkFolder { projection in
             projection.settings.context = "Project context guidelines"
         }
-        let fsRes = await sut.executeExternalAutovisorTool(
+        let fsResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(fsRes.isError)
-        let fsData = try XCTUnwrap(try parseJSONObject(fsRes.outputJSON)["data"] as? [String: Any])
-        let ctx = try XCTUnwrap(fsData["work_folder_context"] as? [String: Any])
-        XCTAssertNil(ctx["stale"], "stale must be omitted when search index coordinator is disabled/absent")
+        XCTAssertFalse(fsResult.isError)
+        let fsData = try XCTUnwrap(try parseJSONObject(fsResult.outputJSON)["data"] as? [String: Any])
+        let context = try XCTUnwrap(fsData["work_folder_context"] as? [String: Any])
+        XCTAssertNil(context["stale"], "stale must be omitted when search index coordinator is disabled/absent")
 
         let approvals = try XCTUnwrap(fsData["approvals"] as? [String: Any])
         let mcp = try XCTUnwrap(approvals["mcp"] as? [String: Any])
@@ -3044,7 +3044,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
     func testResolveOwnedTask_whenFolderMismatched_returnsFolderChanged() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3053,7 +3053,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         let result = await sut.loadAndVerifyOwnedTask(
@@ -3075,7 +3075,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let symlinkToRoot = tempDir.appendingPathComponent("link_to_root")
         try FileManager.default.createSymbolicLink(at: symlinkToRoot, withDestinationURL: tempDir)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3085,13 +3085,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("outside the selected work folder"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("outside the selected work folder"))
     }
 
     func testScheduleTask_emptyRepeatWeekdays_returnsInvalidArgsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3100,10 +3100,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3113,13 +3113,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("weekday array must not be empty"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("weekday array must not be empty"))
     }
 
     func testScheduleTask_missingTaskID_returnsInvalidArgsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3127,8 +3127,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("Missing required parameter: task_id"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("Missing required parameter: task_id"))
     }
 
     func testReadinessRefusalResult_allRefusalKinds() {
@@ -3162,12 +3162,12 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
     func testResolveOwnedTask_whenAgentIsNotOwner_returnsNotOwner() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "A Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         let result = await sut.loadAndVerifyOwnedTask(
@@ -3177,8 +3177,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             within: sut.currentFolderLifecycle
         )
         switch result {
-        case .failure(let err):
-            XCTAssertEqual(err.code, .notOwner)
+        case .failure(let error):
+            XCTAssertEqual(error.code, .notOwner)
         case .success:
             XCTFail("Expected notOwner failure for agentB")
         }
@@ -3186,16 +3186,16 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
     func testScheduleTask_monthlyScheduleValidAndInvalidInputs() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Monthly Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         // 1. Valid monthly schedule with repeat_daily_at
-        let resMonthly = await sut.executeExternalAutovisorTool(
+        let resultMonthly = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3205,11 +3205,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(resMonthly.isError)
-        XCTAssertTrue(resMonthly.outputJSON.contains("Task #\(taskID) scheduled"))
+        XCTAssertFalse(resultMonthly.isError)
+        XCTAssertTrue(resultMonthly.outputJSON.contains("Task #\(taskID) scheduled"))
 
         // 2. Invalid monthly day (> 31)
-        let resInvalidDay = await sut.executeExternalAutovisorTool(
+        let resultInvalidDay = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3218,11 +3218,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resInvalidDay.isError)
-        XCTAssertTrue(resInvalidDay.outputJSON.contains("must be in 1...31"))
+        XCTAssertTrue(resultInvalidDay.isError)
+        XCTAssertTrue(resultInvalidDay.outputJSON.contains("must be in 1...31"))
 
         // 3. Invalid repeat_daily_at time string
-        let resInvalidTime = await sut.executeExternalAutovisorTool(
+        let resultInvalidTime = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3232,8 +3232,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resInvalidTime.isError)
-        XCTAssertTrue(resInvalidTime.outputJSON.contains("expected HH:mm in 24-hour format"))
+        XCTAssertTrue(resultInvalidTime.isError)
+        XCTAssertTrue(resultInvalidTime.outputJSON.contains("expected HH:mm in 24-hour format"))
     }
 
     func testCreateManagedTask_attachmentIsDirectory_returnsAttachmentFileNotFound() async throws {
@@ -3241,7 +3241,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let subDir = tempDir.appendingPathComponent("attachment_subfolder", isDirectory: true)
         try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3251,14 +3251,14 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("Attachment file not found: attachment_subfolder"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("Attachment file not found: attachment_subfolder"))
     }
 
     func testScheduleApplication_noneAndClear_refusesOrSetsZeroInterval() {
         let noneApp = NTMSOrchestrator.scheduleApplication(for: .none)
-        if case .refuse(let msg) = noneApp {
-            XCTAssertEqual(msg, "No schedule specified.")
+        if case .refuse(let message) = noneApp {
+            XCTAssertEqual(message, "No schedule specified.")
         } else {
             XCTFail("Expected .refuse for .none")
         }
@@ -3272,16 +3272,16 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
 
     func testScheduleTask_repeatEveryMinutes_andClear_succeeds() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Interval Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         // 1. repeat_every_minutes
-        let resInterval = await sut.executeExternalAutovisorTool(
+        let resultInterval = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3290,10 +3290,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(resInterval.isError)
+        XCTAssertFalse(resultInterval.isError)
 
         // 2. clear: true
-        let resClear = await sut.executeExternalAutovisorTool(
+        let resultClear = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3302,10 +3302,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(resClear.isError)
+        XCTAssertFalse(resultClear.isError)
 
         // 3. invalid conflict: clear + repeat_every_minutes
-        let resConflict = await sut.executeExternalAutovisorTool(
+        let resultConflict = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3315,23 +3315,23 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resConflict.isError)
-        XCTAssertTrue(resConflict.outputJSON.contains("Conflict"))
+        XCTAssertTrue(resultConflict.isError)
+        XCTAssertTrue(resultConflict.outputJSON.contains("Conflict"))
     }
 
     func testScheduleTask_runOnceAt_futureDate_succeeds() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Once Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         let future = Date().addingTimeInterval(3600)
         let futureISO = ISO8601DateFormatter().string(from: future)
-        let resOnce = await sut.executeExternalAutovisorTool(
+        let resultOnce = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3340,11 +3340,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(resOnce.isError)
-        XCTAssertTrue(resOnce.outputJSON.contains("Task #\(taskID) scheduled"))
+        XCTAssertFalse(resultOnce.isError)
+        XCTAssertTrue(resultOnce.outputJSON.contains("Task #\(taskID) scheduled"))
 
         // Invalid timestamp format
-        let resBadFormat = await sut.executeExternalAutovisorTool(
+        let resultBadFormat = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3353,21 +3353,21 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resBadFormat.isError)
-        XCTAssertTrue(resBadFormat.outputJSON.contains("expected an ISO-8601 timestamp"))
+        XCTAssertTrue(resultBadFormat.isError)
+        XCTAssertTrue(resultBadFormat.outputJSON.contains("expected an ISO-8601 timestamp"))
     }
 
     func testScheduleTask_multipleRecurrenceKinds_returnsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Multi Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3377,21 +3377,21 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("Multiple schedule kinds specified"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("Multiple schedule kinds specified"))
     }
 
     func testScheduleTask_weekdaysWithMonthly_returnsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Monthly Weekdays Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3401,21 +3401,21 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("weekdays can only be specified for daily recurrence, not monthly"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("weekdays can only be specified for daily recurrence, not monthly"))
     }
 
     func testScheduleTask_zeroMinutes_returnsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Zero Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3424,22 +3424,22 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("Schedule interval must be >= 1 minute"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("Schedule interval must be >= 1 minute"))
     }
 
     func testScheduleTask_invalidWeekdaysFormatAndValues_returnsError() async throws {
         let folderID = try await openReadyExternalFolder()
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID, "title": "Bad Weekdays Task", "brief": "Do work"],
             agent: agentA
         )
-        let createData = try XCTUnwrap(try parseJSONObject(createRes.outputJSON)["data"] as? [String: Any])
+        let createData = try XCTUnwrap(try parseJSONObject(createResult.outputJSON)["data"] as? [String: Any])
         let taskID = try XCTUnwrap(createData["task_id"] as? Int)
 
         // 1. Not an array
-        let resNotArray = await sut.executeExternalAutovisorTool(
+        let resultNotArray = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3449,11 +3449,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resNotArray.isError)
-        XCTAssertTrue(resNotArray.outputJSON.contains("expected an array of integers in 1...7"))
+        XCTAssertTrue(resultNotArray.isError)
+        XCTAssertTrue(resultNotArray.outputJSON.contains("expected an array of integers in 1...7"))
 
         // 2. Day value out of range (9)
-        let resOutOfRange = await sut.executeExternalAutovisorTool(
+        let resultOutOfRange = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3463,13 +3463,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resOutOfRange.isError)
-        XCTAssertTrue(resOutOfRange.outputJSON.contains("weekday values must be integers in 1...7"))
+        XCTAssertTrue(resultOutOfRange.isError)
+        XCTAssertTrue(resultOutOfRange.outputJSON.contains("weekday values must be integers in 1...7"))
     }
 
     func testCreateManagedTask_attachmentWithTildePrefix_returnsAbsolutePathNotAllowed() async throws {
         let folderID = try await openReadyExternalFolder()
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3479,13 +3479,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("Absolute paths are not allowed"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("Absolute paths are not allowed"))
     }
 
     func testCreateManagedTask_emptyAttachmentPath_returnsInvalidParameter() async throws {
         let folderID = try await openReadyExternalFolder()
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3495,13 +3495,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        XCTAssertTrue(res.outputJSON.contains("every attachment path must be a non-empty string"))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.outputJSON.contains("every attachment path must be a non-empty string"))
     }
 
     func testCreateTask_withRepeatEveryMinutes_formatsReplyWithoutRunAt() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3511,42 +3511,42 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(res.isError)
+        XCTAssertFalse(result.isError)
     }
 
     func testAutovisorToolDecoding_stringTimeoutAndDerivedTitleAndWhitespaceContext() {
-        let controlRes = AutovisorToolDecoding.decode(
+        let controlResult = AutovisorToolDecoding.decode(
             tool: ExternalAutovisorToolNames.controlTask,
             args: ["task_id": 1, "action": "set_timeout", "timeout_seconds": " 120 "],
             surface: .externalMCP
         )
-        guard case .success(let cmd) = controlRes,
+        guard case .success(let cmd) = controlResult,
               case .controlTask(let id, let verb) = cmd,
               case .setTimeout(let secs) = verb else {
-            return XCTFail("Expected setTimeout with 120, got \(controlRes)")
+            return XCTFail("Expected setTimeout with 120, got \(controlResult)")
         }
         XCTAssertEqual(id, 1)
         XCTAssertEqual(secs, 120)
 
         let longFirstLine = "This is a very long task brief that exceeds thirty chars\nSecond line"
-        let createRes = AutovisorToolDecoding.decode(
+        let createResult = AutovisorToolDecoding.decode(
             tool: ExternalAutovisorToolNames.createManagedTask,
             args: ["brief": longFirstLine],
             surface: .externalMCP
         )
-        guard case .success(.createManagedTask(let derivedTitle, let brief, _)) = createRes else {
-            return XCTFail("Expected createManagedTask, got \(createRes)")
+        guard case .success(.createManagedTask(let derivedTitle, let brief, _)) = createResult else {
+            return XCTFail("Expected createManagedTask, got \(createResult)")
         }
         XCTAssertTrue(derivedTitle.hasSuffix("…"))
         XCTAssertEqual(brief, longFirstLine)
 
-        let setContextRes = AutovisorToolDecoding.decode(
+        let setContextResult = AutovisorToolDecoding.decode(
             tool: ToolNames.setWorkFolderContext,
             args: ["content": "   \n\t  "],
             surface: .inApp
         )
-        guard case .failure(let failure) = setContextRes else {
-            return XCTFail("Expected failure for whitespace content, got \(setContextRes)")
+        guard case .failure(let failure) = setContextResult else {
+            return XCTFail("Expected failure for whitespace content, got \(setContextResult)")
         }
         XCTAssertTrue(failure.outputJSON.contains("must not be empty"))
     }
@@ -3556,7 +3556,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         await sut.mutateWorkFolder { folder in
             folder.state.autovisorTaskID = 888888
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3565,10 +3565,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "TASK_NOT_FOUND")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "TASK_NOT_FOUND")
     }
 
     func testScheduleTask_withDailyRecurrence_setsRecurrenceSuccessfully() async throws {
@@ -3581,7 +3581,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3590,8 +3590,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertFalse(res.isError, "Expected schedule_task with repeat_daily_at to succeed: \(res.outputJSON)")
-        let env = try parseJSONObject(res.outputJSON)
+        XCTAssertFalse(result.isError, "Expected schedule_task with repeat_daily_at to succeed: \(result.outputJSON)")
+        let env = try parseJSONObject(result.outputJSON)
         let data = try XCTUnwrap(env["data"] as? [String: Any])
         XCTAssertEqual(data["status"] as? String, "ok")
         let message = try XCTUnwrap(data["message"] as? String)
@@ -3603,7 +3603,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let subDir = tempDir.appendingPathComponent("sub_folder", isDirectory: true)
         try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
 
-        let dirRes = await sut.executeExternalAutovisorTool(
+        let dirResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3613,9 +3613,9 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(dirRes.isError, "Directory attachment must fail validation")
+        XCTAssertTrue(dirResult.isError, "Directory attachment must fail validation")
 
-        let wsRes = await sut.executeExternalAutovisorTool(
+        let wsResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3625,7 +3625,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(wsRes.isError, "Whitespace attachment must fail validation")
+        XCTAssertTrue(wsResult.isError, "Whitespace attachment must fail validation")
     }
 
     func testTaskStatus_targetingAutovisorTaskID_returnsTaskNotFound() async throws {
@@ -3633,7 +3633,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         await sut.mutateWorkFolder { folder in
             folder.state.autovisorTaskID = 777777
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus,
             args: [
                 "folder_id": folderID,
@@ -3641,10 +3641,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "TASK_NOT_FOUND")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "TASK_NOT_FOUND")
     }
 
     func testTaskStatus_targetingChildTask_returnsTaskNotFound() async throws {
@@ -3668,7 +3668,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             origin: .externalAgent(agentA)
         )
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus,
             args: [
                 "folder_id": folderID,
@@ -3676,15 +3676,15 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "TASK_NOT_FOUND")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "TASK_NOT_FOUND")
     }
 
     func testCreateManagedTask_withNonexistentTeamID_returnsTeamRefused() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3694,15 +3694,15 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "TEAM_REFUSED")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "TEAM_REFUSED")
     }
 
     func testScheduleTask_missingTaskID_returnsInvalidArgs() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3710,11 +3710,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "INVALID_ARGS")
-        XCTAssertTrue((err["message"] as? String)?.contains("task_id") == true)
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue((error["message"] as? String)?.contains("task_id") == true)
     }
 
     func testScheduleTask_missingScheduleParameters_returnsInvalidArgs() async throws {
@@ -3726,7 +3726,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             origin: .externalAgent(agentA)
         )
         let taskID = try XCTUnwrap(created)
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3734,11 +3734,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "INVALID_ARGS")
-        XCTAssertTrue((err["message"] as? String)?.contains("Specify a schedule") == true)
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue((error["message"] as? String)?.contains("Specify a schedule") == true)
     }
 
     func testControlTask_pauseOnAlreadyPausedTaskWithoutEngine_returnsCouldNotPauseAlreadyPaused() async throws {
@@ -3758,7 +3758,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             task.runs = [run]
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -3767,11 +3767,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        XCTAssertTrue((err["message"] as? String)?.contains("already paused") == true)
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        XCTAssertTrue((error["message"] as? String)?.contains("already paused") == true)
     }
 
     func testManageRole_acceptOnAlreadyClosedTask_returnsAlreadyClosed() async throws {
@@ -3792,7 +3792,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             task.status = .done
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.manageRole,
             args: [
                 "folder_id": folderID,
@@ -3802,11 +3802,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        XCTAssertTrue((err["message"] as? String)?.contains("already closed") == true)
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        XCTAssertTrue((error["message"] as? String)?.contains("already closed") == true)
     }
 
     func testManageRole_acceptOnTaskWithNoRuns_returnsNoActiveRun() async throws {
@@ -3829,7 +3829,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         await sut.restartRole(taskID: taskID, roleID: "swe", comment: nil)
         XCTAssertEqual(sut.lastErrorMessage, "Couldn't restart the role — the task has no active run.")
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.manageRole,
             args: [
                 "folder_id": folderID,
@@ -3839,15 +3839,15 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "ROLE_NOT_FOUND")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "ROLE_NOT_FOUND")
     }
 
     func testCreateManagedTask_attachmentAbsoluteOrTildePath_failsValidation() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
-        let resAbs = await sut.executeExternalAutovisorTool(
+        let resultAbs = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3857,10 +3857,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resAbs.isError)
-        XCTAssertTrue(resAbs.outputJSON.contains("Absolute paths are not allowed"))
+        XCTAssertTrue(resultAbs.isError)
+        XCTAssertTrue(resultAbs.outputJSON.contains("Absolute paths are not allowed"))
 
-        let resTilde = await sut.executeExternalAutovisorTool(
+        let resultTilde = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3870,13 +3870,13 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resTilde.isError)
-        XCTAssertTrue(resTilde.outputJSON.contains("Absolute paths are not allowed"))
+        XCTAssertTrue(resultTilde.isError)
+        XCTAssertTrue(resultTilde.outputJSON.contains("Absolute paths are not allowed"))
     }
 
     func testCreateManagedTask_attachmentNonArrayOrNonString_failsValidation() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
-        let resNonArray = await sut.executeExternalAutovisorTool(
+        let resultNonArray = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3886,10 +3886,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resNonArray.isError)
-        XCTAssertTrue(resNonArray.outputJSON.contains("expected an array of relative file paths"))
+        XCTAssertTrue(resultNonArray.isError)
+        XCTAssertTrue(resultNonArray.outputJSON.contains("expected an array of relative file paths"))
 
-        let resNonString = await sut.executeExternalAutovisorTool(
+        let resultNonString = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID,
@@ -3899,8 +3899,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(resNonString.isError)
-        XCTAssertTrue(resNonString.outputJSON.contains("every attachment path must be a non-empty string"))
+        XCTAssertTrue(resultNonString.isError)
+        XCTAssertTrue(resultNonString.outputJSON.contains("every attachment path must be a non-empty string"))
     }
 
     func testScheduleTask_callerNotOwner_returnsNotOwner() async throws {
@@ -3913,7 +3913,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         )
         let taskID = try XCTUnwrap(created)
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: [
                 "folder_id": folderID,
@@ -3922,10 +3922,10 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentB
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "NOT_OWNER")
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "NOT_OWNER")
     }
 
     func testControlTask_setTimeout_lessThanElapsedRunTime_returnsInvalidArgs() async throws {
@@ -3942,7 +3942,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             task.runs = [run]
         }
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: [
                 "folder_id": folderID,
@@ -3952,49 +3952,49 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "INVALID_ARGS")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("New timeout must exceed elapsed run time"))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "INVALID_ARGS")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("New timeout must exceed elapsed run time"))
     }
 
     func testAutovisorToolDecoding_scheduleTask_negativeMinutesThrows() {
-        let res = AutovisorToolDecoding.decode(
+        let result = AutovisorToolDecoding.decode(
             tool: ToolNames.scheduleTask,
             args: ["task_id": 1, "interval_minutes": -5],
             surface: .inApp
         )
-        guard case .failure(let failure) = res else {
-            return XCTFail("Expected failure for negative interval_minutes, got \(res)")
+        guard case .failure(let failure) = result else {
+            return XCTFail("Expected failure for negative interval_minutes, got \(result)")
         }
         XCTAssertTrue(failure.outputJSON.contains(ToolErrorCode.invalidArgs.rawValue), failure.outputJSON)
         XCTAssertTrue(failure.outputJSON.contains("`interval_minutes` must be >= 0; received -5."), failure.outputJSON)
     }
 
     func testAutovisorToolDecoding_messageTask_andAnswerQuestion() {
-        let msgRes = AutovisorToolDecoding.decode(
+        let messageResult = AutovisorToolDecoding.decode(
             tool: ToolNames.messageTask,
             args: ["task_id": 1, "message": "hello world", "role_id": "swe"],
             surface: .inApp
         )
-        guard case .success(let cmd) = msgRes,
-              case .messageTask(let tid, let txt, let rid) = cmd else {
-            return XCTFail("Expected messageTask, got \(msgRes)")
+        guard case .success(let cmd) = messageResult,
+              case .messageTask(let tid, let text, let rid) = cmd else {
+            return XCTFail("Expected messageTask, got \(messageResult)")
         }
         XCTAssertEqual(tid, 1)
-        XCTAssertEqual(txt, "hello world")
+        XCTAssertEqual(text, "hello world")
         XCTAssertEqual(rid, "swe")
 
-        let ansRes = AutovisorToolDecoding.decode(
+        let ansResult = AutovisorToolDecoding.decode(
             tool: ToolNames.answerTaskQuestion,
             args: ["task_id": 2, "answer": "approved", "role_id": "reviewer"],
             surface: .inApp
         )
-        guard case .success(let cmd2) = ansRes,
+        guard case .success(let cmd2) = ansResult,
               case .answerTaskQuestion(let tid2, let ans, let rid2) = cmd2 else {
-            return XCTFail("Expected answerTaskQuestion, got \(ansRes)")
+            return XCTFail("Expected answerTaskQuestion, got \(ansResult)")
         }
         XCTAssertEqual(tid2, 2)
         XCTAssertEqual(ans, "approved")
@@ -4005,24 +4005,24 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let folderID = try await openReadyExternalFolder(tempDir)
         let maybeID = await sut.createTask(title: "Running Task", supervisorTask: "Work", makeActive: true, origin: .externalAgent(agentA))
         let taskID = try XCTUnwrap(maybeID)
-        let res1 = await sut.executeExternalAutovisorTool(
+        let result1 = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "start"],
             agent: agentA
         )
-        XCTAssertFalse(res1.isError)
+        XCTAssertFalse(result1.isError)
 
-        let res2 = await sut.executeExternalAutovisorTool(
+        let result2 = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "start"],
             agent: agentA
         )
-        XCTAssertTrue(res2.isError)
-        let env = try parseJSONObject(res2.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("already running"))
+        XCTAssertTrue(result2.isError)
+        let env = try parseJSONObject(result2.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("already running"))
     }
 
     func testControlTask_pauseOnAlreadyPausedTask_returnsCouldNotPause() async throws {
@@ -4038,17 +4038,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             )
             task.runs = [run]
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "pause"],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("paused"))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("paused"))
     }
 
     func testControlTask_resumeOnTaskWithoutRuns_returnsNoRunToResume() async throws {
@@ -4058,17 +4058,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         _ = await sut.mutateTask(taskID: taskID) { task in
             task.runs = []
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "resume"],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("no run to resume"))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("no run to resume"))
     }
 
     func testControlTask_resumeOnClosedTask_returnsClosedNotResumable() async throws {
@@ -4078,17 +4078,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         _ = await sut.mutateTask(taskID: taskID) { task in
             task.closedAt = Date()
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "resume"],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("already closed") && msg.contains("manage_role restart"))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("already closed") && message.contains("manage_role restart"))
     }
 
     func testControlTask_closeOnAlreadyClosedTask_returnsAlreadyClosed() async throws {
@@ -4098,17 +4098,17 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         _ = await sut.mutateTask(taskID: taskID) { task in
             task.closedAt = Date()
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.controlTask,
             args: ["folder_id": folderID, "task_id": taskID, "action": "close"],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "COMMAND_FAILED")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains("already closed"))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "COMMAND_FAILED")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains("already closed"))
     }
 
     func testManageRole_acceptOnTaskWithoutRuns_returnsNoActiveRun() async throws {
@@ -4120,37 +4120,37 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         _ = await sut.mutateTask(taskID: taskID) { task in
             task.runs = []
         }
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.manageRole,
             args: ["folder_id": folderID, "task_id": taskID, "role_id": role.id, "action": "accept"],
             agent: agentA
         )
-        XCTAssertTrue(res.isError)
-        let env = try parseJSONObject(res.outputJSON)
-        let err = try XCTUnwrap(env["error"] as? [String: Any])
-        XCTAssertEqual(err["code"] as? String, "ROLE_NOT_FOUND")
-        let msg = try XCTUnwrap(err["message"] as? String)
-        XCTAssertTrue(msg.contains(role.id))
+        XCTAssertTrue(result.isError)
+        let env = try parseJSONObject(result.outputJSON)
+        let error = try XCTUnwrap(env["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "ROLE_NOT_FOUND")
+        let message = try XCTUnwrap(error["message"] as? String)
+        XCTAssertTrue(message.contains(role.id))
     }
 
     func testScheduleTask_clearScheduleViaClearFlag() async throws {
         let folderID = try await openReadyExternalFolder(tempDir)
         let maybeID = await sut.createTask(title: "Scheduled Task", supervisorTask: "Work", makeActive: true, origin: .externalAgent(agentA))
         let taskID = try XCTUnwrap(maybeID)
-        let res1 = await sut.executeExternalAutovisorTool(
+        let result1 = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 30],
             agent: agentA
         )
-        XCTAssertFalse(res1.isError)
+        XCTAssertFalse(result1.isError)
         XCTAssertNotNil(sut.loadedTask(taskID)?.recurrence)
 
-        let res2 = await sut.executeExternalAutovisorTool(
+        let result2 = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": taskID, "clear": true],
             agent: agentA
         )
-        XCTAssertFalse(res2.isError)
+        XCTAssertFalse(result2.isError)
         XCTAssertNil(sut.loadedTask(taskID)?.recurrence)
     }
 
@@ -4160,41 +4160,41 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         let taskID = try XCTUnwrap(maybeID)
 
         // 1. Missing task_id (lines 1121-1127)
-        let resNoTask = await sut.executeExternalAutovisorTool(
+        let resultNoTask = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID],
             agent: agentA
         )
-        XCTAssertTrue(resNoTask.isError)
-        let env1 = try parseJSONObject(resNoTask.outputJSON)
-        let err1 = try XCTUnwrap(env1["error"] as? [String: Any])
-        XCTAssertEqual(err1["code"] as? String, "INVALID_ARGS")
-        let msg1 = try XCTUnwrap(err1["message"] as? String)
-        XCTAssertTrue(msg1.contains("task_id"))
+        XCTAssertTrue(resultNoTask.isError)
+        let env1 = try parseJSONObject(resultNoTask.outputJSON)
+        let error1 = try XCTUnwrap(env1["error"] as? [String: Any])
+        XCTAssertEqual(error1["code"] as? String, "INVALID_ARGS")
+        let message1 = try XCTUnwrap(error1["message"] as? String)
+        XCTAssertTrue(message1.contains("task_id"))
 
         // 2. Missing schedule parameters and no clear flag (lines 1136-1144)
-        let resNoSched = await sut.executeExternalAutovisorTool(
+        let resultNoSched = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertTrue(resNoSched.isError)
-        let env2 = try parseJSONObject(resNoSched.outputJSON)
-        let err2 = try XCTUnwrap(env2["error"] as? [String: Any])
-        XCTAssertEqual(err2["code"] as? String, "INVALID_ARGS")
-        let msg2 = try XCTUnwrap(err2["message"] as? String)
-        XCTAssertTrue(msg2.contains("Specify a schedule"))
+        XCTAssertTrue(resultNoSched.isError)
+        let env2 = try parseJSONObject(resultNoSched.outputJSON)
+        let error2 = try XCTUnwrap(env2["error"] as? [String: Any])
+        XCTAssertEqual(error2["code"] as? String, "INVALID_ARGS")
+        let message2 = try XCTUnwrap(error2["message"] as? String)
+        XCTAssertTrue(message2.contains("Specify a schedule"))
 
         // 3. Invalid flat schedule argument e.g. conflicting flags (line 1133)
-        let resConflict = await sut.executeExternalAutovisorTool(
+        let resultConflict = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.scheduleTask,
             args: ["folder_id": folderID, "task_id": taskID, "repeat_every_minutes": 15, "clear": true],
             agent: agentA
         )
-        XCTAssertTrue(resConflict.isError)
-        let env3 = try parseJSONObject(resConflict.outputJSON)
-        let err3 = try XCTUnwrap(env3["error"] as? [String: Any])
-        XCTAssertEqual(err3["code"] as? String, "INVALID_ARGS")
+        XCTAssertTrue(resultConflict.isError)
+        let env3 = try parseJSONObject(resultConflict.outputJSON)
+        let error3 = try XCTUnwrap(env3["error"] as? [String: Any])
+        XCTAssertEqual(error3["code"] as? String, "INVALID_ARGS")
 
         // 4. Test scheduleApplication pure function branches (lines 1235, 1242)
         let appNone = NTMSOrchestrator.scheduleApplication(for: .none)
@@ -4271,19 +4271,19 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         guard let taskID = await sut.createTask(title: "Schedule Task", supervisorTask: "B", origin: .externalAgent(agentA)) else {
             return XCTFail("Failed to create task")
         }
-        let setRes = await sut.performAutovisorAction(
+        let setResult = await sut.performAutovisorAction(
             .scheduleTask(taskID: taskID, intervalMinutes: 15),
             as: .externalAgent(agentA, session: nil),
             within: sut.currentFolderLifecycle
         )
-        XCTAssertTrue(setRes.ok, "Set failed with: \(setRes.message)")
-        let clearRes = await sut.performAutovisorAction(
+        XCTAssertTrue(setResult.ok, "Set failed with: \(setResult.message)")
+        let clearResult = await sut.performAutovisorAction(
             .scheduleTask(taskID: taskID, intervalMinutes: 0),
             as: .externalAgent(agentA, session: nil),
             within: sut.currentFolderLifecycle
         )
-        XCTAssertTrue(clearRes.ok, "Clear failed with: \(clearRes.message)")
-        XCTAssertTrue(clearRes.message.contains("cleared") || clearRes.message.contains("Cleared"), "Got message: \(clearRes.message)")
+        XCTAssertTrue(clearResult.ok, "Clear failed with: \(clearResult.message)")
+        XCTAssertTrue(clearResult.message.contains("cleared") || clearResult.message.contains("Cleared"), "Got message: \(clearResult.message)")
     }
 
     func testHostedMCPHTTPRequestParser_feedAfterComplete_returnsComplete() {
@@ -4322,7 +4322,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             }
         }
         """
-        let req1 = HostedMCPHTTPRequest(
+        let request1 = HostedMCPHTTPRequest(
             head: HostedMCPHTTPRequestHead(
                 method: "POST",
                 rawTarget: "/mcp",
@@ -4336,8 +4336,8 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ),
             body: Data(body1.utf8)
         )
-        let resp1 = await dispatcher.handlePOST(request: req1, agent: agentA)
-        XCTAssertEqual(resp1.statusCode, 200)
+        let response1 = await dispatcher.handlePOST(request: request1, agent: agentA)
+        XCTAssertEqual(response1.statusCode, 200)
 
         // 2. Line 927: parseJSONRPCID with boolean requestId in cancelled notification
         let body2 = """
@@ -4349,7 +4349,7 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             }
         }
         """
-        let req2 = HostedMCPHTTPRequest(
+        let request2 = HostedMCPHTTPRequest(
             head: HostedMCPHTTPRequestHead(
                 method: "POST",
                 rawTarget: "/mcp",
@@ -4361,19 +4361,19 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
             ),
             body: Data(body2.utf8)
         )
-        let resp2 = await dispatcher.handlePOST(request: req2, agent: agentA)
-        XCTAssertEqual(resp2.statusCode, 202)
+        let response2 = await dispatcher.handlePOST(request: request2, agent: agentA)
+        XCTAssertEqual(response2.statusCode, 202)
     }
 
     func testRetryTeamGeneration_noLongerLoadedTask() async {
-        let res = await sut.retryTeamGenerationReportingResult(taskID: 999_999)
-        XCTAssertFalse(res.ok)
+        let result = await sut.retryTeamGenerationReportingResult(taskID: 999_999)
+        XCTAssertFalse(result.ok)
     }
 
     func testExternalAutovisorOperations_scheduleApplication_none() {
-        let res = NTMSOrchestrator.scheduleApplication(for: .none)
-        if case .refuse(let msg) = res {
-            XCTAssertEqual(msg, "No schedule specified.")
+        let result = NTMSOrchestrator.scheduleApplication(for: .none)
+        if case .refuse(let message) = result {
+            XCTAssertEqual(message, "No schedule specified.")
         } else {
             XCTFail("Expected refuse")
         }
@@ -4435,11 +4435,11 @@ final class ExternalAutovisorOperationsTests: NTMSOrchestratorTestBase, @uncheck
         try "extra guide".write(to: extra, atomically: true, encoding: .utf8)
         await sut.addAgentInstructions(urls: [extra])
         await sut.setAgentInstructionInjected(relativePath: "EXTRA.md", injected: false)
-        let statusRes = await sut.executeExternalAutovisorTool(
+        let statusResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA)
-        XCTAssertFalse(statusRes.isError)
+        XCTAssertFalse(statusResult.isError)
         await sut.setAgentInstructionInjected(relativePath: "EXTRA.md", injected: true)
         await sut.removeAgentInstruction(relativePath: "EXTRA.md")
 

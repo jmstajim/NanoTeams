@@ -68,6 +68,8 @@ struct NanoTeamsApp: App {
     @AppStorage(UserDefaultsKeys.activeTheme) private var activeThemeRaw: String = Theme.defaultTheme.rawValue
 
     init() {
+        ToolDefinitionRecord.registerDefaultSchemas()
+
         // One-shot migration of the legacy `appAppearance` UserDefaults key
         // ("system" / "light" / "dark") into the unified `activeTheme` slot.
         // Idempotent — once `activeTheme` is set, subsequent launches no-op.

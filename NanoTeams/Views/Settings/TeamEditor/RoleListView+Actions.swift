@@ -41,16 +41,16 @@ extension RoleListView {
 
     func handleAddToGraph(_ role: TeamRoleDefinition) {
         let positions = team.graphLayout.nodePositions
-        let avgX: CGFloat
+        let averageX: CGFloat
         let newY: CGFloat
         if positions.isEmpty {
-            avgX = 300
+            averageX = 300
             newY = 100
         } else {
-            avgX = positions.map { $0.x }.reduce(0, +) / CGFloat(positions.count)
+            averageX = positions.map { $0.x }.reduce(0, +) / CGFloat(positions.count)
             newY = (positions.map { $0.y }.max() ?? 400) + 120
         }
-        team.graphLayout.showRole(role.id, at: CGPoint(x: avgX, y: newY))
+        team.graphLayout.showRole(role.id, at: CGPoint(x: averageX, y: newY))
         onSave()
     }
 

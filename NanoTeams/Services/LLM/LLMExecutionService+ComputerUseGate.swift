@@ -49,98 +49,138 @@ extension LLMExecutionService {
         let key = TaskStepKey(taskID: taskID, stepID: stepID)
 
         var synthetic: [Int: ToolExecutionResult] = [:]
-
-        for (idx, call) in resolvedToolCalls.enumerated() {
+        for (index, call) in resolvedToolCalls.enumerated() {
             let canonical = ToolRegistry.resolveToolName(call.name)
             guard computerUseNames.contains(canonical), allowedToolNames.contains(canonical) else { continue }
-
-            // A call that cannot become an action holds no card: the runtime refuses its
-            // document (`ToolCallArguments`), or the handler refuses its arguments with the
-            // missing one named — through the SAME resolver this gate reads, so nothing runs
-            // either way. A denial here would tell the model "do not retry" about a call it
-            // only has to complete.
-            guard let dispatched = ToolCallArguments.prepare(
-                rawJSON: call.argumentsJSON, emittedName: call.name).dispatched
-            else { continue }
-            let parsed: ComputerUseAction?
-            do {
-                parsed = try ComputerUseArguments.action(
-                    canonicalName: dispatched.toolName, args: dispatched.args)
-            } catch {
-                continue
-            }
-            guard let action = parsed else {
-                // Unreachable while the caller's `computerUseNames` guard and the resolver's
-                // switch agree; fail closed if they ever drift.
-                synthetic[idx] = makeComputerUseDeniedResult(
-                    call: call, reason: "Could not parse the action arguments.")
-                continue
-            }
-
-            let resolvedInput = resolved(action: action, policy: policy, ownBundle: ownBundle, key: key)
-            switch ComputerUsePermissionService.evaluate(resolvedInput.evalInput, policy: policy) {
-            case .allow:
-                continue
-            case .deny(let reason):
-                synthetic[idx] = makeComputerUseDeniedResult(call: call, reason: reason)
-            case .ask(let reason):
-                if policy.mode == .auto {
-                    // Auto mode with the LLM judge disabled (`!policy.judgeEnabled`) never
-                    // reaches here: `ComputerUsePermissionService.evaluate` step 9 returns
-                    // `.allow` before emitting `.ask`. If you add another judge call site
-                    // (e.g. a manual-unattended fallback), re-check that contract — the
-                    // judge toggle lives in the evaluator.
-                    let context = judgeContext(action: action, key: key)
-                    let ruling = await askApprovalJudge(label: "computer-use judge", config: config) {
-                        await ComputerUseJudgeService.judge(
-                            action: action, context: context,
-                            policy: policy, config: config, client: client, logger: networkLogger)
-                    }
-                    switch ruling {
-                    case .decided(let verdict) where verdict.allowed:
-                        continue
-                    case .decided(let verdict):
-                        synthetic[idx] = makeComputerUseDeniedResult(call: call, reason: verdict.reason)
-                    case .cancelled:
-                        // Paused while the judge was being asked, or before it could be — no
-                        // refusal. Twin of the `bash` gate's judge arm and of this gate's own
-                        // human-hold arm.
-                        synthetic[idx] = makeCancelledResult(for: call)
-                    }
-                } else if humanPresent {
-                    let request = approvalRequest(action: action, call: call, stepID: stepID, taskID: taskID, key: key)
-                    switch await awaitComputerUseApproval(request: request) {
-                    case .allow:
-                        continue
-                    case .alwaysAllowApp:
-                        if let app = resolvedInput.resolvedTargetKey { allowComputerUseAppForRun(taskID: taskID, bundleOrName: app) }
-                        continue
-                    case .deny:
-                        // Third person — the reader is the model, and "you" everywhere else in
-                        // this tree means the model. Twin of the `bash` gate's deny arm.
-                        synthetic[idx] = makeComputerUseDeniedResult(
-                            call: call, reason: "The Supervisor denied this action.")
-                    case .cancelled:
-                        // Paused / torn down while held — no human refused anything, so this is
-                        // a cancellation, not a `COMPUTER_USE_DENIED`. Twin of the `bash` gate.
-                        synthetic[idx] = makeCancelledResult(for: call)
-                    }
-                } else {
-                    // Twin of the `bash` gate's no-human arm: not a denial, its own code, no
-                    // escalation channel downstream, third person. Its "what runs without
-                    // approval" clause is this family's, not bash's: captures and scrolling
-                    // are the read-only tier (Semi-automatic); under Manual the first capture
-                    // is itself gated, which is why Manual is withheld from the schema instead.
-                    synthetic[idx] = makeApprovalUnavailableResult(
-                        call: call,
-                        reason: "This action needs human approval (\(reason)), and this run has no human to give it. "
-                            + "Screen captures and scrolling run without approval; nothing inside the run can approve "
-                            + "clicks, typing or key presses — take a different step.")
-                }
+            if let refusal = await evaluateComputerUseCall(
+                call, policy: policy, ownBundle: ownBundle, key: key,
+                humanPresent: humanPresent, stepID: stepID, taskID: taskID,
+                client: client, config: config, networkLogger: networkLogger)
+            {
+                synthetic[index] = refusal
             }
         }
-
         return synthetic
+    }
+
+    private func evaluateComputerUseCall(
+        _ call: StepToolCall,
+        policy: ComputerUsePolicy,
+        ownBundle: String,
+        key: TaskStepKey,
+        humanPresent: Bool,
+        stepID: String,
+        taskID: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        guard let dispatched = ToolCallArguments.prepare(
+            rawJSON: call.argumentsJSON, emittedName: call.name).dispatched
+        else { return nil }
+        let parsed: ComputerUseAction?
+        do {
+            parsed = try ComputerUseArguments.action(
+                canonicalName: dispatched.toolName, args: dispatched.args)
+        } catch {
+            return nil
+        }
+        guard let action = parsed else {
+            return makeComputerUseDeniedResult(call: call, reason: "Could not parse the action arguments.")
+        }
+        let resolvedInput = resolved(action: action, policy: policy, ownBundle: ownBundle, key: key)
+        switch ComputerUsePermissionService.evaluate(resolvedInput.evalInput, policy: policy) {
+        case .allow:
+            return nil
+        case .deny(let reason):
+            return makeComputerUseDeniedResult(call: call, reason: reason)
+        case .ask(let reason):
+            return await resolveComputerUseAsk(
+                call: call, action: action, resolvedInput: resolvedInput,
+                reason: reason, policy: policy, key: key,
+                humanPresent: humanPresent, stepID: stepID, taskID: taskID,
+                client: client, config: config, networkLogger: networkLogger)
+        }
+    }
+
+    private func resolveComputerUseAsk(
+        call: StepToolCall,
+        action: ComputerUseAction,
+        resolvedInput: ResolvedEvalInput,
+        reason: String,
+        policy: ComputerUsePolicy,
+        key: TaskStepKey,
+        humanPresent: Bool,
+        stepID: String,
+        taskID: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        if policy.mode == .auto {
+            return await resolveComputerUseAutoJudge(
+                call: call, action: action, policy: policy, key: key,
+                client: client, config: config, networkLogger: networkLogger)
+        }
+        guard humanPresent else {
+            return makeApprovalUnavailableResult(
+                call: call,
+                reason: "This action needs human approval (\(reason)), and this run has no human to give it. "
+                    + "Screen captures and scrolling run without approval; nothing inside the run can approve "
+                    + "clicks, typing or key presses — take a different step.")
+        }
+        return await resolveComputerUseHumanApproval(
+            call: call, action: action, resolvedInput: resolvedInput,
+            key: key, stepID: stepID, taskID: taskID)
+    }
+
+    private func resolveComputerUseAutoJudge(
+        call: StepToolCall,
+        action: ComputerUseAction,
+        policy: ComputerUsePolicy,
+        key: TaskStepKey,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        let context = judgeContext(action: action, key: key)
+        let ruling = await askApprovalJudge(label: "computer-use judge", config: config) {
+            await ComputerUseJudgeService.judge(
+                action: action, context: context,
+                policy: policy, config: config, client: client, logger: networkLogger)
+        }
+        switch ruling {
+        case .decided(let verdict) where verdict.allowed:
+            return nil
+        case .decided(let verdict):
+            return makeComputerUseDeniedResult(call: call, reason: verdict.reason)
+        case .cancelled:
+            return makeCancelledResult(for: call)
+        }
+    }
+
+    private func resolveComputerUseHumanApproval(
+        call: StepToolCall,
+        action: ComputerUseAction,
+        resolvedInput: ResolvedEvalInput,
+        key: TaskStepKey,
+        stepID: String,
+        taskID: Int
+    ) async -> ToolExecutionResult? {
+        let request = approvalRequest(action: action, call: call, stepID: stepID, taskID: taskID, key: key)
+        switch await awaitComputerUseApproval(request: request) {
+        case .allow:
+            return nil
+        case .alwaysAllowApp:
+            if let app = resolvedInput.resolvedTargetKey {
+                allowComputerUseAppForRun(taskID: taskID, bundleOrName: app)
+            }
+            return nil
+        case .deny:
+            return makeComputerUseDeniedResult(call: call, reason: "The Supervisor denied this action.")
+        case .cancelled:
+            return makeCancelledResult(for: call)
+        }
     }
 
     // MARK: - Eligibility resolution (impure — resolves apps + capture metadata)
@@ -184,9 +224,12 @@ extension LLMExecutionService {
         // Resolve the click/scroll point ONCE — it drives both the in-bounds check and the
         // own-window self-guard below.
         let resolvedPoint = pointerGlobalPoint(action: action, capture: capture)
-        let clickInBounds: Bool? = isPointerAction(action)
-            ? (capture == nil ? nil : (resolvedPoint != nil))  // unknown until captured; finalizer errors
-            : nil
+        let clickInBounds: Bool?
+        if isPointerAction(action), capture != nil {
+            clickInBounds = (resolvedPoint != nil)  // unknown until captured; finalizer errors
+        } else {
+            clickInBounds = nil
+        }
         // Self-guard for untargeted clicks: a whole-display capture filters NanoTeams' own
         // windows OUT of the image, but they're still physically on screen. A click at those
         // pixels would hit the app's own UI (its Allow button, settings). Detect it by resolved
@@ -297,9 +340,6 @@ extension LLMExecutionService {
     // MARK: - Synthetic result
 
     func makeComputerUseDeniedResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
-        ToolExecutionResult.synthetic(
-            for: call,
-            outputJSON: makeErrorEnvelope(code: .computerUseDenied, message: reason),
-            isError: true)
+        makeErrorResult(call: call, code: .computerUseDenied, message: reason)
     }
 }

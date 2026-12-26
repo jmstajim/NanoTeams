@@ -5,30 +5,64 @@ import Foundation
 /// Reads `word/document.xml` and concatenates text from `<w:t>` elements, with
 /// paragraph boundaries (`<w:p>`) becoming newlines. Pure Swift via `ZIPReader`
 /// + `XMLParser`.
-nonisolated struct DOCXDocumentExtractor: DocumentFormatExtractor {
-    func extract(from url: URL) -> DocumentExtractionOutcome {
+nonisolated enum ZIPXMLDocumentExtractor {
+    static func extract(
+        from url: URL,
+        entryName: String,
+        emptyReason: String,
+        unreadScope: String,
+        collect: (Data) -> (text: String, parseError: String?)
+    ) -> DocumentExtractionOutcome {
         let data: Data?
         do {
-            data = try ZIPReader.readEntry(named: "word/document.xml", from: url)
+            data = try ZIPReader.readEntry(named: entryName, from: url)
         } catch {
             return .failure(reason: ToolErrorHandler.classify(error).message)
         }
-        guard let docXML = data else {
-            return .failure(reason: "word/document.xml missing")
+        guard let xmlData = data else {
+            return .failure(reason: "\(entryName) missing")
         }
-        let collected = DOCXTextCollector.collect(data: docXML)
+        let collected = collect(xmlData)
         if collected.text.isEmpty {
             // A parse that aborted before any content is a FAILURE, not a blank document —
             // the two were indistinguishable while both returned "".
             if let parseError = collected.parseError {
                 return .failure(reason: parseError)
             }
-            // Only `word/document.xml` was opened, so "no text" is a fact about what we
-            // read, not about the document — the parts below can hold text we never saw.
-            return .empty(reason: "DOCX contains no text",
-                          scope: .mainPartOnly(unread: "headers, footers, footnotes and comments"))
+            // Only the main XML part was opened, so "no text" is a fact about what we
+            // read, not about the document — unread parts can hold text we never saw.
+            return .empty(reason: emptyReason, scope: .mainPartOnly(unread: unreadScope))
         }
         return .text(collected.text, warnings: collected.parseError.map { [$0] } ?? [])
+    }
+}
+
+nonisolated protocol ZIPXMLDocumentFormat: DocumentFormatExtractor {
+    static var entryName: String { get }
+    static var emptyReason: String { get }
+    static var unreadScope: String { get }
+    static func collect(data: Data) -> (text: String, parseError: String?)
+}
+
+nonisolated extension ZIPXMLDocumentFormat {
+    func extract(from url: URL) -> DocumentExtractionOutcome {
+        ZIPXMLDocumentExtractor.extract(
+            from: url,
+            entryName: Self.entryName,
+            emptyReason: Self.emptyReason,
+            unreadScope: Self.unreadScope,
+            collect: Self.collect(data:)
+        )
+    }
+}
+
+nonisolated struct DOCXDocumentExtractor: ZIPXMLDocumentFormat {
+    static let entryName = "word/document.xml"
+    static let emptyReason = "DOCX contains no text"
+    static let unreadScope = "headers, footers, footnotes and comments"
+
+    static func collect(data: Data) -> (text: String, parseError: String?) {
+        DOCXTextCollector.collect(data: data)
     }
 }
 

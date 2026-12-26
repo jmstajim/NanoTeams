@@ -49,7 +49,7 @@ struct MessageBubbleHeader: View {
         // "Supervisor" at the narrowest width.
         ViewThatFits(in: .horizontal) {
             // 1. Everything on one line.
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 speaker
                 mark(truncatesWhenNarrow: false)
                 context
@@ -58,13 +58,13 @@ struct MessageBubbleHeader: View {
             }
             // 2. Name and time, then the mark and the context under the name.
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     speaker
                     Spacer(minLength: 0)
                     time
                 }
                 if hasSecondaryFacts {
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         mark(truncatesWhenNarrow: true)
                         context
                     }
@@ -74,10 +74,10 @@ struct MessageBubbleHeader: View {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 // Wrapped: `speaker` is two views, and a VStack would stack the prompt mark
                 // above the name.
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     speaker
                 }
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     mark(truncatesWhenNarrow: true)
                     context
                     Spacer(minLength: 0)

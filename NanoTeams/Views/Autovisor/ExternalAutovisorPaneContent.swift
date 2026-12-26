@@ -57,7 +57,7 @@ struct ExternalAutovisorPaneContent: View {
 
     private func sessionHeaderBar(_ current: ExternalAutovisorPanePresentation) -> some View {
         let isReady = current.readiness.allowsWrites
-        return HStack(alignment: .center, spacing: Spacing.m) {
+        return HStack(alignment: .center, spacing: Spacing.medium) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Spacing.xs) {
                     Image(systemName: AutovisorConstants.symbolName)
@@ -95,7 +95,7 @@ struct ExternalAutovisorPaneContent: View {
             }
             .frame(minWidth: 0, alignment: .leading)
 
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
 
             HStack(spacing: Spacing.xs) {
                 Button {
@@ -119,7 +119,7 @@ struct ExternalAutovisorPaneContent: View {
             }
             .layoutPriority(1)
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .padding(.vertical, Spacing.xsPlus)
         .frame(minHeight: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,7 +135,7 @@ struct ExternalAutovisorPaneContent: View {
 
     private func offlineBannerStrip(_ banner: ExternalAutovisorOfflineBanner) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
                 Text(banner.headline)
                     .font(Typography.termSm.weight(.medium))
@@ -160,7 +160,7 @@ struct ExternalAutovisorPaneContent: View {
                 }
             }
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .padding(.vertical, Spacing.xsPlus)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.warningTint)
@@ -202,70 +202,78 @@ struct ExternalAutovisorPaneContent: View {
         }
     }
 
-    private func agentsPane(_ agents: [ExternalAutovisorAgentPresenceItem]) -> some View {
+    private func overviewSubPane<Content: View>(
+        title: String,
+        count: Int,
+        isEmpty: Bool,
+        emptyMessage: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            subPaneHeader("AGENTS", count: agents.count)
+            subPaneHeader(title, count: count)
             TerminalDivider()
 
-            if agents.isEmpty {
-                Text("No external agents registered yet. Open Settings → External Agents to issue a token.")
+            if isEmpty {
+                Text(emptyMessage)
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
-                    .padding(Spacing.m)
+                    .padding(Spacing.medium)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(agents) { agent in
-                        HStack(spacing: Spacing.s) {
-                            StatusGlyph(
-                                glyph: TerminalGlyph.bullet,
-                                color: agent.isPresent ? Colors.success : Colors.textTertiary,
-                                font: Typography.term2xs)
-                            Image(systemName: HostedMCPConstants.symbolName)
-                                .font(Typography.termXs)
-                                .foregroundStyle(agent.isPresent ? Colors.accent : Colors.textTertiary)
-                            Text(agent.label)
-                                .font(Typography.termSm.weight(.medium))
-                                .foregroundStyle(Colors.textPrimary)
-                                .lineLimit(1)
-                            Spacer(minLength: Spacing.xs)
-                            Text(agent.statusText)
-                                .font(Typography.termXs)
-                                .foregroundStyle(agent.isPresent ? Colors.success : Colors.textSecondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, Spacing.m)
-                        .padding(.vertical, Spacing.xs)
-                    }
+                    content()
                 }
                 .padding(.vertical, Spacing.xxs)
             }
         }
     }
 
-    private func tasksPane(_ tasks: [ExternalAutovisorTaskRowItem], showsAgentTag: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            subPaneHeader("MANAGED TASKS", count: tasks.count)
-            TerminalDivider()
-
-            if tasks.isEmpty {
-                Text("No tasks created by external agents in this work folder yet.")
-                    .font(Typography.termXs)
-                    .foregroundStyle(Colors.textSecondary)
-                    .padding(Spacing.m)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(tasks) { item in
-                        ExternalAutovisorTaskRow(
-                            item: item,
-                            showsAgentTag: showsAgentTag,
-                            onOpen: { onOpenTask(item.id) }
-                        )
-                    }
+    private func agentsPane(_ agents: [ExternalAutovisorAgentPresenceItem]) -> some View {
+        overviewSubPane(
+            title: "AGENTS",
+            count: agents.count,
+            isEmpty: agents.isEmpty,
+            emptyMessage: "No external agents registered yet. Open Settings → External Agents to issue a token."
+        ) {
+            ForEach(agents) { agent in
+                HStack(spacing: Spacing.small) {
+                    StatusGlyph(
+                        glyph: TerminalGlyph.bullet,
+                        color: agent.isPresent ? Colors.success : Colors.textTertiary,
+                        font: Typography.term2xs)
+                    Image(systemName: HostedMCPConstants.symbolName)
+                        .font(Typography.termXs)
+                        .foregroundStyle(agent.isPresent ? Colors.accent : Colors.textTertiary)
+                    Text(agent.label)
+                        .font(Typography.termSm.weight(.medium))
+                        .foregroundStyle(Colors.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: Spacing.xs)
+                    Text(agent.statusText)
+                        .font(Typography.termXs)
+                        .foregroundStyle(agent.isPresent ? Colors.success : Colors.textSecondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
-                .padding(.vertical, Spacing.xxs)
+                .padding(.horizontal, Spacing.medium)
+                .padding(.vertical, Spacing.xs)
+            }
+        }
+    }
+
+    private func tasksPane(_ tasks: [ExternalAutovisorTaskRowItem], showsAgentTag: Bool) -> some View {
+        overviewSubPane(
+            title: "MANAGED TASKS",
+            count: tasks.count,
+            isEmpty: tasks.isEmpty,
+            emptyMessage: "No tasks created by external agents in this work folder yet."
+        ) {
+            ForEach(tasks) { item in
+                ExternalAutovisorTaskRow(
+                    item: item,
+                    showsAgentTag: showsAgentTag,
+                    onOpen: { onOpenTask(item.id) }
+                )
             }
         }
     }
@@ -284,7 +292,7 @@ struct ExternalAutovisorPaneContent: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .frame(height: Spacing.paneHeaderHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)
@@ -326,7 +334,7 @@ struct ExternalAutovisorPaneContent: View {
                 )
                 .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .frame(height: Spacing.paneHeaderHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Colors.surfacePrimary)
@@ -336,7 +344,7 @@ struct ExternalAutovisorPaneContent: View {
                 Text(activity.emptyText)
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.textSecondary)
-                    .padding(Spacing.m)
+                    .padding(Spacing.medium)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Colors.surfacePrimary)
             } else {
@@ -385,7 +393,7 @@ private struct ExternalAutovisorTaskRow: View {
 
     var body: some View {
         Button(action: onOpen) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Text("#\(item.id)")
                     .font(Typography.termXs)
                     .foregroundStyle(Colors.accent)
@@ -412,7 +420,7 @@ private struct ExternalAutovisorTaskRow: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
@@ -469,7 +477,7 @@ private struct ExternalAutovisorPollGroupRow: View {
                         .foregroundStyle(Colors.textSecondary)
                 }
                 .padding(.vertical, Spacing.xs)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(isHovered ? Colors.surfaceHover : Colors.surfaceElevatedSubtle)
                 .contentShape(Rectangle())
@@ -594,7 +602,7 @@ struct ExternalAutovisorActivityRow: View {
         // that opens (CLAUDE.md #12 — a hit area is its cell, not its glyphs). The `#N` button
         // inside keeps its own clicks: a child's gesture wins over its parent's.
         .padding(.vertical, Spacing.xs)
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
         .background(isHovered && item.hasFullCall ? Colors.surfaceHover : Color.clear)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }

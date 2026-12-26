@@ -121,8 +121,8 @@ final class EndToEndNetworkErrorTests: XCTestCase {
 
         _ = parser.parse(line: "event: error")
         let event = parser.parse(line: #"data: {"message": "Model overloaded"}"#).first
-        if case .error(let msg) = event {
-            XCTAssertEqual(msg, "Model overloaded")
+        if case .error(let message) = event {
+            XCTAssertEqual(message, "Model overloaded")
         } else {
             XCTFail("Should parse error event")
         }

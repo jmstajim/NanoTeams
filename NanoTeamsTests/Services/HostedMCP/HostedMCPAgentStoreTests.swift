@@ -44,6 +44,19 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         XCTAssertFalse(onDisk.contains("client_kind"), onDisk)
     }
 
+    func testCreateAgent_whenAgentsFilePathIsDirectory_throwsStorageWriteFailed() throws {
+        let blocker = tempDir.appendingPathComponent("agents.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        let secretStorage = InMemorySecureTokenStorage()
+        let store = HostedMCPAgentStore(directoryURL: tempDir, secretStorage: secretStorage)
+
+        XCTAssertThrowsError(try store.createAgent(label: "Blocked")) { error in
+            guard case HostedMCPAgentStoreError.storageWriteFailed("file_write_failed") = error else {
+                return XCTFail("expected storageWriteFailed(file_write_failed), got \(error)")
+            }
+        }
+    }
+
     // MARK: - 1. Agent CRUD, File Permissions & Token Format (§6)
 
     func testCreateListRotateRevokeDirectoryMode0700FileMode0600AndNoCleartextTokensOnDisk() throws {
@@ -333,13 +346,13 @@ final class HostedMCPAgentStoreTests: XCTestCase {
 
         let waitTask = Task { @MainActor () -> AutovisorWaitResult in
             waitStarted.fulfill()
-            let res = await orchestrator.autovisorEventFeed.waitForEvents(
+            let result = await orchestrator.autovisorEventFeed.waitForEvents(
                 agentID: issued.record.id,
                 after: initialCursor,
                 timeoutSeconds: 30
             )
             waitFinished.fulfill()
-            return res
+            return result
         }
 
         await fulfillment(of: [waitStarted], timeout: 2.0)
@@ -394,15 +407,15 @@ final class HostedMCPAgentStoreTests: XCTestCase {
         frameLog.registerSensitiveToken(sensitiveToken)
         let agent = AgentIdentity(id: UUID(), label: "Claude Code")
 
-        for idx in 0..<250 {
+        for index in 0..<250 {
             frameLog.record(
-                timestamp: Date(timeIntervalSince1970: TimeInterval(1_760_048_000 + idx)),
+                timestamp: Date(timeIntervalSince1970: TimeInterval(1_760_048_000 + index)),
                 agent: agent,
                 method: "tools/call",
                 tool: "folder_status",
                 statusCode: 200,
-                durationMs: idx,
-                refusalReason: idx == 249 ? "leaked \(sensitiveToken) and Bearer \(sensitiveToken)" : nil,
+                durationMs: index,
+                refusalReason: index == 249 ? "leaked \(sensitiveToken) and Bearer \(sensitiveToken)" : nil,
                 agentTextVersion: "test-agent-text-version"
             )
         }

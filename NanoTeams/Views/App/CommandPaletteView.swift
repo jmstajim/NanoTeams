@@ -99,7 +99,7 @@ struct CommandPaletteView: View {
             command.action()
             isPresented = false
         } label: {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Image(systemName: command.icon)
                     .font(Typography.termSm)
                     .frame(width: 18)
@@ -109,7 +109,7 @@ struct CommandPaletteView: View {
                     .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
                 if isDefaultSubmit {
                     Text("↩")
                         .font(Typography.term2xs)
@@ -125,7 +125,7 @@ struct CommandPaletteView: View {
                         .foregroundStyle(isHighlighted ? Colors.textPrimary : Colors.textSecondary)
                 }
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.xsPlus)
             .background(
                 isHighlighted ? Colors.accentTint : Colors.surfacePrimary,
@@ -140,7 +140,11 @@ struct CommandPaletteView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            hoveredCommandID = hovering ? command.id : (hoveredCommandID == command.id ? nil : hoveredCommandID)
+            if hovering {
+                hoveredCommandID = command.id
+            } else if hoveredCommandID == command.id {
+                hoveredCommandID = nil
+            }
         }
     }
 
@@ -153,7 +157,7 @@ struct CommandPaletteView: View {
         let flat = groups.flatMap(\.commands)
         let firstCommandID = flat.first?.id
         return VStack(spacing: 0) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 PromptMarker(cursor: false)
                 // A full-width surfaceCard header over a divider, not a boxed field; the prompt
                 // marker and the divider are its chrome.
@@ -186,14 +190,14 @@ struct CommandPaletteView: View {
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Close command palette")
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
             .background(Colors.surfaceCard)
 
             TerminalDivider()
 
             if flat.isEmpty {
-                VStack(spacing: Spacing.s) {
+                VStack(spacing: Spacing.small) {
                     Image(systemName: "magnifyingglass")
                         .font(Typography.termXl)
                         .foregroundStyle(Colors.textSecondary)
@@ -221,8 +225,8 @@ struct CommandPaletteView: View {
                                     .accessibilityAddTraits(.isHeader)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, Spacing.m)
-                            .padding(.top, isFirstGroup ? Spacing.xs : Spacing.m)
+                            .padding(.horizontal, Spacing.medium)
+                            .padding(.top, isFirstGroup ? Spacing.xs : Spacing.medium)
                             .padding(.bottom, Spacing.xxs)
 
                             ForEach(group.commands) { command in

@@ -145,6 +145,7 @@ enum AppDependencyWiring {
         statusMonitor: LLMStatusMonitor,
         modelCatalog: ModelCatalog
     ) {
+        quickCapture.panelContentBuilder = QuickCapturePanelContentFactory.makeContentView
         quickCapture.setup(store: store, dictation: dictation)
         // Weak on the store's side — QuickCaptureController owns the strong reference.
         store.quickCaptureFormState = quickCapture.formState

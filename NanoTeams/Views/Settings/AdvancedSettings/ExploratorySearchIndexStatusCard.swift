@@ -33,9 +33,10 @@ struct ExploratorySearchIndexStatusCard: View {
                             .font(Typography.subheadline)
                             .foregroundStyle(Colors.textSecondary)
                         Spacer()
+                        let presentation = statusPresentation(for: coordinator)
                         StatusGlyph(
-                            glyph: coordinator.isBuilding ? TerminalGlyph.working : (coordinator.lastError != nil ? TerminalGlyph.failed : TerminalGlyph.idle),
-                            color: coordinator.isBuilding ? Colors.accent : (coordinator.lastError != nil ? Colors.error : Colors.neutral),
+                            glyph: presentation.glyph,
+                            color: presentation.color,
                             animatesWork: coordinator.isBuilding
                         )
                         Text(coordinator.isBuilding ? "Indexing…" : "Idle (auto-updating)")
@@ -45,8 +46,8 @@ struct ExploratorySearchIndexStatusCard: View {
                     .frame(minHeight: Spacing.barHeight)
                     .padding(.vertical, Spacing.xs)
                 }
-                if let err = coordinator.lastError {
-                    Text(err)
+                if let error = coordinator.lastError {
+                    Text(error)
                         .font(Typography.caption)
                         .foregroundStyle(Colors.error)
                 }
@@ -68,6 +69,12 @@ struct ExploratorySearchIndexStatusCard: View {
                 }
             }
         }
+    }
+
+    private func statusPresentation(for coordinator: SearchIndexCoordinator) -> (glyph: String, color: Color) {
+        if coordinator.isBuilding { return (TerminalGlyph.working, Colors.accent) }
+        if coordinator.lastError != nil { return (TerminalGlyph.failed, Colors.error) }
+        return (TerminalGlyph.idle, Colors.neutral)
     }
 
     private func statusRow(label: String, value: String) -> some View {

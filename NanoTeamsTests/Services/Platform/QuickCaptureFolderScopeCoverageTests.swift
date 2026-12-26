@@ -38,7 +38,7 @@ final class QuickCaptureFolderScopeCoverageTests: NTMSOrchestratorTestBase, @unc
 
     // MARK: - Helpers
 
-    private func msg(_ text: String, target: String? = nil) -> QuickCaptureFormState.QueuedChatMessage {
+    private func message(_ text: String, target: String? = nil) -> QuickCaptureFormState.QueuedChatMessage {
         QuickCaptureFormState.QueuedChatMessage(
             text: text, attachments: [], clippedTexts: [], targetRoleID: target
         )!
@@ -93,7 +93,7 @@ final class QuickCaptureFolderScopeCoverageTests: NTMSOrchestratorTestBase, @unc
         guard let taskID = await sut.createTask(title: "A", supervisorTask: "a") else {
             return XCTFail("task creation failed")
         }
-        formState.appendQueuedMessage(msg("delete the old migration scripts"), for: taskID)
+        formState.appendQueuedMessage(message("delete the old migration scripts"), for: taskID)
         XCTAssertTrue(formState.hasQueuedMessage(for: taskID), "precondition")
 
         await sut.openWorkFolder(folderB)
@@ -115,7 +115,7 @@ final class QuickCaptureFolderScopeCoverageTests: NTMSOrchestratorTestBase, @unc
         guard let taskID = await sut.createTask(title: "A", supervisorTask: "a") else {
             return XCTFail("task creation failed")
         }
-        formState.appendQueuedMessage(msg("still relevant"), for: taskID)
+        formState.appendQueuedMessage(message("still relevant"), for: taskID)
 
         await sut.openWorkFolder(tempDir)
 
@@ -132,7 +132,7 @@ final class QuickCaptureFolderScopeCoverageTests: NTMSOrchestratorTestBase, @unc
         guard let taskID = await sut.createTask(title: "A", supervisorTask: "a") else {
             return XCTFail("task creation failed")
         }
-        formState.appendQueuedMessage(msg("hold this thought"), for: taskID)
+        formState.appendQueuedMessage(message("hold this thought"), for: taskID)
 
         _ = await sut.createTask(title: "B", supervisorTask: "b")
 

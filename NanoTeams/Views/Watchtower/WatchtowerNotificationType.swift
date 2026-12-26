@@ -48,8 +48,15 @@ nonisolated enum WatchtowerNotificationType {
         createdAt: Date)
 
     func icon(isChatMode: Bool) -> String {
+        if case .supervisorInput = self {
+            return isChatMode ? "bubble.left.and.bubble.right" : "questionmark.bubble"
+        }
+        return nonInputIcon
+    }
+
+    private var nonInputIcon: String {
         switch self {
-        case .supervisorInput: return isChatMode ? "bubble.left.and.bubble.right" : "questionmark.bubble"
+        case .supervisorInput: return "questionmark.bubble"
         case .acceptance: return "hand.raised.circle"
         case .failed: return "exclamationmark.triangle"
         case .taskDone: return "checkmark.circle"
@@ -75,6 +82,7 @@ nonisolated enum WatchtowerNotificationType {
     }
 
     func title(isChatMode: Bool) -> String {
+        if let approvalTitle { return approvalTitle }
         switch self {
         case .supervisorInput(_, _, let role, _, _):
             return isChatMode ? "\(role.displayName) replied" : "\(role.displayName) needs your input"
@@ -86,6 +94,13 @@ nonisolated enum WatchtowerNotificationType {
             return "\(taskTitle) completed"
         case .timedOut(_, let taskTitle):
             return "\(taskTitle) timed out"
+        case .bashApprovalNeeded, .mcpApprovalNeeded, .macOSApprovalNeeded, .computerUseApprovalNeeded:
+            return ""
+        }
+    }
+
+    private var approvalTitle: String? {
+        switch self {
         case .bashApprovalNeeded(_, _, _, let role, _):
             return "\(role.displayName) wants to run a command"
         case .mcpApprovalNeeded(_, _, let toolName, let serverName, let role, _):
@@ -93,10 +108,10 @@ nonisolated enum WatchtowerNotificationType {
         case .macOSApprovalNeeded(_, _, let integrationName, let action, let role, _):
             return "\(role.displayName) wants to run \(action) on \(integrationName)"
         case .computerUseApprovalNeeded(_, _, _, let targetApp, let role, _):
-            if let targetApp, !targetApp.isEmpty {
-                return "\(role.displayName) wants to control \(targetApp)"
-            }
-            return "\(role.displayName) wants to control the screen"
+            let target = (targetApp?.isEmpty == false) ? targetApp! : "the screen"
+            return "\(role.displayName) wants to control \(target)"
+        case .supervisorInput, .acceptance, .failed, .taskDone, .timedOut:
+            return nil
         }
     }
 
@@ -140,6 +155,7 @@ nonisolated enum WatchtowerNotificationType {
     /// `.taskDone` / `.timedOut` / `.bashApprovalNeeded` are spelled here: nothing
     /// retires them by key. `::` separator: step IDs never contain it.
     var dismissID: String {
+        if let approvalDismissID { return approvalDismissID }
         switch self {
         case .supervisorInput(let stepID, let question, _, let toolCallID, _):
             return WatchtowerDismissKey.supervisorInputTypeID(
@@ -150,18 +166,23 @@ nonisolated enum WatchtowerNotificationType {
             return WatchtowerDismissKey.failedTypeID(stepID: stepID)
         case .taskDone(let taskID, _): return String(taskID)
         case .timedOut(let taskID, _): return "timeout::\(taskID)"
-        // `createdAt` discriminates hold instances: a re-held command (new createdAt)
-        // gets a fresh ID so a prior dismissal doesn't suppress it — same per-instance
-        // identity the in-loop gate keys on.
+        case .bashApprovalNeeded, .mcpApprovalNeeded, .macOSApprovalNeeded, .computerUseApprovalNeeded:
+            return ""
+        }
+    }
+
+    private var approvalDismissID: String? {
+        switch self {
         case .bashApprovalNeeded(let stepID, let taskID, _, _, let createdAt):
             return "bash::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
-        // Never the call key: it carries the raw arguments document and a \u{1}.
         case .mcpApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
             return "mcp::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
         case .macOSApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
             return "macos::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
         case .computerUseApprovalNeeded(let stepID, let taskID, _, _, _, let createdAt):
             return "computer_use::\(taskID)::\(stepID)::\(createdAt.timeIntervalSince1970)"
+        case .supervisorInput, .acceptance, .failed, .taskDone, .timedOut:
+            return nil
         }
     }
 }
@@ -211,112 +232,136 @@ nonisolated extension Run {
         var seenStepIDs: Set<String> = []
         let isChatMode = task.isChatMode
 
+        appendBashAndMCPApprovals(
+            taskID: task.id,
+            bashApprovals: bashApprovals,
+            mcpApprovals: mcpApprovals,
+            into: &notifications
+        )
+        appendIntegrationApprovals(
+            taskID: task.id,
+            macOSApprovals: macOSApprovals,
+            computerUseApprovals: computerUseApprovals,
+            into: &notifications
+        )
+        appendSupervisorInputNotifications(
+            taskID: task.id,
+            seenStepIDs: &seenStepIDs,
+            into: &notifications
+        )
+        if !isChatMode {
+            appendAcceptanceNotifications(
+                teamRoles: teamRoles,
+                seenStepIDs: &seenStepIDs,
+                into: &notifications
+            )
+        }
+        appendFailedAndTaskLifecycleNotifications(
+            task: task,
+            isChatMode: isChatMode,
+            seenStepIDs: seenStepIDs,
+            into: &notifications
+        )
+        return notifications
+    }
+
+    private func appendBashAndMCPApprovals(
+        taskID: Int,
+        bashApprovals: [BashApprovalRequest],
+        mcpApprovals: [MCPApprovalRequest],
+        into notifications: inout [WatchtowerNotificationType]
+    ) {
         // Held `bash` commands (cross-task discoverable). The step is `.running` while
         // the gate awaits, so this never collides with the input/acceptance/failed
         // loops below (those need other statuses) — append directly. Role resolved
         // from the holding step so the title can name it.
-        for req in bashApprovals where req.taskID == task.id {
-            let role = steps.first(where: { $0.id == req.stepID })?.role ?? Role.fromID(req.stepID)
+        for request in bashApprovals where request.taskID == taskID {
+            let role = steps.first(where: { $0.id == request.stepID })?.role ?? Role.fromID(request.stepID)
             notifications.append(.bashApprovalNeeded(
-                stepID: req.stepID, taskID: req.taskID, command: req.command,
-                role: role, createdAt: req.createdAt))
+                stepID: request.stepID, taskID: request.taskID, command: request.command,
+                role: role, createdAt: request.createdAt))
         }
 
         // Held MCP calls, for the same reason and by the same rule.
-        for req in mcpApprovals where req.taskID == task.id {
-            let role = steps.first(where: { $0.id == req.stepID })?.role ?? Role.fromID(req.stepID)
+        for request in mcpApprovals where request.taskID == taskID {
+            let role = steps.first(where: { $0.id == request.stepID })?.role ?? Role.fromID(request.stepID)
             notifications.append(.mcpApprovalNeeded(
-                stepID: req.stepID, taskID: req.taskID, toolName: req.toolTitle,
-                serverName: req.serverDisplayName, role: role, createdAt: req.createdAt))
+                stepID: request.stepID, taskID: request.taskID, toolName: request.toolTitle,
+                serverName: request.serverDisplayName, role: role, createdAt: request.createdAt))
         }
+    }
 
-        // Held native macOS integration calls (Autovisor only).
-        if !macOSApprovals.isEmpty {
-            let roleByStepID = Dictionary(steps.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
-            for req in macOSApprovals where req.taskID == task.id {
-                let role = roleByStepID[req.stepID] ?? Role.fromID(req.stepID)
-                notifications.append(.macOSApprovalNeeded(
-                    stepID: req.stepID, taskID: req.taskID,
-                    integrationName: req.integration.displayName, action: req.action,
-                    role: role, createdAt: req.createdAt))
-            }
+    private func appendIntegrationApprovals(
+        taskID: Int,
+        macOSApprovals: [MacOSApprovalRequest],
+        computerUseApprovals: [ComputerUseApprovalRequest],
+        into notifications: inout [WatchtowerNotificationType]
+    ) {
+        guard !macOSApprovals.isEmpty || !computerUseApprovals.isEmpty else { return }
+        let roleByStepID = Dictionary(steps.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
+        for request in macOSApprovals where request.taskID == taskID {
+            let role = roleByStepID[request.stepID] ?? Role.fromID(request.stepID)
+            notifications.append(.macOSApprovalNeeded(
+                stepID: request.stepID, taskID: request.taskID,
+                integrationName: request.integration.displayName, action: request.action,
+                role: role, createdAt: request.createdAt))
         }
-
-        // Held computer-use actions (cross-task discoverable; screenshot + decision card live in the task feed).
-        if !computerUseApprovals.isEmpty {
-            let roleByStepID = Dictionary(steps.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
-            for req in computerUseApprovals where req.taskID == task.id {
-                let role = roleByStepID[req.stepID] ?? Role.fromID(req.stepID)
-                notifications.append(.computerUseApprovalNeeded(
-                    stepID: req.stepID, taskID: req.taskID,
-                    actionSummary: req.actionSummary, targetApp: req.targetApp,
-                    role: role, createdAt: req.createdAt))
-            }
+        for request in computerUseApprovals where request.taskID == taskID {
+            let role = roleByStepID[request.stepID] ?? Role.fromID(request.stepID)
+            notifications.append(.computerUseApprovalNeeded(
+                stepID: request.stepID, taskID: request.taskID,
+                actionSummary: request.actionSummary, targetApp: request.targetApp,
+                role: role, createdAt: request.createdAt))
         }
+    }
 
+    private func appendSupervisorInputNotifications(
+        taskID: Int,
+        seenStepIDs: inout Set<String>,
+        into notifications: inout [WatchtowerNotificationType]
+    ) {
         // One producer for all three surfaces, so the banner, the composer chip and the
         // Quick Capture panel cannot describe different questions.
-        //
-        // The local loop this replaces agreed with the composer on the GATE
-        // (`hasActiveSupervisorInput`, both verbatim) and disagreed on the TEXT.
-        // `supervisorQuestionText` was `supervisorQuestion ?? parsed-args`, and `??`
-        // short-circuits on a non-nil left side — but `answerSupervisorQuestion` never
-        // clears `supervisorQuestion`. So in the window where round N+1's ask has landed
-        // and the park has not yet run, the banner rendered round N's already-answered
-        // text, which is precisely the case the fallback was written for and could not
-        // reach. The inbox gates that arm on the flag, so the stale text cannot win.
-        //
-        // It also no longer SKIPS a waiting step whose text is unrecoverable: the inbox
-        // hands back a placeholder, and a banner the human can answer beats a step parked
-        // with nothing on screen.
-        //
-        // `askCallID` is `StepExecution.activeSupervisorQuestionID` — nil on a flag-only
-        // escalation, which is what keeps a re-parked step from inheriting the UUID of an
-        // ask the Supervisor already dismissed, and hands the dismissal its question text
-        // instead (`SupervisorQuestionInbox.PendingQuestion.dismissKey`).
-        for question in SupervisorQuestionInbox.pending(taskID: task.id, steps: steps) {
+        for question in SupervisorQuestionInbox.pending(taskID: taskID, steps: steps) {
             notifications.append(.supervisorInput(
                 stepID: question.stepID, question: question.headline, role: question.role,
                 toolCallID: question.askCallID, isInquiry: question.inquiry != nil))
             seenStepIDs.insert(question.stepID)
         }
+    }
 
+    private func appendAcceptanceNotifications(
+        teamRoles: [TeamRoleDefinition],
+        seenStepIDs: inout Set<String>,
+        into notifications: inout [WatchtowerNotificationType]
+    ) {
         // Acceptance needed (skip in chat mode; skip steps already shown above).
-        // The gate set comes from `AcceptanceService` rather than being re-spelled here:
-        // the same rule decides `task_status`'s `roles_needing_acceptance` and the durable
-        // fact the Autovisor's wake reads, and three copies of it would drift (CLAUDE.md
-        // #51). The `seenStepIDs` dedup below stays — that is presentation, not the rule.
-        if !isChatMode {
-            for roleID in AcceptanceService.actionableAcceptanceGates(run: self) {
-                let roleName = teamRoles.first { $0.id == roleID }?.name ?? Role.fromID(roleID).displayName
-                if let step = steps.last(where: { $0.effectiveRoleID == roleID }),
-                   !seenStepIDs.contains(step.id) {
-                    notifications.append(.acceptance(stepID: step.id, roleID: roleID, roleName: roleName))
-                    seenStepIDs.insert(step.id)
-                }
+        // The gate set comes from `AcceptanceService` rather than being re-spelled here.
+        for roleID in AcceptanceService.actionableAcceptanceGates(run: self) {
+            let roleName = teamRoles.first { $0.id == roleID }?.name ?? Role.fromID(roleID).displayName
+            if let step = steps.last(where: { $0.effectiveRoleID == roleID }),
+               !seenStepIDs.contains(step.id) {
+                notifications.append(.acceptance(stepID: step.id, roleID: roleID, roleName: roleName))
+                seenStepIDs.insert(step.id)
             }
         }
+    }
 
-        // Failed steps (skip steps already shown above)
+    private func appendFailedAndTaskLifecycleNotifications(
+        task: NTMSTask,
+        isChatMode: Bool,
+        seenStepIDs: Set<String>,
+        into notifications: inout [WatchtowerNotificationType]
+    ) {
         for step in steps where step.status == .failed && !seenStepIDs.contains(step.id) {
             notifications.append(.failed(stepID: step.id, role: step.role, errorMessage: nil))
         }
-
-        // Task completed — all roles accepted, awaiting final Supervisor acceptance (skip in chat mode)
         if !isChatMode && task.isReadyForFinalAcceptance {
             notifications.append(.taskDone(taskID: task.id, taskTitle: task.title))
         }
-
-        // Run paused by the run-timeout watchdog. Shows only while the run is
-        // actually paused-by-timeout; clears once the Supervisor resumes (the
-        // task leaves `.paused`) so it doesn't linger as historical noise — and
-        // does not come back when the resumed run is paused again by someone
-        // else (`latestPauseIsItsTimeout`; `timedOutAt` stays set for good).
         if latestPauseIsItsTimeout && task.derivedStatusFromActiveRun() == .paused {
             notifications.append(.timedOut(taskID: task.id, taskTitle: task.title))
         }
-
-        return notifications
     }
 }
 

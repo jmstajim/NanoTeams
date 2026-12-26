@@ -56,114 +56,26 @@ extension LLMExecutionService {
         var analysisText: String
         var isError = false
         do {
-            var preResolvedVisionConfig: LLMConfig?
-            var useInChat = false
-
-            if let visionConfig {
-                let normalizedBase = config.baseURLString.normalizedBaseURL
-                if visionConfig.provider == config.provider,
-                   visionConfig.baseURLString.normalizedBaseURL == normalizedBase
-                {
-                    var effectiveVision = visionConfig
-                    var effectiveStep = config
-                    if visionConfig.provider.modelChosenByServer {
-                        let visionBlank = visionConfig.modelName
-                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        let alreadyMatchedByNoted: Bool
-                        if let noted = notedServedModels[normalizedBase] {
-                            alreadyMatchedByNoted = noted.answers(to: config.modelName)
-                                && (visionBlank || noted.answers(to: visionConfig.modelName))
-                        } else {
-                            alreadyMatchedByNoted = !visionBlank
-                                && visionConfig.modelName == config.modelName
-                        }
-                        if !alreadyMatchedByNoted {
-                            effectiveVision = try await resolvingServedModel(visionConfig, client: client)
-                            preResolvedVisionConfig = effectiveVision
-                        }
-                        if let served = notedServedModels[normalizedBase] {
-                            if config.allowsServedModelFallback {
-                                effectiveStep.modelName = served.resolvedModelName(for: config.modelName)
-                            }
-                            if visionConfig.allowsServedModelFallback {
-                                effectiveVision.modelName = served.resolvedModelName(for: effectiveVision.modelName)
-                            }
-                        }
-                    }
-                    if isSameVisionEndpoint(effectiveVision, as: effectiveStep) {
-                        useInChat = await mainModelSeesImages(
-                            config: effectiveStep, client: client, stepKey: stepKey)
-                    }
-                }
-            } else {
-                useInChat = await mainModelSeesImages(
-                    config: config, client: client, stepKey: stepKey)
-            }
-
-            if useInChat {
-                // Native in-chat vision: feed the image straight into the main chat so the step's
-                // vision-capable model inspects it in context without evicting the prefix cache.
-                // File-read failures throw here instead of falling through to `.notConfigured`
-                // when `Settings → Vision` is off.
-                let loaded = try loadVisionImage(imagePath: imagePath)
-                let rep = NSBitmapImageRep(data: loaded.data)
-                let envelope = makeSuccessEnvelope(data: [
-                    "path": imagePath,
-                    "status": "Image attached below — inspect it and answer.",
-                ])
-                await appendImageToMainChat(
-                    envelope: envelope,
-                    imageBase64: loaded.data.base64EncodedString(), imageMime: loaded.mimeType,
-                    pixelWidth: rep?.pixelsWide ?? 0, pixelHeight: rep?.pixelsHigh ?? 0,
-                    userCaption: "[Image for tool_call \(result.providerID ?? "")] \(prompt)",
-                    result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
-                    conversationMessages: &conversationMessages, tracker: tracker,
-                    durationMS: (ContinuousClock.now - started).milliseconds)
+            let routing = try await resolveVisionRouting(
+                visionConfig: visionConfig, stepConfig: config, client: client, stepKey: stepKey)
+            if routing.useInChat {
+                try await deliverInChatVision(
+                    imagePath: imagePath, prompt: prompt, result: result, toolCallID: toolCallID,
+                    stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
+                    tracker: tracker, started: started)
                 return false
             }
-
-            guard let visionConfig else {
-                throw VisionError.notConfigured
-            }
-            let loaded = try loadVisionImage(imagePath: imagePath)
-            let resolvedVisionConfig: LLMConfig
-            if let preResolvedVisionConfig {
-                resolvedVisionConfig = preResolvedVisionConfig
-            } else {
-                resolvedVisionConfig = try await resolvingServedModel(visionConfig, client: client)
-            }
-            // Register interleaving after served-model resolution so it names the actual Splash
-            // model and never logs a rejected foreign server.
-            await noteInterleavingCall(label: "vision", config: resolvedVisionConfig)
-            analysisText = try await VisionAnalysisService.analyze(
-                prompt: prompt,
-                imageBase64: loaded.data.base64EncodedString(),
-                mimeType: loaded.mimeType,
-                config: resolvedVisionConfig,
-                client: client,
-                logger: networkLogger
-            )
-            // An empty analysis is a FAILURE, not an empty success. As `ok:true` it told the
-            // model the image had been analysed and handed it nothing, and — because a
-            // non-error result is what `ToolTurnProductivity.classify` reads through
-            // `effectiveResults` — it re-armed the shape-independent no-tool ceiling, so a
-            // vision model answering with silence could be asked forever. Same rule as every
-            // other tool since wave 19: the envelope reports the outcome, not the attempt.
-            if analysisText.isEmpty {
-                analysisText = "Vision analysis failed: the vision model returned an empty response. "
-                    + "Try a more specific question; if it keeps coming back empty, continue "
-                    + "without image analysis\(Self.visionEscalationClause(allowedToolNames: allowedToolNames))."
-                isError = true
-            }
+            guard let visionConfig else { throw VisionError.notConfigured }
+            let outcome = try await runSubModelVision(
+                imagePath: imagePath, prompt: prompt, visionConfig: visionConfig,
+                preResolvedConfig: routing.preResolvedVisionConfig,
+                allowedToolNames: allowedToolNames, client: client, networkLogger: networkLogger)
+            analysisText = outcome.text
+            isError = outcome.isError
         } catch is CancellationError {
-            // Task was paused/cancelled — keep wireTranscript paired on Pause without persisting
-            // a red error banner/card or logging to tool_calls.jsonl (P0.4 / R4.2.3).
             appendCancelledToolMessage(for: result, to: &conversationMessages)
             return true
         } catch let visionError as VisionError {
-            // These results bypass `ToolErrorNotePolicy` (no direction turn follows), so the
-            // one state with a human remedy carries its escalation channel here — the tool
-            // the role holds, or nothing (R3.8.6).
             analysisText = "Vision analysis failed: \(ToolErrorHandler.classify(visionError).message)"
             if case .notConfigured = visionError {
                 analysisText += Self.visionEscalationClause(allowedToolNames: allowedToolNames) + "."
@@ -171,8 +83,6 @@ extension LLMExecutionService {
             isError = true
         } catch {
             print("[Vision] Analysis failed for \(imagePath): \(error)")
-            // `classify`, never `localizedDescription`: a transport error arrives in the
-            // system language and would ride the prefix of every later request (R1.8.2).
             analysisText = "Vision analysis failed: \(ToolErrorHandler.classify(error).message)"
             isError = true
         }
@@ -180,17 +90,131 @@ extension LLMExecutionService {
         let envelope = isError
             ? makeErrorEnvelope(code: .commandFailed, message: analysisText)
             : makeSuccessEnvelope(data: ["path": imagePath, "analysis": analysisText])
-
-        // Shared tool-result commit (append tool message, persist [CALL]/[RESULT], update the
-        // tool card, record the tracker). The tracker record matters because upstream
-        // `processToolResults` skips `.visionAnalysis` in its pre-record loop (it only has the
-        // interim `{"status":"analyzing"}` placeholder then), so without it the loop detector's
-        // next `recentCalls` snapshot would see the placeholder instead of the real envelope.
         await finalizeToolResult(
             envelope: envelope, isError: isError, result: result, toolCallID: toolCallID,
             stepID: stepID, taskID: taskID, conversationMessages: &conversationMessages,
             tracker: tracker, durationMS: (ContinuousClock.now - started).milliseconds)
         return isError
+    }
+
+    private func resolveVisionRouting(
+        visionConfig: LLMConfig?,
+        stepConfig: LLMConfig,
+        client: any LLMClient,
+        stepKey: TaskStepKey
+    ) async throws -> (useInChat: Bool, preResolvedVisionConfig: LLMConfig?) {
+        guard let visionConfig else {
+            return (await mainModelSeesImages(config: stepConfig, client: client, stepKey: stepKey), nil)
+        }
+        let normalizedBase = stepConfig.baseURLString.normalizedBaseURL
+        guard visionConfig.provider == stepConfig.provider,
+              visionConfig.baseURLString.normalizedBaseURL == normalizedBase
+        else { return (false, nil) }
+
+        let resolved = try await resolveSharedEndpointVisionConfigs(
+            visionConfig: visionConfig, stepConfig: stepConfig,
+            normalizedBase: normalizedBase, client: client)
+        let useInChat = isSameVisionEndpoint(resolved.vision, as: resolved.step)
+            ? await mainModelSeesImages(config: resolved.step, client: client, stepKey: stepKey)
+            : false
+        return (useInChat, resolved.preResolvedVision)
+    }
+
+    private func resolveSharedEndpointVisionConfigs(
+        visionConfig: LLMConfig,
+        stepConfig: LLMConfig,
+        normalizedBase: String,
+        client: any LLMClient
+    ) async throws -> (vision: LLMConfig, step: LLMConfig, preResolvedVision: LLMConfig?) {
+        guard visionConfig.provider.modelChosenByServer else {
+            return (visionConfig, stepConfig, nil)
+        }
+        var effectiveVision = visionConfig
+        var effectiveStep = stepConfig
+        var preResolvedVision: LLMConfig?
+        if !matchesNotedVisionModel(visionConfig: visionConfig, stepConfig: stepConfig, normalizedBase: normalizedBase) {
+            effectiveVision = try await resolvingServedModel(visionConfig, client: client)
+            preResolvedVision = effectiveVision
+        }
+        if let served = notedServedModels[normalizedBase] {
+            if stepConfig.allowsServedModelFallback {
+                effectiveStep.modelName = served.resolvedModelName(for: stepConfig.modelName)
+            }
+            if visionConfig.allowsServedModelFallback {
+                effectiveVision.modelName = served.resolvedModelName(for: effectiveVision.modelName)
+            }
+        }
+        return (effectiveVision, effectiveStep, preResolvedVision)
+    }
+
+    private func matchesNotedVisionModel(
+        visionConfig: LLMConfig, stepConfig: LLMConfig, normalizedBase: String
+    ) -> Bool {
+        let visionBlank = visionConfig.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let noted = notedServedModels[normalizedBase] else {
+            return !visionBlank && visionConfig.modelName == stepConfig.modelName
+        }
+        return noted.answers(to: stepConfig.modelName)
+            && (visionBlank || noted.answers(to: visionConfig.modelName))
+    }
+
+    private func deliverInChatVision(
+        imagePath: String,
+        prompt: String,
+        result: ToolExecutionResult,
+        toolCallID: UUID,
+        stepID: String,
+        taskID: Int,
+        conversationMessages: inout [ChatMessage],
+        tracker: ToolCallTracker?,
+        started: ContinuousClock.Instant
+    ) async throws {
+        let loaded = try loadVisionImage(imagePath: imagePath)
+        let rep = NSBitmapImageRep(data: loaded.data)
+        let envelope = makeSuccessEnvelope(data: [
+            "path": imagePath,
+            "status": "Image attached below — inspect it and answer.",
+        ])
+        await appendImageToMainChat(
+            envelope: envelope,
+            imageBase64: loaded.data.base64EncodedString(), imageMime: loaded.mimeType,
+            pixelWidth: rep?.pixelsWide ?? 0, pixelHeight: rep?.pixelsHigh ?? 0,
+            userCaption: "[Image for tool_call \(result.providerID ?? "")] \(prompt)",
+            result: result, toolCallID: toolCallID, stepID: stepID, taskID: taskID,
+            conversationMessages: &conversationMessages, tracker: tracker,
+            durationMS: (ContinuousClock.now - started).milliseconds)
+    }
+
+    private func runSubModelVision(
+        imagePath: String,
+        prompt: String,
+        visionConfig: LLMConfig,
+        preResolvedConfig: LLMConfig?,
+        allowedToolNames: Set<String>,
+        client: any LLMClient,
+        networkLogger: NetworkLogger?
+    ) async throws -> (text: String, isError: Bool) {
+        let loaded = try loadVisionImage(imagePath: imagePath)
+        let resolvedVisionConfig: LLMConfig
+        if let preResolvedConfig {
+            resolvedVisionConfig = preResolvedConfig
+        } else {
+            resolvedVisionConfig = try await resolvingServedModel(visionConfig, client: client)
+        }
+        await noteInterleavingCall(label: "vision", config: resolvedVisionConfig)
+        let analysisText = try await VisionAnalysisService.analyze(
+            prompt: prompt,
+            imageBase64: loaded.data.base64EncodedString(),
+            mimeType: loaded.mimeType,
+            config: resolvedVisionConfig,
+            client: client,
+            logger: networkLogger)
+        guard analysisText.isEmpty else { return (analysisText, false) }
+        return (
+            "Vision analysis failed: the vision model returned an empty response. "
+                + "Try a more specific question; if it keeps coming back empty, continue "
+                + "without image analysis\(Self.visionEscalationClause(allowedToolNames: allowedToolNames)).",
+            true)
     }
 
     /// Resolves + reads an image file inside the work folder for vision, enforcing the size cap

@@ -126,10 +126,10 @@ nonisolated final class PlaceholderAttachment: NSTextAttachment {
 
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
-        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
             return NSImage(size: chipSize)
         }
-        NSGraphicsContext.current = ctx
+        NSGraphicsContext.current = context
 
         let rect = NSRect(origin: .zero, size: chipSize)
         let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5),

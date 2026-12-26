@@ -89,7 +89,7 @@ final class CloseButtonSafeAreaTests: XCTestCase {
         panel = testPanel
 
         let content = VStack(alignment: .leading, spacing: Spacing.xsPlus) {
-            HStack(alignment: .center, spacing: Spacing.s) {
+            HStack(alignment: .center, spacing: Spacing.small) {
                 Text("Tasks")
                     .font(Typography.termXs)
                     .frame(minHeight: 22)
@@ -101,7 +101,7 @@ final class CloseButtonSafeAreaTests: XCTestCase {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(Spacing.s)
+        .padding(Spacing.small)
 
         testPanel.setContent(content)
         testPanel.orderBack(nil)
@@ -120,7 +120,7 @@ final class CloseButtonSafeAreaTests: XCTestCase {
     /// Regression test: without `ignoresSafeAreaEdges: []`, `CloseButton`'s
     /// `.background(backgroundFill)` expands upward by 10pt (`y = 0, height = 28`)
     /// into the `.fullSizeContentView` titlebar safe area instead of staying `18×18`
-    /// at `y = 10` (`Spacing.s` 8pt padding + 2pt vertical centering in a 22pt row).
+    /// at `y = 10` (`Spacing.small` 8pt padding + 2pt vertical centering in a 22pt row).
     func testBorderedCloseButton_backgroundDoesNotBleedIntoTitlebarSafeArea() async throws {
         let host = try await mountHeaderCloseButton(bordered: true)
         let root = try XCTUnwrap(host.layer)
@@ -132,13 +132,13 @@ final class CloseButtonSafeAreaTests: XCTestCase {
 
         XCTAssertEqual(cellLayer.frame.height, 18, accuracy: 0.5,
                        "CloseButton background bled vertically into the top safe area: \(cellLayer.frame)")
-        XCTAssertGreaterThanOrEqual(cellLayer.frame.minY, Spacing.s,
-                                    "CloseButton background must stay below top padding (\(Spacing.s)pt): \(cellLayer.frame)")
+        XCTAssertGreaterThanOrEqual(cellLayer.frame.minY, Spacing.small,
+                                    "CloseButton background must stay below top padding (\(Spacing.small)pt): \(cellLayer.frame)")
     }
 
     /// Regression test for the exact Quick Capture `×` defect: hovered `bordered: false`
     /// previously expanded 9pt upward (`y = 0, height = 29`) across the top window border
-    /// rim instead of staying strictly `20×20` at `y = 9` (`Spacing.s` 8pt + 1pt centering).
+    /// rim instead of staying strictly `20×20` at `y = 9` (`Spacing.small` 8pt + 1pt centering).
     func testBorderlessCloseButton_hoveredBackgroundStaysWithin20x20Cell() async throws {
         let host = try await mountHeaderCloseButton(bordered: false, initialHovered: true)
         let root = try XCTUnwrap(host.layer)
@@ -150,7 +150,7 @@ final class CloseButtonSafeAreaTests: XCTestCase {
 
         XCTAssertEqual(hoverLayer.frame.height, 20, accuracy: 0.5,
                        "Borderless hovered CloseButton bled vertically into the top safe area: \(hoverLayer.frame)")
-        XCTAssertEqual(hoverLayer.frame.minY, Spacing.s + 1, accuracy: 0.5,
+        XCTAssertEqual(hoverLayer.frame.minY, Spacing.small + 1, accuracy: 0.5,
                        "Borderless hovered CloseButton must stay centered below top padding: \(hoverLayer.frame)")
     }
 

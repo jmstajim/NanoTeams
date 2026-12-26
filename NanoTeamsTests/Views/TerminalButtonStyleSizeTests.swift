@@ -33,9 +33,9 @@ final class TerminalButtonStyleSizeTests: XCTestCase {
 
         XCTAssertEqual(regular.labelFont, Typography.subheadline.weight(.semibold))
         XCTAssertEqual(regular.bracketFont, Typography.subheadline.weight(.regular))
-        XCTAssertEqual(regular.horizontalPadding, Spacing.m)
+        XCTAssertEqual(regular.horizontalPadding, Spacing.medium)
         XCTAssertEqual(regular.verticalPadding, Spacing.xs + 1)
-        XCTAssertEqual(regular.minHeight, Spacing.l + Spacing.s)
+        XCTAssertEqual(regular.minHeight, Spacing.large + Spacing.small)
     }
 
     /// 20pt is the height of the composer's question header, which is the row this size was
@@ -45,9 +45,9 @@ final class TerminalButtonStyleSizeTests: XCTestCase {
 
         XCTAssertEqual(compact.labelFont, Typography.captionSemibold)
         XCTAssertEqual(compact.bracketFont, Typography.caption)
-        XCTAssertEqual(compact.horizontalPadding, Spacing.s)
+        XCTAssertEqual(compact.horizontalPadding, Spacing.small)
         XCTAssertEqual(compact.verticalPadding, Spacing.xxs)
-        XCTAssertEqual(compact.minHeight, Spacing.l)
+        XCTAssertEqual(compact.minHeight, Spacing.large)
     }
 
     /// The brackets are chrome around the label: same size, lighter weight. A bracket set

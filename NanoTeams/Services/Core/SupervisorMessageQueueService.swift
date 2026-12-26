@@ -143,94 +143,146 @@ final class SupervisorMessageQueueService {
     func tryFlushQueuedMessages(formState: QuickCaptureFormState? = nil) {
         guard let store, let targetFormState = resolvedFormState(formState) else { return }
         guard !store.isFolderTransitionInProgress else { return }
+        pruneAttemptedMessageIDs(in: targetFormState)
+        let lifecycle = store.currentFolderLifecycle
+        for taskID in targetFormState.taskIDsWithQueuedMessages {
+            if store.isDormantAutovisorManagerTask(taskID) { continue }
+            flushQueuedMessages(
+                for: taskID, store: store, formState: targetFormState, within: lifecycle
+            )
+        }
+    }
 
+    private func pruneAttemptedMessageIDs(in formState: QuickCaptureFormState) {
         if !failedResumeAttemptedMessageIDs.isEmpty {
             failedResumeAttemptedMessageIDs = failedResumeAttemptedMessageIDs.filter {
-                targetFormState.hasQueuedMessage(for: $0.key)
+                formState.hasQueuedMessage(for: $0.key)
             }
         }
         if !chatStartAttemptedMessageIDs.isEmpty {
             chatStartAttemptedMessageIDs = chatStartAttemptedMessageIDs.filter {
-                targetFormState.hasQueuedMessage(for: $0.key)
+                formState.hasQueuedMessage(for: $0.key)
             }
         }
+    }
 
-        let lifecycle = store.currentFolderLifecycle
-        for taskID in targetFormState.taskIDsWithQueuedMessages {
-            if store.isDormantAutovisorManagerTask(taskID) { continue }
-            switch store.taskEngineStates[taskID] {
-            case .needsSupervisorInput:
-                retainFlushTaskForTests(Task { @MainActor [weak self] in
-                    guard let self, self.store?.isCurrentFolderLifecycle(lifecycle) == true else { return }
-                    await self.flushQueuedChatMessage(
-                        taskID: taskID, within: lifecycle, formState: targetFormState)
-                })
-            case .done:
-                if Self.isChatModeTask(taskID, store: store) {
-                    let queuedIDs = Set(targetFormState.queuedMessages(for: taskID).map(\.id))
-                    let attempted = (chatStartAttemptedMessageIDs[taskID] ?? []).intersection(queuedIDs)
-                    let allAlreadyAttempted = !queuedIDs.isEmpty && queuedIDs.isSubset(of: attempted)
-                    if allAlreadyAttempted, !pendingResumeForQueueFlush.contains(taskID) {
-                        targetFormState.clearQueuedMessages(for: taskID)
-                        chatStartAttemptedMessageIDs[taskID] = nil
-                        store.lastInfoMessage = "\(queuedIDs.count) queued message(s) discarded — the chat couldn't be restarted."
-                    } else {
-                        let newlyStamped = queuedIDs.subtracting(attempted)
-                        chatStartAttemptedMessageIDs[taskID] = attempted.union(queuedIDs)
-                        wakeRunForQueuedMessages(
-                            taskID: taskID, store: store, formState: targetFormState, mode: .start,
-                            newlyStampedIDs: newlyStamped, within: lifecycle)
-                    }
-                } else {
-                    failedResumeAttemptedMessageIDs[taskID] = nil
-                    chatStartAttemptedMessageIDs[taskID] = nil
-                    let count = targetFormState.queuedMessages(for: taskID).count
-                    targetFormState.clearQueuedMessages(for: taskID)
-                    if count > 0 {
-                        store.lastInfoMessage = "\(count) queued message(s) discarded — task completed."
-                    }
-                }
-            case .failed:
-                let queuedIDs = Set(targetFormState.queuedMessages(for: taskID).map(\.id))
-                let attempted = (failedResumeAttemptedMessageIDs[taskID] ?? []).intersection(queuedIDs)
-                let allAlreadyAttempted = !queuedIDs.isEmpty && queuedIDs.isSubset(of: attempted)
-                if allAlreadyAttempted, !pendingResumeForQueueFlush.contains(taskID) {
-                    targetFormState.clearQueuedMessages(for: taskID)
-                    failedResumeAttemptedMessageIDs[taskID] = nil
-                    if !queuedIDs.isEmpty {
-                        store.lastInfoMessage = "\(queuedIDs.count) queued message(s) discarded — task failed and couldn't be retried."
-                    }
-                } else {
-                    failedResumeAttemptedMessageIDs[taskID] = attempted.union(queuedIDs)
-                    wakeRunForQueuedMessages(
-                        taskID: taskID, store: store, formState: targetFormState,
-                        newlyStampedIDs: queuedIDs.subtracting(attempted), within: lifecycle)
-                }
-            case .paused, .pending, .none:
-                if Self.hasDeliverableWaitingStep(
-                    taskID: taskID, store: store,
-                    queue: targetFormState.queuedMessages(for: taskID))
-                {
-                    retainFlushTaskForTests(Task { @MainActor [weak self] in
-                        guard let self, self.store?.isCurrentFolderLifecycle(lifecycle) == true else { return }
-                        await self.flushQueuedChatMessage(
-                            taskID: taskID, within: lifecycle, formState: targetFormState)
-                    })
-                    continue
-                }
-                // A Pause pressed in the app is the person's to lift: messages only automated
-                // Supervisors queued wait for it (`NTMSOrchestrator.isPausedInTheApp`).
-                if Self.resumer(of: targetFormState.queuedMessages(for: taskID)).isAutomated,
-                   store.isPausedInTheApp(taskID: taskID)
-                {
-                    continue
-                }
-                wakeRunForQueuedMessages(
-                    taskID: taskID, store: store, formState: targetFormState, within: lifecycle)
-            case .running, .needsAcceptance:
-                continue
-            }
+    private func flushQueuedMessages(
+        for taskID: Int,
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        switch store.taskEngineStates[taskID] {
+        case .needsSupervisorInput:
+            scheduleQueuedFlushTask(taskID: taskID, formState: formState, within: lifecycle)
+        case .done:
+            flushDoneTaskQueue(taskID: taskID, store: store, formState: formState, within: lifecycle)
+        case .failed:
+            flushFailedTaskQueue(taskID: taskID, store: store, formState: formState, within: lifecycle)
+        case .paused, .pending, .none:
+            flushIdleOrPausedTaskQueue(taskID: taskID, store: store, formState: formState, within: lifecycle)
+        case .running, .needsAcceptance:
+            return
         }
+    }
+
+    private func scheduleQueuedFlushTask(
+        taskID: Int,
+        formState: QuickCaptureFormState,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        retainFlushTaskForTests(Task { @MainActor [weak self] in
+            guard let self, self.store?.isCurrentFolderLifecycle(lifecycle) == true else { return }
+            await self.flushQueuedChatMessage(
+                taskID: taskID, within: lifecycle, formState: formState)
+        })
+    }
+
+    private func flushDoneTaskQueue(
+        taskID: Int,
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        guard Self.isChatModeTask(taskID, store: store) else {
+            failedResumeAttemptedMessageIDs[taskID] = nil
+            chatStartAttemptedMessageIDs[taskID] = nil
+            let count = formState.queuedMessages(for: taskID).count
+            formState.clearQueuedMessages(for: taskID)
+            if count > 0 {
+                store.lastInfoMessage = "\(count) queued message(s) discarded — task completed."
+            }
+            return
+        }
+        guard let newlyStamped = consumeUnattemptedQueuedIDs(
+            for: taskID,
+            attemptedByTask: &chatStartAttemptedMessageIDs,
+            store: store,
+            formState: formState,
+            exhaustedMessage: { "\($0) queued message(s) discarded — the chat couldn't be restarted." }
+        ) else { return }
+        wakeRunForQueuedMessages(
+            taskID: taskID, store: store, formState: formState, mode: .start,
+            newlyStampedIDs: newlyStamped, within: lifecycle)
+    }
+
+    private func flushFailedTaskQueue(
+        taskID: Int,
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        guard let newlyStamped = consumeUnattemptedQueuedIDs(
+            for: taskID,
+            attemptedByTask: &failedResumeAttemptedMessageIDs,
+            store: store,
+            formState: formState,
+            exhaustedMessage: { "\($0) queued message(s) discarded — task failed and couldn't be retried." }
+        ) else { return }
+        wakeRunForQueuedMessages(
+            taskID: taskID, store: store, formState: formState,
+            newlyStampedIDs: newlyStamped, within: lifecycle)
+    }
+
+    private func consumeUnattemptedQueuedIDs(
+        for taskID: Int,
+        attemptedByTask: inout [Int: Set<UUID>],
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState,
+        exhaustedMessage: (Int) -> String
+    ) -> Set<UUID>? {
+        let queuedIDs = Set(formState.queuedMessages(for: taskID).map(\.id))
+        let attempted = (attemptedByTask[taskID] ?? []).intersection(queuedIDs)
+        let allAlreadyAttempted = !queuedIDs.isEmpty && queuedIDs.isSubset(of: attempted)
+        if allAlreadyAttempted, !pendingResumeForQueueFlush.contains(taskID) {
+            formState.clearQueuedMessages(for: taskID)
+            attemptedByTask[taskID] = nil
+            store.lastInfoMessage = exhaustedMessage(queuedIDs.count)
+            return nil
+        }
+        let newlyStamped = queuedIDs.subtracting(attempted)
+        attemptedByTask[taskID] = attempted.union(queuedIDs)
+        return newlyStamped
+    }
+
+    private func flushIdleOrPausedTaskQueue(
+        taskID: Int,
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        let queue = formState.queuedMessages(for: taskID)
+        if Self.hasDeliverableWaitingStep(taskID: taskID, store: store, queue: queue) {
+            scheduleQueuedFlushTask(taskID: taskID, formState: formState, within: lifecycle)
+            return
+        }
+        // A Pause pressed in the app is the person's to lift: messages only automated
+        // Supervisors queued wait for it (`NTMSOrchestrator.isPausedInTheApp`).
+        if Self.resumer(of: queue).isAutomated, store.isPausedInTheApp(taskID: taskID) {
+            return
+        }
+        wakeRunForQueuedMessages(
+            taskID: taskID, store: store, formState: formState, within: lifecycle)
     }
 
     enum QueueWakeMode { case resume, start }
@@ -248,34 +300,58 @@ final class SupervisorMessageQueueService {
         pendingResumeForQueueFlush.insert(taskID)
         switch mode {
         case .resume:
-            if let resume = resumeRunForTesting {
-                resume(taskID)
-                return
-            }
-            Task { @MainActor [weak self] in
-                defer { self?.pendingResumeForQueueFlush.remove(taskID) }
-                guard let self, let store = self.store else { return }
-                guard store.isCurrentFolderLifecycle(lifecycle) else {
-                    self.refundAttempt(newlyStampedIDs, of: taskID, from: \.failedResumeAttemptedMessageIDs)
-                    return
-                }
-                await store.resumeRun(taskID: taskID, by: Self.resumer(of: formState.queuedMessages(for: taskID)))
-            }
+            scheduleResumeWake(
+                taskID: taskID, formState: formState,
+                newlyStampedIDs: newlyStampedIDs, within: lifecycle
+            )
         case .start:
-            if let start = startRunForTesting {
-                start(taskID)
+            scheduleStartWake(
+                taskID: taskID, formState: formState,
+                newlyStampedIDs: newlyStampedIDs, within: lifecycle
+            )
+        }
+    }
+
+    private func scheduleResumeWake(
+        taskID: Int,
+        formState: QuickCaptureFormState,
+        newlyStampedIDs: Set<UUID>,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        if let resume = resumeRunForTesting {
+            resume(taskID)
+            return
+        }
+        Task { @MainActor [weak self] in
+            defer { self?.pendingResumeForQueueFlush.remove(taskID) }
+            guard let self, let store = self.store else { return }
+            guard store.isCurrentFolderLifecycle(lifecycle) else {
+                self.refundAttempt(newlyStampedIDs, of: taskID, from: \.failedResumeAttemptedMessageIDs)
                 return
             }
-            Task { @MainActor [weak self] in
-                defer { self?.pendingResumeForQueueFlush.remove(taskID) }
-                guard let self, let store = self.store else { return }
-                guard store.isCurrentFolderLifecycle(lifecycle) else {
-                    self.refundAttempt(newlyStampedIDs, of: taskID, from: \.chatStartAttemptedMessageIDs)
-                    return
-                }
-                await self.performStartWake(
-                    taskID: taskID, newlyStampedIDs: newlyStampedIDs, formState: formState)
+            await store.resumeRun(taskID: taskID, by: Self.resumer(of: formState.queuedMessages(for: taskID)))
+        }
+    }
+
+    private func scheduleStartWake(
+        taskID: Int,
+        formState: QuickCaptureFormState,
+        newlyStampedIDs: Set<UUID>,
+        within lifecycle: WorkFolderLifecycle
+    ) {
+        if let start = startRunForTesting {
+            start(taskID)
+            return
+        }
+        Task { @MainActor [weak self] in
+            defer { self?.pendingResumeForQueueFlush.remove(taskID) }
+            guard let self, let store = self.store else { return }
+            guard store.isCurrentFolderLifecycle(lifecycle) else {
+                self.refundAttempt(newlyStampedIDs, of: taskID, from: \.chatStartAttemptedMessageIDs)
+                return
             }
+            await self.performStartWake(
+                taskID: taskID, newlyStampedIDs: newlyStampedIDs, formState: formState)
         }
     }
 
@@ -391,68 +467,93 @@ final class SupervisorMessageQueueService {
         // ATOMIC RESERVE — pop every collected id synchronously before any await.
         let popped = targetFormState.popQueuedMessages(withIDs: picked.messageIDs, for: taskID)
         guard !popped.isEmpty else { return }
+        let batch = Self.composePoppedChatBatch(popped, embedFiles: store.configuration.embedFilesInPrompt)
+        let submission = step.supervisorInquiry.map { _ in
+            SupervisorInquirySubmission(answer: SupervisorInquiryAnswer(), note: batch.typedNote)
+        }
+        let (delivered, deliveryError) = await store.surfacingError {
+            await store.answerSupervisorQuestion(
+                stepID: step.id,
+                taskID: taskID,
+                answer: batch.combinedAnswer,
+                attachments: batch.attachments,
+                origin: batch.allAutomated ? .automated : .supervisor,
+                submission: submission,
+                author: batch.sharedAuthor,
+                by: batch.answerer,
+                within: lifecycle
+            )
+        }
+        guard store.isCurrentFolderLifecycle(lifecycle) else { return }
+        reportQueuedChatFlushOutcome(
+            delivered: delivered, deliveryError: deliveryError,
+            failedFiles: batch.failedFiles, popped: popped,
+            taskID: taskID, store: store, formState: targetFormState
+        )
+    }
 
-        let embedFiles = store.configuration.embedFilesInPrompt
+    private struct ComposedChatBatch {
+        let combinedAnswer: String
+        let typedNote: String
+        let attachments: [StagedAttachment]
+        let failedFiles: [String]
+        let allAutomated: Bool
+        let sharedAuthor: String?
+        let answerer: ControlActor
+    }
+
+    private static func composePoppedChatBatch(
+        _ popped: [QuickCaptureFormState.QueuedChatMessage],
+        embedFiles: Bool
+    ) -> ComposedChatBatch {
         var bodies: [String] = []
         var typed: [String] = []
         var combinedAttachments: [StagedAttachment] = []
         var failedFiles: [String] = []
         var sharedAuthor = popped.first?.authorLabel
-        for msg in popped {
-            if msg.authorLabel != sharedAuthor {
-                sharedAuthor = nil
-            }
-            typed.append(msg.text)
+        for message in popped {
+            if message.authorLabel != sharedAuthor { sharedAuthor = nil }
+            typed.append(message.text)
             let built = AnswerTextBuilder.build(
-                text: msg.text,
-                clips: msg.clippedTexts,
-                attachments: msg.attachments,
+                text: message.text,
+                clips: message.clippedTexts,
+                attachments: message.attachments,
                 embedFiles: embedFiles
             )
             bodies.append(built.answer)
-            combinedAttachments.append(contentsOf: msg.attachments)
+            combinedAttachments.append(contentsOf: message.attachments)
             failedFiles.append(contentsOf: built.failedFiles)
         }
-        let combinedAnswer = bodies.joined(separator: "\n")
         let allAutomated = popped.allSatisfy(\.isFromAutomatedSupervisor)
-        let answerer = Self.resumer(of: popped)
-        if !allAutomated {
-            sharedAuthor = nil
-        }
+        return ComposedChatBatch(
+            combinedAnswer: bodies.joined(separator: "\n"),
+            typedNote: typed.joined(separator: "\n"),
+            attachments: combinedAttachments,
+            failedFiles: failedFiles,
+            allAutomated: allAutomated,
+            sharedAuthor: allAutomated ? sharedAuthor : nil,
+            answerer: resumer(of: popped)
+        )
+    }
 
-        let submission = step.supervisorInquiry.map { _ in
-            SupervisorInquirySubmission(
-                answer: SupervisorInquiryAnswer(),
-                note: typed.joined(separator: "\n"))
-        }
-
-        // answerSupervisorQuestion auto-resumes the run — do NOT call resumeRun separately.
-        // The delivery's own error, from its own scope: an error another task surfaced while
-        // the answer was being written is not why THIS delivery failed (D-M18, 2026-11-13).
-        let (delivered, deliveryError) = await store.surfacingError {
-            await store.answerSupervisorQuestion(
-                stepID: step.id,
-                taskID: taskID,
-                answer: combinedAnswer,
-                attachments: combinedAttachments,
-                origin: allAutomated ? .automated : .supervisor,
-                submission: submission,
-                author: sharedAuthor,
-                by: answerer,
-                within: lifecycle
-            )
-        }
-        guard store.isCurrentFolderLifecycle(lifecycle) else { return }
+    private func reportQueuedChatFlushOutcome(
+        delivered: Bool,
+        deliveryError: String?,
+        failedFiles: [String],
+        popped: [QuickCaptureFormState.QueuedChatMessage],
+        taskID: Int,
+        store: NTMSOrchestrator,
+        formState: QuickCaptureFormState
+    ) {
         if delivered, !failedFiles.isEmpty {
             store.lastErrorMessage = "Could not embed \(failedFiles.count) file(s) as text: "
                 + "\(failedFiles.joined(separator: ", ")). They may be binary files."
         }
-        if !delivered {
-            targetFormState.prependQueuedMessages(popped, for: taskID)
-            let reason = deliveryError ?? "Message delivery failed."
-            store.lastErrorMessage = reason
-                + " — \(popped.count) queued message(s) kept; retry after resolving the issue."
-        }
+        guard !delivered else { return }
+        formState.prependQueuedMessages(popped, for: taskID)
+        let reason = deliveryError ?? "Message delivery failed."
+        store.lastErrorMessage = reason
+            + " — \(popped.count) queued message(s) kept; retry after resolving the issue."
     }
 
     // MARK: - Backstop Priority (pure, unit-testable)
@@ -479,12 +580,12 @@ final class SupervisorMessageQueueService {
         var pickedRoleID: String?
         var targetedByRole: [String: [UUID]] = [:]
         var untargeted: [UUID] = []
-        for msg in queue {
-            if let target = msg.targetRoleID {
-                targetedByRole[target, default: []].append(msg.id)
+        for message in queue {
+            if let target = message.targetRoleID {
+                targetedByRole[target, default: []].append(message.id)
                 if pickedRoleID == nil, waiting.contains(target) { pickedRoleID = target }
             } else {
-                untargeted.append(msg.id)
+                untargeted.append(message.id)
             }
         }
         let roleID = pickedRoleID ?? (untargeted.isEmpty ? nil : waitingStepRoleIDs.first)

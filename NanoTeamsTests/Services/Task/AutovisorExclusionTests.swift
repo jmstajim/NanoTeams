@@ -32,11 +32,11 @@ final class AutovisorExclusionTests: XCTestCase {
     func testTaskSummaries_excludesManager_allFilters() async {
         let manager = TaskSummary(id: 0, title: "Autovisor", status: .running, isChatMode: true, parentTaskID: nil)
         let normal = TaskSummary(id: 1, title: "Real", status: .running, isChatMode: false, parentTaskID: nil)
-        let ctx = context(managerID: 0, summaries: [manager, normal])
+        let taskContext = context(managerID: 0, summaries: [manager, normal])
         let service = TaskService(repository: NTMSRepository())
 
         for filter in TaskFilter.allCases {
-            let visible = service.taskSummaries(from: ctx, filter: filter)
+            let visible = service.taskSummaries(from: taskContext, filter: filter)
             XCTAssertFalse(visible.contains { $0.id == 0 },
                            "Autovisor must be hidden for filter=\(filter)")
         }
@@ -44,9 +44,9 @@ final class AutovisorExclusionTests: XCTestCase {
 
     func testTaskSummaries_keepsNormalTasks_whenManagerNotSet() async {
         let normal = TaskSummary(id: 1, title: "Real", status: .running, isChatMode: false, parentTaskID: nil)
-        let ctx = context(managerID: nil, summaries: [normal])
+        let taskContext = context(managerID: nil, summaries: [normal])
         let service = TaskService(repository: NTMSRepository())
-        XCTAssertEqual(service.taskSummaries(from: ctx, filter: .all).map(\.id), [1])
+        XCTAssertEqual(service.taskSummaries(from: taskContext, filter: .all).map(\.id), [1])
     }
 
     // MARK: - pickFallbackActiveTaskID

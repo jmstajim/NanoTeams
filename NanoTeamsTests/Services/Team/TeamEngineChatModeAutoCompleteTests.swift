@@ -177,4 +177,25 @@ final class TeamEngineChatModeAutoCompleteTests: XCTestCase {
         wait(for: [doneExpectation], timeout: 2.0)
         XCTAssertEqual(sut.state, .done)
     }
+
+    func testMarkObserversComplete_updatesObserverRolesOnly() async {
+        let observer = TeamRoleDefinition(
+            id: "obs", name: "Observer", prompt: "",
+            toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: [])
+        )
+        let worker = TeamRoleDefinition(
+            id: "eng", name: "Engineer", prompt: "",
+            toolIDs: [], usePlanningPhase: false,
+            dependencies: RoleDependencies(requiredArtifacts: [], producesArtifacts: ["Out"])
+        )
+        mockStore.activeTeam = Team(
+            id: "obs-team", name: "Obs Team",
+            roles: [observer, worker], artifacts: [],
+            settings: .default, graphLayout: TeamGraphLayout()
+        )
+        await sut.markObserversComplete()
+        XCTAssertEqual(mockStore.updateRoleStatusCalls.map(\.roleID), ["obs"])
+        XCTAssertEqual(mockStore.updateRoleStatusCalls.map(\.status), [.done])
+    }
 }

@@ -255,9 +255,7 @@ nonisolated extension AcceptanceService {
     /// entry, and short-circuits on the first hit. The two must agree — that they do is
     /// pinned rather than assumed.
     static func hasAcceptanceGate(run: Run) -> Bool {
-        run.roleStatuses.contains { roleID, status in
-            status == .needsAcceptance && run.steps.contains { $0.effectiveRoleID == roleID }
-        }
+        run.hasAcceptanceGate
     }
 
     // MARK: - Acceptance Validation

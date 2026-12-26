@@ -158,9 +158,9 @@ nonisolated enum SystemTemplates {
     // MARK: - Prompt Templates
 
     /// Resolves a template string by replacing `{key}` placeholders with values from the dictionary.
-    /// Delegates to `TemplateResolver.resolve()` in the service layer.
+    /// Delegates to `TemplateSubstitution.resolve()` in `Utilities/`.
     static func resolveTemplate(_ template: String, placeholders: [String: String]) -> String {
-        TemplateResolver.resolve(template, placeholders: placeholders)
+        TemplateSubstitution.resolve(template, placeholders: placeholders)
     }
 
     /// All available placeholder keys for the system prompt template.
@@ -231,20 +231,26 @@ nonisolated enum SystemTemplates {
 
     /// Returns the default system prompt template for a given team template ID.
     static func defaultSystemTemplate(for templateID: String?) -> String {
-        guard let id = templateID else { return genericTemplate }
-        return templateConfigs[id]?.system ?? genericTemplate
+        defaultTemplate(for: templateID, field: \.system, fallback: genericTemplate)
     }
 
     /// Returns the default consultation prompt template for a given team template ID.
     static func defaultConsultationTemplate(for templateID: String?) -> String {
-        guard let id = templateID else { return genericConsultationTemplate }
-        return templateConfigs[id]?.consultation ?? genericConsultationTemplate
+        defaultTemplate(for: templateID, field: \.consultation, fallback: genericConsultationTemplate)
     }
 
     /// Returns the default meeting prompt template for a given team template ID.
     static func defaultMeetingTemplate(for templateID: String?) -> String {
-        guard let id = templateID else { return genericMeetingTemplate }
-        return templateConfigs[id]?.meeting ?? genericMeetingTemplate
+        defaultTemplate(for: templateID, field: \.meeting, fallback: genericMeetingTemplate)
+    }
+
+    private static func defaultTemplate(
+        for templateID: String?,
+        field: KeyPath<TeamTemplateConfig, String>,
+        fallback: String
+    ) -> String {
+        guard let id = templateID, let config = templateConfigs[id] else { return fallback }
+        return config[keyPath: field]
     }
 
     // MARK: - Helper Methods

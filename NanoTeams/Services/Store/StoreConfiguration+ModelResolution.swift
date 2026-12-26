@@ -89,23 +89,9 @@ extension StoreConfiguration {
             llmModelName = served.suggestedName
         }
 
-        if visionEnabled,
-           served.vision == true,
-           unreadableVisionSlot == nil,
-           resolvedVisionProvider == provider,
-           resolvedVisionBaseURL.normalizedBaseURL == normalized
-        {
-            let namesModel = !visionModelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let namesEndpoint = visionProvider != nil
-                || !visionBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if namesModel {
-                if !served.answers(to: visionModelName) {
-                    visionModelName = served.suggestedName
-                }
-            } else if namesEndpoint, !globalMatches {
-                visionModelName = served.suggestedName
-            }
-        }
+        adoptVisionServedModelIfEligible(
+            served, normalizedBase: normalized, provider: provider, globalMatches: globalMatches
+        )
 
         let overrideKeyPaths: [ReferenceWritableKeyPath<StoreConfiguration, LLMOverride?>] = [
             \.teamGenLLMOverride,
@@ -124,6 +110,31 @@ extension StoreConfiguration {
         }
 
         adoptBenchmarkServedModel(served, baseURL: baseURL, provider: provider)
+    }
+
+    private func adoptVisionServedModelIfEligible(
+        _ served: ServedModel,
+        normalizedBase: String,
+        provider: LLMProvider,
+        globalMatches: Bool
+    ) {
+        guard visionEnabled,
+              served.vision == true,
+              unreadableVisionSlot == nil,
+              resolvedVisionProvider == provider,
+              resolvedVisionBaseURL.normalizedBaseURL == normalizedBase else { return }
+        let namesModel = !visionModelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if namesModel {
+            if !served.answers(to: visionModelName) {
+                visionModelName = served.suggestedName
+            }
+            return
+        }
+        let namesEndpoint = visionProvider != nil
+            || !visionBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if namesEndpoint, !globalMatches {
+            visionModelName = served.suggestedName
+        }
     }
 
     /// Updates only `benchmarkTarget` when it points at `(provider, baseURL)` and is not answered

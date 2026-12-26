@@ -637,9 +637,9 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
 
     private func configureManager(state: TeamEngineState) async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
         await sut.mutateWorkFolder {
-            $0.state.autovisorTaskID = mgrID
+            $0.state.autovisorTaskID = managerID
             $0.settings.autovisorEnabled = true
             $0.settings.autovisorDriver = .builtInModel
             $0.settings.autovisorActivation = AutovisorActivation(
@@ -650,8 +650,8 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
                 onTaskStuck: false
             )
         }
-        await sut.ensureTaskLoaded(mgrID)
-        await sut.mutateTask(taskID: mgrID) { task in
+        await sut.ensureTaskLoaded(managerID)
+        await sut.mutateTask(taskID: managerID) { task in
             let step = StepExecution(
                 id: "r", role: .softwareEngineer, title: "Mgr",
                 status: state == .running ? .running : .needsSupervisorInput,
@@ -660,8 +660,8 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
             )
             task.runs = [Run(id: 0, steps: [step], roleStatuses: ["r": .working])]
         }
-        sut.engineState[mgrID] = state
-        return mgrID
+        sut.engineState[managerID] = state
+        return managerID
     }
 
     private func runCount(_ taskID: Int) -> Int {
@@ -673,7 +673,7 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
     }
 
     func testTimedOut_computeSeedRetireOnResume_andRefireOnSecondTimeout() async {
-        let mgrID = await configureManager(state: .needsSupervisorInput)
+        let managerID = await configureManager(state: .needsSupervisorInput)
         let now = MonotonicClock.shared.now()
 
         let timedOutID = await sut.createTask(
@@ -701,7 +701,7 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
         }
         sut.engineState[manualPauseID] = .paused
 
-        let watchable = sut.autovisorWatchableTasks(excluding: mgrID)
+        let watchable = sut.autovisorWatchableTasks(excluding: managerID)
         XCTAssertEqual(sut.computeTimedOutTaskIDs(watchable: watchable), [timedOutID])
 
         // Pass-start seeding populates both mid-review and deliver-once baselines.
@@ -710,9 +710,9 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(timedOutKey(timedOutID)))
 
         // Still paused on the same timeout → deliver-once suppresses a duplicate pass.
-        let countAfterSeed = runCount(mgrID)
+        let countAfterSeed = runCount(managerID)
         await sut.wakeAutovisorForEvents(now: now)
-        XCTAssertEqual(runCount(mgrID), countAfterSeed)
+        XCTAssertEqual(runCount(managerID), countAfterSeed)
 
         // Resuming the task clears `.timedOut`; wake's `.levelSample` prune retires both keys.
         await sut.mutateTask(taskID: timedOutID) { task in
@@ -727,7 +727,7 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
                        "resuming must retire the `.timedOut` mid-review key")
 
         // A second timeout at a raised limit wakes the parked manager again.
-        let beforeSecondTimeout = runCount(mgrID)
+        let beforeSecondTimeout = runCount(managerID)
         await sut.mutateTask(taskID: timedOutID) { task in
             task.runs[0].steps[0].status = .paused
             task.runs[0].timedOutAt = now.addingTimeInterval(120)
@@ -736,14 +736,14 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
         }
         sut.engineState[timedOutID] = .paused
         await sut.wakeAutovisorForEvents(now: now.addingTimeInterval(120))
-        XCTAssertGreaterThan(runCount(mgrID), beforeSecondTimeout,
+        XCTAssertGreaterThan(runCount(managerID), beforeSecondTimeout,
                              "a second timeout after resume must wake the parked manager")
         XCTAssertTrue(sut.autovisorLastPassAttentionKeys.contains(timedOutKey(timedOutID)))
-        sut.stopEngineForTask(mgrID)
+        sut.stopEngineForTask(managerID)
     }
 
     func testEvaluateRunTimeouts_schedulesAutovisorWake() async {
-        let mgrID = await configureManager(state: .running)
+        let managerID = await configureManager(state: .running)
         let now = MonotonicClock.shared.now()
 
         let taskID = await sut.createTask(
@@ -766,7 +766,7 @@ final class AutovisorTimedOutWakeTests: NTMSOrchestratorTestBase, @unchecked Sen
         }
         XCTAssertTrue(sut.autovisorNotifiedAttentionKeys.contains(timedOutKey(taskID)),
                       "evaluateRunTimeouts must schedule an Autovisor wake when a run times out")
-        let queued = formState.queuedMessages(for: mgrID)
+        let queued = formState.queuedMessages(for: managerID)
         XCTAssertTrue(queued.contains { $0.text.contains("paused after hitting its run timeout") },
                       "running manager should receive the `.timedOut` event notice bullet")
     }

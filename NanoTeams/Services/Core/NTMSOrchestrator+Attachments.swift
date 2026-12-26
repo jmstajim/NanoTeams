@@ -49,85 +49,36 @@ extension NTMSOrchestrator {
         }
         let lifecycle = currentFolderLifecycle
         guard let workFolderRoot = workFolderURL else { return nil }
-
         let trimmedTask = request.rawSupervisorTask.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTitle: String = {
-            let raw = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !raw.isEmpty { return raw }
-            // Auto-derive title from task description: take first line, truncate to 60 chars
-            let firstLine = trimmedTask.components(separatedBy: .newlines).first ?? trimmedTask
-            let truncated = firstLine.prefix(60)
-            return truncated.count < firstLine.count
-                ? String(truncated) + "…"
-                : String(truncated)
-        }()
+        let trimmedTitle = Self.resolvedPreparedTaskTitle(request.title, fallbackBrief: trimmedTask)
         guard !trimmedTitle.isEmpty else { return nil }
         let normalizedClips = request.clippedTexts
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-
-        let newTaskID: Int
-        switch await createTask(
-            title: trimmedTitle,
-            supervisorTask: trimmedTask,
-            preferredTeamID: request.preferredTeamID,
-            within: lifecycle
-        ) {
-        case .created(let created):
-            newTaskID = created
-        case .folderChanged:
-            lastErrorMessage = Self.createTaskFolderChangedMessage
-            return nil
-        case .notCreated:
-            return nil
-        }
+        guard let newTaskID = await createPreparedTaskRecord(
+            title: trimmedTitle, supervisorTask: trimmedTask,
+            preferredTeamID: request.preferredTeamID, within: lifecycle
+        ) else { return nil }
         #if DEBUG
         SubmitLatencyProbe.mark("createTask")
         #endif
-
-        do {
-            let finalAttachmentPaths = try repository.finalizeAttachments(
-                at: workFolderRoot,
-                taskID: newTaskID,
-                stagedEntries: request.stagedAttachments.map {
-                    (path: $0.projectRelativePath, isProjectReference: $0.isProjectReference)
-                }
-            )
-
-            await mutateTask(taskID: newTaskID) { task in
-                task.clippedTexts = [Clip].minting(normalizedClips)
-                task.attachmentPaths = finalAttachmentPaths
-            }
-        } catch {
-            // The removal flushes the pending active-task write first, and a folder transition can
-            // begin inside that flush: then the task stays, unstarted, in the folder it was created
-            // in, and the person is told that rather than a failure from a folder no longer open.
-            let removal = await removeTask(newTaskID, within: lifecycle, by: .person)
-            lastErrorMessage = removal == .folderChanged
-                ? Self.createdNotStartedFolderChangedMessage : error.localizedDescription
-            return nil
-        }
+        guard await finalizePreparedTaskAttachments(
+            taskID: newTaskID, workFolderRoot: workFolderRoot,
+            stagedAttachments: request.stagedAttachments,
+            normalizedClips: normalizedClips, within: lifecycle
+        ) else { return nil }
         #if DEBUG
         SubmitLatencyProbe.mark("attachments")
         #endif
-        // The attachments write suspended.
         guard isCurrentFolderLifecycle(lifecycle) else {
             lastErrorMessage = Self.createdNotStartedFolderChangedMessage
             return nil
         }
-
-        // No-op today — `createTask(makeActive:)` already promoted this id — but kept
-        // so the "the active task is this one" precondition the board renders against
-        // is stated here rather than inherited from another method's default argument.
         await switchTask(to: newTaskID)
         guard isCurrentFolderLifecycle(lifecycle) else {
             lastErrorMessage = Self.createdNotStartedFolderChangedMessage
             return nil
         }
-
-        // Phase 1 inline, phase 2 behind the chat. `claimRunStart` is the same guard
-        // `startRun` takes, so a Play click or a queue-flush wake arriving during the
-        // background launch is refused exactly as it would have been mid-`startRun`.
         if let claim = claimRunStart(taskID: newTaskID) {
             await materializeRun(taskID: newTaskID)
             spawnBackgroundRunLaunch(taskID: newTaskID, claim: claim)
@@ -135,10 +86,84 @@ extension NTMSOrchestrator {
         return newTaskID
     }
 
+    private nonisolated static func resolvedPreparedTaskTitle(
+        _ rawTitle: String,
+        fallbackBrief: String
+    ) -> String {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let firstLine = fallbackBrief.components(separatedBy: .newlines).first ?? fallbackBrief
+        let truncated = firstLine.prefix(60)
+        return truncated.count < firstLine.count ? String(truncated) + "…" : String(truncated)
+    }
+
+    private func createPreparedTaskRecord(
+        title: String,
+        supervisorTask: String,
+        preferredTeamID: NTMSID?,
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Int? {
+        switch await createTask(
+            title: title,
+            supervisorTask: supervisorTask,
+            preferredTeamID: preferredTeamID,
+            within: lifecycle
+        ) {
+        case .created(let created):
+            return created
+        case .folderChanged:
+            lastErrorMessage = Self.createTaskFolderChangedMessage
+            return nil
+        case .notCreated:
+            return nil
+        }
+    }
+
+    private func finalizePreparedTaskAttachments(
+        taskID: Int,
+        workFolderRoot: URL,
+        stagedAttachments: [TaskCreationStagedAttachment],
+        normalizedClips: [String],
+        within lifecycle: WorkFolderLifecycle
+    ) async -> Bool {
+        do {
+            let finalAttachmentPaths = try repository.finalizeAttachments(
+                at: workFolderRoot,
+                taskID: taskID,
+                stagedEntries: stagedAttachments.map {
+                    (path: $0.projectRelativePath, isProjectReference: $0.isProjectReference)
+                }
+            )
+            await mutateTask(taskID: taskID) { task in
+                task.clippedTexts = [Clip].minting(normalizedClips)
+                task.attachmentPaths = finalAttachmentPaths
+            }
+            return true
+        } catch {
+            let removal = await removeTask(taskID, within: lifecycle, by: .person)
+            lastErrorMessage = removal == .folderChanged
+                ? Self.createdNotStartedFolderChangedMessage : error.localizedDescription
+            return false
+        }
+    }
+
     /// What the person is told when the work folder changed while their new task's attachments
     /// were written: the task exists, in the folder they created it in, and was not started.
     static let createdNotStartedFolderChangedMessage =
         "The task was created in the previous work folder but not started: the work folder changed while it was being created."
+
+    func makeInProjectStagedAttachment(url: URL, workFolderRoot: URL) -> Result<StagedAttachment, Error>? {
+        let standardized = url.standardizedFileURL
+        let paths = NTMSPaths(workFolderRoot: workFolderRoot)
+        guard SandboxPathResolver.isWithin(candidate: standardized, container: workFolderRoot),
+              !SandboxPathResolver.isWithin(candidate: standardized, container: paths.nanoteamsDir),
+              fileManager.fileExists(atPath: standardized.path)
+        else { return nil }
+        let relativePath = paths.relativePathFromProjectRoot(for: standardized)
+        return Result {
+            try StagedAttachment(url: standardized, stagedRelativePath: relativePath, isProjectReference: true)
+        }
+    }
 
     func stageAttachment(url: URL, draftID: UUID) -> StagedAttachment? {
         guard let workFolderRoot = workFolderURL else {
@@ -146,17 +171,12 @@ extension NTMSOrchestrator {
             return nil
         }
 
-        let standardized = url.standardizedFileURL
-        let paths = NTMSPaths(workFolderRoot: workFolderRoot)
-
         // In-project file (outside .nanoteams/)? Store reference directly — no copy needed.
-        if SandboxPathResolver.isWithin(candidate: standardized, container: workFolderRoot)
-            && !SandboxPathResolver.isWithin(candidate: standardized, container: paths.nanoteamsDir)
-            && fileManager.fileExists(atPath: standardized.path) {
-            let relativePath = paths.relativePathFromProjectRoot(for: standardized)
-            do {
-                return try StagedAttachment(url: standardized, stagedRelativePath: relativePath, isProjectReference: true)
-            } catch {
+        if let referenceResult = makeInProjectStagedAttachment(url: url, workFolderRoot: workFolderRoot) {
+            switch referenceResult {
+            case .success(let attachment):
+                return attachment
+            case .failure(let error):
                 lastErrorMessage = error.localizedDescription
                 return nil
             }

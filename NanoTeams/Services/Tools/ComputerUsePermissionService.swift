@@ -24,24 +24,28 @@ nonisolated struct ComputerUseEvalInput: Hashable, Sendable {
 nonisolated enum ComputerUsePermissionService {
 
     static func evaluate(_ input: ComputerUseEvalInput, policy: ComputerUsePolicy) -> ComputerUsePermissionDecision {
-        // 1. Self-guard — never let the model touch NanoTeams itself (e.g. its own Allow button).
+        if let denial = denyDecision(for: input, policy: policy) { return denial }
+        if input.sessionPreApproved { return .allow }
+        if case .capture = input.action {
+            return captureDecision(input: input, policy: policy)
+        }
+        if case .scroll = input.action { return .allow }
+        if policy.mode == .auto, !policy.judgeEnabled { return .allow }
+        return .ask(reason: "Mutating action — clicks, typing and key presses are reviewed individually.")
+    }
+
+    private static func denyDecision(
+        for input: ComputerUseEvalInput, policy: ComputerUsePolicy
+    ) -> ComputerUsePermissionDecision? {
         if input.isSelfTarget {
             return .deny(reason: "Cannot target NanoTeams itself.")
         }
-
-        // 2. Out-of-bounds click/scroll — reject (never clamp onto a random display).
         if input.clickInBounds == false {
             return .deny(reason: "Coordinates are outside the captured screenshot.")
         }
-
-        // 3. Off disables everything.
         if policy.mode == .off {
-            // Model-read (see the sibling in `BashPermissionService`): name the policy,
-            // not a Settings pane. "disabled" stays in the first sentence — pinned.
             return .deny(reason: "Computer Use is disabled by policy (mode: Off). No screen or input action can run in this step.")
         }
-
-        // 4. Blocked typing / key patterns.
         if case .typeText(let text, _) = input.action,
            matchesAny(text, patterns: policy.blockedTypingPatterns) {
             return .deny(reason: "The text to type matches a blocked pattern.")
@@ -50,58 +54,22 @@ nonisolated enum ComputerUsePermissionService {
            matchesAny(keys, patterns: policy.blockedKeyCombos) {
             return .deny(reason: "The key combination is blocked.")
         }
-
-        // 5. Target-app allowlist.
         if !input.targetAllowedByAllowlist {
             return .deny(reason: "The target app is not in the allowlist.")
         }
+        return nil
+    }
 
-        // 6. Per-run "always allow in this app" short-circuit.
-        if input.sessionPreApproved {
+    private static func captureDecision(
+        input: ComputerUseEvalInput, policy: ComputerUsePolicy
+    ) -> ComputerUsePermissionDecision {
+        if input.captureAlreadyOccurredThisRun, policy.gateFirstCaptureOnly {
             return .allow
         }
-
-        // 7. Capture is read-only + privacy-sensitive: gate only the first per run.
-        if case .capture = input.action {
-            if input.captureAlreadyOccurredThisRun, policy.gateFirstCaptureOnly {
-                return .allow
-            }
-            // Read-only tier: auto-allowed without review in Auto (no judge for a
-            // read) and Semi-automatic (the user opted into auto-allowing reads).
-            // Manual confirms the first screen-share for privacy.
-            if policy.mode == .auto || policy.mode == .semiAutomatic {
-                return .allow
-            }
-            // Model-read (see the sibling note in `BashPermissionService`'s manual arm):
-            // this is interpolated into the gate's no-human envelope, so "confirm sharing
-            // YOUR screen" addressed an imperative to the one party that cannot act on it.
-            return .ask(reason: "First screen capture this run — screen sharing is confirmed once per run.")
-        }
-
-        // 8. Scroll is a read-oriented viewport move — it can't delete, submit, or grant
-        // anything, and reviewing it added 2–15 s of LLM-judge latency per action for
-        // rubber-stamp OKs (observed). Runs in EVERY mode once it survives the hard deny
-        // rules above (self-guard, bounds, off, blocklists, allowlist); in Manual mode this
-        // also stops a per-scroll approval card.
-        if case .scroll = input.action {
+        if policy.mode == .auto || policy.mode == .semiAutomatic {
             return .allow
         }
-
-        // 9. Auto mode with LLM judge off — every action that survived the hard
-        // deny rules above (self-guard, bounds, off, blocklists, allowlist) runs
-        // without review. Scoped to `.auto`: Manual and Semi-automatic always
-        // ask the human regardless of `judgeEnabled`.
-        if policy.mode == .auto, !policy.judgeEnabled {
-            return .allow
-        }
-
-        // 10. Mutating action (click / type / key) → review. The gate dispatches:
-        // Auto → judge; Manual / Semi-automatic → human Allow/Deny (denied when no
-        // human is available). Semi-automatic reaches here only for mutating
-        // actions — its read-only tier (capture, scroll) already allowed above.
-        // Model-read, so it states WHY review is required rather than ordering the reader
-        // to confirm — the reader is the model, which has nothing to confirm with.
-        return .ask(reason: "Mutating action — clicks, typing and key presses are reviewed individually.")
+        return .ask(reason: "First screen capture this run — screen sharing is confirmed once per run.")
     }
 
     /// Case-insensitive match: tries each pattern as a regex, falling back to substring.

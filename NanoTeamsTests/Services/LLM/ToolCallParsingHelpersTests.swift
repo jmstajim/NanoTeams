@@ -148,9 +148,9 @@ final class ToolCallParsingHelpersTests: XCTestCase {
     func testNormalizeJSON_sortsKeys() {
         let input = "{\"b\": 2, \"a\": 1}"
         let result = ToolCallParsingHelpers.normalizeArgumentsJSONString(input)
-        let aIdx = result.range(of: "\"a\"")!.lowerBound
-        let bIdx = result.range(of: "\"b\"")!.lowerBound
-        XCTAssertLessThan(aIdx, bIdx)
+        let aIndex = result.range(of: "\"a\"")!.lowerBound
+        let bIndex = result.range(of: "\"b\"")!.lowerBound
+        XCTAssertLessThan(aIndex, bIndex)
     }
 
     func testNormalizeJSON_invalidJSON_returnsOriginal() {
@@ -426,5 +426,9 @@ final class ToolCallParsingHelpersTests: XCTestCase {
         XCTAssertEqual(array.count, 2)
         XCTAssertEqual((array[0] as? [String: Any])?["path"] as? String, "a.txt")
         XCTAssertEqual(array[1] as? String, "b.txt")
+    }
+
+    func testStableJSONString_rejectsNonJSONObject() {
+        XCTAssertNil(ToolCallParsingHelpers.stableJSONString(from: NSObject()))
     }
 }

@@ -807,6 +807,18 @@ final class GitBranchingHandlerTailTests: XCTestCase {
         try capture(["branch", "--show-current"]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    func testGitBranch_invalidFromAndInvalidNewName_rejectBeforeGit() async throws {
+        let badFrom = try await run(ToolNames.gitBranch, [
+            "action": "create", "name": "feature-a", "from": "-bad",
+        ])
+        XCTAssertTrue(badFrom.isError, badFrom.outputJSON)
+
+        let badNewName = try await run(ToolNames.gitBranch, [
+            "action": "rename", "name": "main", "new_name": "-bad",
+        ])
+        XCTAssertTrue(badNewName.isError, badNewName.outputJSON)
+    }
+
     // MARK: - Raw git (test fixture setup only; never runs outside `tempDir`)
 
     @discardableResult

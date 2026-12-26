@@ -1053,4 +1053,55 @@ final class RoleToolBadgePolicyTests: XCTestCase {
 
         XCTAssertNotEqual(off, on, "macOSPolicy must participate in RoleRowBadgeInputs equality so BadgeFingerprint invalidates live")
     }
+
+    func testTooltipChairSentence_coversCoordinatorStandInFallbackAndUnchairableVotes() {
+        func tooltip(for standing: MeetingChairPolicy.Standing, roleNames: [String: String] = [:]) -> String {
+            let model = RoleToolBadgePolicy.Model(
+                effective: [],
+                autoInjected: [],
+                notInstalled: [],
+                policyBlocked: [],
+                unavailableHere: [:],
+                meetingOnly: [],
+                interactiveOnly: [],
+                chair: standing
+            )
+            return RoleToolBadgePolicy.tooltip(model, roleNames: roleNames)
+        }
+
+        for requirement in ToolAvailabilityRequirement.allCases {
+            XCTAssertFalse(requirement.unmetHint.isEmpty, "\(requirement) must have a non-empty unmetHint")
+        }
+
+        let emptyTooltip = tooltip(for: .init())
+        XCTAssertFalse(emptyTooltip.contains("Chairs every team meeting."))
+        XCTAssertFalse(emptyTooltip.contains("Not the meeting coordinator"))
+        XCTAssertFalse(emptyTooltip.contains("nobody impartial"))
+
+        let coordinator = tooltip(for: .init(chairsMeetings: true))
+        XCTAssertTrue(coordinator.contains("Chairs every team meeting."), coordinator)
+        XCTAssertFalse(coordinator.contains("takes the chair instead"), coordinator)
+
+        let displacedNamed = tooltip(
+            for: .init(
+                chairsMeetings: true,
+                displacedOnSomeVote: true,
+                standInIDs: ["beta", "alpha"]
+            ),
+            roleNames: ["alpha": "Architect", "beta": "Reviewer"]
+        )
+        XCTAssertTrue(displacedNamed.contains("Architect or Reviewer takes the chair instead."), displacedNamed)
+
+        let displacedFallback = tooltip(
+            for: .init(chairsMeetings: true, displacedOnSomeVote: true, standInIDs: ["unknown"]),
+            roleNames: [:]
+        )
+        XCTAssertTrue(displacedFallback.contains("another role takes the chair instead."), displacedFallback)
+
+        let standIn = tooltip(
+            for: .init(canChairSomeVote: true, teamHasUnchairableVotes: true)
+        )
+        XCTAssertTrue(standIn.contains("Not the meeting coordinator, but takes the chair"), standIn)
+        XCTAssertTrue(standIn.contains("nobody impartial, and does not run."), standIn)
+    }
 }

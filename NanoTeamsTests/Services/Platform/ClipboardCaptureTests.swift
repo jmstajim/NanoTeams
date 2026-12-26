@@ -169,25 +169,25 @@ final class SourceContextParseTests: XCTestCase {
 final class SourceContextStructTests: XCTestCase {
 
     func testInit_allFields() {
-        let ctx = SourceContext(filePath: "/Users/alex/Project/file.swift",lineStart: 10, lineEnd: 20)
+        let context = SourceContext(filePath: "/Users/alex/Project/file.swift",lineStart: 10, lineEnd: 20)
 
-        XCTAssertEqual(ctx.filePath, "/Users/alex/Project/file.swift")
-        XCTAssertEqual(ctx.fileName, "file.swift")
-        XCTAssertEqual(ctx.lineStart, 10)
-        XCTAssertEqual(ctx.lineEnd, 20)
+        XCTAssertEqual(context.filePath, "/Users/alex/Project/file.swift")
+        XCTAssertEqual(context.fileName, "file.swift")
+        XCTAssertEqual(context.lineStart, 10)
+        XCTAssertEqual(context.lineEnd, 20)
     }
 
     func testInit_nilLines() {
-        let ctx = SourceContext(filePath: "/path/to/file.txt",lineStart: nil, lineEnd: nil)
+        let context = SourceContext(filePath: "/path/to/file.txt",lineStart: nil, lineEnd: nil)
 
-        XCTAssertNil(ctx.lineStart)
-        XCTAssertNil(ctx.lineEnd)
+        XCTAssertNil(context.lineStart)
+        XCTAssertNil(context.lineEnd)
     }
 
     func testInit_singleLine() {
-        let ctx = SourceContext(filePath: "/path",lineStart: 5, lineEnd: 5)
+        let context = SourceContext(filePath: "/path",lineStart: 5, lineEnd: 5)
 
-        XCTAssertEqual(ctx.lineStart, 5)
-        XCTAssertEqual(ctx.lineEnd, 5)
+        XCTAssertEqual(context.lineStart, 5)
+        XCTAssertEqual(context.lineEnd, 5)
     }
 }

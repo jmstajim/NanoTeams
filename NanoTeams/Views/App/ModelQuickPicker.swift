@@ -30,7 +30,6 @@ struct ModelQuickPicker: View {
     /// of the list and would shift the row the user is aiming at.
     @State private var renderedOrder: [String] = []
     @State private var searchText = ""
-    @State private var contentHeight: CGFloat? = nil
     @State private var isCollapsedHovered = false
     @State private var isRefreshHovered = false
     @State private var hoveredRowName: String? = nil
@@ -108,7 +107,6 @@ struct ModelQuickPicker: View {
         let endpoint = liveEndpoint
         pinned = endpoint
         searchText = ""
-        contentHeight = nil
         renderedOrder = modelCatalog.models(for: endpoint.url, provider: endpoint.provider)
         isPresented = true
         refresh(endpoint)
@@ -190,7 +188,7 @@ struct ModelQuickPicker: View {
             content
             footer
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(width: 320)
         .fontDesign(.monospaced)
         .onChange(of: freshModels) { _, arrived in
@@ -253,20 +251,15 @@ struct ModelQuickPicker: View {
     private var content: some View {
         let visible = ModelQuickPickerLogic.filter(rows, query: searchText)
         if !visible.isEmpty {
-            let targetHeight = contentHeight ?? CGFloat(visible.count) * 28
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(visible) { row in
-                        rowView(row)
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                    guard newHeight.isFinite, newHeight > 0 else { return }
-                    if abs(newHeight - (contentHeight ?? 0)) > 1 { contentHeight = newHeight }
+            AutoSizingPopoverScrollView(
+                estimatedHeight: CGFloat(visible.count) * 28,
+                minHeight: 28,
+                maxHeight: 320
+            ) {
+                ForEach(visible) { row in
+                    rowView(row)
                 }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(max(targetHeight, 28), 320))
         } else if !rows.isEmpty {
             message("No models match “\(searchText)”.")
         } else if let placeholder = ModelQuickPickerLogic.placeholder(
@@ -283,7 +276,7 @@ struct ModelQuickPicker: View {
                     message(ModelQuickPickerLogic.message(for: placeholder))
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, Spacing.s)
+                .padding(.vertical, Spacing.small)
             } else {
                 message(ModelQuickPickerLogic.message(for: placeholder))
             }
@@ -340,12 +333,10 @@ struct ModelQuickPicker: View {
                 }
             }
             .padding(.vertical, Spacing.xsPlus)
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                row.isSelected
-                    ? Colors.accentTint
-                    : (hoveredRowName == row.name ? Colors.surfaceHover : Color.clear),
+                rowBackground(isSelected: row.isSelected, isHovered: hoveredRowName == row.name),
                 ignoresSafeAreaEdges: []
             )
             .overlay(alignment: .leading) {
@@ -359,10 +350,18 @@ struct ModelQuickPicker: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered in
-            hoveredRowName = isHovered ? row.name : (hoveredRowName == row.name ? nil : hoveredRowName)
+            if isHovered {
+                hoveredRowName = row.name
+            } else if hoveredRowName == row.name {
+                hoveredRowName = nil
+            }
         }
         .help(row.name)
         .accessibilityAddTraits(row.isSelected ? [.isSelected] : [])
+    }
+
+    private func rowBackground(isSelected: Bool, isHovered: Bool) -> Color {
+        InteractiveRowColors.background(isSelected: isSelected, isHovered: isHovered)
     }
 
     private func message(_ text: String) -> some View {

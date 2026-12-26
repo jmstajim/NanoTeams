@@ -43,8 +43,8 @@ nonisolated extension PromptBuilder {
         let nameSet = Set(names)
         var matchedArtifacts: [Artifact] = []
 
-        for idx in 0..<upToStepIndex {
-            let step = run.steps[idx]
+        for index in 0..<upToStepIndex {
+            let step = run.steps[index]
             for artifact in step.artifacts {
                 if nameSet.contains(artifact.name) {
                     matchedArtifacts.append(artifact)
@@ -181,14 +181,14 @@ nonisolated extension PromptBuilder {
 
             if let content = artifactReader(artifact) {
                 let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
+                if trimmed.isEmpty {
+                    lines.append("(empty content)")
+                } else {
                     let body = cap.map { cappedBody(trimmed, cap: $0) } ?? trimmed
                     let fence = artifactFence(for: body)
                     lines.append(fence)
                     lines.append(body)
                     lines.append(fence)
-                } else {
-                    lines.append("(empty content)")
                 }
             } else {
                 lines.append("(content not available)")

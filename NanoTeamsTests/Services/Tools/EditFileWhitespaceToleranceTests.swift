@@ -945,25 +945,25 @@ final class EditFileWhitespaceToleranceTests: XCTestCase {
             let call = StepToolCall(
                 name: ToolNames.writeFile,
                 argumentsJSON: String(decoding: payload, as: UTF8.self))
-            let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
-            XCTAssertTrue(res.isError, "path=\(badPath): \(res.outputJSON)")
-            XCTAssertTrue(res.outputJSON.contains("NOT_A_FILE"), "path=\(badPath): \(res.outputJSON)")
-            XCTAssertTrue(res.outputJSON.contains("list_files"), "path=\(badPath): \(res.outputJSON)")
+            let result = await runtime.executeAll(context: context, toolCalls: [call])[0]
+            XCTAssertTrue(result.isError, "path=\(badPath): \(result.outputJSON)")
+            XCTAssertTrue(result.outputJSON.contains("NOT_A_FILE"), "path=\(badPath): \(result.outputJSON)")
+            XCTAssertTrue(result.outputJSON.contains("list_files"), "path=\(badPath): \(result.outputJSON)")
         }
     }
 
     func testWriteFile_bodyAlternativesAliases_writeContent() async throws {
-        for (idx, alias) in ["text", "file_content", "source"].enumerated() {
-            let filename = "alias_\(idx).txt"
-            let payload = try JSONSerialization.data(withJSONObject: ["path": filename, alias: "body-\(idx)"])
+        for (index, alias) in ["text", "file_content", "source"].enumerated() {
+            let filename = "alias_\(index).txt"
+            let payload = try JSONSerialization.data(withJSONObject: ["path": filename, alias: "body-\(index)"])
             let call = StepToolCall(
                 name: ToolNames.writeFile,
                 argumentsJSON: String(decoding: payload, as: UTF8.self))
-            let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
-            XCTAssertFalse(res.isError, "\(alias): \(res.outputJSON)")
+            let result = await runtime.executeAll(context: context, toolCalls: [call])[0]
+            XCTAssertFalse(result.isError, "\(alias): \(result.outputJSON)")
             XCTAssertEqual(
                 try String(contentsOf: tempDir.appendingPathComponent(filename), encoding: .utf8),
-                "body-\(idx)")
+                "body-\(index)")
         }
     }
 
@@ -975,9 +975,9 @@ final class EditFileWhitespaceToleranceTests: XCTestCase {
         XCTAssertNotNil(try? fileManager.attributesOfItem(atPath: linkURL.path))
 
         let call = StepToolCall(name: ToolNames.deleteFile, argumentsJSON: #"{"path":"broken_link"}"#)
-        let res = await runtime.executeAll(context: context, toolCalls: [call])[0]
-        XCTAssertFalse(res.isError, "dangling symlink must be deleted: \(res.outputJSON)")
-        XCTAssertTrue(res.outputJSON.contains("\"deleted\":true"), res.outputJSON)
+        let result = await runtime.executeAll(context: context, toolCalls: [call])[0]
+        XCTAssertFalse(result.isError, "dangling symlink must be deleted: \(result.outputJSON)")
+        XCTAssertTrue(result.outputJSON.contains("\"deleted\":true"), result.outputJSON)
         XCTAssertNil(try? fileManager.attributesOfItem(atPath: linkURL.path))
     }
 }

@@ -397,17 +397,17 @@ final class BashJudgeServiceTests: XCTestCase {
                 homeRead: false, homeWrite: false,
                 everythingElseRead: false, everythingElseWrite: false))
 
-        let baselineDesc = BashJudgeService.sandboxConfinementDescription(policy: baseline)
-        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: permissive), baselineDesc)
-        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: restrictive), baselineDesc)
+        let baselineDescription = BashJudgeService.sandboxConfinementDescription(policy: baseline)
+        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: permissive), baselineDescription)
+        XCTAssertEqual(BashJudgeService.sandboxConfinementDescription(policy: restrictive), baselineDescription)
         XCTAssertEqual(
             BashJudgeService.judgeSystemPrompt(policy: permissive),
             BashJudgeService.judgeSystemPrompt(policy: baseline))
         XCTAssertEqual(
             BashJudgeService.judgeSystemPrompt(policy: restrictive),
             BashJudgeService.judgeSystemPrompt(policy: baseline))
-        XCTAssertFalse(baselineDesc.contains("INCLUDE credential stores"))
-        XCTAssertFalse(baselineDesc.contains("BROAD"))
+        XCTAssertFalse(baselineDescription.contains("INCLUDE credential stores"))
+        XCTAssertFalse(baselineDescription.contains("BROAD"))
     }
 
     /// The live system prompt must carry the loosened-sandbox warning, not the old

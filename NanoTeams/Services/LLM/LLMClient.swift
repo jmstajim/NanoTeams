@@ -324,3 +324,307 @@ nonisolated extension LLMClient {
             logger: logger, stepID: stepID, roleName: nil)
     }
 }
+
+/// Shared `streamChat` detached-task wrapper for clients whose streaming loop implements
+/// `runStreamChat`.
+nonisolated protocol LoggedStreamLLMClient: LLMClient {
+    func runStreamChat(
+        config: LLMConfig,
+        messages: [ChatMessage],
+        tools: [ToolSchema],
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) async
+}
+
+nonisolated extension LLMClient where Self: LoggedStreamLLMClient {
+    func streamChat(
+        config: LLMConfig,
+        messages: [ChatMessage],
+        tools: [ToolSchema],
+        logger: NetworkLogger? = nil,
+        stepID: String? = nil,
+        roleName: String? = nil
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        LLMHTTP.detachedStream { continuation in
+            await self.runStreamChat(
+                config: config, messages: messages, tools: tools,
+                logger: logger, stepID: stepID, roleName: roleName,
+                continuation: continuation)
+        }
+    }
+}
+
+/// Shared low-level HTTP request/decode helpers for LLM clients and provenance probes.
+nonisolated enum LLMHTTP {
+
+    static func getData(
+        path: String,
+        timeout: TimeInterval = 5,
+        config: LLMConfig,
+        session: any NetworkSession,
+        tokenResolver: any LLMTokenResolver
+    ) async throws -> Data {
+        guard let baseURL = URL(string: config.baseURLString) else {
+            throw LLMClientError.invalidBaseURL(config.baseURLString)
+        }
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+
+        let (data, response) = try await session.sessionData(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMClientError.missingResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LLMClientError.badHTTPStatus(http.statusCode, String(data: data, encoding: .utf8))
+        }
+        return data
+    }
+
+    static func getDecoded<Value: Decodable>(
+        _ type: Value.Type,
+        path: String,
+        timeout: TimeInterval = 5,
+        config: LLMConfig,
+        session: any NetworkSession,
+        tokenResolver: any LLMTokenResolver
+    ) async -> Value? {
+        guard let data = try? await getData(
+            path: path, timeout: timeout, config: config, session: session, tokenResolver: tokenResolver)
+        else { return nil }
+        return try? JSONCoderFactory.makeWireDecoder().decode(type, from: data)
+    }
+
+    static func postJSON<Body: Encodable>(
+        path: String,
+        payload: Body,
+        timeout: TimeInterval,
+        baseURLString: String,
+        session: any NetworkSession,
+        tokenResolver: any LLMTokenResolver
+    ) async throws -> (data: Data, http: HTTPURLResponse) {
+        guard let baseURL = URL(string: baseURLString) else {
+            throw LLMClientError.invalidBaseURL(baseURLString)
+        }
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.applyLLMServerBearer(baseURL: baseURLString, resolver: tokenResolver)
+        request.timeoutInterval = timeout
+        request.httpBody = try JSONCoderFactory.makeWireEncoder().encode(payload)
+
+        let (data, response) = try await session.sessionData(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMClientError.missingResponse
+        }
+        return (data, http)
+    }
+
+    static func prepareLoggedStreamPost<Body: Encodable>(
+        url: URL,
+        payload: Body,
+        config: LLMConfig,
+        tokenResolver: any LLMTokenResolver,
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?
+    ) throws -> (request: URLRequest, requestRecord: NetworkLogRecord?) {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.applyLLMServerBearer(baseURL: config.baseURLString, resolver: tokenResolver)
+        request.timeoutInterval = config.requestTimeoutSeconds > 0
+            ? TimeInterval(config.requestTimeoutSeconds)
+            : TimeInterval(Int32.max)
+
+        let bodyData = try JSONCoderFactory.makeWireEncoder().encode(payload)
+        request.httpBody = bodyData
+
+        var requestRecord: NetworkLogRecord?
+        if let logger {
+            logger.noteProvenanceIfNeeded(config: config, stepID: stepID, roleName: roleName)
+            requestRecord = NetworkLogger.createRequestRecord(
+                url: url, method: "POST", body: bodyData,
+                stepID: stepID, roleName: roleName)
+            logger.append(requestRecord!)
+        }
+
+        return (request, requestRecord)
+    }
+
+    static func requireSuccess(http: HTTPURLResponse, bytes: URLSession.AsyncBytes) async throws {
+        guard !(200..<300).contains(http.statusCode) else { return }
+        if http.statusCode == 429 {
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            throw LLMClientError.rateLimited(retryAfter: retryAfter)
+        }
+        var errorBody = ""
+        for try await line in bytes.lines {
+            errorBody += line + "\n"
+            if errorBody.utf8.count > 500 { break }
+        }
+        let body = errorBody.isEmpty ? nil : errorBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw LLMClientError.badHTTPStatus(http.statusCode, body)
+    }
+
+    static func detachedStream(
+        _ body: @escaping @Sendable (AsyncThrowingStream<StreamEvent, Error>.Continuation) async -> Void
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let streamTask = Task.detached {
+                await body(continuation)
+            }
+            continuation.onTermination = { @Sendable _ in
+                streamTask.cancel()
+            }
+        }
+    }
+
+    struct LoggedStreamTarget {
+        let pathComponents: [String]
+        let config: LLMConfig
+        let session: any NetworkSession
+        let tokenResolver: any LLMTokenResolver
+        let logger: NetworkLogger?
+        let stepID: String?
+        let roleName: String?
+        let continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    }
+
+    protocol StreamAccumulatorState {
+        var thinking: String { get }
+        var content: String { get }
+        var loggedToolCalls: [StreamEvent.ToolCallDelta] { get }
+    }
+
+    static func runLoggedStream<Body: Encodable, Accumulator: StreamAccumulatorState>(
+        target: LoggedStreamTarget,
+        payload: Body,
+        initial: Accumulator,
+        prepare: (() async throws -> ClientResidencyFacts?)? = nil,
+        consume: (URLSession.AsyncBytes, inout Accumulator) async throws -> Void,
+        finish: (Accumulator, HTTPURLResponse, ClientResidencyFacts?, NetworkLogRecord?, Date) -> Void
+    ) async {
+        var requestRecord: NetworkLogRecord?
+        var startTime = Date()
+        var accumulator = initial
+        do {
+            guard URL(string: target.config.baseURLString) != nil else {
+                throw LLMClientError.invalidBaseURL(target.config.baseURLString)
+            }
+            let residency = try await prepare?()
+            let (bytes, http) = try await openLoggedStream(
+                pathComponents: target.pathComponents,
+                payload: payload,
+                config: target.config, session: target.session, tokenResolver: target.tokenResolver,
+                logger: target.logger, stepID: target.stepID, roleName: target.roleName,
+                requestRecord: &requestRecord, startTime: &startTime)
+            try await consume(bytes, &accumulator)
+            finish(accumulator, http, residency, requestRecord, startTime)
+        } catch {
+            logStreamError(
+                logger: target.logger, requestRecord: requestRecord, startTime: startTime,
+                thinking: accumulator.thinking, content: accumulator.content,
+                toolCalls: accumulator.loggedToolCalls, error: error)
+            target.continuation.finish(throwing: error)
+        }
+    }
+
+    static func openLoggedStream<Body: Encodable>(
+        pathComponents: [String],
+        payload: Body,
+        config: LLMConfig,
+        session: any NetworkSession,
+        tokenResolver: any LLMTokenResolver,
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?,
+        requestRecord: inout NetworkLogRecord?,
+        startTime: inout Date
+    ) async throws -> (bytes: URLSession.AsyncBytes, http: HTTPURLResponse) {
+        guard let baseURL = URL(string: config.baseURLString) else {
+            throw LLMClientError.invalidBaseURL(config.baseURLString)
+        }
+        let url = pathComponents.reduce(baseURL) { $0.appending(path: $1) }
+        let prepared = try prepareLoggedStreamPost(
+            url: url, payload: payload, config: config,
+            tokenResolver: tokenResolver, logger: logger,
+            stepID: stepID, roleName: roleName)
+        requestRecord = prepared.requestRecord
+        try Task.checkCancellation()
+
+        startTime = Date()
+        let (bytes, response) = try await session.sessionBytes(for: prepared.request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMClientError.missingResponse
+        }
+        try await requireSuccess(http: http, bytes: bytes)
+        return (bytes, http)
+    }
+
+    static func finishLoggedStream(
+        logger: NetworkLogger?,
+        requestRecord: NetworkLogRecord?,
+        startTime: Date,
+        statusCode: Int,
+        thinking: String,
+        content: String,
+        toolCalls: [StreamEvent.ToolCallDelta],
+        usage: TokenUsage?,
+        serverPrefill: ServerPrefillReport?,
+        clientResidency: ClientResidencyFacts? = nil,
+        doneReason: String? = nil,
+        continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
+    ) {
+        if let logger, let requestEntry = requestRecord {
+            let durationMs = Date().timeIntervalSince(startTime) * 1000
+            logger.append(NetworkLogger.createResponseRecord(
+                for: requestEntry,
+                statusCode: statusCode,
+                durationMs: durationMs,
+                body: NetworkLogger.streamedBodyText(
+                    thinking: thinking, content: content, toolCalls: toolCalls),
+                error: nil,
+                inputTokens: usage?.inputTokens,
+                outputTokens: usage?.outputTokens,
+                serverPrefill: serverPrefill,
+                clientResidency: clientResidency,
+                doneReason: doneReason))
+        }
+        continuation.finish()
+    }
+
+    static func logStreamError(
+        logger: NetworkLogger?,
+        requestRecord: NetworkLogRecord?,
+        startTime: Date,
+        thinking: String,
+        content: String,
+        toolCalls: [StreamEvent.ToolCallDelta],
+        error: Error
+    ) {
+        guard let logger, let requestRecord else { return }
+        let durationMs = Date().timeIntervalSince(startTime) * 1000
+        logger.append(NetworkLogger.createResponseRecord(
+            for: requestRecord,
+            statusCode: 0,
+            durationMs: durationMs,
+            body: NetworkLogger.streamedBodyText(
+                thinking: thinking, content: content, toolCalls: toolCalls),
+            error: error
+        ))
+    }
+}
+
+nonisolated extension KeyedDecodingContainer {
+    /// Decodes a telemetry or optional metadata field leniently so a mistyped value becomes
+    /// `nil` instead of throwing and discarding the rest of the payload.
+    /// `try?` over a `Value?` yields `Value??`; the trailing `?? nil` flattens it.
+    func decodeOptional<Value: Decodable>(_ type: Value.Type = Value.self, forKey key: Key) -> Value? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
+}

@@ -58,7 +58,7 @@ struct MCPServerEditorSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     // Above the cards: a Save that did nothing must say why where the eye lands.
                     if state.revealsProblems, !problems.isEmpty { problemsBanner }
                     if let saveError { errorBanner(saveError) }
@@ -66,7 +66,7 @@ struct MCPServerEditorSheet: View {
                     authenticationCard
                     policyCard
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             }
             .scrollPosition($scrollPosition)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -83,7 +83,7 @@ struct MCPServerEditorSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             MonoLabel(text: isCreating ? "Add MCP server" : "Edit MCP server", rule: true)
             Spacer()
             Button("Cancel") { dismiss() }
@@ -96,8 +96,8 @@ struct MCPServerEditorSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(isSaving)
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
     }
 
     // MARK: - Cards
@@ -164,7 +164,7 @@ struct MCPServerEditorSheet: View {
 
     @ViewBuilder
     private var headerRows: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             HStack {
                 Text("Extra headers")
                     .font(Typography.caption)
@@ -176,7 +176,7 @@ struct MCPServerEditorSheet: View {
             }
             ForEach($state.headers) { $header in
                 VStack(alignment: .leading, spacing: Spacing.xxs) {
-                    HStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.small) {
                         TextField("X-Tenant", text: $header.name)
                             .textFieldStyle(.plain)
                             .autocorrectionDisabled()
@@ -277,44 +277,20 @@ struct MCPServerEditorSheet: View {
     }
 
     private func banner(_ text: String, glyph: String, tint: Color, ink: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-            StatusGlyph(glyph: glyph, color: ink)
-            Text(text)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-            Spacer(minLength: 0)
-        }
-        .padding(Spacing.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint)
-        .overlay(
-            Rectangle()
-                .strokeBorder(ink.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
-        )
+        SettingsStatusBanner(text: text, glyph: glyph, tint: tint, ink: ink)
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+        SettingsCaptionText(text: text)
     }
 
     private func warning(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.warning)
-            .fixedSize(horizontal: false, vertical: true)
+        SettingsCaptionText(text: text, color: Colors.warning)
     }
 
     @ViewBuilder
     private func labelled(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-            content()
-        }
+        SettingsLabelledField(title, content: content)
     }
 
     // MARK: - Saving

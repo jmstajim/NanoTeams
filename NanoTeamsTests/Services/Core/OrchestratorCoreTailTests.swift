@@ -1425,4 +1425,61 @@ final class OrchestratorCoreTailWorkFolderTests: NTMSOrchestratorTestBase, @unch
             llmOverride: LLMOverride(baseURLString: "http://127.0.0.1:8099", modelName: "   ", provider: .splash))
         XCTAssertEqual(sut.effectiveModel(of: blankRole), "")
     }
+
+    func testSnapshotAbsentFallbacks_acrossCoreAutovisorAndMessaging() async throws {
+        // Fresh orchestrator with no open folder (`snapshot == nil`) and no form state.
+        let bare = TestOrchestrator.make(chatLifecycleClient: nil)
+        bare.quickCaptureFormState = nil
+
+        XCTAssertFalse(bare.hasQueuedHumanMessage(forTaskID: 1))
+        XCTAssertEqual(bare.messageQueue.queuedMessageCount(for: 1), 0)
+        XCTAssertFalse(bare.autovisorHasPendingHumanContinuation(1))
+        XCTAssertTrue(bare.autovisorWatchableTasks(excluding: nil).isEmpty)
+        XCTAssertTrue(bare.computeStuckTaskIDs(watchable: [], now: Date(timeIntervalSince1970: 1_700_000_000)).isEmpty)
+        XCTAssertEqual(bare.resolvedTeam(for: NTMSTask(id: 1, title: "T", supervisorTask: "B")).id, Team.default.id)
+        XCTAssertTrue(bare.referencedModelSites(base: "http://127.0.0.1:19999").isEmpty)
+        XCTAssertFalse(bare.modelIsStillReferenced("m", base: "http://127.0.0.1:19999"))
+
+        let taskWithUnquestionedStep = NTMSTask(
+            id: 2, title: "Q", supervisorTask: "B",
+            runs: [Run(
+                id: 0,
+                steps: [StepExecution(
+                    id: "swe", role: .softwareEngineer, title: "SWE",
+                    status: .needsSupervisorInput, needsSupervisorInput: true, supervisorQuestion: nil)],
+                roleStatuses: ["swe": .working])])
+        XCTAssertFalse(NTMSOrchestrator.taskHasLoopParkStep(taskWithUnquestionedStep))
+
+        // `ensureTaskLoadedSync` with `snapshot == nil` and a loaded folder URL.
+        let folder = tempDir!
+        await sut.openWorkFolder(folder)
+        let createdTaskID = await sut.createTask(title: "Sync Load", supervisorTask: "B", makeActive: false)
+        let taskID = try XCTUnwrap(createdTaskID)
+        sut.evictLoadedTask(taskID)
+        let savedSnapshot = sut.snapshot
+        sut.snapshot = nil
+        XCTAssertFalse(sut.ensureTaskLoadedSync(taskID, reportsLoadFailure: false))
+        sut.snapshot = savedSnapshot
+
+        // `retireRoleBannerDismissals` when task is not loaded.
+        sut.evictLoadedTask(taskID)
+        sut.retireRoleBannerDismissals(taskID: taskID, roleIDs: ["swe"])
+
+        // `referencedResidencyServerURLs` with role override inheriting global provider.
+        sut.configuration.llmProvider = .lmStudio
+        sut.configuration.llmBaseURLString = "http://127.0.0.1:1234"
+        await sut.mutateWorkFolder { folder in
+            let overrideRole = TeamRoleDefinition(
+                id: "res-role", name: "Residency", prompt: "Work", toolIDs: [],
+                usePlanningPhase: false, dependencies: RoleDependencies(),
+                llmOverride: LLMOverride(baseURLString: "http://127.0.0.1:5678", modelName: "m", provider: nil)
+            )
+            folder.teams.append(Team(
+                name: "Residency Team", description: "Test",
+                roles: [overrideRole], artifacts: [],
+                settings: TeamSettings(), graphLayout: TeamGraphLayout()
+            ))
+        }
+        XCTAssertTrue(sut.referencedResidencyServerURLs.contains("http://127.0.0.1:5678"))
+    }
 }

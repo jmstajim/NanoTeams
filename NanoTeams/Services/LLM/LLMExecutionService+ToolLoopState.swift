@@ -161,69 +161,63 @@ extension LLMExecutionService {
                 + "\(executeNowDirective(allowedToolNames: allowedToolNames))\(escalation)"
 
         case .repetitiveTool(let tool, let count):
-            // For GUI tools "try different arguments" is the wrong cure — a repeated
-            // identical click means the model is probing a UI it can no longer see; the fix
-            // is a fresh look. `screen_capture` is only NAMED when the role holds it.
-            let directive: String
-            if ToolHandlerRegistry.computerUseTools.contains(tool) {
-                directive = allowedToolNames.contains(ToolNames.screenCapture)
-                    ? "Take a fresh screen_capture to see the current UI, then aim at an "
-                    + "element's cx/cy."
-                    : "Aim at a different element — the one you are clicking is not responding."
-            } else {
-                directive = "Change the arguments or move on to the next step of your plan."
-            }
+            let directive = Self.repetitiveToolDirective(for: tool, allowedToolNames: allowedToolNames)
             return "Loop detected: you've called '\(tool)' with identical arguments "
                 + "\(count) times in a row and the state isn't changing. \(directive)\(escalation)"
 
         case .repetitiveFailure(let tool, let count, let code):
-            // The opposite advice from `.repetitiveTool`: nothing is stale, the call is
-            // simply not valid as written. Saying "the state isn't changing" here would be
-            // false — no state was ever reached.
             let codeClause = code.map { " with the same error (\($0))" } ?? ""
-            let directive: String
-            if code == "INVALID_ARGS" {
-                directive = mode == .native
-                    ? "Check the latest error message for \(tool)'s required parameters and send every required argument with valid values."
-                    : "Check the latest error message for \(tool)'s required parameters and send every required argument inside the `arguments` object."
-            } else {
-                directive = "Repeating it cannot succeed — read the error message, change "
-                    + "the arguments, or take a different step."
-            }
+            let directive = Self.repetitiveFailureDirective(tool: tool, code: code, mode: mode)
             return "Loop detected: '\(tool)' has failed \(count) times in a row with "
                 + "identical arguments\(codeClause). \(directive)"
                 + Self.escalationClause(code: code, tool: tool, allowedToolNames: allowedToolNames)
 
         case .persistentToolError(let tool, let count, let code, let messagesIdentical):
-            // The inverse of every other arm's advice. "Change the arguments" is what
-            // the model has already done \(count) times, so repeating it would send it
-            // back into the loop that produced this warning.
-            let directive: String
-            if code == "ANCHOR_NOT_FOUND", allowedToolNames.contains(ToolNames.readFile) {
-                // The one code whose way out is measured rather than guessed: in the run
-                // this arm was written for, the model escaped by re-reading the file and
-                // anchoring on a line with no leading whitespace — first try, after four
-                // failures spent adjusting spaces.
-                directive = "Your anchor text is the problem, not the replacement. "
-                    + "Call read_file, then anchor on a short line that starts at "
-                    + "column 0 and is unique in the file."
-            } else if code == ToolErrorCode.invalidArgs.rawValue, !messagesIdentical {
-                // The runtime's message MOVED between the failures: each call fixed what
-                // the previous excerpt named and the next excerpt named a new place — a
-                // converging repair, not a loop (MeditationApp task 52 run 11, 2026-09-11:
-                // `ask_supervisor_form`, characters 150 → 1102 → 1141, abandoned one
-                // character from success on the directive below). The message is the
-                // thing to follow; "not working" and "a different step" are both false.
-                directive = "Each error message names the fault in that call — fix exactly "
-                    + "what the latest one names and keep the rest."
-            } else {
-                directive = "Changing the arguments is not working — read the error "
-                    + "message and take a different step."
-            }
+            let directive = Self.persistentToolErrorDirective(
+                code: code, messagesIdentical: messagesIdentical, allowedToolNames: allowedToolNames)
             return "Loop detected: '\(tool)' has failed \(count) times in a row with the "
                 + "same error (\(code)) despite different arguments. \(directive)"
                 + Self.escalationClause(code: code, tool: tool, allowedToolNames: allowedToolNames)
         }
+    }
+
+    private nonisolated static func repetitiveToolDirective(
+        for tool: String, allowedToolNames: Set<String>
+    ) -> String {
+        guard ToolHandlerRegistry.computerUseTools.contains(tool) else {
+            return "Change the arguments or move on to the next step of your plan."
+        }
+        return allowedToolNames.contains(ToolNames.screenCapture)
+            ? "Take a fresh screen_capture to see the current UI, then aim at an element's cx/cy."
+            : "Aim at a different element — the one you are clicking is not responding."
+    }
+
+    private nonisolated static func repetitiveFailureDirective(
+        tool: String, code: String?, mode: ToolCallingMode
+    ) -> String {
+        guard code == "INVALID_ARGS" else {
+            return "Repeating it cannot succeed — read the error message, change "
+                + "the arguments, or take a different step."
+        }
+        return mode == .native
+            ? "Check the latest error message for \(tool)'s required parameters and send every required argument with valid values."
+            : "Check the latest error message for \(tool)'s required parameters and send every required argument inside the `arguments` object."
+    }
+
+    private nonisolated static func persistentToolErrorDirective(
+        code: String, messagesIdentical: Bool, allowedToolNames: Set<String>
+    ) -> String {
+        if code == "ANCHOR_NOT_FOUND", allowedToolNames.contains(ToolNames.readFile) {
+            return "Your anchor text is the problem, not the replacement. "
+                + "Call read_file, then anchor on a short line that starts at "
+                + "column 0 and is unique in the file."
+        }
+        if code == ToolErrorCode.invalidArgs.rawValue, !messagesIdentical {
+            return "Each error message names the fault in that call — fix exactly "
+                + "what the latest one names and keep the rest."
+        }
+        return "Changing the arguments is not working — read the error "
+            + "message and take a different step."
     }
 
     /// The "If you are blocked, call X." tail every loop warning ends on — or nothing, when

@@ -47,7 +47,7 @@ struct PromptPreviewSheet: View {
                     .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
+            .padding(.vertical, Spacing.medium)
 
             TerminalDivider()
 
@@ -102,23 +102,13 @@ struct PromptPreviewSheet: View {
     /// / `visionLLMConfig` / `globalContext`. Without this isolation, every
     /// orchestrator emission during a running task fires a body re-eval here.
     private func renderFromEnv() -> WirePreviewRender {
-        let inputs = PromptBuilder.WirePreviewInputs(
+        let inputs = makeWirePreviewInputs(
             role: roleDefinition,
             team: team,
-            allTeams: store.snapshot?.projection.teams ?? [],
+            store: store,
             workFolder: workFolder,
-            workFolderState: PromptBuilder.WireWorkFolder.from(orchestratorURL: store.workFolderURL),
-            selectedScheme: workFolder?.settings.selectedScheme,
-            isVisionConfigured: isVisionAvailable,
-            approval: ToolApprovalAvailability.forTeam(
-                bashMode: config.bashMode,
-                computerUseMode: config.computerUseMode,
-                team: team,
-                workFolderSettings: workFolder?.settings),
-            macOSPolicy: config.effectiveMacOSIntegrationsPolicy,
-            globalContext: config.globalContext,
-            agentInstructions: store.agentInstructions,
-            attachedSkills: store.roleSkills?.resolve(roleDefinition.attachedSkillIDs) ?? [],
+            config: config,
+            isVisionAvailable: isVisionAvailable,
             toolCallingMode: toolCallingMode
         )
         return renderWirePreview(kind: .stepExecution, inputs: inputs)
@@ -126,6 +116,38 @@ struct PromptPreviewSheet: View {
 }
 
 // MARK: - Shared rendering helpers
+
+func makeWirePreviewInputs(
+    role: TeamRoleDefinition,
+    team: Team?,
+    store: NTMSOrchestrator,
+    workFolder: WorkFolderProjection?,
+    config: StoreConfiguration,
+    isVisionAvailable: Bool,
+    isCoordinator: Bool = false,
+    toolCallingMode: ToolCallingMode
+) -> PromptBuilder.WirePreviewInputs {
+    PromptBuilder.WirePreviewInputs(
+        role: role,
+        team: team,
+        allTeams: store.snapshot?.projection.teams ?? [],
+        workFolder: workFolder,
+        workFolderState: PromptBuilder.WireWorkFolder.from(orchestratorURL: store.workFolderURL),
+        selectedScheme: workFolder?.settings.selectedScheme,
+        isVisionConfigured: isVisionAvailable,
+        approval: ToolApprovalAvailability.forTeam(
+            bashMode: config.bashMode,
+            computerUseMode: config.computerUseMode,
+            team: team,
+            workFolderSettings: workFolder?.settings),
+        macOSPolicy: config.effectiveMacOSIntegrationsPolicy,
+        globalContext: config.globalContext,
+        isCoordinator: isCoordinator,
+        agentInstructions: store.agentInstructions,
+        attachedSkills: store.roleSkills?.resolve(role.attachedSkillIDs) ?? [],
+        toolCallingMode: toolCallingMode
+    )
+}
 
 /// Three-state cached render result. Sum-type encoding makes "error XOR
 /// content" structurally exclusive — a `.success` carries both encodings
@@ -174,7 +196,7 @@ struct WirePreviewUnavailableView: View {
     let error: PromptBuilder.WirePreviewError
 
     var body: some View {
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             Image(systemName: "doc.text")
                 .font(Typography.term3xl)
                 .foregroundStyle(Colors.textSecondary)
@@ -185,7 +207,7 @@ struct WirePreviewUnavailableView: View {
                 .font(Typography.termBase)
                 .foregroundStyle(Colors.textSecondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, Spacing.l)
+                .padding(.horizontal, Spacing.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

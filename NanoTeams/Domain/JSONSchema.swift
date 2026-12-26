@@ -15,11 +15,7 @@ nonisolated struct JSONSchemaLeaf: Codable, Hashable {
         description: String? = nil,
         enumValues: [String]? = nil
     ) {
-        self.type = type
-        self.description = description
-        self.enumValues = enumValues
-        self.minimum = nil
-        self.maximum = nil
+        self.init(type: type, description: description, enumValues: enumValues, minimum: nil, maximum: nil)
     }
 
     init(
@@ -75,14 +71,16 @@ nonisolated struct JSONSchemaProperty: Codable, Hashable {
         items: JSONSchemaLeaf? = nil,
         enumValues: [String]? = nil
     ) {
-        self.type = type
-        self.description = description
-        self.properties = properties
-        self.required = required
-        self.items = items
-        self.enumValues = enumValues
-        self.minimum = nil
-        self.maximum = nil
+        self.init(
+            type: type,
+            description: description,
+            properties: properties,
+            required: required,
+            items: items,
+            enumValues: enumValues,
+            minimum: nil,
+            maximum: nil
+        )
     }
 
     init(
@@ -161,10 +159,14 @@ nonisolated struct JSONSchema: Codable, Hashable {
             items: nil, enumValues: enumValues)
     }
 
-    static func integer(_ description: String? = nil) -> JSONSchemaProperty {
+    private static func primitiveProperty(_ type: String, description: String?) -> JSONSchemaProperty {
         JSONSchemaProperty(
-            type: "integer", description: description, properties: nil, required: nil,
+            type: type, description: description, properties: nil, required: nil,
             items: nil, enumValues: nil)
+    }
+
+    static func integer(_ description: String? = nil) -> JSONSchemaProperty {
+        primitiveProperty("integer", description: description)
     }
 
     static func integer(_ description: String? = nil, minimum: Int?, maximum: Int? = nil) -> JSONSchemaProperty {
@@ -174,9 +176,7 @@ nonisolated struct JSONSchema: Codable, Hashable {
     }
 
     static func boolean(_ description: String? = nil) -> JSONSchemaProperty {
-        JSONSchemaProperty(
-            type: "boolean", description: description, properties: nil, required: nil,
-            items: nil, enumValues: nil)
+        primitiveProperty("boolean", description: description)
     }
 
     static func array(items: JSONSchemaProperty, description: String? = nil)

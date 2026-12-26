@@ -196,11 +196,14 @@ final class RoleEditorSaveAndCloseTests: XCTestCase, @unchecked Sendable {
     /// dismiss. RED: restore `Button("Cancel") { dismiss() }`.
     func testTheCancelButton_andWithItEscape_goThroughTheGuard() throws {
         let code = try Self.sheetSource()
-        let cancel = try XCTUnwrap(RatchetSourceScan.functionBody(after: "Button(\"Cancel\")", in: code))
-        XCTAssertTrue(cancel.contains("requestClose()"), "Cancel must ask before closing")
-        XCTAssertFalse(cancel.contains("dismiss()"), "Cancel must not dismiss on its own")
         let header = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private var headerBar", in: code))
-        XCTAssertTrue(header.contains(".keyboardShortcut(.cancelAction)"), "Escape must stay on Cancel")
+        XCTAssertTrue(header.contains("EditorSheetSaveControls("), "header must render EditorSheetSaveControls")
+        XCTAssertTrue(header.contains("onCancel: requestClose"), "Cancel must ask before closing")
+        XCTAssertFalse(header.contains("onCancel: { dismiss()"), "Cancel must not dismiss on its own")
+        let shared = RatchetSourceScan.strippingLineComments(try Self.designSystemComponentsSource())
+        let controls = try XCTUnwrap(RatchetSourceScan.functionBody(after: "struct EditorSheetSaveControls", in: shared))
+        XCTAssertTrue(controls.contains("Button(\"Cancel\", action: onCancel)"), "Cancel must invoke onCancel")
+        XCTAssertTrue(controls.contains(".keyboardShortcut(.cancelAction)"), "Escape must stay on Cancel")
         let requestClose = try XCTUnwrap(RatchetSourceScan.functionBody(after: "func requestClose()", in: code))
         XCTAssertTrue(requestClose.contains("EditorSheetClosePolicy.onCancel("))
     }
@@ -209,8 +212,11 @@ final class RoleEditorSaveAndCloseTests: XCTestCase, @unchecked Sendable {
     /// failure. RED: restore `Button("Save") { if saveRole() { dismiss() } }`.
     func testTheSaveButton_closesOnlyAfterTheAwaitedSaveAnsweredWithNoFailure() throws {
         let code = try Self.sheetSource()
-        let button = try XCTUnwrap(RatchetSourceScan.functionBody(after: "Button(\"Save\")", in: code))
-        XCTAssertFalse(button.contains("dismiss()"), "the Save button must not dismiss on its own")
+        let header = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private var headerBar", in: code))
+        XCTAssertTrue(header.contains("EditorSheetSaveControls("), "header must render EditorSheetSaveControls")
+        let saveWiring = try XCTUnwrap(RatchetSourceScan.functionBody(after: "onSave:", in: header))
+        XCTAssertFalse(saveWiring.contains("dismiss()"), "the Save button must not dismiss on its own")
+        XCTAssertTrue(saveWiring.contains("await save()"), "the Save button must run the awaited Save")
         let save = try XCTUnwrap(RatchetSourceScan.functionBody(after: "private func save() async", in: code))
         let awaited = try XCTUnwrap(save.range(of: "await Self.save("))
         let checked = try XCTUnwrap(save.range(of: "if let failure"))
@@ -220,6 +226,12 @@ final class RoleEditorSaveAndCloseTests: XCTestCase, @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    private static func designSystemComponentsSource() throws -> String {
+        let url = RatchetSourceScan.repoRoot
+            .appendingPathComponent("NanoTeams/Views/DesignSystem/DesignSystemComponents.swift")
+        return try String(contentsOf: url, encoding: .utf8)
+    }
 
     private static func team() -> Team {
         TeamTemplateFactory.empty(name: "Editor Save")

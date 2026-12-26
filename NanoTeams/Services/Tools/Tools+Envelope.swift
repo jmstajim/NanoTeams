@@ -124,70 +124,41 @@ nonisolated func makeExecutorErrorEnvelope(
     payload["error"] = error
     payload["message"] = message
     guard let data = try? JSONCoderFactory.makeWireEncoder().encode(payload),
-          let str = String(data: data, encoding: .utf8)
+          let jsonString = String(data: data, encoding: .utf8)
     else {
         // Every field dropped but the discriminator, which is the one the policy reads.
         return #"{"error":"\#(error)"}"#
     }
-    return str
+    return jsonString
 }
 
-// MARK: - Tool-not-authorized (config flavour)
+// MARK: - Handler-emitted executor error envelopes
 
-/// Emits the executor-compatible `tool_not_authorized` envelope from a handler.
-/// Use when a tool is wired into a role's schema but the runtime determines it
-/// shouldn't be (e.g. `create_artifact` for a role with no declared deliverables).
+/// Top-level `error` discriminators emitted by handlers into `ToolErrorNotePolicy.direction`.
 ///
-/// Why this shape (not `makeErrorResult(code: .commandFailed, …)`):
-/// `ToolErrorNotePolicy` switches on the top-level
-/// `error` literal and routes `tool_not_authorized` into the bespoke "don't
-/// retry" branch. The handler-shape envelope (`{"error":{"code":"COMMAND_FAILED",
-/// …}}`) lands in the default branch, which tells the model to fix its arguments
-/// and retry — a loop trap when args aren't the cause.
-nonisolated func makeToolNotAuthorizedConfigResult(
+/// Why this shape (not `makeErrorResult(code: .commandFailed, …)`): `ToolErrorNotePolicy`
+/// switches on the top-level `error` literal.
+/// - `tool_not_authorized`: runtime determines a wired tool shouldn't be callable (e.g.
+///   `create_artifact` for a role with no declared deliverables) — bespoke "don't retry" arm.
+/// - `plan_required`: the tool is authorized this iteration but one argument is not (e.g. `bash`
+///   with `run_in_background: true` during planning) — appends nothing so the message's own
+///   "record your plan, then call it again" advice stands alone.
+nonisolated enum ExecutorHandlerError: String {
+    case toolNotAuthorized = "tool_not_authorized"
+    case planRequired = "plan_required"
+}
+
+nonisolated func makeExecutorHandlerErrorResult(
+    _ kind: ExecutorHandlerError,
     toolName: String,
     args: [String: Any],
     message: String
 ) -> ToolExecutionResult {
-    return ToolExecutionResult(
+    ToolExecutionResult(
         toolName: toolName,
         argumentsJSON: encodeArgsToJSON(args),
         outputJSON: makeExecutorErrorEnvelope(
-            error: "tool_not_authorized", message: message, extra: ["tool": toolName]),
-        isError: true
-    )
-}
-
-// MARK: - Plan-required (argument flavour)
-
-/// Emits the executor-compatible `plan_required` envelope from a HANDLER — for the case where
-/// the TOOL is authorized this iteration but one ARGUMENT is not, which the name-keyed
-/// authorization layer in `+ToolExecution` structurally cannot express.
-///
-/// Sole caller today: `bash` with `run_in_background: true` during a role's planning phase.
-///
-/// Same shape and same reason as `makeToolNotAuthorizedConfigResult` above:
-/// `ToolErrorNotePolicy` switches on the TOP-LEVEL `error` literal, and only this shape
-/// reaches its `plan_required` arm — the one arm that appends NOTHING, precisely because
-/// this envelope's own message already says "record your plan, then call it again". That
-/// silence is the point: the message is the only place in the codebase telling a model to
-/// repeat an identical call, and anything appended after it competes with it. A
-/// `makeErrorResult(code:)` envelope is
-/// `{"error":{"code":…}}` and lands in the default branch, which tells the model to correct
-/// arguments that are in fact correct — a loop trap.
-///
-/// No new `ToolErrorCode` case: `plan_required` is an executor-level literal (it has no
-/// `ToolErrorCode` today either), and minting one would create two spellings of one condition.
-nonisolated func makePlanRequiredResult(
-    toolName: String,
-    args: [String: Any],
-    message: String
-) -> ToolExecutionResult {
-    return ToolExecutionResult(
-        toolName: toolName,
-        argumentsJSON: encodeArgsToJSON(args),
-        outputJSON: makeExecutorErrorEnvelope(
-            error: "plan_required", message: message, extra: ["tool": toolName]),
+            error: kind.rawValue, message: message, extra: ["tool": toolName]),
         isError: true
     )
 }
@@ -238,6 +209,29 @@ nonisolated func makeCancelledResult(for call: StepToolCall) -> ToolExecutionRes
         isError: true)
 }
 
+nonisolated func makeSignalResult<T: Encodable>(
+    toolName: String,
+    args: [String: Any],
+    data: T,
+    signal: ToolSignal
+) -> ToolExecutionResult {
+    ToolExecutionResult(
+        toolName: toolName,
+        argumentsJSON: encodeArgsToJSON(args),
+        outputJSON: makeSuccessEnvelope(data: data),
+        isError: false,
+        signal: signal
+    )
+}
+
+nonisolated func makePendingSignalResult(
+    toolName: String,
+    args: [String: Any],
+    signal: ToolSignal
+) -> ToolExecutionResult {
+    makeSignalResult(toolName: toolName, args: args, data: ["status": "pending"], signal: signal)
+}
+
 // MARK: - Supervisor Question Result
 
 nonisolated func makeSupervisorQuestionResult(
@@ -245,13 +239,10 @@ nonisolated func makeSupervisorQuestionResult(
     args: [String: Any],
     question: String
 ) -> ToolExecutionResult {
-    return ToolExecutionResult(
+    makeSignalResult(
         toolName: toolName,
-        argumentsJSON: encodeArgsToJSON(args),
-        outputJSON: makeSuccessEnvelope(
-            data: AskSupervisorData(question: question, status: "pending")
-        ),
-        isError: false,
+        args: args,
+        data: AskSupervisorData(question: question, status: "pending"),
         signal: .supervisorQuestion(question)
     )
 }
@@ -417,11 +408,11 @@ nonisolated func carryingWarnings(from original: String, into rebuilt: String) -
 nonisolated private func encodeToJSON<T: Encodable>(_ value: T) -> String {
     let encoder = JSONCoderFactory.makeWireEncoder()
     guard let data = try? encoder.encode(value),
-          let str = String(data: data, encoding: .utf8)
+          let jsonString = String(data: data, encoding: .utf8)
     else {
         return "{}"
     }
-    return str
+    return jsonString
 }
 
 /// Renders a tool call's arguments for the envelope. Total by contract — every failure
@@ -438,9 +429,9 @@ nonisolated func encodeArgsToJSON(_ args: [String: Any]) -> String {
     guard JSONSerialization.isValidJSONObject(args),
           let data = try? JSONSerialization.data(
               withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes]),
-          let str = String(data: data, encoding: .utf8)
+          let jsonString = String(data: data, encoding: .utf8)
     else {
         return "{}"
     }
-    return str
+    return jsonString
 }

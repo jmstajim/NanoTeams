@@ -28,7 +28,7 @@ final class TaskStreamStoreTests: XCTestCase {
         dir.appendingPathComponent("step-\(UUID().uuidString).jsonl")
     }
 
-    private func msg(_ text: String) -> LLMMessage {
+    private func message(_ text: String) -> LLMMessage {
         LLMMessage(role: .assistant, content: text)
     }
 
@@ -54,7 +54,7 @@ final class TaskStreamStoreTests: XCTestCase {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
         for i in 0..<20 {
-            streams.conversation.append(msg("turn \(i)"))
+            streams.conversation.append(message("turn \(i)"))
             XCTAssertNotNil(TaskStreamStore.flush(streams, to: url))
         }
         XCTAssertEqual(try lineCount(url), 20, "one record per appended element, no rewrites")
@@ -96,11 +96,11 @@ final class TaskStreamStoreTests: XCTestCase {
     func testTailRemoval_emitsTruncate_andReplayDropsIt() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("keep"), msg("drop-1"), msg("drop-2")]
+        streams.conversation = [message("keep"), message("drop-1"), message("drop-2")]
         _ = TaskStreamStore.flush(streams, to: url)
 
         streams.conversation.removeLast(2)
-        streams.conversation.append(msg("replacement"))
+        streams.conversation.append(message("replacement"))
         _ = TaskStreamStore.flush(streams, to: url)
 
         let back = try XCTUnwrap(rehydrated(url, expected: nil))
@@ -112,7 +112,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testReset_truncatesToZero() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a"), msg("b")]
+        streams.conversation = [message("a"), message("b")]
         streams.wire = [ChatMessage(role: .user, content: "u")]
         _ = TaskStreamStore.flush(streams, to: url)
 
@@ -162,7 +162,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testFlushAfterHydrate_isADelta() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = (0..<10).map { msg("t\($0)") }
+        streams.conversation = (0..<10).map { message("t\($0)") }
         _ = TaskStreamStore.flush(streams, to: url)
 
         var back = try XCTUnwrap(rehydrated(url, expected: nil))
@@ -183,7 +183,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testCompaction_shrinksTheFile_andKeepsParity() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("only")]
+        streams.conversation = [message("only")]
         _ = TaskStreamStore.flush(streams, to: url)
 
         for i in 0..<100 {
@@ -234,14 +234,14 @@ final class TaskStreamStoreTests: XCTestCase {
     func testAppendFailure_goesCold_andNextFlushRewrites() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a")]
+        streams.conversation = [message("a")]
         XCTAssertNotNil(TaskStreamStore.flush(streams, to: url), "precondition: warm entry")
 
         // Make the append physically impossible: the log path becomes a
         // directory, so `FileHandle(forWritingTo:)` throws.
         try FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        streams.conversation.append(msg("b"))
+        streams.conversation.append(message("b"))
         XCTAssertNil(TaskStreamStore.flush(streams, to: url),
                      "a failed append must be reported, never absorbed")
 
@@ -267,7 +267,7 @@ final class TaskStreamStoreTests: XCTestCase {
         }
 
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a")]
+        streams.conversation = [message("a")]
         XCTAssertNil(TaskStreamStore.flush(streams, to: url))
     }
 
@@ -278,7 +278,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testHydrate_logAheadOfMetadata_trustsTheLog() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a"), msg("b"), msg("c")]
+        streams.conversation = [message("a"), message("b"), message("c")]
         _ = TaskStreamStore.flush(streams, to: url)
 
         let stale = StepLogCommit(seq: 1, conversation: 1, wire: 0, toolCalls: 0, messages: 0)
@@ -292,7 +292,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testHydrate_logBehindMetadata_acceptsTheLog() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a")]
+        streams.conversation = [message("a")]
         _ = TaskStreamStore.flush(streams, to: url)
 
         let ahead = StepLogCommit(seq: 5, conversation: 3, wire: 0, toolCalls: 0, messages: 0)
@@ -311,7 +311,7 @@ final class TaskStreamStoreTests: XCTestCase {
     func testHydrate_afterTornTail_replaysIntactRecords() throws {
         let url = freshURL()
         var streams = TaskStreamStore.StepStreams()
-        streams.conversation = [msg("a"), msg("b")]
+        streams.conversation = [message("a"), message("b")]
         _ = TaskStreamStore.flush(streams, to: url)
 
         var bytes = try Data(contentsOf: url)

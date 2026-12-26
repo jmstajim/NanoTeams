@@ -107,7 +107,7 @@ final class BenchmarkRowInteractionState<ID: Hashable & Sendable> {
 
     /// The y-interval a row's highlight and its hit-testing share, from the frame its stretched
     /// model cell reported, outset by `Spacing.xxs` a side — which stays inside the Grid's
-    /// `Spacing.s` of `verticalSpacing`, so adjacent bands never touch. A `Range` rather than an
+    /// `Spacing.small` of `verticalSpacing`, so adjacent bands never touch. A `Range` rather than an
     /// origin/height pair because the half-open semantics ARE the contract: a band's top line is
     /// its own, its bottom line already is not, so a point on the boundary of two touching bands
     /// cannot match both. `nil` — not an empty range at the origin, which is a drawable claim —

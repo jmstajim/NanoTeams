@@ -476,10 +476,10 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
             makeStep(roleDefinitionID: "r2"),
             makeStep(roleDefinitionID: "r1"),
         ])
-        var ctx = makeContext(run: run, roles: [r1, r2])
-        ctx.filterRoleID = "r1"
+        var context = makeContext(run: run, roles: [r1, r2])
+        context.filterRoleID = "r1"
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedAllSteps.count, 2, "Only the two r1 steps should be included")
         XCTAssertTrue(viewModel.cachedAllSteps.allSatisfy { $0.effectiveRoleID == "r1" })
@@ -489,10 +489,10 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
     func testRecomputeSteps_filterRoleID_noMatch_returnsEmpty() {
         let r1 = makeRole(id: "r1")
         let run = Run(id: 0, steps: [makeStep(roleDefinitionID: "r1")])
-        var ctx = makeContext(run: run, roles: [r1])
-        ctx.filterRoleID = "nonexistent"
+        var context = makeContext(run: run, roles: [r1])
+        context.filterRoleID = "nonexistent"
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertTrue(viewModel.cachedAllSteps.isEmpty,
                       "Filter with no match and no systemRoleID fallback must return empty")
@@ -521,9 +521,9 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
             status: .done,
             updatedAt: MonotonicClock.shared.now()
         )
-        let ctx = makeContext(run: Run(id: 0, steps: [step]), roles: [role])
+        let context = makeContext(run: Run(id: 0, steps: [step]), roles: [role])
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedAllSteps.count, 1,
                        "systemRoleID bridge must include step whose role.baseID matches systemRoleID")
@@ -548,10 +548,10 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
             status: .done,
             updatedAt: MonotonicClock.shared.now()
         )
-        var ctx = makeContext(run: Run(id: 0, steps: [step]), roles: [role])
-        ctx.filterRoleID = "uuid-after-restore"  // direct match fails (step.id is "softwareEngineer"), systemRoleID bridge matches
+        var context = makeContext(run: Run(id: 0, steps: [step]), roles: [role])
+        context.filterRoleID = "uuid-after-restore"  // direct match fails (step.id is "softwareEngineer"), systemRoleID bridge matches
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedAllSteps.count, 1,
                        "filterRoleID fallback via systemRoleID must match the step")
@@ -565,9 +565,9 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
         let parked = StepExecution(id: "r1", role: .custom(id: "r1"), title: "latest",
                                    status: .needsSupervisorInput, needsSupervisorInput: true,
                                    supervisorQuestion: AutovisorConstants.idleParkQuestion)
-        let ctx = makeContext(run: Run(id: 1, steps: [parked]), roles: [role])
+        let context = makeContext(run: Run(id: 1, steps: [parked]), roles: [role])
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedSupervisorQuestions.count, 1,
                        "the displayed run's park is the live question")
@@ -582,9 +582,9 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
         let latestRun = Run(id: 1, steps: [makeStep(roleDefinitionID: "r1"),
                                            makeStep(roleDefinitionID: "r1")])
         let runs = [priorRun, latestRun]
-        let ctx = makeContext(run: runs.last, roles: [role])
+        let context = makeContext(run: runs.last, roles: [role])
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedAllSteps.count, latestRun.steps.count,
                        "only the latest run's steps render; the prior pass is not merged")
@@ -601,9 +601,9 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
         let latestRun = Run(id: 1, steps: [makeStep(roleDefinitionID: "r1"),
                                            makeStep(roleDefinitionID: "r1")])
         _ = latestRun  // exists in task.runs but is NOT the displayed run
-        let ctx = makeContext(run: priorRun, roles: [role])  // history picker chose run 0
+        let context = makeContext(run: priorRun, roles: [role])  // history picker chose run 0
 
-        viewModel.recomputeSteps(context: ctx)
+        viewModel.recomputeSteps(context: context)
 
         XCTAssertEqual(viewModel.cachedAllSteps.count, priorRun.steps.count,
                        "the selected historical run's steps render, not the latest run's")
@@ -1258,7 +1258,7 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
 
         // Speaker resuming after a notification (annotated with showSectionHeader == true) draws a separator.
         let resumedRole = makeRole(id: "eng_step")
-        let msgAfter = LLMMessage(createdAt: MonotonicClock.shared.now(), role: .assistant, content: "Resuming.")
+        let messageAfter = LLMMessage(createdAt: MonotonicClock.shared.now(), role: .assistant, content: "Resuming.")
         let resumedStep = StepExecution(
             id: resumedRole.id,
             role: .softwareEngineer,
@@ -1266,7 +1266,7 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
             status: .done,
             updatedAt: now,
             completedAt: now,
-            llmConversation: [msgAfter]
+            llmConversation: [messageAfter]
         )
         let event = SupervisorTimelineEvent(createdAt: now, kind: .roleAccepted, authorLabel: "Autovisor", roleID: resumedRole.id)
         let resumedRun = Run(id: 0, steps: [resumedStep], supervisorEvents: [event])
@@ -1283,6 +1283,55 @@ final class TeamActivityFeedViewModelOrchestrationTests: XCTestCase {
         } else {
             XCTFail("Expected resumed assistant message in cachedTimelineItems")
         }
+    }
+
+    // MARK: - refreshStepArtifactContentCacheAsync
+
+    func testRefreshStepArtifactContentCacheAsync_loadsFilesAndHonorsDebugAndEmptyGuards() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nt-artifact-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let relativePath = "tasks/1/runs/0/roles/eng/spec.md"
+        let artifactURL = tempRoot.appendingPathComponent(".nanoteams").appendingPathComponent(relativePath)
+        try FileManager.default.createDirectory(
+            at: artifactURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let expectedBody = "# Artifact Spec Body\nLoaded from disk."
+        try expectedBody.write(to: artifactURL, atomically: true, encoding: .utf8)
+
+        let artifact = Artifact(
+            name: "spec.md",
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            relativePath: relativePath
+        )
+        var step = makeStep(roleDefinitionID: "eng")
+        step.artifacts = [artifact]
+
+        // Debug mode short-circuits without touching the cache.
+        await viewModel.refreshStepArtifactContentCacheAsync(
+            steps: [step],
+            debugModeEnabled: true,
+            workFolderURL: tempRoot
+        )
+        XCTAssertTrue(viewModel.stepArtifactContentCache.isEmpty)
+
+        // Non-debug mode loads the artifact text into the cache keyed by step ID.
+        await viewModel.refreshStepArtifactContentCacheAsync(
+            steps: [step],
+            debugModeEnabled: false,
+            workFolderURL: tempRoot
+        )
+        XCTAssertEqual(viewModel.stepArtifactContentCache["eng"], [expectedBody])
+
+        // Passing steps with no artifacts clears the previously cached content.
+        await viewModel.refreshStepArtifactContentCacheAsync(
+            steps: [makeStep(roleDefinitionID: "eng")],
+            debugModeEnabled: false,
+            workFolderURL: tempRoot
+        )
+        XCTAssertTrue(viewModel.stepArtifactContentCache.isEmpty)
     }
 
 }

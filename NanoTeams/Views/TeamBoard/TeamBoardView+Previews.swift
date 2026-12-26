@@ -4,18 +4,20 @@ import SwiftUI
 
 // MARK: - Preview Helpers
 
-// periphery:ignore - used in #Preview macros across TeamBoard view files
-private enum TeamBoardPreviewData {
+enum TeamBoardPreviewData {
     static let team = TeamTemplateFactory.faang()
+    // periphery:ignore - used in #Preview macros
     static let workFolder = WorkFolderProjection(
         state: WorkFolderState(name: "Preview", activeTeamID: team.id),
         settings: .defaults,
         teams: [team]
     )
     /// Stable task ID shared across preview setup.
+    // periphery:ignore - used in #Preview macros
     static let taskID = 0
 
     /// Sequential timestamps for deterministic timeline ordering in previews.
+    // periphery:ignore - used in #Preview macros
     static func ts(_ offset: Double) -> Date {
         Date(timeIntervalSince1970: 1_794_177_000 + offset)
     }
@@ -66,6 +68,7 @@ private enum TeamBoardPreviewData {
         return s
     }
 
+    // periphery:ignore - used in #Preview macros
     static func task(
         title: String = "Implement dark mode",
         supervisorTask: String = "Add a dark mode toggle to the settings page.",
@@ -93,6 +96,7 @@ private enum TeamBoardPreviewData {
         return task
     }
 
+    // periphery:ignore - used in #Preview macros
     static func configuredStore(task: NTMSTask) -> NTMSOrchestrator {
         let store = PreviewStore.make()
         store.snapshot = WorkFolderContext(
@@ -111,6 +115,7 @@ private enum TeamBoardPreviewData {
     /// Lifted out of the preview block because `@Previewable` items must come
     /// first, and a `let longQuestion` declaration above the previewables
     /// breaks the macro contract.
+    // periphery:ignore - used in #Preview macros
     static let largeAskSupervisorQuestion: String = """
     I need direction on the v1 scope before we cut the design spec. \
     The team has been debating between three rough directions and I want to \

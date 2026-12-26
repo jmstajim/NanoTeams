@@ -146,35 +146,21 @@ extension RoleCompletionType {
 // MARK: - ChangeRequestStatus Display Extensions
 
 extension ChangeRequestStatus {
-    private static let statusColorMap: [ChangeRequestStatus: KeyPath<ThemePalette, UInt64>] = [
-        .pending: \.neutral,
-        .approved: \.success,
-        .rejected: \.error,
-        .escalated: \.warning,
-        .supervisorApproved: \.success,
-        .supervisorRejected: \.error,
-        .failed: \.error,
-    ]
-
-    var statusColor: Color { Colors.themed(Self.statusColorMap[self] ?? \.neutral) }
-
-    /// Pre-computed tint fill paired with ``statusColor``, for the status badge behind the
-    /// label.
+    /// Foreground ink and pre-computed tint fill paired per status, for the label and its badge.
     ///
-    /// A map rather than `statusColor.opacity(...)`: this is a CLOSED set of seven statuses
-    /// resolving to four tokens, not a runtime-supplied colour, so the tints are known ahead
-    /// of time and the design system already ships them. `DynamicTintOpacity` is for colours
-    /// that arrive as a parameter (`ActivityFeedIconAvatar`'s `color`), and reaching for it
-    /// here produced a hand-rolled tint over a theme-ignoring `.secondary`.
-    private static let statusTintColorMap: [ChangeRequestStatus: KeyPath<ThemePalette, UInt64>] = [
-        .pending: \.neutralTint,
-        .approved: \.successTint,
-        .rejected: \.errorTint,
-        .escalated: \.warningTint,
-        .supervisorApproved: \.successTint,
-        .supervisorRejected: \.errorTint,
-        .failed: \.errorTint,
+    /// A single map rather than parallel tables or `statusColor.opacity(...)`: this is a CLOSED
+    /// set of seven statuses resolving to four tokens, not a runtime-supplied colour, so the
+    /// tints are known ahead of time and the design system already ships them.
+    private static let statusColorsMap: [ChangeRequestStatus: (foreground: KeyPath<ThemePalette, UInt64>, tint: KeyPath<ThemePalette, UInt64>)] = [
+        .pending: (\.neutral, \.neutralTint),
+        .approved: (\.success, \.successTint),
+        .rejected: (\.error, \.errorTint),
+        .escalated: (\.warning, \.warningTint),
+        .supervisorApproved: (\.success, \.successTint),
+        .supervisorRejected: (\.error, \.errorTint),
+        .failed: (\.error, \.errorTint),
     ]
 
-    var statusTintColor: Color { Colors.themed(Self.statusTintColorMap[self] ?? \.neutralTint) }
+    var statusColor: Color { Colors.themed(Self.statusColorsMap[self]?.foreground ?? \.neutral) }
+    var statusTintColor: Color { Colors.themed(Self.statusColorsMap[self]?.tint ?? \.neutralTint) }
 }

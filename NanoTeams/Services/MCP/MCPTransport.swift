@@ -187,6 +187,11 @@ nonisolated enum MCPTransportError: Error, Hashable, LocalizedError {
     /// caller wrote `errorDescription ?? "something went wrong"` — a fallback no arm of this
     /// switch can reach. Saying it once here deletes the fallback everywhere.
     var message: String {
+        if let transportDetail = transportFailureMessage { return transportDetail }
+        return streamFailureMessage
+    }
+
+    private var transportFailureMessage: String? {
         switch self {
         case .endpointRefused(let reason):
             return reason
@@ -198,22 +203,31 @@ nonisolated enum MCPTransportError: Error, Hashable, LocalizedError {
         case .unauthorized(let status, let challenge):
             let detail = challenge.map { " (\($0))" } ?? ""
             return "The server refused the credentials with HTTP \(status)\(detail). Update the token in Settings → MCP Servers."
+        case .redirectRefused(let from, let to):
+            return "The server redirected from \(from) to a different origin (\(to)). Point the URL at the final host instead."
+        case .network(let reason):
+            return "Could not reach the server: \(reason)"
+        default:
+            return nil
+        }
+    }
+
+    private var streamFailureMessage: String {
+        switch self {
         case .sessionLost:
             return "The server dropped the session. A new one is being started — try the call again."
         case .frameTooLarge(let bytes, let limit):
             return "The server sent a \(bytes)-byte frame, past the \(limit)-byte ceiling. Ask the server to paginate its answer."
         case .malformedFrame(let detail):
             return "The server sent a frame this client cannot read: \(detail)"
-        case .redirectRefused(let from, let to):
-            return "The server redirected from \(from) to a different origin (\(to)). Point the URL at the final host instead."
-        case .network(let reason):
-            return "Could not reach the server: \(reason)"
         case .timedOut:
             return "The server did not answer in time. Check that it is running, then reconnect."
         case .streamEnded:
             return "The server closed the stream before it answered. Try the call again."
         case .closed:
             return "The connection was closed. Reconnect to continue."
+        default:
+            return ""
         }
     }
 

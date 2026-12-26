@@ -411,13 +411,13 @@ final class HostedMCPCatalogTextTests: XCTestCase {
     // MARK: - Wave W6 Catalog Tests
 
     func testControlTaskActionDescribesAllVerbs() throws {
-        let actionDesc = try property("action", of: ExternalAutovisorToolNames.controlTask)
+        let actionDescription = try property("action", of: ExternalAutovisorToolNames.controlTask)
         for verb in ControlVerb.actionNames {
-            XCTAssertTrue(actionDesc.contains(verb), "control_task action must describe `\(verb)`: \(actionDesc)")
+            XCTAssertTrue(actionDescription.contains(verb), "control_task action must describe `\(verb)`: \(actionDescription)")
         }
-        XCTAssertTrue(actionDesc.contains("irreversible"), "must state delete is irreversible: \(actionDesc)")
-        XCTAssertTrue(actionDesc.contains("cascades"), "must state stop cascades: \(actionDesc)")
-        XCTAssertTrue(actionDesc.contains("timeout_seconds"), "must reference timeout_seconds: \(actionDesc)")
+        XCTAssertTrue(actionDescription.contains("irreversible"), "must state delete is irreversible: \(actionDescription)")
+        XCTAssertTrue(actionDescription.contains("cascades"), "must state stop cascades: \(actionDescription)")
+        XCTAssertTrue(actionDescription.contains("timeout_seconds"), "must reference timeout_seconds: \(actionDescription)")
     }
 
     /// The person's Pause is refused to the verbs that would lift it (D-M18, 2026-11-12): the
@@ -437,19 +437,19 @@ final class HostedMCPCatalogTextTests: XCTestCase {
     }
 
     func testManageRoleActionDescribesDiscardingOnRestart() throws {
-        let actionDesc = try property("action", of: ExternalAutovisorToolNames.manageRole)
-        XCTAssertTrue(actionDesc.contains("discarding"), "restart must mention discarding messages: \(actionDesc)")
-        XCTAssertTrue(actionDesc.contains("surviving"), "restart must mention comment surviving: \(actionDesc)")
+        let actionDescription = try property("action", of: ExternalAutovisorToolNames.manageRole)
+        XCTAssertTrue(actionDescription.contains("discarding"), "restart must mention discarding messages: \(actionDescription)")
+        XCTAssertTrue(actionDescription.contains("surviving"), "restart must mention comment surviving: \(actionDescription)")
     }
 
     func testCreateManagedTaskPropertiesExplainDefaultsAndSourceWithoutForbiddenWords() throws {
-        let teamIDDesc = try property("team_id", of: ExternalAutovisorToolNames.createManagedTask)
-        XCTAssertFalse(teamIDDesc.contains("list_teams"), "team_id must not mention sibling tool list_teams: \(teamIDDesc)")
-        XCTAssertTrue(teamIDDesc.contains("team catalog"), "team_id must mention team catalog source: \(teamIDDesc)")
-        XCTAssertTrue(teamIDDesc.contains("active team"), "team_id must mention active team: \(teamIDDesc)")
+        let teamIDDescription = try property("team_id", of: ExternalAutovisorToolNames.createManagedTask)
+        XCTAssertFalse(teamIDDescription.contains("list_teams"), "team_id must not mention sibling tool list_teams: \(teamIDDescription)")
+        XCTAssertTrue(teamIDDescription.contains("team catalog"), "team_id must mention team catalog source: \(teamIDDescription)")
+        XCTAssertTrue(teamIDDescription.contains("active team"), "team_id must mention active team: \(teamIDDescription)")
 
-        let titleDesc = try property("title", of: ExternalAutovisorToolNames.createManagedTask)
-        XCTAssertTrue(titleDesc.contains("first line of the brief"), "title must mention brief first line derivation: \(titleDesc)")
+        let titleDescription = try property("title", of: ExternalAutovisorToolNames.createManagedTask)
+        XCTAssertTrue(titleDescription.contains("first line of the brief"), "title must mention brief first line derivation: \(titleDescription)")
     }
 
     func testInputSchemaText_unknownTool_returnsPlaceholder() {

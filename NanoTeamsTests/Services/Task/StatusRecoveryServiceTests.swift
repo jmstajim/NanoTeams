@@ -722,6 +722,17 @@ final class StatusRecoveryServiceTests: XCTestCase {
                       "got: \(call?.resultJSON ?? "nil")")
     }
 
+    func testRecover_delegationCardWithNilResult_flipsToTheInterruptedEnvelope() {
+        var task = makeDelegatingTask(toolCalls: [
+            StepToolCall(name: ToolNames.delegateToTeam, argumentsJSON: "{}", resultJSON: nil)
+        ])
+        StatusRecoveryService.recoverStaleStatuses(in: &task, team: Self.finalOnly)
+
+        let call = task.runs[0].steps[0].toolCalls.last
+        XCTAssertTrue(call?.isError ?? false)
+        XCTAssertTrue(call?.resultJSON?.contains("DELEGATION_INTERRUPTED") ?? false)
+    }
+
     /// RED: nest the delegation pass inside the `.running` / `.needsSupervisorInput` branch →
     /// a `.failed` step keeps its marker and stays permanently unrevivable, because
     /// `resumeRun`'s revival guard refuses a failed step that still owns a delegation.

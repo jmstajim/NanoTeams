@@ -145,9 +145,9 @@ final class SearchIndexCoordinatorTests: XCTestCase {
         try write("A.swift", content: "gamma")
         let c = makeCoordinator()
         // No start() — just await.
-        let idx = await c.awaitIndex()
-        XCTAssertNotNil(idx)
-        XCTAssertEqual(idx?.files.count, 1)
+        let index = await c.awaitIndex()
+        XCTAssertNotNil(index)
+        XCTAssertEqual(index?.files.count, 1)
         await c.stop()
     }
 
@@ -223,9 +223,9 @@ final class SearchIndexCoordinatorTests: XCTestCase {
         // task handle, this would hang indefinitely.
         async let a: Void = c.ensureFresh()
         async let b: Void = c.ensureFresh()
-        async let idx = c.awaitIndex()
+        async let index = c.awaitIndex()
         _ = await (a, b)
-        let built = await idx
+        let built = await index
         XCTAssertEqual(built?.files.count, 1)
         await c.stop()
     }
@@ -855,13 +855,13 @@ private final class RecordingEmbedClient: EmbeddingClient, @unchecked Sendable {
     var callCount = 0
 
     func embed(texts: [String], config: EmbeddingConfig) async throws -> [[Float]] {
-        let idx: Int = lock.withLock {
-            let idx = callCount
+        let index: Int = lock.withLock {
+            let index = callCount
             callCount += 1
-            return idx
+            return index
         }
         return texts.enumerated().map { (i, _) in
-            [Float(idx) + Float(i) * 0.01, 0, 0]
+            [Float(index) + Float(i) * 0.01, 0, 0]
         }
     }
 }

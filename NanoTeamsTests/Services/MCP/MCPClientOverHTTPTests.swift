@@ -681,10 +681,10 @@ final class MCPClientOverHTTPTests: XCTestCase {
             XCTAssertEqual(promptResult.messages.map(\.text), ["Please summarize architecture."], "\(mode)")
 
             if mode == .modern {
-                let readReq = try XCTUnwrap(localServer.requests.first { $0.rpcMethod == MCPWire.resourcesReadMethod })
-                XCTAssertNotNil(readReq.header("Mcp-Name"), "modern resources/read must send Mcp-Name")
-                let promptReq = try XCTUnwrap(localServer.requests.first { $0.rpcMethod == MCPWire.promptsGetMethod })
-                XCTAssertEqual(promptReq.header("Mcp-Name"), "summarize_topic")
+                let readRequest = try XCTUnwrap(localServer.requests.first { $0.rpcMethod == MCPWire.resourcesReadMethod })
+                XCTAssertNotNil(readRequest.header("Mcp-Name"), "modern resources/read must send Mcp-Name")
+                let promptRequest = try XCTUnwrap(localServer.requests.first { $0.rpcMethod == MCPWire.promptsGetMethod })
+                XCTAssertEqual(promptRequest.header("Mcp-Name"), "summarize_topic")
             }
 
             await localClient.close(budget: 0)

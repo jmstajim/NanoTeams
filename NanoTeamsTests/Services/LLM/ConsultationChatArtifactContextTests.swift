@@ -314,23 +314,23 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
                        "system + task context + own artifacts, and nothing else.")
         XCTAssertEqual(chat.messages[2].role, .user,
                        "Artifact context rides the user channel (it is data, not instruction).")
-        let msg = chat.messages[2].content
-        XCTAssertTrue(msg.hasPrefix("## Your artifacts"), "got: \(msg.prefix(60))")
+        let message = chat.messages[2].content
+        XCTAssertTrue(message.hasPrefix("## Your artifacts"), "got: \(message.prefix(60))")
         // Four backticks, not three: the fence is computed by `PromptBuilder.artifactFence`
         // over the body that actually ships, so an artifact carrying its own ``` cannot
         // close the wrapper and spill the rest of itself into prompt structure. Artifacts
         // here are documents written by roles, so a nested fence is the ordinary case.
-        XCTAssertTrue(msg.contains("### Product Requirements\n````\nCalculator must add and subtract.\n````"),
-                      "Content must be fenced under its bracketed name. got: \(msg)")
+        XCTAssertTrue(message.contains("### Product Requirements\n````\nCalculator must add and subtract.\n````"),
+                      "Content must be fenced under its bracketed name. got: \(message)")
     }
 
     func testNewChat_ownArtifactWithNoPersistedFile_saysContentNotAvailable() async {
         let chat = makeChat(ownArtifacts: [Artifact(name: "Never Persisted")])
 
-        let msg = chat.messages[2].content
-        XCTAssertTrue(msg.contains("### Never Persisted\n(content not available)"),
-                      "An unreadable OWN artifact must say so — the role produced it and needs to know. got: \(msg)")
-        XCTAssertFalse(msg.contains("```"),
+        let message = chat.messages[2].content
+        XCTAssertTrue(message.contains("### Never Persisted\n(content not available)"),
+                      "An unreadable OWN artifact must say so — the role produced it and needs to know. got: \(message)")
+        XCTAssertFalse(message.contains("```"),
                        "No fence may be opened for content that does not exist.")
     }
 
@@ -342,10 +342,10 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
         )
         let chat = makeChat(ownArtifacts: [own])
 
-        let msg = chat.messages[2].content
-        XCTAssertEqual(msg.filter({ $0 == "X" }).count, 2000,
+        let message = chat.messages[2].content
+        XCTAssertEqual(message.filter({ $0 == "X" }).count, 2000,
                        "Own-artifact content is capped at 2000 characters.")
-        XCTAssertTrue(msg.contains("... (truncated)"),
+        XCTAssertTrue(message.contains("... (truncated)"),
                       "The cut must be announced so the role knows the doc continues.")
     }
 
@@ -357,9 +357,9 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
         )
         let chat = makeChat(ownArtifacts: [own])
 
-        let msg = chat.messages[2].content
-        XCTAssertEqual(msg.filter({ $0 == "X" }).count, 2000)
-        XCTAssertFalse(msg.contains("... (truncated)"),
+        let message = chat.messages[2].content
+        XCTAssertEqual(message.filter({ $0 == "X" }).count, 2000)
+        XCTAssertFalse(message.contains("... (truncated)"),
                        "Exactly at the cap nothing was cut — claiming truncation would be a lie.")
     }
 
@@ -375,10 +375,10 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
 
         XCTAssertEqual(chat.messages.count, 3,
                        "system + task context + upstream artifacts (the own block is skipped).")
-        let msg = chat.messages[2].content
-        XCTAssertTrue(msg.hasPrefix("## Available team artifacts"), "got: \(msg.prefix(60))")
-        XCTAssertTrue(msg.contains("### Engineering Notes\n````\nUsed a state machine.\n````"),
-                      "got: \(msg)")
+        let message = chat.messages[2].content
+        XCTAssertTrue(message.hasPrefix("## Available team artifacts"), "got: \(message.prefix(60))")
+        XCTAssertTrue(message.contains("### Engineering Notes\n````\nUsed a state machine.\n````"),
+                      "got: \(message)")
     }
 
     func testNewChat_ownAndUpstream_areSeparateTurnsInOrder() async throws {
@@ -411,10 +411,10 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
         )
         let chat = makeChat(ownArtifacts: [], upstreamArtifacts: [upstream])
 
-        let msg = chat.messages[2].content
-        XCTAssertEqual(msg.filter({ $0 == "Y" }).count, 1500,
+        let message = chat.messages[2].content
+        XCTAssertEqual(message.filter({ $0 == "Y" }).count, 1500,
                        "Upstream content is capped tighter (1500) than the role's own (2000).")
-        XCTAssertTrue(msg.contains("... (truncated)"))
+        XCTAssertTrue(message.contains("... (truncated)"))
     }
 
     func testNewChat_unreadableUpstreamArtifact_isStillAnnouncedByName() async {
@@ -423,11 +423,11 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
             upstreamArtifacts: [Artifact(name: "Ghost Notes")]
         )
 
-        let msg = chat.messages[2].content
-        XCTAssertTrue(msg.contains("### Ghost Notes"),
+        let message = chat.messages[2].content
+        XCTAssertTrue(message.contains("### Ghost Notes"),
                       "An upstream artifact with no readable payload is still worth naming — "
-                          + "the role can ask for it. got: \(msg)")
-        XCTAssertFalse(msg.contains("```"),
+                          + "the role can ask for it. got: \(message)")
+        XCTAssertFalse(message.contains("```"),
                        "No fence may be opened for content that does not exist.")
     }
 
@@ -471,10 +471,10 @@ final class ConsultationChatArtifactContextTests: XCTestCase {
         let chat = makeChat(
             ownArtifacts: [], upstreamArtifacts: [Artifact(name: "Never Persisted")])
 
-        let msg = chat.messages[2].content
-        XCTAssertTrue(msg.contains("### Never Persisted\n(content not available)"),
-                      "an unreadable UPSTREAM artifact must say so too. got: \(msg)")
-        XCTAssertFalse(msg.contains("```"),
+        let message = chat.messages[2].content
+        XCTAssertTrue(message.contains("### Never Persisted\n(content not available)"),
+                      "an unreadable UPSTREAM artifact must say so too. got: \(message)")
+        XCTAssertFalse(message.contains("```"),
                        "no fence may be opened for content that does not exist")
     }
 

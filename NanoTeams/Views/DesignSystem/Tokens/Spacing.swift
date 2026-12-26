@@ -13,13 +13,13 @@ nonisolated enum Spacing {
     /// a nudge" rather than as a token, and that no rename or rescale would ever follow.
     static let xsPlus: CGFloat = 6
     /// Small spacing - 8pt
-    static let s: CGFloat = 8
+    static let small: CGFloat = 8
     /// Medium spacing - 12pt
-    static let m: CGFloat = 12
+    static let medium: CGFloat = 12
     /// Standard spacing - 16pt
     static let standard: CGFloat = 16
     /// Large spacing - 20pt
-    static let l: CGFloat = 20
+    static let large: CGFloat = 20
     /// Extra large spacing - 24pt
     static let xl: CGFloat = 24
 

@@ -1103,27 +1103,27 @@ final class UnreachedTailPureHelpersTests: XCTestCase {
 
         // SearchIndexPlanner.plan & .merge with duplicate file paths in base.files.
         let dupFile = IndexedFile(path: "A.swift", mTime: Date(timeIntervalSince1970: 10), size: 5)
-        let baseIdx = SearchIndex(
+        let baseIndex = SearchIndex(
             generatedAt: Date(timeIntervalSince1970: 10),
             files: [dupFile, dupFile],
             vocabulary: [],
             changedSinceFullBuild: 0)
-        let plan = SearchIndexPlanner.plan(candidates: [], base: baseIdx)
+        let plan = SearchIndexPlanner.plan(candidates: [], base: baseIndex)
         let merged = SearchIndexPlanner.merge(
-            base: baseIdx, candidates: [],
+            base: baseIndex, candidates: [],
             diff: SearchIndexPlanner.Diff(dirty: [], added: 0, changed: 0, deleted: 1),
             passes: [], generatedAt: Date(timeIntervalSince1970: 20))
         XCTAssertNotNil(plan)
         XCTAssertTrue(merged.files.isEmpty)
 
         // StoreConfiguration.modelSupportsVision(for:) exact Splash match.
-        let cfg = StoreConfiguration(storage: InMemoryConfigurationStorage())
-        cfg.llmProvider = .splash
-        cfg.llmBaseURLString = "http://127.0.0.1:18080"
-        cfg.noteModelVisionSupport(
+        let config = StoreConfiguration(storage: InMemoryConfigurationStorage())
+        config.llmProvider = .splash
+        config.llmBaseURLString = "http://127.0.0.1:18080"
+        config.noteModelVisionSupport(
             true,
             for: LLMConfig(provider: .splash, baseURLString: "http://127.0.0.1:18080", modelName: "vl-1"))
-        XCTAssertTrue(cfg.modelSupportsVision(for: LLMOverride(modelName: "vl-1")))
+        XCTAssertTrue(config.modelSupportsVision(for: LLMOverride(modelName: "vl-1")))
 
         // Minimal LLMStateDelegate default extension methods via MockLLMExecutionDelegate.
         let minStub: any LLMStateDelegate = MockLLMExecutionDelegate()
@@ -1145,20 +1145,20 @@ final class UnreachedTailPureHelpersTests: XCTestCase {
             name: ToolNames.screenCapture,
             argumentsJSON: #"{"target":"app:\#(localized)"}"#)
         let stubClient = UFCScriptedStreamClient([])
-        let cfg = ufcConfig()
+        let config = ufcConfig()
 
         mockDelegate.computerUsePolicy = ComputerUsePolicy(mode: .auto, targetAppAllowlist: [ownBundle])
         let byBundle = await svc.gateComputerUseCalls(
             resolvedToolCalls: [call], allowedToolNames: [ToolNames.screenCapture],
             stepID: "s", taskID: 55, supervisorMode: .manual, task: task,
-            client: stubClient, config: cfg, networkLogger: nil)
+            client: stubClient, config: config, networkLogger: nil)
         XCTAssertTrue(byBundle[0]?.isError == true, "self-target screen_capture must still be denied")
 
         mockDelegate.computerUsePolicy = ComputerUsePolicy(mode: .auto, targetAppAllowlist: [localized])
         let byName = await svc.gateComputerUseCalls(
             resolvedToolCalls: [call], allowedToolNames: [ToolNames.screenCapture],
             stepID: "s", taskID: 55, supervisorMode: .manual, task: task,
-            client: stubClient, config: cfg, networkLogger: nil)
+            client: stubClient, config: config, networkLogger: nil)
         XCTAssertTrue(byName[0]?.isError == true, "self-target screen_capture must still be denied")
     }
 }

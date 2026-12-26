@@ -18,23 +18,23 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         var errorsOnCall: [Int: Error] = [:]
 
         func embed(texts: [String], config: EmbeddingConfig) async throws -> [[Float]] {
-            let (idx, maybeError, maybeScripted): (Int, Error?, [[Float]]?) = lock.withLock {
-                let idx = callCount
+            let (index, maybeError, maybeScripted): (Int, Error?, [[Float]]?) = lock.withLock {
+                let index = callCount
                 callCount += 1
                 capturedTexts.append(texts)
-                let maybeError = errorsOnCall[idx]
+                let maybeError = errorsOnCall[index]
                 let maybeScripted = scriptedResponses.isEmpty ? nil : scriptedResponses.removeFirst()
-                return (idx, maybeError, maybeScripted)
+                return (index, maybeError, maybeScripted)
             }
 
-            if let err = maybeError { throw err }
+            if let error = maybeError { throw error }
             if let scripted = maybeScripted {
                 XCTAssertEqual(scripted.count, texts.count,
                                "Scripted response count must match input count")
                 return scripted
             }
             return texts.enumerated().map { (i, _) -> [Float] in
-                let seed = Float(idx) + Float(i) * 0.01
+                let seed = Float(index) + Float(i) * 0.01
                 return [seed, 0, 0]
             }
         }
@@ -126,10 +126,10 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testFirstRebuild_embedsAllVocabTokens_persistsToDisk() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
 
         let searchIndex = makeSearchIndex(tokens: ["user", "account", "delete"])
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: false)
 
         let state = await service.state
         if case .ready(_, let failed, let vectorsCount) = state {
@@ -153,13 +153,13 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testSmartDiff_sameSearchIndex_noNewEmbedCalls() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
         let searchIndex = makeSearchIndex(tokens: ["user", "account"])
 
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: false)
         XCTAssertEqual(client.callCount, 1)
 
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: false)
         XCTAssertEqual(client.callCount, 1,
                        "Idempotent rebuild must not hit the network again")
     }
@@ -167,17 +167,17 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testSmartDiff_newTokensOnly_embedsOnlyDelta() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
 
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         XCTAssertEqual(client.callCount, 1)
 
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "delete"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         XCTAssertEqual(client.callCount, 2)
@@ -189,13 +189,13 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testForceRebuild_reEmbedsAll() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
         let searchIndex = makeSearchIndex(tokens: ["user", "account"])
 
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: false)
         let firstBuildCalls = client.callCount
 
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: true)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: true)
 
         XCTAssertGreaterThan(client.callCount, firstBuildCalls,
                              "force: true must re-embed existing tokens")
@@ -204,15 +204,15 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testGoneTokens_droppedOnRebuild() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
 
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "delete"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         let state = await service.state
@@ -302,13 +302,13 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         // mis-fire as `vector_index_dim_mismatch` against dims=0).
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
         let bigIndex = makeSparseSearchIndex(fileCount: 30)
-        await service.rebuildIfNeeded(searchIndex: bigIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: bigIndex, config: config, force: false)
         let buildCalls = client.callCount
 
         let expansion = await service.expand(
-            query: "alpha", tokens: ["alpha"], config: cfg,
+            query: "alpha", tokens: ["alpha"], config: config,
             perTokenThreshold: 0.5, phraseThreshold: 0.5
         )
         XCTAssertEqual(expansion, .empty)
@@ -336,16 +336,16 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[0.95, 0.3, 0.0]],
             [[0.0, 0.0, 1.0]],
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "widget"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
 
         let expansion = await service.expand(
-            query: "user", tokens: ["user"], config: cfg,
+            query: "user", tokens: ["user"], config: config,
             perTokenThreshold: 0.5, phraseThreshold: 0.5
         )
 
@@ -361,17 +361,17 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[1.0, 0.0, 0.0]],
             [[0.9, 0.1, 0.0]],
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
 
         _ = await service.expand(
             query: "delete user account", tokens: ["delete", "user", "account"],
-            config: cfg, perTokenThreshold: 0.99, phraseThreshold: 0.0
+            config: config, perTokenThreshold: 0.99, phraseThreshold: 0.0
         )
 
         XCTAssertGreaterThan(client.callCount, buildCalls,
@@ -383,13 +383,13 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     /// the mismatch so they can rebuild embeddings.
     func testExpand_dimMismatch_surfacesAsTransientError() async {
         let client = MockEmbeddingClient()
-        let cfg = makeConfig(batchSize: 2)
+        let config = makeConfig(batchSize: 2)
         let service = makeService(client: client)
 
         // Build at 3 dims (MockEmbeddingClient's default).
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         // Script the phrase embed to return a vector with the WRONG dim count —
@@ -401,7 +401,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         let expansion = await service.expand(
             query: "completely novel phrase",
             tokens: ["completely", "novel", "phrase"],
-            config: cfg, perTokenThreshold: 0.99, phraseThreshold: 0.5
+            config: config, perTokenThreshold: 0.99, phraseThreshold: 0.5
         )
 
         XCTAssertEqual(
@@ -413,20 +413,20 @@ final class VocabVectorIndexServiceTests: XCTestCase {
 
     func testExpand_modelNotLoadedDuringPhraseEmbed_transitionsState() async {
         let client = MockEmbeddingClient()
-        let cfg = EmbeddingConfig(
+        let config = EmbeddingConfig(
             baseURLString: "http://x", modelName: "nomic", batchSize: 2, requestTimeout: 10
         )
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
         client.errorsOnCall = [buildCalls: EmbeddingClientError.modelNotLoaded("nomic")]
 
         let expansion = await service.expand(
             query: "completely novel phrase", tokens: ["completely", "novel", "phrase"],
-            config: cfg, perTokenThreshold: 0.9, phraseThreshold: 0.5
+            config: config, perTokenThreshold: 0.9, phraseThreshold: 0.5
         )
 
         XCTAssertEqual(expansion.unavailableReason,
@@ -443,13 +443,13 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testRebuild_cancelledMidBatch_doesNotOverwriteBin() async throws {
         let slowClient = SlowMockEmbeddingClient()
         let service = makeService(client: slowClient)
-        let cfg = makeConfig()
+        let config = makeConfig()
 
         // First build completes normally — writes bin + meta.
         slowClient.perCallDelayNanos = 0
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let binURL = internalDir.appendingPathComponent("vocab_vectors.bin")
         let mtime1 = try FileManager.default
@@ -463,7 +463,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         )
         let task = Task {
             await service.rebuildIfNeeded(
-                searchIndex: newSearchIndex, config: cfg, force: false
+                searchIndex: newSearchIndex, config: config, force: false
             )
         }
         // Give it time to start at least one embedding call, then cancel.
@@ -565,11 +565,11 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         client.scriptedResponses = [
             [[1.0, 0.0, 0.0]], [[0.9, 0.1, 0.0]],
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
         // Next call (whole-phrase) fails with a transient 500.
@@ -579,7 +579,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
 
         let expansion = await service.expand(
             query: "delete user account", tokens: ["delete", "user", "account"],
-            config: cfg, perTokenThreshold: 0.0, phraseThreshold: 0.0
+            config: config, perTokenThreshold: 0.0, phraseThreshold: 0.0
         )
 
         // errorReason must match the canonical envelopeReason for HTTP.
@@ -663,12 +663,12 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         client.scriptedResponses = [
             [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]],
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         let searchIndex = makeSearchIndex(tokens: ["user"])
 
         await service.rebuildIfNeeded(
-            searchIndex: searchIndex, config: cfg, force: false
+            searchIndex: searchIndex, config: config, force: false
         )
         let callsAfterFirst = client.callCount
         XCTAssertEqual(callsAfterFirst, 1)
@@ -678,7 +678,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         // second rebuild would show the old [1,0,0] in the stored index.
         client.scriptedResponses = [[[0.0, 1.0, 0.0]]]
         await service.rebuildIfNeeded(
-            searchIndex: searchIndex, config: cfg, force: true
+            searchIndex: searchIndex, config: config, force: true
         )
         XCTAssertEqual(client.callCount, callsAfterFirst + 1,
                        "force rebuild must hit the embedder again")
@@ -697,19 +697,19 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[0.95, 0.3, 0.0]],
             [[0.0, 0.0, 1.0]],
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "widget"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         let lax = await service.expand(
-            query: "user", tokens: ["user"], config: cfg,
+            query: "user", tokens: ["user"], config: config,
             perTokenThreshold: 0.1, phraseThreshold: 0.1
         )
         let strict = await service.expand(
-            query: "user", tokens: ["user"], config: cfg,
+            query: "user", tokens: ["user"], config: config,
             perTokenThreshold: 0.99, phraseThreshold: 0.99
         )
 
@@ -737,11 +737,11 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[0.85, 0.15, 0.0]],  // account (near user)
             [[0.0, 0.0, 1.0]],  // widget (far)
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "widget"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
 
@@ -749,7 +749,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         // close to the "person" cluster.
         client.scriptedResponses = [[[0.88, 0.12, 0.0]]]
         let expansion = await service.expand(
-            query: "пользователь", tokens: ["пользователь"], config: cfg,
+            query: "пользователь", tokens: ["пользователь"], config: config,
             // High per-token threshold so per-token tier (which finds nothing
             // because OOV) can't carry the test; forces phrase-tier.
             perTokenThreshold: 0.99, phraseThreshold: 0.5
@@ -777,11 +777,11 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[0.95, 0.2, 0.0]],  // remove
             [[0.0, 0.9, 0.1]],   // аккаунт
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service = makeService(client: client)
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["delete", "remove", "аккаунт"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         let buildCalls = client.callCount
 
@@ -790,7 +790,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         let expansion = await service.expand(
             query: "delete пользователя",
             tokens: ["delete", "пользователя"],
-            config: cfg,
+            config: config,
             perTokenThreshold: 0.9,  // catches remove (cos ≈ 0.95) from delete
             phraseThreshold: 0.5
         )
@@ -812,14 +812,14 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testRebuild_modelNameChanged_reEmbedsEverything() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg1 = EmbeddingConfig(baseURLString: "http://x", modelName: "model-a",
+        let config1 = EmbeddingConfig(baseURLString: "http://x", modelName: "model-a",
                                    batchSize: 2, requestTimeout: 5)
-        let cfg2 = EmbeddingConfig(baseURLString: "http://x", modelName: "model-b",
+        let config2 = EmbeddingConfig(baseURLString: "http://x", modelName: "model-b",
                                    batchSize: 2, requestTimeout: 5)
 
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg1, force: false
+            config: config1, force: false
         )
         let buildCallsA = client.callCount
         XCTAssertEqual(buildCallsA, 1)
@@ -828,7 +828,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         // mismatch and re-embeds every token.
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account"]),
-            config: cfg2, force: false
+            config: config2, force: false
         )
         XCTAssertGreaterThan(client.callCount, buildCallsA,
                              "Model swap must invalidate the old embeddings")
@@ -848,12 +848,12 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             2: EmbeddingClientError.httpError(status: 500, message: "oom"),
         ]
         let service = makeService(client: client)
-        let cfg = makeConfig(batchSize: 2)  // 4 tokens → 2 batches
+        let config = makeConfig(batchSize: 2)  // 4 tokens → 2 batches
 
         // Sorted vocab is ["aa", "bb", "cc", "dd"]. Batch 0 = [aa, bb], Batch 1 = [cc, dd].
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["aa", "bb", "cc", "dd"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         // State after first build: 2 in tokenMap, 2 in failedTokens.
         guard case .ready(_, let failed1, let count1) = await service.state else {
@@ -868,7 +868,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         client.errorsOnCall = [:]
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["aa", "bb", "cc", "dd"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         guard case .ready(_, let failed2, let count2) = await service.state else {
@@ -894,12 +894,12 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             2: EmbeddingClientError.httpError(status: 500, message: "oom"),
         ]
         let service = makeService(client: client)
-        let cfg = makeConfig(batchSize: 2)
+        let config = makeConfig(batchSize: 2)
 
         // Batch 0 fails → "aa" and "bb" land in failedTokens.
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["aa", "bb", "cc", "dd"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         // Rebuild with searchIndex that DROPS aa and bb — they're now gone
@@ -908,7 +908,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         let callsBeforeSecond = client.callCount
         await service.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["cc", "dd"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         guard case .ready(_, let failed, let count) = await service.state else {
@@ -936,16 +936,16 @@ final class VocabVectorIndexServiceTests: XCTestCase {
             [[0.70, 0.71, 0.0]],        // profile (cos ≈ 0.70)
             [[0.0, 0.0, 1.0]],          // widget  (cos ≈ 0.00)
         ]
-        let cfg = makeConfig(batchSize: 1)
+        let config = makeConfig(batchSize: 1)
         let service1 = makeService(client: client)
         await service1.rebuildIfNeeded(
             searchIndex: makeSearchIndex(tokens: ["user", "account", "profile", "widget"]),
-            config: cfg, force: false
+            config: config, force: false
         )
 
         // Ranking from in-memory index.
         let e1 = await service1.expand(
-            query: "user", tokens: ["user"], config: cfg,
+            query: "user", tokens: ["user"], config: config,
             perTokenThreshold: 0.1, phraseThreshold: 0.99
         )
         XCTAssertEqual(e1.terms, ["account", "profile"].sorted(),
@@ -955,7 +955,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         let service2 = makeService(client: client)
         await service2.load()
         let e2 = await service2.expand(
-            query: "user", tokens: ["user"], config: cfg,
+            query: "user", tokens: ["user"], config: config,
             perTokenThreshold: 0.1, phraseThreshold: 0.99
         )
         XCTAssertEqual(Set(e1.terms), Set(e2.terms),
@@ -967,15 +967,15 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testRebuild_sameInputTwice_zeroAdditionalNetworkCalls() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let idx = makeSearchIndex(tokens: ["user", "account"])
-        let cfg = makeConfig()
+        let index = makeSearchIndex(tokens: ["user", "account"])
+        let config = makeConfig()
 
-        await service.rebuildIfNeeded(searchIndex: idx, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: index, config: config, force: false)
         let warmCalls = client.callCount
 
         // Three more rebuilds, same input.
         for _ in 0..<3 {
-            await service.rebuildIfNeeded(searchIndex: idx, config: cfg, force: false)
+            await service.rebuildIfNeeded(searchIndex: index, config: config, force: false)
         }
         XCTAssertEqual(client.callCount, warmCalls,
                        "Smart-diff must produce zero network calls on no-op rebuilds")
@@ -1033,7 +1033,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
     func testRebuildIfNeeded_persistFailureAfterBuild_setsErrorState() async {
         let client = MockEmbeddingClient()
         let service = makeService(client: client)
-        let cfg = makeConfig()
+        let config = makeConfig()
         let searchIndex = makeSearchIndex(tokens: ["user", "account"])
 
         // Lock the parent directory so the atomic-write inside persist()
@@ -1043,7 +1043,7 @@ final class VocabVectorIndexServiceTests: XCTestCase {
         chmod(internalDir.path, 0o500)
         defer { chmod(internalDir.path, 0o700) }
 
-        await service.rebuildIfNeeded(searchIndex: searchIndex, config: cfg, force: false)
+        await service.rebuildIfNeeded(searchIndex: searchIndex, config: config, force: false)
 
         let state = await service.state
         guard case .error = state else {

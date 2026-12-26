@@ -41,8 +41,8 @@ final class ArgumentTypeGuardTests: XCTestCase {
 
     private func code(_ result: ToolExecutionResult) -> String? {
         guard let data = result.outputJSON.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let error = obj["error"] as? [String: Any] else { return nil }
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any] else { return nil }
         return error["code"] as? String
     }
 

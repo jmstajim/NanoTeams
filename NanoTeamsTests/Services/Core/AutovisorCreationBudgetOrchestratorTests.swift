@@ -6,10 +6,10 @@ final class AutovisorCreationBudgetOrchestratorTests: NTMSOrchestratorTestBase, 
 
     private func pinManager() async -> (mgrID: Int, startupTeamID: String) {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
         let startupTeamID = sut.snapshot!.workFolder.teams.first(where: { $0.templateID == "startup" })!.id
-        return (mgrID, startupTeamID)
+        return (managerID, startupTeamID)
     }
 
     func testCreateManagedTask_stampsTaskOriginPerActor_andHumanAndDelegatedChildDoNotConsumeRunningCap() async {

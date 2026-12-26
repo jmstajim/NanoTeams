@@ -91,9 +91,8 @@ nonisolated final class MCPRPCLog: @unchecked Sendable {
     /// worth; `bodyBytes` keeps the true size.
     static let maxBodyCharacters = 4096
 
-    let logURL: URL
-    private let encoder: JSONEncoder
-    private let fileManager: FileManager
+    var logURL: URL { writer.url }
+    private let writer: JSONLFileLog.Writer
     /// What THIS server is sent — its secret header names and secret values — read when a
     /// line is written, never held (`MCPRedaction.Credentials.sent(to:storage:)`), so a token
     /// rotated in Settings is scrubbed from the next line on. Until 2026-09-23 the log was
@@ -112,16 +111,14 @@ nonisolated final class MCPRPCLog: @unchecked Sendable {
         credentials: @escaping @Sendable () -> MCPRedaction.Credentials = { .none },
         fileManager: FileManager = .default
     ) {
-        self.logURL = logURL
+        self.writer = JSONLFileLog.Writer(
+            url: logURL, fileManager: fileManager,
+            directoryAttributes: NTMSRepository.internalDirAttributes)
         self.credentials = credentials
-        self.fileManager = fileManager
-        self.encoder = JSONCoderFactory.makeJSONLEncoder()
     }
 
     func append(_ record: MCPRPCLogRecord) {
-        JSONLFileLog.append(
-            record, to: logURL, encoder: encoder, fileManager: fileManager,
-            directoryAttributes: NTMSRepository.internalDirAttributes)
+        writer.append(record)
     }
 
     // MARK: - Frames

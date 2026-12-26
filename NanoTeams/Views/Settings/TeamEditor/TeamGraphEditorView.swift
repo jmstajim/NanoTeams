@@ -29,18 +29,9 @@ struct TeamGraphEditorView: View {
         team.isManagedSingleton
     }
 
-    /// Bounding box of node positions (single-pass)
-    private var nodeBounds: (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat)? {
-        let positions = team.graphLayout.nodePositions
-        guard let first = positions.first else { return nil }
-        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
-        for pos in positions.dropFirst() {
-            if pos.x < minX { minX = pos.x }
-            if pos.x > maxX { maxX = pos.x }
-            if pos.y < minY { minY = pos.y }
-            if pos.y > maxY { maxY = pos.y }
-        }
-        return (minX, maxX, minY, maxY)
+    /// Bounding box of node positions (single-pass, shared with `TeamGraphView`).
+    private var nodeBounds: TeamGraphView.Bounds? {
+        TeamGraphView.nodeBounds(of: team.graphLayout.nodePositions)
     }
 
     /// Calculate the center point of all nodes
@@ -97,7 +88,7 @@ struct TeamGraphEditorView: View {
 
                     // Role nodes
                     ForEach(team.roles) { role in
-                        if let nodePos = team.graphLayout.nodePositions.first(where: { $0.roleID == role.id }) {
+                        if let nodePosition = team.graphLayout.nodePositions.first(where: { $0.roleID == role.id }) {
                             TeamNodeView(
                                 roleName: role.name,
                                 icon: role.icon,
@@ -105,8 +96,8 @@ struct TeamGraphEditorView: View {
                                 dependencies: role.dependencies,
                                 isSelected: selectedRoleID == role.id,
                                 position: CGPoint(
-                                    x: nodePos.x + offset.x,
-                                    y: nodePos.y + offset.y
+                                    x: nodePosition.x + offset.x,
+                                    y: nodePosition.y + offset.y
                                 ),
                                 onSelect: {
                                     selectedRoleID = role.id
@@ -269,15 +260,15 @@ struct TeamGraphEditorView: View {
         if hasMissing {
             // Recompute full layout from dependencies to place new roles correctly
             let autoLayout = TeamGraphLayout.autoLayout(for: team.roles)
-            for pos in autoLayout.nodePositions where !existingPositions.contains(pos.roleID)
-                && !team.graphLayout.hiddenRoleIDs.contains(pos.roleID) {
-                team.graphLayout.setPosition(for: pos.roleID, x: pos.x, y: pos.y)
+            for position in autoLayout.nodePositions where !existingPositions.contains(position.roleID)
+                && !team.graphLayout.hiddenRoleIDs.contains(position.roleID) {
+                team.graphLayout.setPosition(for: position.roleID, x: position.x, y: position.y)
             }
         }
 
         // Remove positions for deleted roles
-        team.graphLayout.nodePositions.removeAll { pos in
-            !roleIDs.contains(pos.roleID)
+        team.graphLayout.nodePositions.removeAll { position in
+            !roleIDs.contains(position.roleID)
         }
 
         // Clean up hidden role IDs for deleted roles

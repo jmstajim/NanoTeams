@@ -203,10 +203,10 @@ final class ComputerUseGateTests: XCTestCase {
         let results = await gateTask.value
 
         XCTAssertEqual(client.callCount, 1, "a stopped run asks no further judge")
-        for (idx, providerID) in [(0, "c1"), (1, "c2")] {
-            let output = results[idx]?.outputJSON ?? ""
+        for (index, providerID) in [(0, "c1"), (1, "c2")] {
+            let output = results[index]?.outputJSON ?? ""
             XCTAssertTrue(output.contains(ToolErrorCode.cancelled.rawValue), "\(providerID): \(output)")
-            XCTAssertEqual(results[idx]?.providerID, providerID, "each call is still answered")
+            XCTAssertEqual(results[index]?.providerID, providerID, "each call is still answered")
         }
     }
 

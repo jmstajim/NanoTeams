@@ -97,12 +97,12 @@ final class WorkFolderFileSplitTests: XCTestCase {
     }
 
     func testActiveTeamSwitchTouchesOnlyWorkFolderFile() throws {
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
-        guard ctx.workFolder.teams.count >= 2 else {
+        let context = try sut.openOrCreateWorkFolder(at: root)
+        guard context.workFolder.teams.count >= 2 else {
             XCTFail("Need at least two teams for this test")
             return
         }
-        let targetID = ctx.workFolder.teams[1].id
+        let targetID = context.workFolder.teams[1].id
 
         let before = snapshotContent()
 
@@ -259,14 +259,14 @@ final class WorkFolderFileSplitTests: XCTestCase {
         // will definitely not resolve.
         try "garbage".write(to: paths.teamsJSON, atomically: true, encoding: .utf8)
 
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
+        let context = try sut.openOrCreateWorkFolder(at: root)
 
         // The projection's activeTeamID must either be nil or point to a
         // team that actually exists in the recovered teams.json.
-        let teamIDs = Set(ctx.workFolder.teams.map(\.id))
+        let teamIDs = Set(context.workFolder.teams.map(\.id))
         XCTAssertFalse(teamIDs.contains(danglingID),
                        "sanity: dangling id should not be present in recovered teams")
-        if let active = ctx.workFolder.activeTeamID {
+        if let active = context.workFolder.activeTeamID {
             XCTAssertTrue(teamIDs.contains(active),
                           "activeTeamID must resolve to a real team after recovery (was: \(active))")
         }

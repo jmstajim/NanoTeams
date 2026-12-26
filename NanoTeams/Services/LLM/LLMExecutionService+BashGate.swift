@@ -105,105 +105,127 @@ extension LLMExecutionService {
         let humanPresent = approvalHumanPresent(task: task, supervisorMode: supervisorMode)
 
         var synthetic: [Int: ToolExecutionResult] = [:]
-
-        for (idx, call) in resolvedToolCalls.enumerated() {
-            guard ToolRegistry.resolveToolName(call.name) == ToolNames.bash else { continue }
-            guard let command = BashArguments.command(fromJSON: call.argumentsJSON) else {
-                // Nothing would run: the runtime refuses the document, or the handler finds no
-                // command in it — either way the model gets that refusal, and no card is held
-                // for a call that cannot run. Resolved by the runtime's own reading and the
-                // handler's own resolver, so no command can reach `BashTool` unjudged.
-                continue
-            }
-            let commandKey = BashPermissionService.decisionKey(for: command)
-
-            switch BashPermissionService.evaluate(command: command, policy: policy) {
-            case .allow:
-                continue
-            case .deny(let reason):
-                synthetic[idx] = makeBashDeniedResult(call: call, reason: reason)
-            case .ask(let reason):
-                if policy.mode == .auto {
-                    // AUTO judge.
-                    let workingDir = BashArguments.workingDirectory(fromJSON: call.argumentsJSON)
-                    let ruling = await askApprovalJudge(label: "bash judge", config: config) {
-                        await BashJudgeService.judge(
-                            command: command, workingDirectory: workingDir,
-                            policy: judgePolicy, config: config, client: client, logger: networkLogger)
-                    }
-                    switch ruling {
-                    case .decided(let verdict) where verdict.allowed:
-                        continue
-                    case .decided(let verdict):
-                        synthetic[idx] = makeBashDeniedResult(call: call, reason: verdict.reason)
-                    case .cancelled:
-                        // Paused while the judge was being asked, or before it could be:
-                        // nobody ruled, so no `BASH_DENIED` — twin of the human hold's
-                        // `.cancelled` below.
-                        synthetic[idx] = makeCancelledResult(for: call)
-                    }
-                } else if humanPresent {
-                    // HOLD the command and await the human's Allow/Deny in-loop. This
-                    // bypasses the model — nothing is sent back asking it to re-issue.
-                    // Allow → leave the index unhandled so the call flows to
-                    // executeToolCalls and runs for real; Deny → synthesize a denial.
-                    // A Pause cancels the await → `.cancelled` (fail safe; re-prompts on resume).
-                    // `offerAlways` is suppressed during the phase, and that is a safety rule,
-                    // not tidiness. "Always allow" persists a permanent, global allow rule
-                    // (`NTMSOrchestrator+BashAdvice`), so a human approving `rm -rf build` while
-                    // writes are blocked would be minting a standing grant that takes effect
-                    // AFTER the boundary, under the full write profile, with no further review —
-                    // a decision made about a write-blocked run silently governing a
-                    // write-enabled one, created inside the transcript the phase then destroys.
-                    let decision = await awaitBashApproval(
-                        taskID: taskID, stepID: stepID, command: command, commandKey: commandKey,
-                        workingDirectory: BashArguments.workingDirectory(fromJSON: call.argumentsJSON),
-                        offerAlways: policy.mode != .manual && !isPlanningPhase,
-                        judgeConfig: config, judgePolicy: judgePolicy)
-                    switch decision {
-                    case .allow:
-                        continue
-                    case .deny:
-                        // Third person, because the reader is the MODEL. "You" in every
-                        // other envelope in this tree means the model itself (`your
-                        // arguments`, `your plan`, `your role`) — spelling the human's
-                        // act as "You declined" told the model it had refused the command
-                        // it had just asked to run. Terse on purpose: the alternative
-                        // ("choose a different approach") arrives one turn later from
-                        // `ToolErrorNotePolicy.direction`'s `bash_denied` arm, and saying
-                        // it here too is the duplication documented below as removed.
-                        synthetic[idx] = makeBashDeniedResult(
-                            call: call, reason: "The Supervisor denied this command.")
-                    case .cancelled:
-                        // Not a denial: the run was paused / torn down while the command
-                        // was held. `BASH_DENIED` would earn the don't-retry direction for
-                        // a block that does not exist — and this envelope is PERSISTED into
-                        // the step's conversation, so it would still be there telling the
-                        // model that on resume, when the very same command is re-held.
-                        synthetic[idx] = makeCancelledResult(for: call)
-                    }
-                } else {
-                    // No human (autonomous team / Autovisor / headless) and a command the
-                    // read-only bypass did not admit. Not a denial — nobody decided — so its
-                    // own code: `ToolErrorNotePolicy`'s `approval_unavailable` arm adds the
-                    // don't-retry half WITHOUT an escalation channel, because the channel a
-                    // role holds (`ask_supervisor`) reaches the same answerer that cannot
-                    // approve. Until 2026-09-07 this envelope asked the supervisor to "allow
-                    // unattended command approval" — a setting that never existed — and the
-                    // autonomous Supervisor duly "approved" (KNOWN_ISSUES A15). Third person:
-                    // the reader is the model. Truthful for the one mode that reaches here
-                    // (Semi-automatic — Manual is withheld from the schema): read-only
-                    // commands DO run without approval.
-                    synthetic[idx] = makeApprovalUnavailableResult(
-                        call: call,
-                        reason: "This command needs human approval (\(reason)), and this run has no human to give it. "
-                            + "Read-only commands run without approval; nothing inside the run can approve the rest — "
-                            + "take a different step.")
-                }
+        for (index, call) in resolvedToolCalls.enumerated() {
+            if let refusal = await evaluateBashCall(
+                call, policy: policy, judgePolicy: judgePolicy,
+                isPlanningPhase: isPlanningPhase, humanPresent: humanPresent,
+                stepID: stepID, taskID: taskID,
+                client: client, config: config, networkLogger: networkLogger)
+            {
+                synthetic[index] = refusal
             }
         }
-
         return synthetic
+    }
+
+    private func evaluateBashCall(
+        _ call: StepToolCall,
+        policy: BashPolicy,
+        judgePolicy: BashPolicy,
+        isPlanningPhase: Bool,
+        humanPresent: Bool,
+        stepID: String,
+        taskID: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        guard ToolRegistry.resolveToolName(call.name) == ToolNames.bash,
+              let command = BashArguments.command(fromJSON: call.argumentsJSON)
+        else { return nil }
+        switch BashPermissionService.evaluate(command: command, policy: policy) {
+        case .allow:
+            return nil
+        case .deny(let reason):
+            return makeBashDeniedResult(call: call, reason: reason)
+        case .ask(let reason):
+            return await resolveBashAsk(
+                call: call, command: command, reason: reason, policy: policy,
+                judgePolicy: judgePolicy, isPlanningPhase: isPlanningPhase,
+                humanPresent: humanPresent, stepID: stepID, taskID: taskID,
+                client: client, config: config, networkLogger: networkLogger)
+        }
+    }
+
+    private func resolveBashAsk(
+        call: StepToolCall,
+        command: String,
+        reason: String,
+        policy: BashPolicy,
+        judgePolicy: BashPolicy,
+        isPlanningPhase: Bool,
+        humanPresent: Bool,
+        stepID: String,
+        taskID: Int,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        if policy.mode == .auto {
+            return await resolveBashAutoJudge(
+                call: call, command: command, judgePolicy: judgePolicy,
+                client: client, config: config, networkLogger: networkLogger)
+        }
+        guard humanPresent else {
+            return makeApprovalUnavailableResult(
+                call: call,
+                reason: "This command needs human approval (\(reason)), and this run has no human to give it. "
+                    + "Read-only commands run without approval; nothing inside the run can approve the rest — "
+                    + "take a different step.")
+        }
+        return await resolveBashHumanApproval(
+            call: call, command: command, policy: policy, judgePolicy: judgePolicy,
+            isPlanningPhase: isPlanningPhase, stepID: stepID, taskID: taskID, config: config)
+    }
+
+    private func resolveBashAutoJudge(
+        call: StepToolCall,
+        command: String,
+        judgePolicy: BashPolicy,
+        client: any LLMClient,
+        config: LLMConfig,
+        networkLogger: NetworkLogger?
+    ) async -> ToolExecutionResult? {
+        let workingDir = BashArguments.workingDirectory(fromJSON: call.argumentsJSON)
+        let ruling = await askApprovalJudge(label: "bash judge", config: config) {
+            await BashJudgeService.judge(
+                command: command, workingDirectory: workingDir,
+                policy: judgePolicy, config: config, client: client, logger: networkLogger)
+        }
+        switch ruling {
+        case .decided(let verdict) where verdict.allowed:
+            return nil
+        case .decided(let verdict):
+            return makeBashDeniedResult(call: call, reason: verdict.reason)
+        case .cancelled:
+            return makeCancelledResult(for: call)
+        }
+    }
+
+    private func resolveBashHumanApproval(
+        call: StepToolCall,
+        command: String,
+        policy: BashPolicy,
+        judgePolicy: BashPolicy,
+        isPlanningPhase: Bool,
+        stepID: String,
+        taskID: Int,
+        config: LLMConfig
+    ) async -> ToolExecutionResult? {
+        let commandKey = BashPermissionService.decisionKey(for: command)
+        let decision = await awaitBashApproval(
+            taskID: taskID, stepID: stepID, command: command, commandKey: commandKey,
+            workingDirectory: BashArguments.workingDirectory(fromJSON: call.argumentsJSON),
+            offerAlways: policy.mode != .manual && !isPlanningPhase,
+            judgeConfig: config, judgePolicy: judgePolicy)
+        switch decision {
+        case .allow:
+            return nil
+        case .deny:
+            return makeBashDeniedResult(call: call, reason: "The Supervisor denied this command.")
+        case .cancelled:
+            return makeCancelledResult(for: call)
+        }
     }
 
     // MARK: - Approval lookup (read by the "Ask AI" advisor)
@@ -214,19 +236,29 @@ extension LLMExecutionService {
 
     // MARK: - Synthetic result builders
 
-    func makeBashDeniedResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
+    func makeErrorResult(
+        call: StepToolCall, code: ToolErrorCode, message: String
+    ) -> ToolExecutionResult {
         ToolExecutionResult.synthetic(
             for: call,
-            outputJSON: makeErrorEnvelope(code: .bashDenied, message: reason),
+            outputJSON: makeErrorEnvelope(code: code, message: message),
             isError: true)
+    }
+
+    nonisolated static func noApproverMessage(
+        approval: String, unavailability: String, scope: String, reason: String
+    ) -> String {
+        "This call needs \(approval) (\(reason)), and \(unavailability). "
+            + "Nothing inside \(scope) can approve it — take a different step."
+    }
+
+    func makeBashDeniedResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
+        makeErrorResult(call: call, code: .bashDenied, message: reason)
     }
 
     /// The no-human refusal of BOTH gates — see `ToolErrorCode.approvalUnavailable`.
     func makeApprovalUnavailableResult(call: StepToolCall, reason: String) -> ToolExecutionResult {
-        ToolExecutionResult.synthetic(
-            for: call,
-            outputJSON: makeErrorEnvelope(code: .approvalUnavailable, message: reason),
-            isError: true)
+        makeErrorResult(call: call, code: .approvalUnavailable, message: reason)
     }
 
     // MARK: - Helpers
@@ -250,6 +282,30 @@ extension LLMExecutionService {
         if Task.isCancelled { return .cancelled }
         await noteInterleavingCall(label: label, config: config)
         return await judge()
+    }
+
+    func runFencedAutoJudge(
+        call: StepToolCall,
+        label: String,
+        config: LLMConfig,
+        override: LLMOverride?,
+        makeDeniedResult: (StepToolCall, String) -> ToolExecutionResult,
+        makeUnavailableResult: (StepToolCall, String) -> ToolExecutionResult,
+        deniedEnvelopeMessage: (String) -> String,
+        judge: () async -> JudgeRuling
+    ) async -> ToolExecutionResult? {
+        let ruling = await askApprovalJudge(
+            label: label, config: JudgeConfig.forVerdict(config, override: override), judge)
+        switch ruling {
+        case .cancelled:
+            return makeCancelledResult(for: call)
+        case .decided(let verdict) where verdict.allowed:
+            return nil
+        case .decided(let verdict) where JudgeFailClosedReason.isFailClosed(verdict.reason):
+            return makeUnavailableResult(call, verdict.reason)
+        case .decided(let verdict):
+            return makeDeniedResult(call, deniedEnvelopeMessage(verdict.reason))
+        }
     }
 
     func isUnderAutovisor(task: NTMSTask) -> Bool {

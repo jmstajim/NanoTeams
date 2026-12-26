@@ -28,7 +28,7 @@ final class ApprovalActionRowTests: XCTestCase {
 
     /// The column widths a card is laid out in: 320 points, and the chat column's minimum less
     /// the card's padding.
-    private static let widths: [CGFloat] = [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.s]
+    private static let widths: [CGFloat] = [320, WindowLayout.teamBoardActivityMinWidth - 2 * Spacing.small]
 
     /// Lays `cards` out in a column `width` wide and returns every probed frame: the card's
     /// (`"card"`) and each button's.

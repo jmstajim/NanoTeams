@@ -27,7 +27,7 @@ struct TaskAutomationSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             SheetHeader(
                 title: "Automation",
                 subtitle: "",
@@ -36,7 +36,7 @@ struct TaskAutomationSheet: View {
                 info: "Repeat this task on a schedule, or limit how long a single run may take."
             )
 
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 repeatSection
                 timeoutSection
             }
@@ -56,7 +56,7 @@ struct TaskAutomationSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: SheetLayout.standardWidth)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)
@@ -65,7 +65,7 @@ struct TaskAutomationSheet: View {
     // MARK: - Repeat
 
     private var repeatSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             Toggle(isOn: $draft.repeatEnabled) {
                 Text("Repeat")
                     .font(Typography.subheadlineMedium)
@@ -93,7 +93,7 @@ struct TaskAutomationSheet: View {
     }
 
     private var intervalEditor: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("Every")
                 .foregroundStyle(Colors.textSecondary)
             Text("\(draft.intervalHours) h")
@@ -107,8 +107,8 @@ struct TaskAutomationSheet: View {
     }
 
     private var timeOfDayEditor: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.small) {
                 Text("At")
                     .foregroundStyle(Colors.textSecondary)
                 TerminalDatePicker(selection: $draft.timeOfDay, components: .hourAndMinute)
@@ -129,7 +129,7 @@ struct TaskAutomationSheet: View {
     }
 
     private var monthlyEditor: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("On day")
                 .foregroundStyle(Colors.textSecondary)
             Text("\(draft.dayOfMonth)")
@@ -174,21 +174,31 @@ struct TaskAutomationSheet: View {
     // The moment a change lands on 0h 0m we snap minutes back to 1, so the UI
     // never displays a meaningless "every 0h 0m" / "pause after 0h 0m".
 
+    private func flooredBinding(
+        _ keyPath: WritableKeyPath<AutomationDraft, Int>,
+        floor: @escaping () -> Void
+    ) -> Binding<Int> {
+        Binding(get: { draft[keyPath: keyPath] }, set: {
+            draft[keyPath: keyPath] = $0
+            floor()
+        })
+    }
+
     private var intervalHoursBinding: Binding<Int> {
-        Binding(get: { draft.intervalHours }, set: { draft.intervalHours = $0; floorInterval() })
+        flooredBinding(\.intervalHours, floor: floorInterval)
     }
     private var intervalMinutesBinding: Binding<Int> {
-        Binding(get: { draft.intervalMinutes }, set: { draft.intervalMinutes = $0; floorInterval() })
+        flooredBinding(\.intervalMinutes, floor: floorInterval)
     }
     private func floorInterval() {
         if draft.intervalHours == 0 && draft.intervalMinutes == 0 { draft.intervalMinutes = 1 }
     }
 
     private var timeoutHoursBinding: Binding<Int> {
-        Binding(get: { draft.timeoutHours }, set: { draft.timeoutHours = $0; floorTimeout() })
+        flooredBinding(\.timeoutHours, floor: floorTimeout)
     }
     private var timeoutMinutesBinding: Binding<Int> {
-        Binding(get: { draft.timeoutMinutes }, set: { draft.timeoutMinutes = $0; floorTimeout() })
+        flooredBinding(\.timeoutMinutes, floor: floorTimeout)
     }
     private func floorTimeout() {
         if draft.timeoutHours == 0 && draft.timeoutMinutes == 0 { draft.timeoutMinutes = 1 }
@@ -197,7 +207,7 @@ struct TaskAutomationSheet: View {
     // MARK: - Timeout
 
     private var timeoutSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // Keep InfoTip as a sibling outside Toggle — TerminalToggleStyle replaces
             // the subtree via `.accessibilityRepresentation`, which would drop the
             // button's action for VoiceOver and toggle the switch on click.
@@ -213,7 +223,7 @@ struct TaskAutomationSheet: View {
                     "If a run lasts longer, it's paused and you're notified.",
                     accessibilityLabel: "About run timeout"
                 )
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
                 Toggle("", isOn: $draft.timeoutEnabled)
                     .toggleStyle(.terminal)
                     .labelsHidden()
@@ -222,7 +232,7 @@ struct TaskAutomationSheet: View {
             .infoTipHoverScope()
 
             if draft.timeoutEnabled {
-                HStack(spacing: Spacing.m) {
+                HStack(spacing: Spacing.medium) {
                     Text("Pause after")
                         .foregroundStyle(Colors.textSecondary)
                     Text("\(draft.timeoutHours) h")

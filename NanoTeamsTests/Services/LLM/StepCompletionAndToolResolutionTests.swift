@@ -1244,9 +1244,9 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             content: "<|channel|>final Answer body",
             thinking: "<|channel|>commentary Reasoning body")
 
-        let msg = currentStep()?.llmConversation.first
-        XCTAssertEqual(msg?.content, "Answer body")
-        XCTAssertEqual(msg?.thinking, "Reasoning body")
+        let message = currentStep()?.llmConversation.first
+        XCTAssertEqual(message?.content, "Answer body")
+        XCTAssertEqual(message?.thinking, "Reasoning body")
     }
 
     func testAppendLLMMessage_thinkingOnly_isStillPersisted() async {
@@ -1267,9 +1267,9 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
             stepID: "swe", taskID: 0, role: .user, content: MessageSourceContext.supervisorMessagePrefix + "Do X",
             sourceRole: .supervisor, sourceContext: .supervisorMessage)
 
-        let msg = currentStep()?.llmConversation.first
-        XCTAssertEqual(msg?.sourceRole, .supervisor)
-        XCTAssertEqual(msg?.sourceContext, .supervisorMessage)
+        let message = currentStep()?.llmConversation.first
+        XCTAssertEqual(message?.sourceRole, .supervisor)
+        XCTAssertEqual(message?.sourceContext, .supervisorMessage)
     }
 
     func testAppendLLMMessage_afterTeardown_isANoOp() async {
@@ -1380,10 +1380,10 @@ final class StepCompletionAndToolResolutionTests: XCTestCase {
 
     private func errorCode(_ json: String) -> String? {
         guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let err = obj["error"] as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? [String: Any]
         else { return nil }
-        return err["code"] as? String
+        return error["code"] as? String
     }
 
     func testIsUnderAutovisor_isFalseWithoutASnapshot() async {

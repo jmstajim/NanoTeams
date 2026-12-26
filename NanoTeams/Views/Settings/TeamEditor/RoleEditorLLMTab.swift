@@ -57,7 +57,7 @@ struct RoleEditorLLMTab: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     MonoLabel(text: "LLM Override")
                     InfoTip(
@@ -74,7 +74,10 @@ struct RoleEditorLLMTab: View {
 
                 LLMProviderOverridePicker(selection: $editorState.llmProviderOverride)
 
-                LLMEndpointEditor(
+                CatalogBackedEndpointEditor(
+                    modelCatalog: modelCatalog,
+                    fetchURL: effectiveFetchURL,
+                    fetchProvider: effectiveFetchProvider,
                     baseURL: $editorState.llmBaseURL,
                     modelName: $editorState.llmModelName,
                     apiToken: $apiToken,
@@ -82,21 +85,10 @@ struct RoleEditorLLMTab: View {
                     emptyModelLabel: emptyModelLabel,
                     onTokenSaveError: onTokenSaveError,
                     onTokenLoadError: onTokenLoadError,
-                    onURLCommit: {
-                        Task { await syncModels(refresh: false) }
-                    },
-                    availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                    isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
-                    status: EndpointStatus.resolve(
-                        fetchError: modelCatalog.error(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                        isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
-                    ),
-                    onRefreshModels: {
-                        Task { await syncModels(refresh: true) }
-                    }
+                    onSyncModels: syncModels
                 )
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)

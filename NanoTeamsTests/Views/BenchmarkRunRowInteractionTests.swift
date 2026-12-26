@@ -32,11 +32,11 @@ final class BenchmarkRunRowInteractionTests: XCTestCase {
 
     /// Half the separation invariant: the outset must stay inside the Grid's `verticalSpacing`,
     /// or adjacent bands touch and two rows light as one. The other half — that the Grid really
-    /// passes `Spacing.s` — is wiring, pinned by
+    /// passes `Spacing.small` — is wiring, pinned by
     /// `BenchmarkRunRowInteractionPinTests.testTheRunsTableCarriesTheWholeRowInteraction`
     /// (CLAUDE.md #60: a property held by two mechanisms needs a pin on each).
     func testRowBand_outsetLeavesAdjacentBandsSeparated() {
-        XCTAssertLessThan(Spacing.xxs * 2, Spacing.s)
+        XCTAssertLessThan(Spacing.xxs * 2, Spacing.small)
     }
 
     // MARK: - runID(at:)
@@ -201,12 +201,14 @@ final class BenchmarkRunRowInteractionPinTests: XCTestCase {
         let code = try Self.strippedSource("BenchmarkResultsCard.swift")
         let table = try XCTUnwrap(
             RatchetSourceScan.functionBody(after: "private func historyTable(", in: code))
+        let chrome = try XCTUnwrap(
+            RatchetSourceScan.functionBody(after: "private struct BenchmarkTableInteractionChrome", in: code))
         XCTAssertTrue(
             table.contains("historyHeader(Self.dateColumn)"),
             "the scanner did not find the Runs table at all")
         XCTAssertTrue(
-            table.contains("verticalSpacing: Spacing.s"),
-            "the Grid's row gap moved off Spacing.s — rowBand's outset math assumes it, "
+            table.contains("verticalSpacing: Spacing.small"),
+            "the Grid's row gap moved off Spacing.small — rowBand's outset math assumes it, "
                 + "so re-check testRowBand_outsetLeavesAdjacentBandsSeparated before changing it")
         XCTAssertTrue(
             table.contains("onGeometryChange"),
@@ -220,15 +222,18 @@ final class BenchmarkRunRowInteractionPinTests: XCTestCase {
             "the Grid hugs its columns again — the band, hover and click stop at the last "
                 + "column instead of running the row edge to edge")
         XCTAssertTrue(
-            table.contains("horizontalOutset: Spacing.standard"),
+            table.contains("BenchmarkTableInteractionChrome(") && table.contains("onTapRow: openDetail"),
+            "the Runs table lost BenchmarkTableInteractionChrome with onTapRow: openDetail")
+        XCTAssertTrue(
+            chrome.contains("horizontalOutset: Spacing.standard"),
             "the band no longer bleeds under the card's padding — the lit row stops 16 pt "
                 + "short of the card's edges")
         XCTAssertTrue(
-            table.contains("onContinuousHover"),
-            "the Runs table no longer tracks hover — rows cannot light")
+            chrome.contains("onContinuousHover"),
+            "the shared interaction chrome no longer tracks hover — rows cannot light")
         XCTAssertTrue(
-            table.contains("SpatialTapGesture"),
-            "the Runs table no longer opens a row's detail from a click on the row")
+            chrome.contains("if let onTapRow") && chrome.contains("SpatialTapGesture"),
+            "the shared interaction chrome no longer opens a row's detail from a click on the row")
     }
 
     /// The whole-row tap is an accelerator, not a replacement: a tap gesture is invisible to
@@ -247,23 +252,30 @@ final class BenchmarkRunRowInteractionPinTests: XCTestCase {
     /// added at the user's explicit request — but deliberately opens NOTHING: a leaderboard row
     /// aggregates many runs and has no detail sheet, so a tap gesture there would be a promise
     /// with nothing behind it, and a chevron would be its visible twin.
-    /// RED: delete `.onContinuousHover` from `leaderboardTable` → fails.
-    /// RED: paste a `SpatialTapGesture` onto the leaderboard Grid → fails.
+    /// RED: delete `.onContinuousHover` from `BenchmarkTableInteractionChrome` → fails.
+    /// RED: pass `onTapRow:` or paste a `SpatialTapGesture` onto the leaderboard Grid → fails.
     func testTheLeaderboardHighlightsOnHoverButOpensNothing() throws {
         let code = try Self.strippedSource("BenchmarkResultsCard.swift")
         let table = try XCTUnwrap(
             RatchetSourceScan.functionBody(after: "private func leaderboardTable(", in: code))
+        let chrome = try XCTUnwrap(
+            RatchetSourceScan.functionBody(after: "private struct BenchmarkTableInteractionChrome", in: code))
         XCTAssertTrue(
             table.contains("deleteButton("),
             "the scanner did not find the leaderboard table at all")
-        for marker in ["onContinuousHover", "onGeometryChange", "BenchmarkRowBandLayer",
-                       "maxWidth: .infinity, alignment: .leading",
-                       "horizontalOutset: Spacing.standard"] {
+        for marker in ["onGeometryChange", "maxWidth: .infinity, alignment: .leading",
+                       "BenchmarkTableInteractionChrome("] {
             XCTAssertTrue(
                 table.contains(marker),
                 "the leaderboard lost '\(marker)' — its rows no longer light edge to edge")
         }
-        for marker in ["SpatialTapGesture", "onTapGesture", "detailButton("] {
+        for marker in ["onContinuousHover", "BenchmarkRowBandLayer",
+                       "horizontalOutset: Spacing.standard"] {
+            XCTAssertTrue(
+                chrome.contains(marker),
+                "the shared interaction chrome lost '\(marker)' — its rows no longer light edge to edge")
+        }
+        for marker in ["onTapRow:", "SpatialTapGesture", "onTapGesture", "detailButton("] {
             XCTAssertFalse(
                 table.contains(marker),
                 "the leaderboard grew '\(marker)' — a click affordance with no sheet behind it")

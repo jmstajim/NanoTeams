@@ -59,7 +59,7 @@ final class ComputerUsePointerActionTests: XCTestCase, @unchecked Sendable {
         role: String = "AXButton", label: String,
         x: Int, y: Int, w: Int, h: Int, web: Bool = false
     ) -> AXElementInfo {
-        AXElementInfo(role: role, label: label, x: x, y: y, w: w, h: h,
+        AXElementInfo(role: role, label: label, x: x, y: y, width: w, height: h,
                       cx: x + w / 2, cy: y + h / 2, web: web)
     }
 

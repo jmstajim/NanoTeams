@@ -44,7 +44,7 @@ struct AutovisorSetupContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 Image(systemName: AutovisorConstants.symbolName)
                     .font(Typography.termMd)
                     .foregroundStyle(Colors.accent)
@@ -52,9 +52,9 @@ struct AutovisorSetupContent: View {
                     .font(Typography.termLg)
                     .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .frame(height: 40)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Colors.surfacePrimary)
@@ -91,7 +91,7 @@ struct AutovisorSetupContent: View {
     // MARK: - Sections
 
     private var driverSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // Sibling of MonoLabel, never inside it — MonoLabel combines its
             // subtree for accessibility, which would drop the button's action.
             HStack(spacing: Spacing.xs) {
@@ -115,14 +115,14 @@ struct AutovisorSetupContent: View {
                 externalAgentsRow(line)
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Whether an agent can connect yet, and the way to Settings → External Agents, where agents
     /// are added and their tokens issued.
     private func externalAgentsRow(_ line: AutovisorSetupPresentation.ExternalAgentsLine) -> some View {
-        HStack(alignment: .center, spacing: Spacing.s) {
+        HStack(alignment: .center, spacing: Spacing.small) {
             StatusGlyph(
                 glyph: TerminalGlyph.bullet,
                 color: line.isReady ? Colors.success : Colors.warning,
@@ -132,7 +132,7 @@ struct AutovisorSetupContent: View {
                 .foregroundStyle(Colors.textSecondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
             // Caption-sized, as on the agent's pane: a way out of the line, not a third driver
             // button — at the picker's size it squeezed the line onto two.
             Button(action: actions.openExternalAgents) {
@@ -141,7 +141,7 @@ struct AutovisorSetupContent: View {
             }
             .buttonStyle(.terminalSecondary)
         }
-        .padding(.horizontal, Spacing.m)
+        .padding(.horizontal, Spacing.medium)
         .padding(.vertical, Spacing.xsPlus)
         .background(Colors.surfaceElevatedSubtle)
         .overlay(alignment: .leading) {
@@ -157,7 +157,7 @@ struct AutovisorSetupContent: View {
     }
 
     private var goalSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // The tip is a SIBLING of MonoLabel, never inside it — MonoLabel
             // combines its subtree for accessibility, which would drop the
             // button's action.
@@ -190,14 +190,14 @@ struct AutovisorSetupContent: View {
                 autofocus: true
             )
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func macOSIntegrationsSection(
         _ state: AutovisorSetupPresentation.MacOSIntegrationsSectionState
     ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             // Sibling of MonoLabel, never inside it — MonoLabel combines its
             // subtree for accessibility, which would drop the button's action.
             // Scoped strictly to this header HStack (CLAUDE.md #50).
@@ -207,7 +207,7 @@ struct AutovisorSetupContent: View {
                     Self.macOSIntegrationsInfoCopy,
                     accessibilityLabel: "About macOS integrations"
                 )
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
                 Button("Settings…", action: actions.openMacOSIntegrationsSettings)
                     .buttonStyle(.terminalGhostCompact)
                     .fixedSize()
@@ -237,7 +237,7 @@ struct AutovisorSetupContent: View {
                 }
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -248,7 +248,7 @@ struct AutovisorSetupContent: View {
             + "Auto Judge in **Settings → Autovisor**."
 
     private var enableButton: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Button(action: enable) {
                 HStack(spacing: Spacing.xs) {
                     if isEnabling {
@@ -275,8 +275,8 @@ struct AutovisorSetupContent: View {
                 .font(Typography.termXs)
                 .foregroundStyle(Colors.textSecondary)
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfacePrimary)
     }
@@ -312,7 +312,7 @@ private struct MacOSIntegrationSetupRow: View {
     private static let nameColumnWidth: CGFloat = 84
 
     var body: some View {
-        HStack(alignment: .top, spacing: Spacing.m) {
+        HStack(alignment: .top, spacing: Spacing.medium) {
             toggleButton
 
             if row.isEnabled {
@@ -336,7 +336,7 @@ private struct MacOSIntegrationSetupRow: View {
                 onToggle(!row.isEnabled)
             }
         } label: {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 MonoCell(font: Typography.choiceMark, reference: TerminalGlyph.uncheckedBox) {
                     Text(row.isEnabled ? TerminalGlyph.checkedBox : TerminalGlyph.uncheckedBox)
                         .font(Typography.choiceMark)
@@ -369,12 +369,12 @@ private struct MacOSIntegrationSetupRow: View {
         return Group {
             if hasTrailing {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: Spacing.s) {
+                    HStack(alignment: .center, spacing: Spacing.small) {
                         modeControl
                         if row.hasEmptyAllowlist {
                             emptyAllowlistNotice
                         }
-                        Spacer(minLength: Spacing.s)
+                        Spacer(minLength: Spacing.small)
                         if row.needsPermissionAttention {
                             permissionNotice
                         }
@@ -382,13 +382,13 @@ private struct MacOSIntegrationSetupRow: View {
                     .frame(minHeight: Spacing.paneHeaderHeight)
 
                     VStack(alignment: .leading, spacing: Spacing.xs) {
-                        HStack(alignment: .center, spacing: Spacing.s) {
+                        HStack(alignment: .center, spacing: Spacing.small) {
                             modeControl
                             Spacer(minLength: 0)
                         }
                         .frame(minHeight: Spacing.paneHeaderHeight)
 
-                        HStack(alignment: .center, spacing: Spacing.s) {
+                        HStack(alignment: .center, spacing: Spacing.small) {
                             if row.hasEmptyAllowlist {
                                 emptyAllowlistNotice
                             }
@@ -399,7 +399,7 @@ private struct MacOSIntegrationSetupRow: View {
                     }
                 }
             } else {
-                HStack(alignment: .center, spacing: Spacing.s) {
+                HStack(alignment: .center, spacing: Spacing.small) {
                     modeControl
                     Spacer(minLength: 0)
                 }

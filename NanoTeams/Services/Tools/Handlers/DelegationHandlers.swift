@@ -3,6 +3,16 @@ import Foundation
 private typealias TN = ToolNames
 private typealias JS = JSONSchema
 
+nonisolated private protocol DelegationToolHandler: ToolHandler {
+    init()
+}
+
+nonisolated extension DelegationToolHandler {
+    static var category: ToolCategory { .delegation }
+    static var excludedInMeetings: Bool { true }
+    static func makeInstance(dependencies _: ToolHandlerDependencies) -> Self { Self() }
+}
+
 // MARK: - delegate_to_team
 
 /// Synchronous role-driven team delegation. Spawns a sub-task on the named team and
@@ -13,7 +23,7 @@ private typealias JS = JSONSchema
 /// runtime description (see `buildSchema`) or the
 /// `DelegationConstants.generatedTeamSentinel` marker (when the role has
 /// `allowDelegationToGeneratedTeams = true`) to generate a fresh team on the fly.
-nonisolated struct DelegateToTeamTool: ToolHandler {
+nonisolated struct DelegateToTeamTool: DelegationToolHandler {
     static let name = TN.delegateToTeam
     // The static schema carries the base prose only — the runtime `buildSchema`
     // variant appends the per-role team catalog before the LLM sees it, and the
@@ -23,8 +33,6 @@ nonisolated struct DelegateToTeamTool: ToolHandler {
         description: baseDescription,
         parameters: parameterSchema
     )
-    static let category: ToolCategory = .delegation
-    static let excludedInMeetings = true
 
     /// LLM-facing prose. Stays in `Self.schema` as the user-curated tool surface
     /// shown in the role-editor UI; `buildSchema` reuses this string and appends
@@ -57,9 +65,9 @@ nonisolated struct DelegateToTeamTool: ToolHandler {
         var lines: [String] = []
         for team in allTeams where allowedSet.contains(team.id) && team.isValidDelegationTarget {
             let roleNames = team.nonSupervisorRoles.map(\.name).joined(separator: ", ")
-            let descPart = team.description.isEmpty ? "" : ": \(team.description)"
+            let descriptionPart = team.description.isEmpty ? "" : ": \(team.description)"
             let rolesPart = roleNames.isEmpty ? "" : ". Roles: \(roleNames)"
-            lines.append("- `\(team.id)` — \"\(team.name)\"\(descPart)\(rolesPart)")
+            lines.append("- `\(team.id)` — \"\(team.name)\"\(descriptionPart)\(rolesPart)")
         }
         if role.allowDelegationToGeneratedTeams {
             lines.append(
@@ -75,10 +83,6 @@ nonisolated struct DelegateToTeamTool: ToolHandler {
             description: baseDescription + "\n\n" + catalogSection,
             parameters: parameterSchema
         )
-    }
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self {
-        Self()
     }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
@@ -102,17 +106,14 @@ nonisolated struct DelegateToTeamTool: ToolHandler {
                 var status: String  // "pending"
             }
 
-            return ToolExecutionResult(
+            return makeSignalResult(
                 toolName: Self.name,
-                argumentsJSON: encodeArgsToJSON(args),
-                outputJSON: makeSuccessEnvelope(
-                    data: DelegateInitData(
-                        team_id: teamID,
-                        task_brief: taskBrief,
-                        status: "pending"
-                    )
+                args: args,
+                data: DelegateInitData(
+                    team_id: teamID,
+                    task_brief: taskBrief,
+                    status: "pending"
                 ),
-                isError: false,
                 signal: .delegateToTeam(teamID: teamID, taskBrief: taskBrief)
             )
         }
@@ -143,7 +144,7 @@ nonisolated struct DelegateToTeamTool: ToolHandler {
 /// Aborts a delegation paused by a Supervisor interrupt. Stops the child
 /// engine and clears the delegation fields on the parent step so the role
 /// can re-plan or report status.
-nonisolated struct CancelDelegationTool: ToolHandler {
+nonisolated struct CancelDelegationTool: DelegationToolHandler {
     static let name = TN.cancelDelegation
     static let schema = ToolSchema(
         name: TN.cancelDelegation,
@@ -159,22 +160,14 @@ nonisolated struct CancelDelegationTool: ToolHandler {
             required: ["child_task_id"]
         )
     )
-    static let category: ToolCategory = .delegation
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
             let childID = try requiredInt(args, "child_task_id")
             let reason = optionalString(args, "reason")
-            return ToolExecutionResult(
-                toolName: Self.name,
-                argumentsJSON: encodeArgsToJSON(args),
-                outputJSON: makeSuccessEnvelope(data: ["status": "pending"]),
-                isError: false,
-                signal: .cancelDelegation(childTaskID: childID, reason: reason)
-            )
+            return makePendingSignalResult(
+                toolName: Self.name, args: args,
+                signal: .cancelDelegation(childTaskID: childID, reason: reason))
         }
     }
 }
@@ -184,7 +177,7 @@ nonisolated struct CancelDelegationTool: ToolHandler {
 /// terminal state (or the Supervisor interrupts again). Use when the
 /// Supervisor's message was informational — the team is on track and should
 /// continue without modification.
-nonisolated struct ResumeDelegationTool: ToolHandler {
+nonisolated struct ResumeDelegationTool: DelegationToolHandler {
     static let name = TN.resumeDelegation
     static let schema = ToolSchema(
         name: TN.resumeDelegation,
@@ -199,21 +192,13 @@ nonisolated struct ResumeDelegationTool: ToolHandler {
             required: ["child_task_id"]
         )
     )
-    static let category: ToolCategory = .delegation
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
             let childID = try requiredInt(args, "child_task_id")
-            return ToolExecutionResult(
-                toolName: Self.name,
-                argumentsJSON: encodeArgsToJSON(args),
-                outputJSON: makeSuccessEnvelope(data: ["status": "pending"]),
-                isError: false,
-                signal: .resumeDelegation(childTaskID: childID)
-            )
+            return makePendingSignalResult(
+                toolName: Self.name, args: args,
+                signal: .resumeDelegation(childTaskID: childID))
         }
     }
 }
@@ -222,7 +207,7 @@ nonisolated struct ResumeDelegationTool: ToolHandler {
 /// guidance/corrections, then un-pauses and re-enters the awaiter loop.
 /// Use when the Supervisor's message contains course-correction the team
 /// should act on (e.g. "use library X instead of Y", "skip step 3").
-nonisolated struct ForwardToTeamTool: ToolHandler {
+nonisolated struct ForwardToTeamTool: DelegationToolHandler {
     static let name = TN.forwardToTeam
     static let schema = ToolSchema(
         name: TN.forwardToTeam,
@@ -238,23 +223,15 @@ nonisolated struct ForwardToTeamTool: ToolHandler {
             required: ["child_task_id", "message"]
         )
     )
-    static let category: ToolCategory = .delegation
-    static let excludedInMeetings = true
-
-    static func makeInstance(dependencies: ToolHandlerDependencies) -> Self { Self() }
 
     func handle(context _: ToolExecutionContext, args: [String: Any]) async -> ToolExecutionResult {
         await ToolErrorHandler.execute(toolName: Self.name, args: args) {
             let childID = try requiredInt(args, "child_task_id")
             let message = try requiredNonEmptyString(args, "message")
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ToolExecutionResult(
-                toolName: Self.name,
-                argumentsJSON: encodeArgsToJSON(args),
-                outputJSON: makeSuccessEnvelope(data: ["status": "pending"]),
-                isError: false,
-                signal: .forwardToTeam(childTaskID: childID, message: trimmed)
-            )
+            return makePendingSignalResult(
+                toolName: Self.name, args: args,
+                signal: .forwardToTeam(childTaskID: childID, message: trimmed))
         }
     }
 }

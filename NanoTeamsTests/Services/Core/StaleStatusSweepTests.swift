@@ -1099,10 +1099,10 @@ final class StaleStatusSweepTests: NTMSOrchestratorTestBase, @unchecked Sendable
         // permanently stale "waiting" summary. It is deliberately NOT
         // special-cased.
         await sut.openWorkFolder(tempDir)
-        let mgr = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgr }
-        await sut.ensureTaskLoaded(mgr)
-        await sut.mutateTask(taskID: mgr) { task in
+        let manager = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = manager }
+        await sut.ensureTaskLoaded(manager)
+        await sut.mutateTask(taskID: manager) { task in
             let step = StepExecution(
                 id: "autovisor", role: .softwareEngineer, title: "Autovisor",
                 status: .needsSupervisorInput,
@@ -1116,9 +1116,9 @@ final class StaleStatusSweepTests: NTMSOrchestratorTestBase, @unchecked Sendable
         restartOrchestrator()
         await sut.openWorkFolder(tempDir)
 
-        XCTAssertEqual(diskIndexStatus(mgr), .paused, "manager recovered like any other task")
-        XCTAssertNil(sut.snapshot?.loadedTasks[mgr], "and evicted")
-        XCTAssertFalse(sut.taskSummaries(filter: .all).contains(where: { $0.id == mgr }),
+        XCTAssertEqual(diskIndexStatus(manager), .paused, "manager recovered like any other task")
+        XCTAssertNil(sut.snapshot?.loadedTasks[manager], "and evicted")
+        XCTAssertFalse(sut.taskSummaries(filter: .all).contains(where: { $0.id == manager }),
                        "manager stays hidden from the sidebar regardless")
     }
 

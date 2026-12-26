@@ -201,7 +201,7 @@ struct MessageComposer<SettingsMenu: View>: View {
         )) {
             Button("OK") { importErrorMessage = nil }
         } message: {
-            if let msg = importErrorMessage { Text(msg) }
+            if let message = importErrorMessage { Text(message) }
         }
         .quickLookPreview($quickLookURL)
     }
@@ -259,7 +259,7 @@ struct MessageComposer<SettingsMenu: View>: View {
                                 .lineLimit(1)
                                 .fixedSize()
                                 .foregroundStyle(Colors.textSecondary)
-                                .padding(.trailing, Spacing.s)
+                                .padding(.trailing, Spacing.small)
                                 .accessibilityHidden(true)
                         }
                         Spacer(minLength: 0)
@@ -318,7 +318,7 @@ struct MessageComposer<SettingsMenu: View>: View {
                 }
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.accent)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .padding(.vertical, Spacing.xs)
                 .background(Colors.surfaceElevated)
                 .overlay(
@@ -690,7 +690,7 @@ struct EmbedFilesSettingsButton<Extra: View>: View {
                 Toggle("Embed files in prompt", isOn: $config.embedFilesInPrompt)
                     .toggleStyle(.terminal)
             }
-            .padding(Spacing.s)
+            .padding(Spacing.small)
             .fontDesign(.monospaced)
         }
     }

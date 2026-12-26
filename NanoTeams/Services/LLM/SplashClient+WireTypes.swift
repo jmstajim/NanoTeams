@@ -22,7 +22,7 @@ nonisolated extension SplashClient {
             /// Absent on the one entry that is the model's own name.
             var root: String?
             var contextLength: Int?
-            var maxModelLen: Int?
+            var maxModelLength: Int?
             var vision: Bool?
             /// `reasoning.efforts` — the efforts this model's template accepts by name. Empty
             /// for a model that only has thinking on or off.
@@ -32,7 +32,7 @@ nonisolated extension SplashClient {
                 case id, root, vision, reasoning
                 case ownedBy = "owned_by"
                 case contextLength = "context_length"
-                case maxModelLen = "max_model_len"
+                case maxModelLength = "max_model_len"
             }
 
             enum ReasoningKeys: String, CodingKey { case efforts }
@@ -40,13 +40,13 @@ nonisolated extension SplashClient {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 id = try c.decode(String.self, forKey: .id)
-                ownedBy = (try? c.decodeIfPresent(String.self, forKey: .ownedBy)) ?? nil
-                root = (try? c.decodeIfPresent(String.self, forKey: .root)) ?? nil
-                contextLength = (try? c.decodeIfPresent(Int.self, forKey: .contextLength)) ?? nil
-                maxModelLen = (try? c.decodeIfPresent(Int.self, forKey: .maxModelLen)) ?? nil
-                vision = (try? c.decodeIfPresent(Bool.self, forKey: .vision)) ?? nil
+                ownedBy = c.decodeOptional(forKey: .ownedBy)
+                root = c.decodeOptional(forKey: .root)
+                contextLength = c.decodeOptional(forKey: .contextLength)
+                maxModelLength = c.decodeOptional(forKey: .maxModelLength)
+                vision = c.decodeOptional(forKey: .vision)
                 if let reasoning = try? c.nestedContainer(keyedBy: ReasoningKeys.self, forKey: .reasoning) {
-                    reasoningEfforts = ((try? reasoning.decodeIfPresent([String].self, forKey: .efforts)) ?? nil) ?? []
+                    reasoningEfforts = reasoning.decodeOptional(forKey: .efforts) ?? []
                 } else {
                     reasoningEfforts = []
                 }
@@ -56,7 +56,7 @@ nonisolated extension SplashClient {
             /// `max_model_len` are two spellings of one number (both are sent, equal); the
             /// second is the fallback for a build that sends only it. Never zero.
             var servedContextLength: Int? {
-                [contextLength, maxModelLen].compactMap { $0 }.first { $0 > 0 }
+                [contextLength, maxModelLength].compactMap { $0 }.first { $0 > 0 }
             }
         }
 
@@ -142,19 +142,19 @@ nonisolated extension SplashClient {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             if let weights = try? c.nestedContainer(keyedBy: WeightsKeys.self, forKey: .weights) {
-                weightsReleased = (try? weights.decodeIfPresent(Bool.self, forKey: .released)) ?? nil
-                weightsRestoring = (try? weights.decodeIfPresent(Bool.self, forKey: .restoring)) ?? nil
+                weightsReleased = weights.decodeOptional(forKey: .released)
+                weightsRestoring = weights.decodeOptional(forKey: .restoring)
             }
             if let instance = try? c.nestedContainer(keyedBy: InstanceKeys.self, forKey: .instance) {
-                instanceID = (try? instance.decodeIfPresent(String.self, forKey: .id)) ?? nil
+                instanceID = instance.decodeOptional(forKey: .id)
             }
             if let identity = try? c.nestedContainer(keyedBy: IdentityKeys.self, forKey: .identity),
                let cache = try? identity.nestedContainer(keyedBy: CacheKeys.self, forKey: .cache) {
-                cacheBuildID = (try? cache.decodeIfPresent(String.self, forKey: .buildID)) ?? nil
+                cacheBuildID = cache.decodeOptional(forKey: .buildID)
             }
             if let plan = try? c.nestedContainer(keyedBy: PlanKeys.self, forKey: .memoryPlan),
                let budget = try? plan.nestedContainer(keyedBy: BudgetKeys.self, forKey: .budget) {
-                concurrentRequests = (try? budget.decodeIfPresent(Int.self, forKey: .concurrentRequests)) ?? nil
+                concurrentRequests = budget.decodeOptional(forKey: .concurrentRequests)
             }
         }
 

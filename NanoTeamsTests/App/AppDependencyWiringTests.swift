@@ -166,9 +166,9 @@ final class AppDependencyWiringTests: XCTestCase {
             monitor: customMonitor,
             now: { t0.addingTimeInterval(25) }
         )
-        let res = await provider()
+        let result = await provider()
         XCTAssertEqual(session.requestCount, 0, "fresh cache <= 30s must not trigger probe")
-        XCTAssertEqual(res.reachable, true)
+        XCTAssertEqual(result.reachable, true)
     }
 
     func testLLMReachabilityProvider_whenCacheAt30sBoundary_doesNotProbe() async {
@@ -186,9 +186,9 @@ final class AppDependencyWiringTests: XCTestCase {
             monitor: customMonitor,
             now: { t0.addingTimeInterval(30.0) }
         )
-        let res = await provider()
+        let result = await provider()
         XCTAssertEqual(session.requestCount, 0, "cache exactly at 30.0s boundary must not trigger probe")
-        XCTAssertEqual(res.reachable, true)
+        XCTAssertEqual(result.reachable, true)
     }
 
     func testLLMReachabilityProvider_whenCacheStaleOver30s_triggersProbe() async {
@@ -206,9 +206,9 @@ final class AppDependencyWiringTests: XCTestCase {
             monitor: customMonitor,
             now: { t0.addingTimeInterval(35) }
         )
-        let res = await provider()
+        let result = await provider()
         XCTAssertEqual(session.requestCount, 1, "cache > 30s must trigger probe via checkNow")
-        XCTAssertEqual(res.reachable, true)
+        XCTAssertEqual(result.reachable, true)
     }
 
     func testLLMReachabilityProvider_whenUninitialized_triggersProbe() async {
@@ -221,9 +221,9 @@ final class AppDependencyWiringTests: XCTestCase {
             monitor: customMonitor,
             now: { Date() }
         )
-        let res = await provider()
+        let result = await provider()
         XCTAssertEqual(session.requestCount, 1, "uninitialized monitor (lastCheckedAt == nil) must trigger probe")
-        XCTAssertEqual(res.reachable, true)
+        XCTAssertEqual(result.reachable, true)
     }
 
     // MARK: - wire
@@ -283,6 +283,7 @@ final class AppDependencyWiringTests: XCTestCase {
     func testWire_setsUpQuickCapture() async {
         await makeSubjects()
         XCTAssertFalse(quickCapture.didSetupHotkeys)
+        XCTAssertNil(quickCapture.panelContentBuilder)
 
         AppDependencyWiring.wire(store: store, dictation: dictation,
                                  quickCapture: quickCapture, statusMonitor: monitor,
@@ -293,6 +294,27 @@ final class AppDependencyWiringTests: XCTestCase {
         XCTAssertTrue(quickCapture.store === store,
                       "setup must hand the controller the same store")
         XCTAssertTrue(quickCapture.dictation === dictation)
+        XCTAssertNotNil(quickCapture.panelContentBuilder,
+                        "wire must install QuickCapturePanelContentFactory so the panel can render")
+    }
+
+    func testWire_installsOnQuickCaptureStateChangedCallback() async {
+        await makeSubjects()
+        AppDependencyWiring.wire(store: store, dictation: dictation,
+                                 quickCapture: quickCapture, statusMonitor: monitor,
+                                 modelCatalog: catalog)
+        monitor.stopMonitoring()
+        XCTAssertNotNil(store.onQuickCaptureStateChanged)
+        store.onQuickCaptureStateChanged?()
+    }
+
+    func testNanoTeamsLauncher_inheritedTokenAtLaunch_roundTrips() {
+        let original = NanoTeamsLauncher.inheritedTokenAtLaunch
+        defer { NanoTeamsLauncher.inheritedTokenAtLaunch = original }
+        NanoTeamsLauncher.inheritedTokenAtLaunch = true
+        XCTAssertTrue(NanoTeamsLauncher.inheritedTokenAtLaunch)
+        NanoTeamsLauncher.inheritedTokenAtLaunch = false
+        XCTAssertFalse(NanoTeamsLauncher.inheritedTokenAtLaunch)
     }
 
     /// The whole block is one unit — a partially-wired app is the shape that produced the

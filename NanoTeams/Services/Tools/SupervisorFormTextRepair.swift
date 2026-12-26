@@ -61,82 +61,102 @@ nonisolated enum SupervisorFormTextRepair {
     }
 
     static func repair(_ text: String) -> Outcome {
-        let scalars = Array(text.unicodeScalars)
-        var out = String.UnicodeScalarView()
+        var state = RepairState(scalars: Array(text.unicodeScalars))
+        state.run()
+        return state.buildOutcome(originalText: text)
+    }
+
+    private struct RepairState {
+        let scalars: [Unicode.Scalar]
+        var output = String.UnicodeScalarView()
         var index = 0
         var inString = false
         var depth = 0
         var topLevelClosed = false
-        var lastSignificant: Unicode.Scalar? = nil
+        var lastSignificant: Unicode.Scalar?
         var requoted = 0
         var droppedClosers = 0
-        /// Where the text after the top-level value begins, and the whitespace seen since:
-        /// past the bound the whole tail is restored from `tailStart`, so the dropping is
-        /// all-or-nothing rather than three-of-four.
         var tailStart = 0
         var pendingTail = String.UnicodeScalarView()
 
-        scan: while index < scalars.count {
+        mutating func run() {
+            while index < scalars.count {
+                if !step() { break }
+            }
+        }
+
+        private mutating func step() -> Bool {
             let scalar = scalars[index]
-
             if inString {
-                out.append(scalar)
-                if scalar == "\\", index + 1 < scalars.count {
-                    out.append(scalars[index + 1])
-                    index += 2
-                    continue
-                }
-                if scalar == "\"" { inString = false }
-                index += 1
-                continue
+                consumeInsideString(scalar)
+                return true
             }
-
             if topLevelClosed {
-                if scalar == "}" || scalar == "]" {
-                    guard droppedClosers < maxDroppedClosers else {
-                        // Past the bound the tail is debris, not a slip: nothing after the
-                        // value is dropped, and the parser reports where it stopped on the
-                        // text as the model wrote it (REC.5 bounds every such seam).
-                        out.append(contentsOf: scalars[tailStart...])
-                        pendingTail = String.UnicodeScalarView()
-                        droppedClosers = 0
-                        break scan
-                    }
-                    droppedClosers += 1
-                    index += 1
-                    continue
-                }
-                if scalar.properties.isWhitespace {
-                    pendingTail.append(scalar)
-                    index += 1
-                    continue
-                }
-                // Something other than a closer after the value: not a shape this pass
-                // reads. The parser reports it, on the text as the model wrote it.
-                out.append(contentsOf: pendingTail)
+                return consumeAfterTopLevel(scalar)
+            }
+            if let continued = tryConsumeTypographicString(scalar) {
+                return continued
+            }
+            consumePlainScalar(scalar)
+            return true
+        }
+
+        private mutating func consumeInsideString(_ scalar: Unicode.Scalar) {
+            output.append(scalar)
+            if scalar == "\\", index + 1 < scalars.count {
+                output.append(scalars[index + 1])
+                index += 2
+                return
+            }
+            if scalar == "\"" { inString = false }
+            index += 1
+        }
+
+        private mutating func consumeAfterTopLevel(_ scalar: Unicode.Scalar) -> Bool {
+            if scalar == "}" || scalar == "]" {
+                return consumeSurplusCloser()
+            }
+            if scalar.properties.isWhitespace {
+                pendingTail.append(scalar)
+                index += 1
+                return true
+            }
+            output.append(contentsOf: pendingTail)
+            pendingTail = String.UnicodeScalarView()
+            output.append(contentsOf: scalars[index...])
+            return false
+        }
+
+        private mutating func consumeSurplusCloser() -> Bool {
+            guard droppedClosers < maxDroppedClosers else {
+                output.append(contentsOf: scalars[tailStart...])
                 pendingTail = String.UnicodeScalarView()
-                out.append(contentsOf: scalars[index...])
-                break scan
+                droppedClosers = 0
+                return false
             }
+            droppedClosers += 1
+            index += 1
+            return true
+        }
 
-            if let mate = closer(for: scalar), atValueStart(lastSignificant) {
-                guard let (end, inner) = scanTypographicString(
-                    in: scalars, from: index, opener: scalar, closer: mate)
-                else {
-                    // Unterminated: keep what was repaired so far, hand the rest to the
-                    // parser unchanged — it will stop on this very character.
-                    out.append(contentsOf: scalars[index...])
-                    break scan
-                }
-                out.append("\"")
-                out.append(contentsOf: escaped(inner))
-                out.append("\"")
-                requoted += 1
-                lastSignificant = "\""
-                index = end + 1
-                continue
+        private mutating func tryConsumeTypographicString(_ scalar: Unicode.Scalar) -> Bool? {
+            guard let mate = closer(for: scalar), atValueStart(lastSignificant) else { return nil }
+            guard let (end, inner) = scanTypographicString(
+                in: scalars, from: index, opener: scalar, closer: mate)
+            else {
+                output.append(contentsOf: scalars[index...])
+                return false
             }
+            output.append("\"")
+            output.append(contentsOf: escaped(inner))
+            output.append("\"")
+            requoted += 1
+            lastSignificant = "\""
+            index = end + 1
+            return true
+        }
 
+        private mutating func consumePlainScalar(_ scalar: Unicode.Scalar) {
             if scalar == "\"" {
                 inString = true
             } else if scalar == "{" || scalar == "[" {
@@ -148,16 +168,18 @@ nonisolated enum SupervisorFormTextRepair {
                     tailStart = index + 1
                 }
             }
-            out.append(scalar)
+            output.append(scalar)
             if !scalar.properties.isWhitespace { lastSignificant = scalar }
             index += 1
         }
 
-        out.append(contentsOf: pendingTail)
-        var notes: [String] = []
-        if requoted > 0 { notes.append(requotedNote(count: requoted)) }
-        if droppedClosers > 0 { notes.append(droppedClosersNote(count: droppedClosers)) }
-        return Outcome(text: notes.isEmpty ? text : String(out), notes: notes)
+        mutating func buildOutcome(originalText: String) -> Outcome {
+            output.append(contentsOf: pendingTail)
+            var notes: [String] = []
+            if requoted > 0 { notes.append(requotedNote(count: requoted)) }
+            if droppedClosers > 0 { notes.append(droppedClosersNote(count: droppedClosers)) }
+            return Outcome(text: notes.isEmpty ? originalText : String(output), notes: notes)
+        }
     }
 
     // MARK: - Notes

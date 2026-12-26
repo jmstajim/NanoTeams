@@ -31,11 +31,11 @@ struct NewTeamSheet: View {
                 )
             }
             .padding(.top, Spacing.standard)
-            .padding(.bottom, Spacing.m)
+            .padding(.bottom, Spacing.medium)
             .infoTipHoverScope()
 
             // Team name
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 MonoLabel(text: "Team Name", rule: true)
 
                 TextField("Enter team name", text: $teamName)
@@ -43,18 +43,18 @@ struct NewTeamSheet: View {
                     .terminalField()
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.bottom, Spacing.m)
+            .padding(.bottom, Spacing.medium)
 
             // Template grid
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 MonoLabel(text: "Template", rule: true)
                     .padding(.horizontal, Spacing.standard)
 
                 ScrollView {
                     LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: Spacing.s),
-                        GridItem(.flexible(), spacing: Spacing.s)
-                    ], spacing: Spacing.s) {
+                        GridItem(.flexible(), spacing: Spacing.small),
+                        GridItem(.flexible(), spacing: Spacing.small)
+                    ], spacing: Spacing.small) {
                         ForEach(templates, id: \.id) { template in
                             TemplateCard(
                                 name: template.name,
@@ -67,7 +67,7 @@ struct NewTeamSheet: View {
                         }
                     }
                     .padding(.horizontal, Spacing.standard)
-                    .padding(.bottom, Spacing.m)
+                    .padding(.bottom, Spacing.medium)
                 }
             }
 

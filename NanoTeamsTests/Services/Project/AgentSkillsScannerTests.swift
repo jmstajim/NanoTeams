@@ -230,9 +230,9 @@ final class AgentSkillsScannerTests: XCTestCase {
         try write(projectDir, ".codex/prompts/mid.md", "m")
         let items = scan().items
         // Claude skills come before Codex prompts (table order).
-        let claudeIdx = items.firstIndex { $0.agentID == "claude-skill" }!
-        let codexIdx = items.firstIndex { $0.agentID == "codex-prompt" }!
-        XCTAssertLessThan(claudeIdx, codexIdx)
+        let claudeIndex = items.firstIndex { $0.agentID == "claude-skill" }!
+        let codexIndex = items.firstIndex { $0.agentID == "codex-prompt" }!
+        XCTAssertLessThan(claudeIndex, codexIndex)
         // Within Claude skills, alpha before zeta (name ascending).
         let names = items.filter { $0.agentID == "claude-skill" }.map(\.name)
         XCTAssertEqual(names, ["alpha", "zeta"])
@@ -492,11 +492,11 @@ final class AgentSkillsScannerTests: XCTestCase {
     func testScan_pluginSkills_resolvedViaMarketplaceFallback() throws {
         // No installed_plugins.json → resolve installPath via known_marketplaces.json,
         // trying both <loc>/plugins/<plugin> and <loc>/<plugin> candidate shapes.
-        let mpLoc = homeDir.appendingPathComponent(".claude/plugins/marketplaces/mymp")
-        try write(mpLoc, "plugins/foo/skills/fooskill/SKILL.md", "foo")   // <loc>/plugins/<plugin>
-        let mp2Loc = homeDir.appendingPathComponent(".claude/plugins/marketplaces/mp2")
-        try write(mp2Loc, "bar/skills/barskill/SKILL.md", "bar")          // <loc>/<plugin>
-        try writeKnownMarketplaces(["mymp": mpLoc.path, "mp2": mp2Loc.path])
+        let mpLocation = homeDir.appendingPathComponent(".claude/plugins/marketplaces/mymp")
+        try write(mpLocation, "plugins/foo/skills/fooskill/SKILL.md", "foo")   // <loc>/plugins/<plugin>
+        let mp2Location = homeDir.appendingPathComponent(".claude/plugins/marketplaces/mp2")
+        try write(mp2Location, "bar/skills/barskill/SKILL.md", "bar")          // <loc>/<plugin>
+        try writeKnownMarketplaces(["mymp": mpLocation.path, "mp2": mp2Location.path])
         try writeEnabledPlugins(homeDir, ["foo@mymp": true, "bar@mp2": true])
         let snap = scan()
         XCTAssertNotNil(item(snap, name: "fooskill", agentID: "claude-plugin-skill"))
@@ -531,9 +531,9 @@ final class AgentSkillsScannerTests: XCTestCase {
     }
 
     func testScan_pluginResolve_marketplaceButNoCandidateDir_notDiscovered() throws {
-        let mpLoc = homeDir.appendingPathComponent(".claude/plugins/marketplaces/hollow")
-        try fileManager.createDirectory(at: mpLoc, withIntermediateDirectories: true)  // exists but empty
-        try writeKnownMarketplaces(["hollow": mpLoc.path])
+        let mpLocation = homeDir.appendingPathComponent(".claude/plugins/marketplaces/hollow")
+        try fileManager.createDirectory(at: mpLocation, withIntermediateDirectories: true)  // exists but empty
+        try writeKnownMarketplaces(["hollow": mpLocation.path])
         try writeEnabledPlugins(homeDir, ["ghost@hollow": true])
         XCTAssertTrue(scan().items.allSatisfy { $0.agentID != "claude-plugin-skill" })
     }
@@ -643,11 +643,11 @@ final class AgentSkillsScannerTests: XCTestCase {
         try writeInstalledPlugins(["ord@mp": dir.path])
         try writeEnabledPlugins(homeDir, ["ord@mp": true])
         let items = scan().items
-        let localIdx = items.firstIndex { $0.agentID == "claude-skill" }!
-        let skillIdx = items.firstIndex { $0.agentID == "claude-plugin-skill" }!
-        let cmdIdx = items.firstIndex { $0.agentID == "claude-plugin-command" }!
-        XCTAssertLessThan(localIdx, skillIdx)   // table source before plugins
-        XCTAssertLessThan(skillIdx, cmdIdx)     // plugin skills before plugin commands
+        let localIndex = items.firstIndex { $0.agentID == "claude-skill" }!
+        let skillIndex = items.firstIndex { $0.agentID == "claude-plugin-skill" }!
+        let cmdIndex = items.firstIndex { $0.agentID == "claude-plugin-command" }!
+        XCTAssertLessThan(localIndex, skillIndex)   // table source before plugins
+        XCTAssertLessThan(skillIndex, cmdIndex)     // plugin skills before plugin commands
     }
 
     func testScan_looseProjectSkill_noFrontmatter_usesLeafDirName() throws {

@@ -364,13 +364,7 @@ final class StoreConfiguration {
     }
 
     var timelineClearedUpToDate: Date? {
-        didSet {
-            if let date = timelineClearedUpToDate {
-                storage.set(date, forKey: Keys.timelineClearedUpToDate)
-            } else {
-                storage.removeObject(forKey: Keys.timelineClearedUpToDate)
-            }
-        }
+        didSet { persistOptionalDate(timelineClearedUpToDate, forKey: Keys.timelineClearedUpToDate) }
     }
 
     /// Persisted Watchtower inbox dismissals. Each entry is
@@ -455,9 +449,7 @@ final class StoreConfiguration {
 
     /// Persisted sidebar "read" markers. Each entry is `"<workFolderUUID>:<taskID>"`.
     var seenSupervisorInputKeys: Set<String> {
-        didSet {
-            storage.set(Array(seenSupervisorInputKeys), forKey: Keys.seenSupervisorInputKeys)
-        }
+        didSet { persistStringSet(seenSupervisorInputKeys, forKey: Keys.seenSupervisorInputKeys) }
     }
 
     func markTaskSeen(workFolderID: UUID, taskID: Int) {
@@ -489,9 +481,7 @@ final class StoreConfiguration {
     }
 
     var dismissedFeatureTipIDs: Set<String> {
-        didSet {
-            storage.set(Array(dismissedFeatureTipIDs), forKey: Keys.dismissedFeatureTipIDs)
-        }
+        didSet { persistStringSet(dismissedFeatureTipIDs, forKey: Keys.dismissedFeatureTipIDs) }
     }
 
     func dismissFeatureTip(id: String) {
@@ -611,20 +601,35 @@ final class StoreConfiguration {
         guard !normalizedBase.isEmpty else { return false }
         let rawModel = roleOverride?.modelName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if provider.modelChosenByServer {
-            if !rawModel.isEmpty {
-                let exact = ModelSlotReference(
-                    modelName: rawModel, normalizedBase: normalizedBase, provider: provider)
-                if let verdict = observedModelVisionSupport[exact] {
-                    return verdict
-                }
-            }
-            // Splash serves one model per process and auto-resolves blank or stale slot names
-            // (including un-adopted `teams.json` role overrides) to it. Both writers replace all
-            // prior entries for `(provider, normalizedBase)`, so every matching entry agrees.
-            return observedModelVisionSupport.first {
-                $0.key.provider == provider && $0.key.normalizedBase == normalizedBase
-            }?.value == true
+            return serverChosenModelSupportsVision(
+                provider: provider, normalizedBase: normalizedBase, rawModel: rawModel)
         }
+        return namedModelSupportsVision(
+            provider: provider, normalizedBase: normalizedBase, rawModel: rawModel)
+    }
+
+    private func serverChosenModelSupportsVision(
+        provider: LLMProvider,
+        normalizedBase: String,
+        rawModel: String
+    ) -> Bool {
+        if !rawModel.isEmpty {
+            let exact = ModelSlotReference(
+                modelName: rawModel, normalizedBase: normalizedBase, provider: provider)
+            if let verdict = observedModelVisionSupport[exact] {
+                return verdict
+            }
+        }
+        return observedModelVisionSupport.first {
+            $0.key.provider == provider && $0.key.normalizedBase == normalizedBase
+        }?.value == true
+    }
+
+    private func namedModelSupportsVision(
+        provider: LLMProvider,
+        normalizedBase: String,
+        rawModel: String
+    ) -> Bool {
         let modelName = rawModel.isEmpty
             ? llmModelName.trimmingCharacters(in: .whitespacesAndNewlines)
             : rawModel
@@ -798,15 +803,7 @@ final class StoreConfiguration {
     private var unreadableExcludedProviders: [String] = []
 
     var benchmarkRepeats: Int {
-        didSet {
-            let clamped = min(max(benchmarkRepeats, AppDefaults.benchmarkRepeatsRange.lowerBound),
-                              AppDefaults.benchmarkRepeatsRange.upperBound)
-            if clamped != benchmarkRepeats {
-                benchmarkRepeats = clamped
-                return
-            }
-            storage.set(benchmarkRepeats, forKey: Keys.benchmarkRepeats)
-        }
+        didSet { persistClamped(\.benchmarkRepeats, in: AppDefaults.benchmarkRepeatsRange, forKey: Keys.benchmarkRepeats) }
     }
 
     var maxLLMRetries: Int {
@@ -854,16 +851,7 @@ final class StoreConfiguration {
     /// Share of the model's loaded context window one step may occupy before automatic
     /// compaction fires, as a percentage. Clamped to `AppDefaults.autoCompactBudgetPercentRange`.
     var autoCompactBudgetPercent: Int {
-        didSet {
-            let clamped = min(
-                max(autoCompactBudgetPercent, AppDefaults.autoCompactBudgetPercentRange.lowerBound),
-                AppDefaults.autoCompactBudgetPercentRange.upperBound)
-            if clamped != autoCompactBudgetPercent {
-                autoCompactBudgetPercent = clamped
-                return
-            }
-            storage.set(autoCompactBudgetPercent, forKey: Keys.autoCompactBudgetPercent)
-        }
+        didSet { persistClamped(\.autoCompactBudgetPercent, in: AppDefaults.autoCompactBudgetPercentRange, forKey: Keys.autoCompactBudgetPercent) }
     }
 
     /// Streaming HTTP request timeout in seconds. 0 = no timeout (wait indefinitely).
@@ -882,9 +870,49 @@ final class StoreConfiguration {
     /// Only reaches the wire for Ollama — LM Studio residency is managed explicitly by
     /// `ChatModelEnsurer`. `0` unloads immediately; negative keeps it loaded indefinitely.
     var ollamaKeepAliveSeconds: Int {
-        didSet {
-            storage.set(ollamaKeepAliveSeconds, forKey: Keys.ollamaKeepAliveSeconds)
+        didSet { persistStored(ollamaKeepAliveSeconds, forKey: Keys.ollamaKeepAliveSeconds) }
+    }
+
+    private func persistClamped<Value: Comparable>(
+        _ keyPath: ReferenceWritableKeyPath<StoreConfiguration, Value>,
+        in range: ClosedRange<Value>,
+        forKey key: String
+    ) {
+        let value = self[keyPath: keyPath]
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        if clamped != value {
+            self[keyPath: keyPath] = clamped
+            return
         }
+        storage.set(value, forKey: key)
+    }
+
+    private func persistRaw<Value: RawRepresentable>(_ value: Value, forKey key: String) {
+        storage.set(value.rawValue, forKey: key)
+    }
+
+    private func persistOptionalDate(_ date: Date?, forKey key: String) {
+        if let date {
+            storage.set(date, forKey: key)
+        } else {
+            storage.removeObject(forKey: key)
+        }
+    }
+
+    private func persistOptionalRaw<Value: RawRepresentable>(_ value: Value?, forKey key: String) {
+        if let value {
+            storage.set(value.rawValue, forKey: key)
+        } else {
+            storage.removeObject(forKey: key)
+        }
+    }
+
+    private func persistStringSet(_ values: Set<String>, forKey key: String) {
+        storage.set(Array(values), forKey: key)
+    }
+
+    private func persistStored(_ value: Any, forKey key: String) {
+        storage.set(value, forKey: key)
     }
 
     /// A settings override to its place (`OlderReleaseSlotStorage`): one naming a provider
@@ -911,13 +939,14 @@ final class StoreConfiguration {
     /// reconciliation only ever unloads what it owns. Entries are re-claimed on
     /// open ONLY if the instance is still resident (see `ChatModelEnsurer.restore`).
     var chatModelLedger: [OwnedChatModel] {
-        didSet {
-            if chatModelLedger.isEmpty {
-                storage.removeObject(forKey: Keys.chatModelLedger)
-            } else if let data = try? JSONCoderFactory.makePersistenceEncoder()
-                .encode(chatModelLedger) {
-                storage.set(data, forKey: Keys.chatModelLedger)
-            }
+        didSet { persistCodableOrRemove(chatModelLedger, forKey: Keys.chatModelLedger) }
+    }
+
+    private func persistCodableOrRemove<Item: Encodable>(_ items: [Item], forKey key: String) {
+        if items.isEmpty {
+            storage.removeObject(forKey: key)
+        } else if let data = try? JSONCoderFactory.makePersistenceEncoder().encode(items) {
+            storage.set(data, forKey: key)
         }
     }
 
@@ -940,24 +969,12 @@ final class StoreConfiguration {
 
     /// Forced supervisor mode applied post-generation. nil = use whatever the LLM chose.
     var teamGenForcedSupervisorMode: SupervisorMode? {
-        didSet {
-            if let v = teamGenForcedSupervisorMode {
-                storage.set(v.rawValue, forKey: Keys.teamGenForcedSupervisorMode)
-            } else {
-                storage.removeObject(forKey: Keys.teamGenForcedSupervisorMode)
-            }
-        }
+        didSet { persistOptionalRaw(teamGenForcedSupervisorMode, forKey: Keys.teamGenForcedSupervisorMode) }
     }
 
     /// Forced acceptance mode applied post-generation. nil = use whatever the LLM chose.
     var teamGenForcedAcceptanceMode: AcceptanceMode? {
-        didSet {
-            if let v = teamGenForcedAcceptanceMode {
-                storage.set(v.rawValue, forKey: Keys.teamGenForcedAcceptanceMode)
-            } else {
-                storage.removeObject(forKey: Keys.teamGenForcedAcceptanceMode)
-            }
-        }
+        didSet { persistOptionalRaw(teamGenForcedAcceptanceMode, forKey: Keys.teamGenForcedAcceptanceMode) }
     }
 
     // MARK: - Global LLM Context
@@ -1010,27 +1027,27 @@ final class StoreConfiguration {
 
     /// How the `bash` tool resolves an "ask" command. Default `.manual`.
     var bashMode: BashExecutionMode {
-        didSet { storage.set(bashMode.rawValue, forKey: Keys.bashMode) }
+        didSet { persistRaw(bashMode, forKey: Keys.bashMode) }
     }
     /// Whether the LLM judge evaluates `.ask` commands in Auto mode (and applies custom strictness/override to "Ask AI"). Default on.
     var bashJudgeEnabled: Bool {
-        didSet { storage.set(bashJudgeEnabled, forKey: Keys.bashJudgeEnabled) }
+        didSet { persistStored(bashJudgeEnabled, forKey: Keys.bashJudgeEnabled) }
     }
     /// Strictness fed to the Auto judge. Default `.standard`.
     var bashRestrictionLevel: BashRestrictionLevel {
-        didSet { storage.set(bashRestrictionLevel.rawValue, forKey: Keys.bashRestrictionLevel) }
+        didSet { persistRaw(bashRestrictionLevel, forKey: Keys.bashRestrictionLevel) }
     }
     /// Patterns that force allow (after deny). Ordered list.
     var bashAllowRules: [String] {
-        didSet { storage.set(bashAllowRules, forKey: Keys.bashAllowRules) }
+        didSet { persistStored(bashAllowRules, forKey: Keys.bashAllowRules) }
     }
     /// Patterns that force review.
     var bashAskRules: [String] {
-        didSet { storage.set(bashAskRules, forKey: Keys.bashAskRules) }
+        didSet { persistStored(bashAskRules, forKey: Keys.bashAskRules) }
     }
     /// Patterns that force deny (highest priority).
     var bashDenyRules: [String] {
-        didSet { storage.set(bashDenyRules, forKey: Keys.bashDenyRules) }
+        didSet { persistStored(bashDenyRules, forKey: Keys.bashDenyRules) }
     }
     /// Confine commands in a macOS Seatbelt sandbox. Default on.
     var bashSandboxEnabled: Bool {
@@ -1085,27 +1102,27 @@ final class StoreConfiguration {
 
     /// How computer-use actions are resolved. Default `.manual`.
     var computerUseMode: ComputerUseMode {
-        didSet { storage.set(computerUseMode.rawValue, forKey: Keys.computerUseMode) }
+        didSet { persistRaw(computerUseMode, forKey: Keys.computerUseMode) }
     }
     /// Whether the LLM judge evaluates mutating actions in Auto mode. Default on.
     var computerUseJudgeEnabled: Bool {
-        didSet { storage.set(computerUseJudgeEnabled, forKey: Keys.computerUseJudgeEnabled) }
+        didSet { persistStored(computerUseJudgeEnabled, forKey: Keys.computerUseJudgeEnabled) }
     }
     /// Strictness fed to the Auto judge. Default `.standard`.
     var computerUseRestrictionLevel: ComputerUseRestrictionLevel {
-        didSet { storage.set(computerUseRestrictionLevel.rawValue, forKey: Keys.computerUseRestrictionLevel) }
+        didSet { persistRaw(computerUseRestrictionLevel, forKey: Keys.computerUseRestrictionLevel) }
     }
     /// Bundle ids / app names the tools may target. Empty = any app.
     var computerUseTargetAppAllowlist: [String] {
-        didSet { storage.set(computerUseTargetAppAllowlist, forKey: Keys.computerUseTargetAppAllowlist) }
+        didSet { persistStored(computerUseTargetAppAllowlist, forKey: Keys.computerUseTargetAppAllowlist) }
     }
     /// Patterns that force-deny `ui_type`. Empty by default.
     var computerUseBlockedTypingPatterns: [String] {
-        didSet { storage.set(computerUseBlockedTypingPatterns, forKey: Keys.computerUseBlockedTypingPatterns) }
+        didSet { persistStored(computerUseBlockedTypingPatterns, forKey: Keys.computerUseBlockedTypingPatterns) }
     }
     /// Patterns that force-deny `ui_key`. Empty by default.
     var computerUseBlockedKeyCombos: [String] {
-        didSet { storage.set(computerUseBlockedKeyCombos, forKey: Keys.computerUseBlockedKeyCombos) }
+        didSet { persistStored(computerUseBlockedKeyCombos, forKey: Keys.computerUseBlockedKeyCombos) }
     }
     /// Activate + raise the target window before a click/type. Default on.
     var computerUseRaiseTargetWindowBeforeClick: Bool {
@@ -1180,20 +1197,12 @@ final class StoreConfiguration {
     /// Timestamp of the last successful GitHub releases check. Used to throttle
     /// the daily (default) automatic refresh; nil means "never checked".
     var lastAppUpdateCheckAt: Date? {
-        didSet {
-            if let date = lastAppUpdateCheckAt {
-                storage.set(date, forKey: Keys.lastAppUpdateCheckAt)
-            } else {
-                storage.removeObject(forKey: Keys.lastAppUpdateCheckAt)
-            }
-        }
+        didSet { persistOptionalDate(lastAppUpdateCheckAt, forKey: Keys.lastAppUpdateCheckAt) }
     }
 
     /// Release tags the user dismissed via the Watchtower app-update card.
     var skippedAppUpdateTags: Set<String> {
-        didSet {
-            storage.set(Array(skippedAppUpdateTags), forKey: Keys.skippedAppUpdateTags)
-        }
+        didSet { persistStringSet(skippedAppUpdateTags, forKey: Keys.skippedAppUpdateTags) }
     }
 
     /// Last successfully-fetched release payload, persisted so the Watchtower
@@ -1253,10 +1262,7 @@ final class StoreConfiguration {
     /// Cosine threshold for per-token vector expansion (queries that have at
     /// least one token already in the vocab). 0.0-1.0. Higher = stricter.
     var exploratorySearchPerTokenThreshold: Double {
-        didSet {
-            storage.set(exploratorySearchPerTokenThreshold,
-                        forKey: Keys.exploratorySearchPerTokenThreshold)
-        }
+        didSet { persistStored(exploratorySearchPerTokenThreshold, forKey: Keys.exploratorySearchPerTokenThreshold) }
     }
 
     /// Cosine threshold for whole-phrase expansion (multi-word or OOV queries
@@ -1264,10 +1270,7 @@ final class StoreConfiguration {
     /// `exploratorySearchPerTokenThreshold` because a phrase vector is a noisier
     /// signal than a specific token's stored vector.
     var exploratorySearchPhraseThreshold: Double {
-        didSet {
-            storage.set(exploratorySearchPhraseThreshold,
-                        forKey: Keys.exploratorySearchPhraseThreshold)
-        }
+        didSet { persistStored(exploratorySearchPhraseThreshold, forKey: Keys.exploratorySearchPhraseThreshold) }
     }
 
     /// When `true`, `search` calls without an explicit `exploratory` argument
@@ -1287,17 +1290,7 @@ final class StoreConfiguration {
     /// flip). Live editing of this value during a session does not retune
     /// the active watcher — close/reopen the folder or toggle the feature.
     var searchIndexWatcherDebounceSeconds: TimeInterval {
-        didSet {
-            let clamped = min(
-                max(searchIndexWatcherDebounceSeconds, AppDefaults.searchIndexWatcherDebounceSecondsMin),
-                AppDefaults.searchIndexWatcherDebounceSecondsMax
-            )
-            if clamped != searchIndexWatcherDebounceSeconds {
-                searchIndexWatcherDebounceSeconds = clamped
-                return
-            }
-            storage.set(searchIndexWatcherDebounceSeconds, forKey: Keys.searchIndexWatcherDebounceSeconds)
-        }
+        didSet { persistClamped(\.searchIndexWatcherDebounceSeconds, in: AppDefaults.searchIndexWatcherDebounceSecondsMin...AppDefaults.searchIndexWatcherDebounceSecondsMax, forKey: Keys.searchIndexWatcherDebounceSeconds) }
     }
 
     // MARK: - Tools
@@ -1307,56 +1300,28 @@ final class StoreConfiguration {
     /// Clamped to `[AppDefaults.readFileMaxLinesMin, AppDefaults.readFileMaxLinesMax]`
     /// on assignment so the persisted value can never violate the UI bounds.
     var readFileMaxLines: Int {
-        didSet {
-            let clamped = min(max(readFileMaxLines, AppDefaults.readFileMaxLinesMin), AppDefaults.readFileMaxLinesMax)
-            if clamped != readFileMaxLines {
-                readFileMaxLines = clamped
-                return
-            }
-            storage.set(readFileMaxLines, forKey: Keys.readFileMaxLines)
-        }
+        didSet { persistClamped(\.readFileMaxLines, in: AppDefaults.readFileMaxLinesMin...AppDefaults.readFileMaxLinesMax, forKey: Keys.readFileMaxLines) }
     }
 
     /// Default cap on `search` results when the LLM omits `max_results`.
     /// Clamped to `[AppDefaults.searchMaxResultsMin, AppDefaults.searchMaxResultsMax]`
     /// on assignment so the persisted value can never violate the UI bounds.
     var searchMaxResults: Int {
-        didSet {
-            let clamped = min(max(searchMaxResults, AppDefaults.searchMaxResultsMin), AppDefaults.searchMaxResultsMax)
-            if clamped != searchMaxResults {
-                searchMaxResults = clamped
-                return
-            }
-            storage.set(searchMaxResults, forKey: Keys.searchMaxResults)
-        }
+        didSet { persistClamped(\.searchMaxResults, in: AppDefaults.searchMaxResultsMin...AppDefaults.searchMaxResultsMax, forKey: Keys.searchMaxResults) }
     }
 
     /// Default number of source lines to include before each `search` match
     /// when the LLM omits `context_before`. Clamped to
     /// `[AppDefaults.searchContextMin, AppDefaults.searchContextMax]`.
     var searchContextBefore: Int {
-        didSet {
-            let clamped = min(max(searchContextBefore, AppDefaults.searchContextMin), AppDefaults.searchContextMax)
-            if clamped != searchContextBefore {
-                searchContextBefore = clamped
-                return
-            }
-            storage.set(searchContextBefore, forKey: Keys.searchContextBefore)
-        }
+        didSet { persistClamped(\.searchContextBefore, in: AppDefaults.searchContextMin...AppDefaults.searchContextMax, forKey: Keys.searchContextBefore) }
     }
 
     /// Default number of source lines to include after each `search` match
     /// when the LLM omits `context_after`. Clamped to
     /// `[AppDefaults.searchContextMin, AppDefaults.searchContextMax]`.
     var searchContextAfter: Int {
-        didSet {
-            let clamped = min(max(searchContextAfter, AppDefaults.searchContextMin), AppDefaults.searchContextMax)
-            if clamped != searchContextAfter {
-                searchContextAfter = clamped
-                return
-            }
-            storage.set(searchContextAfter, forKey: Keys.searchContextAfter)
-        }
+        didSet { persistClamped(\.searchContextAfter, in: AppDefaults.searchContextMin...AppDefaults.searchContextMax, forKey: Keys.searchContextAfter) }
     }
 
     // MARK: - Dictation
@@ -1371,9 +1336,7 @@ final class StoreConfiguration {
     /// on load (see `init`) so legacy hyphenated entries (`ru-RU`) and
     /// canonical underscored entries (`ru_RU`) compare equal.
     var dictationLocaleIdentifiers: [String] {
-        didSet {
-            storage.set(dictationLocaleIdentifiers, forKey: Keys.dictationLocales)
-        }
+        didSet { persistStored(dictationLocaleIdentifiers, forKey: Keys.dictationLocales) }
     }
 
     // MARK: - External Agents (§6, §7.1)
@@ -1389,14 +1352,22 @@ final class StoreConfiguration {
     /// gave is theirs until they reset all settings.
     var acknowledgedBetaFeatures: Set<String> {
         didSet {
-            guard acknowledgedBetaFeatures != oldValue else { return }
-            // Empty REMOVES rather than storing `[]`: retiring the last beta feature should
-            // leave no key behind, and a reset must not re-create one it just deleted.
-            if acknowledgedBetaFeatures.isEmpty {
-                storage.removeObject(forKey: Keys.acknowledgedBetaFeatures)
-            } else {
-                storage.set(Array(acknowledgedBetaFeatures).sorted(), forKey: Keys.acknowledgedBetaFeatures)
-            }
+            persistSortedSetOrRemove(
+                acknowledgedBetaFeatures,
+                oldValue: oldValue,
+                forKey: Keys.acknowledgedBetaFeatures
+            )
+        }
+    }
+
+    private func persistSortedSetOrRemove(_ values: Set<String>, oldValue: Set<String>, forKey key: String) {
+        guard values != oldValue else { return }
+        // Empty REMOVES rather than storing `[]`: retiring the last beta feature should
+        // leave no key behind, and a reset must not re-create one it just deleted.
+        if values.isEmpty {
+            storage.removeObject(forKey: key)
+        } else {
+            storage.set(Array(values).sorted(), forKey: key)
         }
     }
 
@@ -1421,17 +1392,19 @@ final class StoreConfiguration {
     /// Loopback TCP port for the hosted External Agents MCP server (`1024...65535`, default
     /// `47321`).
     var externalAgentsPort: Int {
-        didSet {
-            let clamped = min(max(externalAgentsPort, AppDefaults.externalAgentsPortMin), AppDefaults.externalAgentsPortMax)
-            if clamped != externalAgentsPort {
-                externalAgentsPort = clamped
-                return
-            }
-            guard externalAgentsPort != oldValue else { return }
-            storage.set(externalAgentsPort, forKey: Keys.externalAgentsPort)
-            MCPEndpointPolicy.setConfiguredHostedServerPort(UInt16(externalAgentsPort))
-            onExternalAgentsSettingsChanged?()
+        didSet { applyExternalAgentsPortChange(oldValue: oldValue) }
+    }
+
+    private func applyExternalAgentsPortChange(oldValue: Int) {
+        let clamped = min(max(externalAgentsPort, AppDefaults.externalAgentsPortMin), AppDefaults.externalAgentsPortMax)
+        if clamped != externalAgentsPort {
+            externalAgentsPort = clamped
+            return
         }
+        guard externalAgentsPort != oldValue else { return }
+        storage.set(externalAgentsPort, forKey: Keys.externalAgentsPort)
+        MCPEndpointPolicy.setConfiguredHostedServerPort(UInt16(externalAgentsPort))
+        onExternalAgentsSettingsChanged?()
     }
 
     /// The provider of a fresh install, of a reset, and of a stored provider this build does not
@@ -1538,46 +1511,18 @@ final class StoreConfiguration {
         self.lastAppUpdateCheckAt = storage.object(forKey: Keys.lastAppUpdateCheckAt) as? Date
         let rawSkippedTags = (storage.object(forKey: Keys.skippedAppUpdateTags) as? [String]) ?? []
         self.skippedAppUpdateTags = Set(rawSkippedTags)
-        if let data = storage.data(forKey: Keys.cachedAppUpdateRelease),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(AppUpdateChecker.Release.self, from: data)
-        {
-            self.cachedAppUpdateRelease = decoded
+        if let cachedRelease = Self.decodeStoredJSON(
+            AppUpdateChecker.Release.self, forKey: Keys.cachedAppUpdateRelease, from: storage) {
+            self.cachedAppUpdateRelease = cachedRelease
         } else {
             self.cachedAppUpdateRelease = nil
         }
         self.appUpdateCheckInterval = storage.string(forKey: Keys.appUpdateCheckInterval)
             .flatMap(AppUpdateCheckInterval.init(rawValue:)) ?? .daily
-        // Normalize-and-dedupe on load.
-        //
-        // On macOS 26, Foundation's plain `Locale.identifier` PRESERVES the
-        // input form — both `"ru-RU"` and `"ru_RU"` round-trip unchanged.
-        // The only way to actually canonicalize is `.identifier(.bcp47)`,
-        // which always emits hyphenated form (`ru-RU`).
-        //
-        // Without this, a legacy `["en_US","ru_RU"]` can't be matched against
-        // a `model.id == "en-US"` row id on macOS 26 — the English row shows
-        // unchecked while the engine still receives the `en_US` entry from
-        // the provider. Worse, toggling Russian appends `ru-RU` next to the
-        // legacy `ru_RU`, accumulating duplicate slots across launches.
-        let storedDictationLocales = (storage.object(forKey: Keys.dictationLocales) as? [String]) ?? []
-        var seenDictationLocales: Set<String> = []
-        let normalizedDictationLocales = storedDictationLocales
-            .map { Locale(identifier: $0).identifier(.bcp47) }
-            .filter { seenDictationLocales.insert($0).inserted }
-        self.dictationLocaleIdentifiers = normalizedDictationLocales
-        if storedDictationLocales != normalizedDictationLocales {
-            storage.set(normalizedDictationLocales, forKey: Keys.dictationLocales)
-        }
+        self.dictationLocaleIdentifiers = Self.loadNormalizedDictationLocales(from: storage)
         self.exploratorySearchEnabled = storage.bool(forKey: Keys.exploratorySearchEnabled)
-        if let data = storage.data(forKey: Keys.exploratorySearchEmbeddingConfig),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(EmbeddingConfig.self, from: data) {
-            self.exploratorySearchEmbeddingConfig = decoded
-        } else {
-            self.exploratorySearchEmbeddingConfig = nil
-        }
-        // Defaults tuned from the plan. Kept as `Double` (`UserDefaults` has
-        // first-class `double(forKey:)`) but applied as `Float` at the vector
-        // site — Accelerate and nomic both use Float32.
+        self.exploratorySearchEmbeddingConfig = Self.decodeStoredJSON(
+            EmbeddingConfig.self, forKey: Keys.exploratorySearchEmbeddingConfig, from: storage)
         self.exploratorySearchPerTokenThreshold =
             (storage.object(forKey: Keys.exploratorySearchPerTokenThreshold) as? Double) ?? 0.75
         self.exploratorySearchPhraseThreshold =
@@ -1591,9 +1536,6 @@ final class StoreConfiguration {
         self.searchContextBefore = min(max(storedSearchContextBefore, AppDefaults.searchContextMin), AppDefaults.searchContextMax)
         let storedSearchContextAfter = (storage.object(forKey: Keys.searchContextAfter) as? Int) ?? AppDefaults.searchContextAfter
         self.searchContextAfter = min(max(storedSearchContextAfter, AppDefaults.searchContextMin), AppDefaults.searchContextMax)
-        // `object(forKey:) as? String` (not `string(forKey:)`) — distinguishes
-        // "key absent" (default applies) from "stored empty string" (cleared
-        // by user, must persist).
         self.globalContext = (storage.object(forKey: Keys.globalContext) as? String)
             ?? AppDefaults.globalContext
         let storedSearchIndexWatcherDebounce = (storage.object(forKey: Keys.searchIndexWatcherDebounceSeconds) as? Double)
@@ -1611,37 +1553,13 @@ final class StoreConfiguration {
         self.bashAllowRules = (storage.object(forKey: Keys.bashAllowRules) as? [String]) ?? []
         self.bashAskRules = (storage.object(forKey: Keys.bashAskRules) as? [String]) ?? []
         self.bashDenyRules = (storage.object(forKey: Keys.bashDenyRules) as? [String]) ?? []
-        // sandbox defaults ON — `object(forKey:) as? Bool` distinguishes "absent"
-        // (apply default true) from a stored `false`.
         self.bashSandboxEnabled = (storage.object(forKey: Keys.bashSandboxEnabled) as? Bool)
             ?? BashConstants.defaultSandboxEnabled
-        if let data = storage.data(forKey: Keys.bashSandboxPermissions),
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(BashSandboxPermissions.self, from: data) {
-            self.bashSandboxPermissions = decoded
-        } else {
-            self.bashSandboxPermissions = BashSandboxPermissions()
-        }
+        self.bashSandboxPermissions = Self.decodeStoredJSON(
+            BashSandboxPermissions.self, forKey: Keys.bashSandboxPermissions, from: storage)
+            ?? BashSandboxPermissions()
         self.bashAllowUnsandboxedFallback = storage.bool(forKey: Keys.bashAllowUnsandboxedFallback)
-        // One-shot migration of the legacy plain `bashJudgeModel` string into the
-        // override struct. Shipped 2026-06-27; carried no date until 2026-09-05, which
-        // is why the scan that guards dated obligations could not see it (DEBTS.md D-32).
-        // TODO(2026-Q4): remove once all live installs have migrated.
-        if let decoded = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.bashJudgeOverride, from: storage)) {
-            self.bashJudgeLLMOverride = decoded
-        } else if let legacyModel = storage.string(forKey: Keys.bashJudgeModel),
-                  !legacyModel.trimmingCharacters(in: .whitespaces).isEmpty {
-            let migrated = LLMOverride(modelName: legacyModel)
-            self.bashJudgeLLMOverride = migrated
-            // Write through ONCE and drop the legacy key (didSet doesn't fire during
-            // init) — without this the migration re-runs every launch and could
-            // resurrect an override the user later cleared.
-            if let data = try? JSONCoderFactory.makePersistenceEncoder().encode(migrated) {
-                storage.set(data, forKey: Keys.bashJudgeLLMOverride)
-            }
-            storage.removeObject(forKey: Keys.bashJudgeModel)
-        } else {
-            self.bashJudgeLLMOverride = nil
-        }
+        self.bashJudgeLLMOverride = Self.loadBashJudgeOverride(from: storage)
         self.computerUseMode = storage.string(forKey: Keys.computerUseMode)
             .flatMap(ComputerUseMode.init(rawValue:)) ?? ComputerUseConstants.defaultMode
         self.computerUseJudgeEnabled = (storage.object(forKey: Keys.computerUseJudgeEnabled) as? Bool)
@@ -1656,28 +1574,73 @@ final class StoreConfiguration {
         self.computerUseJudgeLLMOverride = Self.loadOverride(
             OlderReleaseSlotStorage.read(Slots.computerUseJudgeOverride, from: storage))
         self.mcpJudgeLLMOverride = Self.loadOverride(OlderReleaseSlotStorage.read(Slots.mcpJudgeOverride, from: storage))
-        if let rawPolicy = storage.object(forKey: Keys.macOSIntegrationsPolicy) as? Data,
-           let decoded = try? JSONCoderFactory.makeDateDecoder().decode(MacOSIntegrationPolicy.self, from: rawPolicy) {
-            self.macOSIntegrationsPolicy = decoded.withoutJudgeOverride()
-        } else {
-            self.macOSIntegrationsPolicy = .default
-        }
+        self.macOSIntegrationsPolicy = Self.decodeStoredJSON(
+            MacOSIntegrationPolicy.self, forKey: Keys.macOSIntegrationsPolicy, from: storage)?
+            .withoutJudgeOverride() ?? .default
         self.macOSJudgeLLMOverride = Self.loadOverride(
             OlderReleaseSlotStorage.read(Slots.macOSJudgeOverride, from: storage))
         self.acknowledgedBetaFeatures = Set(
             (storage.object(forKey: Keys.acknowledgedBetaFeatures) as? [String]) ?? [])
         self.externalAgentsEnabled = (storage.object(forKey: Keys.externalAgentsEnabled) as? Bool)
             ?? AppDefaults.externalAgentsEnabled
+        self.externalAgentsPort = Self.loadExternalAgentsPort(from: storage)
+    }
+
+    private static func decodeStoredJSON<Value: Decodable>(
+        _ type: Value.Type,
+        forKey key: String,
+        from storage: any ConfigurationStorage
+    ) -> Value? {
+        guard let data = storage.data(forKey: key) else { return nil }
+        return try? JSONCoderFactory.makeDateDecoder().decode(type, from: data)
+    }
+
+    private static func loadNormalizedDictationLocales(
+        from storage: any ConfigurationStorage
+    ) -> [String] {
+        let storedDictationLocales = (storage.object(forKey: Keys.dictationLocales) as? [String]) ?? []
+        var seenDictationLocales: Set<String> = []
+        let normalizedDictationLocales = storedDictationLocales
+            .map { Locale(identifier: $0).identifier(.bcp47) }
+            .filter { seenDictationLocales.insert($0).inserted }
+        if storedDictationLocales != normalizedDictationLocales {
+            storage.set(normalizedDictationLocales, forKey: Keys.dictationLocales)
+        }
+        return normalizedDictationLocales
+    }
+
+    // TODO(2026-Q4): remove legacy plain bashJudgeModel migration once all live installs have migrated.
+    private static func loadBashJudgeOverride(
+        from storage: any ConfigurationStorage
+    ) -> LLMOverride? {
+        if let decoded = loadOverride(OlderReleaseSlotStorage.read(Slots.bashJudgeOverride, from: storage)) {
+            return decoded
+        }
+        guard let legacyModel = storage.string(forKey: Keys.bashJudgeModel),
+              !legacyModel.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return nil
+        }
+        let migrated = LLMOverride(modelName: legacyModel)
+        if let data = try? JSONCoderFactory.makePersistenceEncoder().encode(migrated) {
+            storage.set(data, forKey: Keys.bashJudgeLLMOverride)
+        }
+        storage.removeObject(forKey: Keys.bashJudgeModel)
+        return migrated
+    }
+
+    private static func loadExternalAgentsPort(
+        from storage: any ConfigurationStorage
+    ) -> Int {
         let explicitStoredPort = storage.object(forKey: Keys.externalAgentsPort) as? Int
         let rawExternalAgentsPort = explicitStoredPort ?? AppDefaults.externalAgentsPort
         let clampedExternalAgentsPort = min(
             max(rawExternalAgentsPort, AppDefaults.externalAgentsPortMin),
             AppDefaults.externalAgentsPortMax
         )
-        self.externalAgentsPort = clampedExternalAgentsPort
         if explicitStoredPort != nil {
             MCPEndpointPolicy.setConfiguredHostedServerPort(UInt16(clampedExternalAgentsPort))
         }
+        return clampedExternalAgentsPort
     }
 
     // MARK: - Migration

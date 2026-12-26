@@ -451,19 +451,19 @@ private extension Colors {
 // periphery:ignore - used in #Preview macros (color catalog)
 private struct ColorsCatalogPreview: View {
     private let columns = [
-        GridItem(.adaptive(minimum: 92, maximum: 120), spacing: Spacing.s)
+        GridItem(.adaptive(minimum: 92, maximum: 120), spacing: Spacing.small)
     ]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
                 ForEach(Colors.previewSections) { section in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(section.title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
 
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: Spacing.s) {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: Spacing.small) {
                             ForEach(section.items) { item in
                                 ColorPreviewCard(item: item)
                             }
@@ -471,7 +471,7 @@ private struct ColorsCatalogPreview: View {
                     }
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .frame(width: 860, height: 680)
         .background(Colors.surfaceBackground)

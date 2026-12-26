@@ -312,17 +312,26 @@ nonisolated enum JSONRPCCodec {
         }
         let isErrorReply = frame["method"] == nil && frame["error"] != nil
         let id = try decodeID(frame["id"], fallback: isErrorReply ? errorFallbackID : nil)
-
         if let method = frame["method"]?.stringValue {
-            let params = frame["params"]
-            if let id {
-                return .request(JSONRPCRequest(id: id, method: method, params: params))
-            }
-            return .notification(JSONRPCNotification(method: method, params: params))
+            return decodeMethodCall(id: id, method: method, params: frame["params"])
         }
         guard frame["method"] == nil else { throw JSONRPCCodecError.malformed("method is not a string") }
         guard let id else { throw JSONRPCCodecError.missingMethod }
+        return try decodeResponse(id: id, frame: frame)
+    }
 
+    private static func decodeMethodCall(
+        id: JSONRPCID?, method: String, params: JSONValue?
+    ) -> JSONRPCIncoming {
+        if let id {
+            return .request(JSONRPCRequest(id: id, method: method, params: params))
+        }
+        return .notification(JSONRPCNotification(method: method, params: params))
+    }
+
+    private static func decodeResponse(
+        id: JSONRPCID, frame: [String: JSONValue]
+    ) throws(JSONRPCCodecError) -> JSONRPCIncoming {
         if let errorValue = frame["error"] {
             guard case .object(let payload) = errorValue,
                   let code = payload["code"]?.intValue,

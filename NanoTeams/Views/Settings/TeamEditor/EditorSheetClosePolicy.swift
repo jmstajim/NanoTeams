@@ -31,7 +31,7 @@ struct EditorSheetSaveErrorBanner: View {
     let message: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
             Text(message)
                 .font(Typography.captionSemibold)
@@ -40,7 +40,7 @@ struct EditorSheetSaveErrorBanner: View {
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.errorTint)
         .overlay(

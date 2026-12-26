@@ -9,7 +9,7 @@ struct LLMProviderOverridePicker: View {
     @Binding var selection: LLMProvider?
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Text("Provider")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)

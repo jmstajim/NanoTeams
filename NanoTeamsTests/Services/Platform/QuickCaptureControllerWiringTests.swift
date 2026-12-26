@@ -37,6 +37,7 @@ final class QuickCaptureControllerWiringTests: XCTestCase {
         dictation = DictationService()
         sut.store = store
         sut.dictation = dictation
+        sut.panelContentBuilder = QuickCapturePanelContentFactory.makeContentView
     }
 
     override func setUp() async throws {
@@ -62,6 +63,7 @@ final class QuickCaptureControllerWiringTests: XCTestCase {
         sut._testPanel?._testLastShowExpectsFocusableField = nil
         sut.store = nil
         sut.dictation = nil
+        sut.panelContentBuilder = nil
         store = nil
         dictation = nil
         sut = nil

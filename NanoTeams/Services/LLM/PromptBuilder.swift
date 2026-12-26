@@ -112,226 +112,162 @@ nonisolated struct PromptBuilder {
         context: Context,
         tools: [ToolSchema]
     ) -> [ChatMessage] {
+        var messages: [ChatMessage] = [
+            ChatMessage(role: .system, content: buildSystemPrompt(context: context, tools: tools))
+        ]
+        appendSupervisorTaskTurn(context: context, into: &messages)
+        let requiredArtifacts = appendRequiredArtifactsTurn(context: context, into: &messages)
+        appendPipelineContextTurn(context: context, excluding: requiredArtifacts, into: &messages)
+        appendSupervisorQATurn(context: context, into: &messages)
+        appendStepHistoryTurns(context.step, into: &messages)
+        appendClosingTurn(step: context.step, into: &messages)
+        return messages
+    }
+
+    private static func buildSystemPrompt(context: Context, tools: [ToolSchema]) -> String {
         let step = context.step
-        let run = context.run
-        let stepIndex = context.stepIndex
-        let toolNames = tools.map { $0.name }.sorted()
-        let toolList = renderToolListPlaceholder(toolNames: toolNames)
-
-        // Build role guidance
-        let roleGuidance = rolePrompt(for: step.role, roleDefinition: context.roleDefinition)
-
-        // Build team roles line and context
-        let teamRolesLine = buildTeamRolesLine(team: context.activeTeam, run: run)
-        let teamDescriptionLine = buildTeamDescriptionLine(team: context.activeTeam)
-        let positionContext = buildPositionContext(roleDefinition: context.roleDefinition, team: context.activeTeam)
-
-        // Build artifact instructions
-        let (expectedArtifactsLine, artifactInstructionsBlock) = buildArtifactInstructions(
-            step: step,
-            teamArtifacts: context.activeTeam?.artifacts ?? []
-        )
-
-        // Build conversation-mechanics guidance. The resource-tracking sentence is
-        // only emitted when the role can actually produce tagged tool results —
-        // gated on the tag store's own set, not on file-read tools alone, so a
-        // bash- or git-only role still gets the legend for the tags it will see.
+        let toolNames = tools.map(\.name).sorted()
         let toolNameSet = Set(toolNames)
-        let hasTagProducingTools = !toolNameSet.isDisjoint(with: MemoryTagStore.tagProducingTools)
-        let conversationMechanics = buildConversationMechanicsGuidance(hasTagProducingTools: hasTagProducingTools)
-
-        // Resolve system prompt from team template
+        let conversationMechanics = buildConversationMechanicsGuidance(
+            hasTagProducingTools: !toolNameSet.isDisjoint(with: MemoryTagStore.tagProducingTools))
+        let (expectedArtifactsLine, artifactInstructionsBlock) = buildArtifactInstructions(
+            step: step, teamArtifacts: context.activeTeam?.artifacts ?? [])
         let template = context.activeTeam?.systemPromptTemplate ?? SystemTemplates.genericTemplate
         let workFolderContext = buildWorkFolderContextMessage(
             workFolder: context.workFolder,
             agentInstructions: context.agentInstructions,
-            toolNames: toolNameSet
-        ) ?? ""
-        let placeholders: [String: String] = [
+            toolNames: toolNameSet) ?? ""
+        let placeholders = systemPlaceholders(
+            context: context,
+            tools: tools,
+            toolNames: toolNames,
+            toolNameSet: toolNameSet,
+            conversationMechanics: conversationMechanics,
+            expectedArtifactsLine: expectedArtifactsLine,
+            artifactInstructionsBlock: artifactInstructionsBlock,
+            workFolderContext: workFolderContext)
+        return TemplateResolver.resolveSystemPrompt(
+            template,
+            placeholders: placeholders,
+            globalContext: context.globalContext,
+            roleSkills: placeholders["roleSkills"] ?? "")
+    }
+
+    private static func systemPlaceholders(
+        context: Context,
+        tools: [ToolSchema],
+        toolNames: [String],
+        toolNameSet: Set<String>,
+        conversationMechanics: String,
+        expectedArtifactsLine: String,
+        artifactInstructionsBlock: String,
+        workFolderContext: String
+    ) -> [String: String] {
+        let step = context.step
+        let toolCallingBlock = Self.formatToolCallingBlock(tools: tools, mode: context.toolCallingMode)
+        return [
             "roleName": context.roleDefinition?.name ?? step.role.displayName,
             "teamName": context.activeTeam?.name ?? "(unknown team)",
-            "teamDescription": teamDescriptionLine,
-            "teamRoles": teamRolesLine,
-            // `{stepInfo}` retired from the built-in templates (2026-07): the
-            // "step N of M" counter sat in the cache-critical FIRST line while
-            // `run.steps.count` grows lazily as parallel roles start — a
-            // mid-step stateless rebuild re-rendered line 1 with a different M
-            // (kills the KV prefix, and "step 2 of 3" was simply wrong for a
-            // run that ends up with 8 steps). `{positionContext}` carries the
-            // real position semantics (Receives/Feeds into). The chip resolves
-            // empty for user templates that still carry it.
+            "teamDescription": buildTeamDescriptionLine(team: context.activeTeam),
+            "teamRoles": buildTeamRolesLine(team: context.activeTeam, run: context.run),
             "stepInfo": "",
-            "positionContext": positionContext,
-            "roleGuidance": roleGuidance,
+            "positionContext": buildPositionContext(roleDefinition: context.roleDefinition, team: context.activeTeam),
+            "roleGuidance": rolePrompt(for: step.role, roleDefinition: context.roleDefinition),
             "conversationMechanics": conversationMechanics,
-            // Backwards-compat alias for stored team templates created before the
-            // 2026-05 rename. Stored teams.json files round-trip user-edited
-            // `systemPromptTemplate` text — renaming the placeholder without an
-            // alias would leave a literal `{contextAwareness}` token in the
-            // rendered prompt of every pre-existing team.
             "contextAwareness": conversationMechanics,
             "workFolderContext": workFolderContext,
-            "toolList": toolList,
+            "toolList": renderToolListPlaceholder(toolNames: toolNames),
             "expectedArtifacts": expectedArtifactsLine,
             "artifactInstructions": artifactInstructionsBlock,
-            // `## Final reminder`'s ending sentence, per role: a producing role ends on
-            // `create_artifact`, an advisory one on its `ask_supervisor` reply, and an
-            // advisory role whose team runs Ask Supervisor = Off has no tool to end on.
             "stepEnding": SystemTemplates.stepEnding(
                 producing: context.roleDefinition?.producesArtifacts ?? !step.expectedArtifacts.isEmpty,
                 canAskSupervisor: toolNameSet.contains(ToolNames.askSupervisor)),
             "globalContext": formatGlobalContext(context.globalContext),
             "roleSkills": formatRoleSkills(context.attachedSkills),
-            // Merged tool block: when role has tools → Harmony format spec + per-tool
-            // entries; when role has none → "no tools" notice. One section in the
-            // template covers both cases, so the `## Tool Calling` header is never
-            // orphan-stripped and the editor's `{toolCalling}` chip always ships
-            // meaningful content.
-            "toolCalling": Self.formatToolCallingBlock(tools: tools, mode: context.toolCallingMode),
-            // Backwards-compat alias for stored templates created before the
-            // 2026-05 rename (was `{toolCallingBlock}`).
-            "toolCallingBlock": Self.formatToolCallingBlock(tools: tools, mode: context.toolCallingMode),
+            "toolCalling": toolCallingBlock,
+            "toolCallingBlock": toolCallingBlock,
         ]
+    }
 
-        let system = TemplateResolver.resolveSystemPrompt(
-            template,
-            placeholders: placeholders,
-            globalContext: context.globalContext,
-            // Chip-less fallback for custom teams — see `resolveSystemPrompt`.
-            // Same value the `{roleSkills}` placeholder carries, so opting in or
-            // out of the chip ships the same section.
-            roleSkills: placeholders["roleSkills"] ?? ""
-        )
-
-        // Tool schemas are sent via the API request — no need to duplicate in system prompt
-
-        var messages: [ChatMessage] = [
-            ChatMessage(role: .system, content: system)
-        ]
-
-        // 1. Supervisor Task FIRST. The Autovisor renders it as "Supervisor
-        //    Goal" — its brief IS its goal (kept in sync with settings.autovisorGoal).
+    private static func appendSupervisorTaskTurn(context: Context, into messages: inout [ChatMessage]) {
         let isAutovisor = context.activeTeam?.templateID == AutovisorConstants.teamTemplateID
-        let supervisorHeader = isAutovisor ? "Supervisor Goal" : "Supervisor Task"
-        if let supervisorTaskSection = buildSupervisorTaskSection(task: context.task, header: supervisorHeader) {
-            let userContent: String
-            if isAutovisor, let now = context.autovisorCurrentDate {
-                userContent = AutovisorClockContext.prepending(
-                    to: supervisorTaskSection,
-                    now: now,
-                    timeZone: context.autovisorTimeZone
-                )
-            } else {
-                userContent = supervisorTaskSection
-            }
-            messages.append(ChatMessage(role: .user, content: userContent))
+        let header = isAutovisor ? "Supervisor Goal" : "Supervisor Task"
+        if let section = buildSupervisorTaskSection(task: context.task, header: header) {
+            let content = isAutovisor
+                ? context.autovisorCurrentDate.map {
+                    AutovisorClockContext.prepending(to: section, now: $0, timeZone: context.autovisorTimeZone)
+                } ?? section
+                : section
+            messages.append(ChatMessage(role: .user, content: content))
         } else if isAutovisor, let now = context.autovisorCurrentDate {
             messages.append(ChatMessage(
                 role: .user,
-                content: AutovisorClockContext.prepending(to: "", now: now, timeZone: context.autovisorTimeZone)
-            ))
+                content: AutovisorClockContext.prepending(to: "", now: now, timeZone: context.autovisorTimeZone)))
         }
+    }
 
-        // 2. Required Artifacts (based on role dependencies, with full content)
-        let requiredNames = getRequiredArtifactNames(
-            role: step.role,
-            team: context.activeTeam
-        )
+    private static func appendRequiredArtifactsTurn(
+        context: Context, into messages: inout [ChatMessage]
+    ) -> [Artifact] {
+        let requiredNames = getRequiredArtifactNames(role: context.step.role, team: context.activeTeam)
         let requiredArtifacts = findArtifactsMatchingNames(
-            names: requiredNames,
-            run: run,
-            upToStepIndex: stepIndex
-        )
-
+            names: requiredNames, run: context.run, upToStepIndex: context.stepIndex)
         if !requiredArtifacts.isEmpty,
-           let requiredSection = buildRequiredArtifactsSection(
-               artifacts: requiredArtifacts,
-               artifactReader: context.artifactReader
-           )
+           let section = buildRequiredArtifactsSection(
+               artifacts: requiredArtifacts, artifactReader: context.artifactReader)
         {
-            messages.append(ChatMessage(role: .user, content: requiredSection))
+            messages.append(ChatMessage(role: .user, content: section))
         }
+        return requiredArtifacts
+    }
 
-        // Work folder context is now in the system prompt (see `{workFolderContext}`
-        // placeholder) so it persists in the stateful response chain instead of
-        // being re-broadcast to every role as a user message.
-
-        // 4. Pipeline context from prior steps (excluding already-shown required artifacts,
-        //    and skipping in-progress parallel branches that aren't dependencies for this role).
-        if stepIndex > 0 {
-            let excludeNames = Set(requiredArtifacts.map { $0.name })
-            let pipelineContext = buildPipelineContext(
-                run: run,
-                upToStepIndex: stepIndex,
-                artifactReader: context.artifactReader,
-                excludeArtifactNames: excludeNames,
-                requiredArtifactNames: excludeNames
-            )
-            if !pipelineContext.isEmpty {
-                messages.append(ChatMessage(role: .user, content: pipelineContext))
-            }
+    private static func appendPipelineContextTurn(
+        context: Context, excluding requiredArtifacts: [Artifact], into messages: inout [ChatMessage]
+    ) {
+        guard context.stepIndex > 0 else { return }
+        let excludeNames = Set(requiredArtifacts.map(\.name))
+        let pipelineContext = buildPipelineContext(
+            run: context.run, upToStepIndex: context.stepIndex,
+            artifactReader: context.artifactReader,
+            excludeArtifactNames: excludeNames, requiredArtifactNames: excludeNames)
+        if !pipelineContext.isEmpty {
+            messages.append(ChatMessage(role: .user, content: pipelineContext))
         }
+    }
 
-        // 5. Supervisor Q/A context — replay the ask as the SAME Harmony envelope
-        // the `## Tool Calling` block teaches. The conversation acts as few-shot:
-        // the pre-fix plain-text `ask_supervisor: <question>` replay taught a
-        // format `HarmonyToolCallParser` cannot see, and small models imitate the
-        // most recent call shape (Sclar2024/Lu2022 — format drift teaches drift).
-        let hasAnsweredSupervisorQuestion =
-            (step.supervisorQuestion?.isEmpty == false)
-                && (step.effectiveSupervisorAnswer?.isEmpty == false)
-        if hasAnsweredSupervisorQuestion,
-           let question = step.supervisorQuestion,
-           let answer = step.effectiveSupervisorAnswer {
-            if context.toolCallingMode == .native {
-                messages.append(contentsOf: replayedNativeAskSupervisorMessages(question: question, answer: answer))
-            } else {
-                messages.append(ChatMessage(
-                    role: .assistant,
-                    content: replayedAskSupervisorEnvelope(question: question)))
-                // The marker says a Supervisor spoke. When what unparked the step was the app's
-                // `[ Ask as form ]` directive, nobody did — and the live wire sends that text
-                // bare, inside the ask's tool-result envelope (`+StepLifecycle`), so attaching a
-                // marker here would also make the rebuilt prompt disagree with the one the model
-                // already saw. The text itself stays: the role has to know it was sent back.
-                let prefix = step.lastSupervisorAskResolution == .questionnaireRequest
-                    ? "" : MessageSourceContext.supervisorAnswerPrefix
-                messages.append(ChatMessage(role: .user, content: "\(prefix)\(answer)"))
-            }
-        } else if let question = step.supervisorQuestion, !question.isEmpty {
-            messages.append(ChatMessage(
-                role: .user,
-                content: "Supervisor question (pending): \(question)"))
+    private static func appendSupervisorQATurn(context: Context, into messages: inout [ChatMessage]) {
+        let step = context.step
+        guard let question = step.supervisorQuestion, !question.isEmpty else { return }
+        guard let answer = step.effectiveSupervisorAnswer, !answer.isEmpty else {
+            messages.append(ChatMessage(role: .user, content: "Supervisor question (pending): \(question)"))
+            return
         }
+        if context.toolCallingMode == .native {
+            messages.append(contentsOf: replayedNativeAskSupervisorMessages(question: question, answer: answer))
+            return
+        }
+        messages.append(ChatMessage(role: .assistant, content: replayedAskSupervisorEnvelope(question: question)))
+        let prefix = step.lastSupervisorAskResolution == .questionnaireRequest
+            ? "" : MessageSourceContext.supervisorAnswerPrefix
+        messages.append(ChatMessage(role: .user, content: "\(prefix)\(answer)"))
+    }
 
-        // 6. Step messages as conversation history.
+    private static func appendStepHistoryTurns(_ step: StepExecution, into messages: inout [ChatMessage]) {
         for message in chronologicallyOrdered(step.messages) {
-            let messageRole = (message.role == .supervisor) ? "user" : "assistant"
-            messages.append(ChatMessage(role: MessageRole(rawValue: messageRole) ?? .user, content: message.content))
+            let role: MessageRole = (message.role == .supervisor) ? .user : .assistant
+            messages.append(ChatMessage(role: role, content: message.content))
         }
+    }
 
-        // 7. Closing turn — restate the deliverable contract at the TRUE end of
-        // the context [Liu2024]: on artifact-heavy steps the system prompt's
-        // `## Final reminder` ends up buried under tens of KB of injected
-        // artifacts, and the mid-context slot is the worst recall zone. The
-        // restatement is wire-only (never persisted) and sits in the variant
-        // tail, so it costs nothing in prefix-cache stability.
-        let expectedForContract = step.expectedArtifacts
+    private static func appendClosingTurn(step: StepExecution, into messages: inout [ChatMessage]) {
         var closing = messages.count == 1 ? "Start the step." : ""
-        if !expectedForContract.isEmpty, step.revisionComment == nil {
-            let quoted = expectedForContract.map { "\"\($0)\"" }.joined(separator: ", ")
-            closing += (closing.isEmpty ? "" : " ")
-                + "Submit via create_artifact when ready: \(quoted)."
+        if !step.expectedArtifacts.isEmpty, step.revisionComment == nil {
+            let quoted = step.expectedArtifacts.map { "\"\($0)\"" }.joined(separator: ", ")
+            closing += (closing.isEmpty ? "" : " ") + "Submit via create_artifact when ready: \(quoted)."
         }
         if !closing.isEmpty {
             messages.append(ChatMessage(role: .user, content: closing))
         }
-
-        // Note: the planning phase is applied in `runOneLLMToolIteration` via
-        // `applyPlanningPhase` — it appends a brief to the WIRE and never touches
-        // this composed prompt.
-
-        return messages
     }
 
     // MARK: - Private Helpers

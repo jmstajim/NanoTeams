@@ -118,16 +118,16 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
     private func signatures(_ items: [ActivityFeedBuilder.TaggedItem]) -> [String] {
         items.map { tagged in
             switch tagged.item {
-            case .llmMessage(let msg, _, _, _):
-                return "msg:\(msg.content)"
+            case .llmMessage(let message, _, _, _):
+                return "msg:\(message.content)"
             case .toolCall(let call, _, _, _):
                 return "tool:\(call.name):\(call.argumentsJSON)"
             case .artifact(let artifact, _, _, _):
                 return "art:\(artifact.name)"
-            case .meetingMessage(let msg, _, _):
-                return "meet:\(msg.content)"
-            case .changeRequest(let req, _, _):
-                return "cr:\(req.changes)"
+            case .meetingMessage(let message, _, _):
+                return "meet:\(message.content)"
+            case .changeRequest(let request, _, _):
+                return "cr:\(request.changes)"
             case .notification(_, _, let type, _, _):
                 switch type {
                 case .supervisorInput(let q, _, _, _, _, _, _, _, _):
@@ -303,11 +303,11 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
         // Baseline: both notifications appear at their ANSWER timestamps, so they
         // sort after the corresponding answer message. The answered supervisor
         // `ask_supervisor` tool calls themselves are also in the timeline.
-        let q1NotifIdx = inMemory.firstIndex(of: "notif:input:Proceed?")
-        let q2NotifIdx = inMemory.firstIndex(of: "notif:input:Ready?")
-        XCTAssertNotNil(q1NotifIdx)
-        XCTAssertNotNil(q2NotifIdx)
-        if let a = q1NotifIdx, let b = q2NotifIdx {
+        let q1NotifIndex = inMemory.firstIndex(of: "notif:input:Proceed?")
+        let q2NotifIndex = inMemory.firstIndex(of: "notif:input:Ready?")
+        XCTAssertNotNil(q1NotifIndex)
+        XCTAssertNotNil(q2NotifIndex)
+        if let a = q1NotifIndex, let b = q2NotifIndex {
             XCTAssertLessThan(a, b, "Q1's notification must appear before Q2's in-memory")
         }
 
@@ -540,7 +540,7 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
             result: #"{"lines":10}"#,
             isError: false
         )
-        let msg = TeamMessage(
+        let message = TeamMessage(
             createdAt: t,
             role: .techLead,
             content: "Let's go",
@@ -553,18 +553,18 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
             topic: "Plan",
             initiatedBy: .productManager,
             participants: [.productManager, .techLead],
-            messages: [msg]
+            messages: [message]
         )
         let run = makeRun(steps: [], meetings: [meeting])
 
         let decodedRun = try encodeDecode(run)
-        let decodedMsg = decodedRun.meetings.first?.messages.first
-        XCTAssertNotNil(decodedMsg)
-        XCTAssertEqual(decodedMsg?.thinking, "weighing options")
-        XCTAssertEqual(decodedMsg?.messageType, .proposal)
-        XCTAssertEqual(decodedMsg?.toolSummaries?.count, 1)
-        XCTAssertEqual(decodedMsg?.toolSummaries?.first?.toolName, "read_file")
-        XCTAssertEqual(decodedMsg?.toolSummaries?.first?.arguments, #"{"path":"a.swift"}"#)
+        let decodedMessage = decodedRun.meetings.first?.messages.first
+        XCTAssertNotNil(decodedMessage)
+        XCTAssertEqual(decodedMessage?.thinking, "weighing options")
+        XCTAssertEqual(decodedMessage?.messageType, .proposal)
+        XCTAssertEqual(decodedMessage?.toolSummaries?.count, 1)
+        XCTAssertEqual(decodedMessage?.toolSummaries?.first?.toolName, "read_file")
+        XCTAssertEqual(decodedMessage?.toolSummaries?.first?.arguments, #"{"path":"a.swift"}"#)
     }
 
     // MARK: - 12. Real disk I/O via AtomicJSONStore
@@ -620,25 +620,25 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
         var expectedSignatures: [String] = []
 
         // 3 steps × 6 items each (2 msgs, 2 tool calls, 1 artifact, 1 msg)
-        for stepIdx in 0..<3 {
-            let role: Role = [.productManager, .techLead, .softwareEngineer][stepIdx]
-            var msgs: [LLMMessage] = []
+        for stepIndex in 0..<3 {
+            let role: Role = [.productManager, .techLead, .softwareEngineer][stepIndex]
+            var messages: [LLMMessage] = []
             var tools: [StepToolCall] = []
             var arts: [Artifact] = []
 
-            for itemIdx in 0..<6 {
+            for itemIndex in 0..<6 {
                 let t = MonotonicClock.shared.now()
-                switch itemIdx {
+                switch itemIndex {
                 case 0, 1, 5:
-                    let c = "s\(stepIdx)-m\(itemIdx)"
-                    msgs.append(makeMessage(content: c, at: t))
+                    let c = "s\(stepIndex)-m\(itemIndex)"
+                    messages.append(makeMessage(content: c, at: t))
                     expectedSignatures.append("msg:\(c)")
                 case 2, 3:
-                    let args = "{\"s\":\(stepIdx),\"i\":\(itemIdx)}"
+                    let args = "{\"s\":\(stepIndex),\"i\":\(itemIndex)}"
                     tools.append(makeToolCall(at: t, argumentsJSON: args))
                     expectedSignatures.append("tool:read_file:\(args)")
                 case 4:
-                    let n = "Art-s\(stepIdx)"
+                    let n = "Art-s\(stepIndex)"
                     arts.append(makeArtifact(name: n, at: t))
                     expectedSignatures.append("art:\(n)")
                 default: break
@@ -646,13 +646,13 @@ final class ActivityFeedPersistenceRoundTripTests: XCTestCase {
             }
 
             // Add one meeting message interleaved halfway through the second step
-            if stepIdx == 1 {
+            if stepIndex == 1 {
                 let tm = MonotonicClock.shared.now()
                 meetingMessages.append(TeamMessage(createdAt: tm, role: .techLead, content: "m-mid"))
                 expectedSignatures.append("meet:m-mid")
             }
 
-            steps.append(makeStep(role: role, messages: msgs, toolCalls: tools, artifacts: arts))
+            steps.append(makeStep(role: role, messages: messages, toolCalls: tools, artifacts: arts))
         }
 
         let meeting = TeamMeeting(

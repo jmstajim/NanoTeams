@@ -606,14 +606,14 @@ final class TeamMeetingServiceTests: XCTestCase {
     // MARK: - MessageSourceContext Tests
 
     func testMessageSourceContext_CodableRoundTrip() throws {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Test meeting result",
             sourceRole: .tpm,
             sourceContext: .meeting
         )
 
-        let encoded = try JSONEncoder().encode(msg)
+        let encoded = try JSONEncoder().encode(message)
         let decoded = try JSONDecoder().decode(LLMMessage.self, from: encoded)
 
         XCTAssertEqual(decoded.sourceContext, .meeting)
@@ -621,24 +621,24 @@ final class TeamMeetingServiceTests: XCTestCase {
     }
 
     func testMessageSourceContext_ConsultationCodable() throws {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Consultation response",
             sourceRole: .uxDesigner,
             sourceContext: .consultation
         )
 
-        let encoded = try JSONEncoder().encode(msg)
+        let encoded = try JSONEncoder().encode(message)
         let decoded = try JSONDecoder().decode(LLMMessage.self, from: encoded)
 
         XCTAssertEqual(decoded.sourceContext, .consultation)
     }
 
     func testMessageSourceContext_NilByDefault() {
-        let msg = LLMMessage(role: .assistant, content: "Normal message")
+        let message = LLMMessage(role: .assistant, content: "Normal message")
 
-        XCTAssertNil(msg.sourceContext)
-        XCTAssertNil(msg.sourceRole)
+        XCTAssertNil(message.sourceContext)
+        XCTAssertNil(message.sourceRole)
     }
 
     func testMessageSourceContext_BackwardsCompatibility() throws {
@@ -721,12 +721,12 @@ final class TeamMeetingServiceTests: XCTestCase {
         XCTAssertTrue(shouldContinue)
         XCTAssertEqual(meeting.messages.count, 1)
 
-        let msg = meeting.messages[0]
-        XCTAssertEqual(msg.role, .softwareEngineer)
-        XCTAssertEqual(msg.content, "After reviewing the code...")
-        XCTAssertEqual(msg.thinking, "I should check the implementation")
-        XCTAssertEqual(msg.toolSummaries?.count, 1)
-        XCTAssertEqual(msg.toolSummaries?[0].toolName, "read_file")
+        let message = meeting.messages[0]
+        XCTAssertEqual(message.role, .softwareEngineer)
+        XCTAssertEqual(message.content, "After reviewing the code...")
+        XCTAssertEqual(message.thinking, "I should check the implementation")
+        XCTAssertEqual(message.toolSummaries?.count, 1)
+        XCTAssertEqual(message.toolSummaries?[0].toolName, "read_file")
     }
 
     func testCompleteTurn_NilThinkingAndTools() {
@@ -753,9 +753,9 @@ final class TeamMeetingServiceTests: XCTestCase {
             context: context
         )
 
-        let msg = meeting.messages[0]
-        XCTAssertNil(msg.thinking)
-        XCTAssertNil(msg.toolSummaries)
+        let message = meeting.messages[0]
+        XCTAssertNil(message.thinking)
+        XCTAssertNil(message.toolSummaries)
     }
 
     // MARK: - determineMessageType (now static) Tests

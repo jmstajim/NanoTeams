@@ -188,24 +188,40 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
     private static func resultText(for record: ExternalAutovisorActivityRecord, kind: Kind) -> String? {
         let outcome = record.outcomeSummary.trimmingCharacters(in: .whitespaces)
         guard record.ok else {
-            // `summarizeExternalOutcome` writes "CODE: message" or the bare code.
-            // Failure is already conveyed by red ink + `failed (CODE)` in the title.
-            if let code = record.errorCode, !code.isEmpty {
-                if outcome == code { return nil }
-                let prefix = code + ":"
-                if outcome.hasPrefix(prefix) {
-                    let message = outcome.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-                    return message.isEmpty ? nil : message
-                }
-            }
-            if outcome.isEmpty || outcome.caseInsensitiveCompare("error") == .orderedSame {
-                return nil
-            }
-            return outcome
+            return failureResultText(errorCode: record.errorCode, outcome: outcome)
         }
+        return successResultText(record: record, kind: kind, outcome: outcome)
+    }
+
+    private static func failureResultText(errorCode: String?, outcome: String) -> String? {
+        // `summarizeExternalOutcome` writes "CODE: message" or the bare code.
+        // Failure is already conveyed by red ink + `failed (CODE)` in the title.
+        if let code = errorCode, !code.isEmpty {
+            if outcome == code { return nil }
+            let prefix = code + ":"
+            if outcome.hasPrefix(prefix) {
+                let message = outcome.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                return message.isEmpty ? nil : message
+            }
+        }
+        if outcome.isEmpty || outcome.caseInsensitiveCompare("error") == .orderedSame {
+            return nil
+        }
+        return outcome
+    }
+
+    private static func successResultText(
+        record: ExternalAutovisorActivityRecord,
+        kind: Kind,
+        outcome: String
+    ) -> String? {
         if kind == .waitForEvents, outcome.isEmpty, let count = record.eventCount {
             // A wait's result is its count even where nothing else was recorded.
-            return count == 0 ? "no events" : (count == 1 ? "1 event" : "\(count) events")
+            switch count {
+            case 0: return "no events"
+            case 1: return "1 event"
+            default: return "\(count) events"
+            }
         }
         if outcome.isEmpty || outcome.caseInsensitiveCompare("ok") == .orderedSame {
             return nil
@@ -240,52 +256,94 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
             return ("\(record.agentLabel) → \(record.tool)\(onTask) failed (\(code))", .error, false)
         }
 
+        if let narrated = narrateTaskMutation(record, taskPart: taskPart) {
+            return narrated
+        }
+        if let narrated = narrateTaskCommunicationOrContext(record, taskPart: taskPart) {
+            return narrated
+        }
+        return narrateTaskRead(record, taskPart: taskPart)
+    }
+
+    private static func nonEmptyOrNil(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+
+    private static func narrateTaskMutation(
+        _ record: ExternalAutovisorActivityRecord,
+        taskPart: String
+    ) -> (title: String, kind: Kind, isDefaultTitle: Bool)? {
         switch record.tool {
         case ExternalAutovisorToolNames.createManagedTask:
-            let teamPart = (record.teamName?.isEmpty == false) ? " on \(record.teamName!)" : ""
-            let titlePart = (record.taskTitle?.isEmpty == false) ? ": \(record.taskTitle!)" : ""
+            let teamPart = nonEmptyOrNil(record.teamName).map { " on \($0)" } ?? ""
+            let titlePart = nonEmptyOrNil(record.taskTitle).map { ": \($0)" } ?? ""
             return ("\(record.agentLabel) → created \(taskPart)\(teamPart)\(titlePart)", .createdTask, false)
 
+        case ExternalAutovisorToolNames.manageRole:
+            return narrateManageRole(record, taskPart: taskPart)
+
+        case ExternalAutovisorToolNames.controlTask:
+            return narrateControlTask(record, taskPart: taskPart)
+
+        default:
+            return nil
+        }
+    }
+
+    private static func narrateManageRole(
+        _ record: ExternalAutovisorActivityRecord,
+        taskPart: String
+    ) -> (title: String, kind: Kind, isDefaultTitle: Bool) {
+        let rolePart = nonEmptyOrNil(record.roleID) ?? "role"
+        switch record.action {
+        case "accept":
+            return ("\(record.agentLabel) → accepted \(rolePart) on \(taskPart)", .roleReview, false)
+        case "request_changes":
+            return ("\(record.agentLabel) → requested changes from \(rolePart) on \(taskPart)", .roleReview, false)
+        default:
+            let verb = record.action ?? "updated"
+            return ("\(record.agentLabel) → \(verb) \(rolePart) on \(taskPart)", .roleReview, false)
+        }
+    }
+
+    private static func narrateControlTask(
+        _ record: ExternalAutovisorActivityRecord,
+        taskPart: String
+    ) -> (title: String, kind: Kind, isDefaultTitle: Bool) {
+        switch record.action {
+        case "close":
+            return ("\(record.agentLabel) → closed \(taskPart)", .taskControl, false)
+        case "pause":
+            return ("\(record.agentLabel) → paused \(taskPart)", .taskControl, false)
+        case "resume":
+            return ("\(record.agentLabel) → resumed \(taskPart)", .taskControl, false)
+        case "restart_role":
+            let rolePart = nonEmptyOrNil(record.roleID).map { " \($0)" } ?? ""
+            return ("\(record.agentLabel) → restarted role\(rolePart) on \(taskPart)", .taskControl, false)
+        default:
+            let verb = record.action ?? "controlled"
+            return ("\(record.agentLabel) → \(verb) \(taskPart)", .taskControl, false)
+        }
+    }
+
+    private static func narrateTaskCommunicationOrContext(
+        _ record: ExternalAutovisorActivityRecord,
+        taskPart: String
+    ) -> (title: String, kind: Kind, isDefaultTitle: Bool)? {
+        switch record.tool {
         case ExternalAutovisorToolNames.answerTaskQuestion:
             // The answer's text is the row's RESULT (`resultText`), where it truncates on its
             // own; in the title it pushed the task link and the time off the row.
-            let rolePart = (record.roleID?.isEmpty == false) ? record.roleID! : "role"
+            let rolePart = nonEmptyOrNil(record.roleID) ?? "role"
             return ("\(rolePart) asked → \(record.agentLabel) answered", .answeredQuestion, false)
-
-        case ExternalAutovisorToolNames.manageRole:
-            let rolePart = (record.roleID?.isEmpty == false) ? record.roleID! : "role"
-            switch record.action {
-            case "accept":
-                return ("\(record.agentLabel) → accepted \(rolePart) on \(taskPart)", .roleReview, false)
-            case "request_changes":
-                return ("\(record.agentLabel) → requested changes from \(rolePart) on \(taskPart)", .roleReview, false)
-            default:
-                let verb = record.action ?? "updated"
-                return ("\(record.agentLabel) → \(verb) \(rolePart) on \(taskPart)", .roleReview, false)
-            }
-
-        case ExternalAutovisorToolNames.controlTask:
-            switch record.action {
-            case "close":
-                return ("\(record.agentLabel) → closed \(taskPart)", .taskControl, false)
-            case "pause":
-                return ("\(record.agentLabel) → paused \(taskPart)", .taskControl, false)
-            case "resume":
-                return ("\(record.agentLabel) → resumed \(taskPart)", .taskControl, false)
-            case "restart_role":
-                let rolePart = (record.roleID?.isEmpty == false) ? " \(record.roleID!)" : ""
-                return ("\(record.agentLabel) → restarted role\(rolePart) on \(taskPart)", .taskControl, false)
-            default:
-                let verb = record.action ?? "controlled"
-                return ("\(record.agentLabel) → \(verb) \(taskPart)", .taskControl, false)
-            }
 
         case ExternalAutovisorToolNames.waitForEvents:
             // The count is the result (`resultText`), not the name of what was done.
             return ("\(record.agentLabel) → wait_for_events", .waitForEvents, false)
 
         case ExternalAutovisorToolNames.messageTask:
-            if let roleID = record.roleID, !roleID.isEmpty {
+            if let roleID = nonEmptyOrNil(record.roleID) {
                 return ("\(record.agentLabel) → messaged \(roleID) on \(taskPart)", .messaged, false)
             }
             return ("\(record.agentLabel) → messaged \(taskPart)", .messaged, false)
@@ -298,19 +356,25 @@ struct ExternalAutovisorFeedItem: Equatable, Identifiable {
             // tooltip, and the text itself in the full call the row opens.
             return ("\(record.agentLabel) → replaced the Work Folder Context", .folderContext, false)
 
+        default:
+            return nil
+        }
+    }
+
+    private static func narrateTaskRead(
+        _ record: ExternalAutovisorActivityRecord,
+        taskPart: String
+    ) -> (title: String, kind: Kind, isDefaultTitle: Bool) {
+        switch record.tool {
         case ExternalAutovisorToolNames.taskResult:
             return ("\(record.agentLabel) → read result of \(taskPart)", .other, false)
-
         case ExternalAutovisorToolNames.readArtifact:
             let artifact = record.artifactNames.first ?? "artifact"
             return ("\(record.agentLabel) → read artifact \(artifact) on \(taskPart)", .other, false)
-
         case ExternalAutovisorToolNames.taskLog:
             return ("\(record.agentLabel) → read log of \(taskPart)", .other, false)
-
         case ExternalAutovisorToolNames.taskStatus:
             return ("\(record.agentLabel) → checked \(taskPart)", .other, false)
-
         default:
             return ("\(record.agentLabel) → \(record.tool)", .other, true)
         }
@@ -355,29 +419,60 @@ struct ExternalAutovisorPanePresentation: Equatable {
             configuredPort: configuredPort,
             state: listenerState
         )
-        let isListening: Bool = {
-            if case .listening = listenerState, externalAgentsEnabled { return true }
-            return false
-        }()
+        let isListening = if case .listening = listenerState, externalAgentsEnabled { true } else { false }
+        let agentItems = makeAgentPresenceItems(
+            agentRecords: agentRecords,
+            isAgentPresent: isAgentPresent,
+            hasActiveWait: hasActiveWait,
+            now: now
+        )
+        let taskSnapshot = makeExternalTasksAndWaiting(
+            taskSummaries: taskSummaries,
+            loadedTask: loadedTask,
+            isAgentPresent: isAgentPresent
+        )
+        let banners = makeOfflineBanners(
+            waitingByAgentID: taskSnapshot.waitingByAgentID,
+            agentRecords: agentRecords,
+            now: now
+        )
+        let activity = ExternalAutovisorActivitySelection.make(
+            entries: activityEntries,
+            fullCallIDs: fullCallIDs,
+            tasks: taskSnapshot.tasks,
+            taskFilter: activityTaskFilter,
+            clearedUpTo: activityClearedUpTo,
+            now: now
+        )
 
-        let agentItems: [ExternalAutovisorAgentPresenceItem] = agentRecords.map { record in
+        return ExternalAutovisorPanePresentation(
+            listenerStatusText: statusText,
+            isServerListening: isListening,
+            isAutovisorEnabled: isAutovisorEnabled,
+            readiness: readiness,
+            agents: agentItems,
+            offlineBanners: banners,
+            activity: activity,
+            externalTasks: taskSnapshot.tasks
+        )
+    }
+
+    private struct WaitingAgentGroup {
+        let identity: AgentIdentity
+        var taskIDs: [Int] = []
+        var questionCount = 0
+    }
+
+    private static func makeAgentPresenceItems(
+        agentRecords: [HostedMCPAgentRecord],
+        isAgentPresent: (UUID) -> Bool,
+        hasActiveWait: (UUID) -> Bool,
+        now: Date
+    ) -> [ExternalAutovisorAgentPresenceItem] {
+        agentRecords.map { record in
             let present = isAgentPresent(record.id)
             let waiting = hasActiveWait(record.id)
-            let status: String = {
-                if present && waiting {
-                    return "Online · listening (wait_for_events)"
-                }
-                if present {
-                    if let seen = record.lastSeenAt {
-                        return "Online · last seen \(formatRelativeTimestamp(seen, now: now))"
-                    }
-                    return "Online"
-                }
-                if let seen = record.lastSeenAt {
-                    return "Offline · last seen \(formatRelativeTimestamp(seen, now: now))"
-                }
-                return "Offline · never connected"
-            }()
+            let status = agentStatusText(isPresent: present, hasActiveWait: waiting, lastSeenAt: record.lastSeenAt, now: now)
             return ExternalAutovisorAgentPresenceItem(
                 id: record.id,
                 label: record.label,
@@ -388,25 +483,28 @@ struct ExternalAutovisorPanePresentation: Equatable {
                 statusText: status
             )
         }
+    }
 
+    private static func agentStatusText(isPresent: Bool, hasActiveWait: Bool, lastSeenAt: Date?, now: Date) -> String {
+        if isPresent && hasActiveWait { return "Online · listening (wait_for_events)" }
+        if isPresent {
+            return lastSeenAt.map { "Online · last seen \(formatRelativeTimestamp($0, now: now))" } ?? "Online"
+        }
+        return lastSeenAt.map { "Offline · last seen \(formatRelativeTimestamp($0, now: now))" } ?? "Offline · never connected"
+    }
+
+    private static func makeExternalTasksAndWaiting(
+        taskSummaries: [TaskSummary],
+        loadedTask: (Int) -> NTMSTask?,
+        isAgentPresent: (UUID) -> Bool
+    ) -> (tasks: [ExternalAutovisorTaskRowItem], waitingByAgentID: [UUID: WaitingAgentGroup]) {
         var externalTaskItems: [ExternalAutovisorTaskRowItem] = []
-        var waitingByAgentID: [UUID: (identity: AgentIdentity, taskIDs: [Int], questionCount: Int)] = [:]
-
+        var waitingByAgentID: [UUID: WaitingAgentGroup] = [:]
         for summary in taskSummaries {
             let hydrated = loadedTask(summary.id)
-            let effectiveOrigin = hydrated?.origin ?? summary.origin
-            guard case .externalAgent(let identity) = effectiveOrigin else { continue }
-
-            let isClosed = (hydrated != nil) ? (hydrated?.closedAt != nil) : (summary.status == .done)
-            let waitingCount: Int = {
-                guard !isClosed else { return 0 }
-                if let hydrated {
-                    return hydrated.answerableSupervisorSteps.count
-                }
-                return summary.isWaitingForSupervisor ? max(1, summary.pendingSupervisorQuestionCount ?? 1) : 0
-            }()
+            guard case .externalAgent(let identity) = (hydrated?.origin ?? summary.origin) else { continue }
+            let waitingCount = pendingQuestionCount(for: summary, hydrated: hydrated)
             let isWaiting = waitingCount > 0
-
             externalTaskItems.append(
                 ExternalAutovisorTaskRowItem(
                     id: summary.id,
@@ -417,21 +515,32 @@ struct ExternalAutovisorPanePresentation: Equatable {
                     waitingQuestionCount: waitingCount
                 )
             )
-
-            if isWaiting && !isAgentPresent(identity.id) {
-                var entry = waitingByAgentID[identity.id] ?? (identity: identity, taskIDs: [], questionCount: 0)
-                entry.taskIDs.append(summary.id)
-                entry.questionCount += waitingCount
-                waitingByAgentID[identity.id] = entry
-            }
+            guard isWaiting && !isAgentPresent(identity.id) else { continue }
+            var group = waitingByAgentID[identity.id] ?? WaitingAgentGroup(identity: identity)
+            group.taskIDs.append(summary.id)
+            group.questionCount += waitingCount
+            waitingByAgentID[identity.id] = group
         }
+        return (externalTaskItems, waitingByAgentID)
+    }
 
+    private static func pendingQuestionCount(for summary: TaskSummary, hydrated: NTMSTask?) -> Int {
+        let isClosed = hydrated != nil ? (hydrated?.closedAt != nil) : (summary.status == .done)
+        guard !isClosed else { return 0 }
+        if let hydrated { return hydrated.answerableSupervisorSteps.count }
+        return summary.isWaitingForSupervisor ? max(1, summary.pendingSupervisorQuestionCount ?? 1) : 0
+    }
+
+    private static func makeOfflineBanners(
+        waitingByAgentID: [UUID: WaitingAgentGroup],
+        agentRecords: [HostedMCPAgentRecord],
+        now: Date
+    ) -> [ExternalAutovisorOfflineBanner] {
         let agentRecordByID = Dictionary(uniqueKeysWithValues: agentRecords.map { ($0.id, $0) })
-        let banners: [ExternalAutovisorOfflineBanner] = waitingByAgentID.values
+        return waitingByAgentID.values
             .sorted { $0.identity.label.localizedCaseInsensitiveCompare($1.identity.label) == .orderedAscending }
             .map { group in
-                let record = agentRecordByID[group.identity.id]
-                let lastSeen = record?.lastSeenAt
+                let lastSeen = agentRecordByID[group.identity.id]?.lastSeenAt
                 let sinceText = lastSeen.map { formatRelativeTimestamp($0, now: now) } ?? "never"
                 let taskList = group.taskIDs.map { "#\($0)" }.joined(separator: ", ")
                 return ExternalAutovisorOfflineBanner(
@@ -446,26 +555,6 @@ struct ExternalAutovisorPanePresentation: Equatable {
                     detail: "\(group.identity.label) is offline while \(taskList) wait for a Supervisor answer."
                 )
             }
-
-        let activity = ExternalAutovisorActivitySelection.make(
-            entries: activityEntries,
-            fullCallIDs: fullCallIDs,
-            tasks: externalTaskItems,
-            taskFilter: activityTaskFilter,
-            clearedUpTo: activityClearedUpTo,
-            now: now
-        )
-
-        return ExternalAutovisorPanePresentation(
-            listenerStatusText: statusText,
-            isServerListening: isListening,
-            isAutovisorEnabled: isAutovisorEnabled,
-            readiness: readiness,
-            agents: agentItems,
-            offlineBanners: banners,
-            activity: activity,
-            externalTasks: externalTaskItems
-        )
     }
 
     static func formatRelativeTimestamp(_ date: Date, now: Date = Date()) -> String {

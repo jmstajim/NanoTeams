@@ -386,27 +386,29 @@ final class MCPServerConnection {
     /// the failures around it.
     private func run(generation: Int) async {
         while isCurrent(generation) {
-            let delay: TimeInterval?
-            do {
-                guard let session = try await connectOnce(generation: generation) else { return }
-                let connectedAt = clock.now()
-                for await _ in session.lost { break }
-                guard isCurrent(generation) else { return }
-                let lived = clock.now().timeIntervalSince(connectedAt)
-                end(session)
-                await session.client.close(budget: 0)
-                guard isCurrent(generation) else { return }
-                if lived >= policy.crashLoopWindow {
-                    backoffIndex = 0
-                    recentFailures = []
-                }
-                delay = recordFailure(MCPClientError.transport(.sessionLost))
-            } catch {
-                guard isCurrent(generation) else { return }
-                delay = recordFailure(error)
-            }
-            guard let delay else { return }
+            guard let delay = await runOneSession(generation: generation) else { return }
             await clock.sleep(until: clock.now().addingTimeInterval(max(0, delay)))
+        }
+    }
+
+    private func runOneSession(generation: Int) async -> TimeInterval? {
+        do {
+            guard let session = try await connectOnce(generation: generation) else { return nil }
+            let connectedAt = clock.now()
+            for await _ in session.lost { break }
+            guard isCurrent(generation) else { return nil }
+            let lived = clock.now().timeIntervalSince(connectedAt)
+            end(session)
+            await session.client.close(budget: 0)
+            guard isCurrent(generation) else { return nil }
+            if lived >= policy.crashLoopWindow {
+                backoffIndex = 0
+                recentFailures = []
+            }
+            return recordFailure(MCPClientError.transport(.sessionLost))
+        } catch {
+            guard isCurrent(generation) else { return nil }
+            return recordFailure(error)
         }
     }
 
@@ -561,38 +563,31 @@ final class MCPServerConnection {
 
     /// The status of a failure no retry can repair, or `nil` for one the loop retries.
     private static func terminalStatus(for error: any Error) -> MCPServerStatus? {
-        switch error as? MCPClientError {
-        case .transport(.unauthorized(_, let challenge))?:
+        guard let clientError = error as? MCPClientError else { return nil }
+        if let transportStatus = terminalTransportStatus(for: clientError) {
+            return transportStatus
+        }
+        return terminalProtocolStatus(for: clientError)
+    }
+
+    private static func terminalTransportStatus(for error: MCPClientError) -> MCPServerStatus? {
+        switch error {
+        case .transport(.unauthorized(_, let challenge)):
             return .needsAuth(reason: challenge ?? "The server refused the credentials.")
-        case .transport(.endpointRefused(let reason))?, .transport(.redirectRefused(_, let reason))?:
+        case .transport(.endpointRefused(let reason)), .transport(.redirectRefused(_, let reason)):
             return .unsupportedTransport(reason: reason)
-        case .transport(let transport)? where !transport.isRetryable:
-            // What is left that retrying cannot repair is the server's to change: a catalogue
-            // past the frame ceiling.
+        case .transport(let transport) where !transport.isRetryable:
             return .incompatible(reason: transport.message)
-        case .unsupportedProtocolVersion(let offered, let serverSupports)?:
-            return .incompatible(reason: MCPClientError.unsupportedProtocolVersion(
-                offered: offered, serverSupports: serverSupports).message)
-        case .handshakeRefused(let code, let message)?:
-            // A modern server's refusal of the probe in one of its revision's own codes: the
-            // next probe sends the same envelope and the same headers, so it is the server's to
-            // change — or this app's — and the row says so in the server's words.
-            return .incompatible(reason: MCPClientError.handshakeRefused(code: code, message: message).message)
-        case .pageLimitExceeded(let limit)?:
-            // A catalogue that never stops paging, and — the one `malformedResult` there is — one
-            // that repeats its cursor: the listing is the server's, and it answers the same way
-            // every time. Until the review of 2026-09-23 both fell through to the retrying arm and
-            // were listed again every thirty seconds, forever.
-            return .incompatible(reason: MCPClientError.pageLimitExceeded(limit).message)
-        case .malformedResult(let detail)?:
-            return .incompatible(reason: MCPClientError.malformedResult(detail).message)
-        case .unknownResultType(let type)?:
-            // A catalogue page that is not a finished answer — a type this client does not know,
-            // or input asked for where the revision allows none: the server answers it the same
-            // way every time.
-            return .incompatible(reason: MCPClientError.unknownResultType(type).message)
-        case .inputRequired?:
-            return .incompatible(reason: MCPClientError.inputRequired.message)
+        default:
+            return nil
+        }
+    }
+
+    private static func terminalProtocolStatus(for error: MCPClientError) -> MCPServerStatus? {
+        switch error {
+        case .unsupportedProtocolVersion, .handshakeRefused, .pageLimitExceeded,
+             .malformedResult, .unknownResultType, .inputRequired:
+            return .incompatible(reason: error.message)
         default:
             return nil
         }

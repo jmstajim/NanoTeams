@@ -64,16 +64,14 @@ nonisolated struct LLMOverride: Codable, Hashable {
     /// by the override-card UIs to seed the "Override server URL & API token"
     /// sub-toggle from persisted state.
     var hasServerOverride: Bool {
-        guard let s = baseURLString else { return false }
-        return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        baseURLString.nonEmptyTrimmed != nil
     }
 
     /// True when the model field is non-nil and non-empty after trimming.
     /// Used by the override-card UIs to seed the "Override model" sub-toggle
     /// from persisted state.
     var hasModelOverride: Bool {
-        guard let m = modelName else { return false }
-        return !m.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        modelName.nonEmptyTrimmed != nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -123,5 +121,16 @@ nonisolated struct LLMOverride: Codable, Hashable {
         self.baseURLString = baseURLString
         self.modelName = modelName
         self.provider = provider
+    }
+}
+
+nonisolated extension Optional where Wrapped == String {
+    /// Trimmed value when present and non-blank, otherwise `nil`.
+    /// Shared by Domain types that normalize optional text fields.
+    var nonEmptyTrimmed: String? {
+        guard let trimmed = self?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }

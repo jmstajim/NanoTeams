@@ -183,24 +183,24 @@ actor TaskSnapshotService: TaskSnapshotProtocol {
             let trailers = [Self.notShownTrailerLine(staged.notShown), Self.storeRepairedTrailerLine(storeRepairs)]
                 .compactMap { $0 } + ["\(Self.snapshotMomentTrailer)\(Self.snapshotMomentMilliseconds())"]
             message += "\n\n" + trailers.joined(separator: "\n")
-            let commitRes = try await runPrivateGit(
+            let commitResult = try await runPrivateGit(
                 ["--git-dir=\(gitDir.path)", "commit-tree", treeSHA, "-m", message],
                 in: workFolder,
                 gitDir: gitDir
             )
-            if commitRes.exitCode != 0 {
-                throw ExternalAutovisorError("Snapshot commit-tree failed: \(commitRes.stderr)", code: .commandFailed)
+            if commitResult.exitCode != 0 {
+                throw ExternalAutovisorError("Snapshot commit-tree failed: \(commitResult.stderr)", code: .commandFailed)
             }
-            let commitSHA = commitRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let commitSHA = commitResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
 
             let refName = "refs/nanoteams/\(taskID)/\(runID)/\(round)/\(phase.rawValue)"
-            let updateRes = try await runPrivateGit(
+            let updateResult = try await runPrivateGit(
                 ["--git-dir=\(gitDir.path)", "update-ref", refName, commitSHA],
                 in: workFolder,
                 gitDir: gitDir
             )
-            if updateRes.exitCode != 0 {
-                throw ExternalAutovisorError("Snapshot update-ref failed: \(updateRes.stderr)", code: .commandFailed)
+            if updateResult.exitCode != 0 {
+                throw ExternalAutovisorError("Snapshot update-ref failed: \(updateResult.stderr)", code: .commandFailed)
             }
         }
     }

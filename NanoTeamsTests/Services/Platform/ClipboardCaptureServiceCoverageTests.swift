@@ -34,9 +34,9 @@ final class ClipboardEnrichTextPathTests: XCTestCase {
                         start: Int? = nil, end: Int? = nil) -> String {
         // `fileName` used to be a stored field this helper could override independently of
         // `filePath`; it is now derived from the path, so there is nothing left to diverge.
-        let ctx = SourceContext(filePath: filePath, lineStart: start, lineEnd: end)
+        let context = SourceContext(filePath: filePath, lineStart: start, lineEnd: end)
         let enriched = ClipboardCaptureService.enrichText(
-            "BODY", with: ctx, relativeTo: URL(fileURLWithPath: root))
+            "BODY", with: context, relativeTo: URL(fileURLWithPath: root))
         return SourceContext.parse(enriched)?.source ?? "<unparseable>"
     }
 
@@ -130,9 +130,9 @@ final class ClipboardEnrichTextPathTests: XCTestCase {
     /// DIRECTORY, which would relativize the clip against wherever the app happens to be running
     /// from. Degenerate in, degenerate out — but never CWD-dependent.
     func testEmptyFilePath_doesNotRelativizeAgainstTheCurrentDirectory() {
-        let ctx = SourceContext(filePath: "",lineStart: nil, lineEnd: nil)
+        let context = SourceContext(filePath: "",lineStart: nil, lineEnd: nil)
         let enriched = ClipboardCaptureService.enrichText(
-            "BODY", with: ctx, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            "BODY", with: context, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
 
         XCTAssertEqual(SourceContext.parse(enriched)?.source, "")
     }
@@ -489,5 +489,13 @@ final class ClipboardSourceContextParseBoundaryTests: XCTestCase {
 
         XCTAssertEqual(parsed?.source, "a/b.swift:1-2")
         XCTAssertEqual(parsed?.body, body)
+    }
+
+    func testSystemFrontmostApplicationAndAccessibilityTrust_readWithoutPrompting() {
+        let provider = SystemFrontmostApplicationProvider()
+        let app = provider.frontmostApplication()
+        XCTAssertNotEqual(app?.processIdentifier, 0)
+        let trust = SystemAccessibilityTrust()
+        _ = trust.isTrusted
     }
 }

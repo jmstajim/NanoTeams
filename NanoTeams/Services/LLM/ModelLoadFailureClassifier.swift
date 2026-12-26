@@ -46,10 +46,11 @@ nonisolated enum ModelLoadFailureClassifier {
 
     /// Exposed for direct message testing (the HTTP body arrives here).
     static func matches(_ rawMessage: String) -> Bool {
-        let message = rawMessage.lowercased()
-        if message.contains(strongSignature) { return true }
-        guard message.contains(loadMarker) else { return false }
-        return qualifiers.contains { message.contains($0) }
+        ContextOverflowClassifier.matchesSignature(
+            rawMessage,
+            strongSignature: strongSignature,
+            marker: loadMarker,
+            qualifiers: qualifiers)
     }
 
     /// Pulls the model name out of `Failed to load LLM 'X'` so the user-facing

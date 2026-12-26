@@ -14,13 +14,14 @@ nonisolated extension NTMSRepository {
         artifactName: String,
         content: String
     ) throws -> String {
-        let paths = NTMSPaths(workFolderRoot: workFolderRoot)
-        let ancestors = ancestorChain(for: taskID, paths: paths)
-        let roleDir = paths.roleDir(taskID: taskID, runID: runID, roleID: roleID, ancestors: ancestors)
-        try fileManager.createDirectory(at: roleDir, withIntermediateDirectories: true)
-
-        let slug = Artifact.slugify(artifactName)
-        let fileURL = roleDir.appendingPathComponent("artifact_\(slug).md", isDirectory: false)
+        let (paths, fileURL) = try prepareStepArtifactDestination(
+            at: workFolderRoot,
+            taskID: taskID,
+            runID: runID,
+            roleID: roleID,
+            artifactName: artifactName,
+            fileExtension: "md"
+        )
 
         let cleaned = ModelTokenCleaner.clean(content)
         guard let data = cleaned.data(using: .utf8) else {
@@ -47,6 +48,27 @@ nonisolated extension NTMSRepository {
         data: Data,
         fileExtension: String
     ) throws -> String {
+        let (paths, fileURL) = try prepareStepArtifactDestination(
+            at: workFolderRoot,
+            taskID: taskID,
+            runID: runID,
+            roleID: roleID,
+            artifactName: artifactName,
+            fileExtension: fileExtension
+        )
+
+        try data.write(to: fileURL, options: [.atomic])
+        return paths.relativePathWithinNanoteams(for: fileURL).precomposedStringWithCanonicalMapping
+    }
+
+    private func prepareStepArtifactDestination(
+        at workFolderRoot: URL,
+        taskID: Int,
+        runID: Int,
+        roleID: String,
+        artifactName: String,
+        fileExtension: String
+    ) throws -> (paths: NTMSPaths, fileURL: URL) {
         let paths = NTMSPaths(workFolderRoot: workFolderRoot)
         let ancestors = ancestorChain(for: taskID, paths: paths)
         let roleDir = paths.roleDir(taskID: taskID, runID: runID, roleID: roleID, ancestors: ancestors)
@@ -54,9 +76,7 @@ nonisolated extension NTMSRepository {
 
         let slug = Artifact.slugify(artifactName)
         let fileURL = roleDir.appendingPathComponent("artifact_\(slug).\(fileExtension)", isDirectory: false)
-
-        try data.write(to: fileURL, options: [.atomic])
-        return paths.relativePathWithinNanoteams(for: fileURL).precomposedStringWithCanonicalMapping
+        return (paths, fileURL)
     }
 
     /// Reads `tasks_index.json` and walks the ancestor chain for the given task ID.

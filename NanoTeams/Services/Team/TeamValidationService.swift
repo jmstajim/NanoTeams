@@ -93,15 +93,10 @@ nonisolated enum TeamValidationService {
             func roleName(_ id: String) -> String {
                 team.roles.first { $0.id == id }?.name ?? id
             }
+            if let delegation = delegationDisplayMessage(roleName: roleName) {
+                return delegation
+            }
             switch self {
-            case .nonTopLevelDelegator(let roleID):
-                return "\(roleName(roleID)) is set to delegate but reports to another role. Only roles that are peer-level with the Supervisor can delegate — remove its “reports to” link."
-            case .unknownDelegationTeam(let roleID, let teamID):
-                return "\(roleName(roleID)) is set to delegate to a team that no longer exists (\(teamID))."
-            case .delegationToSelf(let roleID, _):
-                return "\(roleName(roleID)) is set to delegate to its own team, which isn’t allowed."
-            case .noDelegationTargets(let roleID):
-                return "\(roleName(roleID)) is set to delegate but has no valid target team. Pick an existing team or allow generating new teams."
             case .unknownAttachedSkill(let roleID, let skillID):
                 return "\(roleName(roleID)) has an attached skill that can’t be found (\(skillID)). Its text won’t reach the prompt — detach it in the role’s Skills tab, or open the work folder it lives in."
             case .meetingCoordinatorHealed(let from, let to):
@@ -113,6 +108,23 @@ nonisolated enum TeamValidationService {
                 return "\(roleName(roleID)) can send a questionnaire but has no plain \(ToolNames.askSupervisor) — the run adds one beside it, because every escalation reminder names that tool. Check it in the role’s Tools tab to make the toolset say what actually runs."
             case .unknownMCPServer(let roleID, let toolID):
                 return "\(roleName(roleID)) is granted “\(toolID)”, but no MCP server of that name is configured. Uncheck it in the role’s Tools tab, or add the server back in Settings → MCP Servers."
+            default:
+                return ""
+            }
+        }
+
+        private func delegationDisplayMessage(roleName: (String) -> String) -> String? {
+            switch self {
+            case .nonTopLevelDelegator(let roleID):
+                return "\(roleName(roleID)) is set to delegate but reports to another role. Only roles that are peer-level with the Supervisor can delegate — remove its “reports to” link."
+            case .unknownDelegationTeam(let roleID, let teamID):
+                return "\(roleName(roleID)) is set to delegate to a team that no longer exists (\(teamID))."
+            case .delegationToSelf(let roleID, _):
+                return "\(roleName(roleID)) is set to delegate to its own team, which isn’t allowed."
+            case .noDelegationTargets(let roleID):
+                return "\(roleName(roleID)) is set to delegate but has no valid target team. Pick an existing team or allow generating new teams."
+            default:
+                return nil
             }
         }
     }
@@ -248,38 +260,46 @@ nonisolated enum TeamValidationService {
     ///   generated permission is off. Catches both stale/unknown ids and targets
     ///   that were converted to chat-mode after being whitelisted.
     static func validateDelegationPolicy(team: Team, allTeams: [Team]) -> [ValidationError] {
-        var issues: [ValidationError] = []
         let teamsByID = Dictionary(allTeams.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return team.roles
+            .filter(\.hasDelegationConfigured)
+            .flatMap { delegationPolicyErrors(for: $0, team: team, teamsByID: teamsByID) }
+    }
 
-        for role in team.roles where role.hasDelegationConfigured {
-            // Eligibility: only peer-level (autonomous) roles may delegate.
-            if !team.roleIsTopLevelDelegator(role) {
-                issues.append(.nonTopLevelDelegator(roleID: role.id))
-            }
+    private static func delegationPolicyErrors(
+        for role: TeamRoleDefinition,
+        team: Team,
+        teamsByID: [NTMSID: Team]
+    ) -> [ValidationError] {
+        var issues: [ValidationError] = []
+        if !team.roleIsTopLevelDelegator(role) {
+            issues.append(.nonTopLevelDelegator(roleID: role.id))
+        }
+        if role.allowedDelegationTeamIDs.contains(team.id) {
+            issues.append(.delegationToSelf(roleID: role.id, teamID: team.id))
+        }
+        issues.append(contentsOf: unknownDelegationTeamErrors(for: role, selfTeamID: team.id, teamsByID: teamsByID))
+        let hasValidTarget = role.allowedDelegationTeamIDs.contains { id in
+            id != team.id && (teamsByID[id]?.isValidDelegationTarget ?? false)
+        }
+        if !hasValidTarget && !role.allowDelegationToGeneratedTeams {
+            issues.append(.noDelegationTargets(roleID: role.id))
+        }
+        return issues
+    }
 
-            // Self-delegation guard.
-            if role.allowedDelegationTeamIDs.contains(team.id) {
-                issues.append(.delegationToSelf(roleID: role.id, teamID: team.id))
+    private static func unknownDelegationTeamErrors(
+        for role: TeamRoleDefinition,
+        selfTeamID: NTMSID,
+        teamsByID: [NTMSID: Team]
+    ) -> [ValidationError] {
+        var seenWhitelist = Set<NTMSID>()
+        var issues: [ValidationError] = []
+        for whitelistedID in role.allowedDelegationTeamIDs where whitelistedID != selfTeamID {
+            guard seenWhitelist.insert(whitelistedID).inserted, teamsByID[whitelistedID] == nil else {
+                continue
             }
-
-            // Whitelist references must resolve to known project teams. Dedup so a
-            // repeated id (imported / hand-edited JSON) emits the warning once.
-            var seenWhitelist = Set<NTMSID>()
-            for whitelistedID in role.allowedDelegationTeamIDs where whitelistedID != team.id {
-                guard seenWhitelist.insert(whitelistedID).inserted else { continue }
-                if teamsByID[whitelistedID] == nil {
-                    issues.append(.unknownDelegationTeam(roleID: role.id, teamID: whitelistedID))
-                }
-            }
-
-            // Must have at least one *delegatable* target (a different, existing,
-            // non-chat-mode team) or generated permission.
-            let hasValidTarget = role.allowedDelegationTeamIDs.contains { id in
-                id != team.id && (teamsByID[id]?.isValidDelegationTarget ?? false)
-            }
-            if !hasValidTarget && !role.allowDelegationToGeneratedTeams {
-                issues.append(.noDelegationTargets(roleID: role.id))
-            }
+            issues.append(.unknownDelegationTeam(roleID: role.id, teamID: whitelistedID))
         }
         return issues
     }

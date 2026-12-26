@@ -11,7 +11,7 @@ struct ExternalAgentsConnectionFactRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Text(field.title)
                     .font(Typography.captionSemibold)
                     .foregroundStyle(Colors.textPrimary)
@@ -25,7 +25,7 @@ struct ExternalAgentsConnectionFactRow: View {
                 .font(Typography.termSm)
                 .foregroundStyle(Colors.textPrimary)
                 .textSelection(.enabled)
-                .padding(Spacing.s)
+                .padding(Spacing.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Colors.surfaceElevated)
                 .overlay(

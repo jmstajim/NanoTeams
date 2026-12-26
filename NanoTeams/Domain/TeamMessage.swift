@@ -127,33 +127,41 @@ nonisolated extension TeamMessageType {
     static func determine(from content: String) -> TeamMessageType {
         let full = content.lowercased()
         let opening = String(full.prefix(500))
+        let agreementHits = score(agreementMarkers, in: opening)
+        if let explicit = classifyExplicitType(full: full, opening: opening, agreementHits: agreementHits) {
+            return explicit
+        }
+        return classifyScoredType(full: full, opening: opening, agreementHits: agreementHits)
+    }
 
+    private static func classifyExplicitType(
+        full: String, opening: String, agreementHits: Int
+    ) -> TeamMessageType? {
         // Conclusion / summary — check first, these are usually explicit.
         if score(summaryMarkers, in: full) > 0 || (full.contains("overall") && full.contains("takeaway")) {
             return .summary
         }
         if score(conclusionMarkers, in: opening) > 0 { return .conclusion }
-
         // Agreement — strong positive markers in the opening.
-        let agreementHits = score(agreementMarkers, in: opening)
         if agreementHits >= 2 { return .agreement }
-
         // Concessive/skeptical objection — opening concedes then pushes back.
         if score(concessiveMarkers, in: opening) > 0 || score(skepticalMarkers, in: opening) > 0 {
             return .objection
         }
+        return nil
+    }
 
+    private static func classifyScoredType(
+        full: String, opening: String, agreementHits: Int
+    ) -> TeamMessageType {
         // Score-based classification for proposal vs objection.
         let propScore = score(proposalMarkers, in: full)
-        let objScore = score(objectionMarkers, in: full)
-
-        if agreementHits >= 1 && objScore == 0 { return .agreement }
-        if propScore > 0 && propScore >= objScore { return .proposal }
-        if objScore > 0 { return .objection }
-
+        let objectionScore = score(objectionMarkers, in: full)
+        if agreementHits >= 1 && objectionScore == 0 { return .agreement }
+        if propScore > 0 && propScore >= objectionScore { return .proposal }
+        if objectionScore > 0 { return .objection }
         // Question — if opening contains question marks and nothing else matched.
         if opening.contains("?") { return .question }
-
         return .discussion
     }
 }

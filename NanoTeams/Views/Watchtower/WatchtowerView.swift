@@ -77,7 +77,7 @@ struct WatchtowerView: View {
                     }
                 )
             } else {
-                VStack(spacing: Spacing.s) {
+                VStack(spacing: Spacing.small) {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(Typography.termXl)
                         .foregroundStyle(Colors.textSecondary)
@@ -91,7 +91,7 @@ struct WatchtowerView: View {
                     .buttonStyle(.terminalSecondary)
                     .keyboardShortcut(.cancelAction)
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
                 .frame(minWidth: 480, minHeight: 220)
                 .background(Colors.surfacePrimary)
                 .fontDesign(.monospaced)
@@ -128,7 +128,7 @@ struct WatchtowerView: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Spacing.m)
+            .padding(.horizontal, Spacing.medium)
             .frame(height: 32)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Colors.surfacePrimary)
@@ -139,7 +139,7 @@ struct WatchtowerView: View {
             .accessibilityLabel("All clear — no items awaiting Supervisor action")
         } else {
             VStack(spacing: 0) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     Text("NEEDS YOU")
                         .font(Typography.termXs.weight(.semibold))
                         .tracking(Typography.labelTracking)
@@ -156,7 +156,7 @@ struct WatchtowerView: View {
 
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, Spacing.m)
+                .padding(.horizontal, Spacing.medium)
                 .frame(height: Spacing.paneHeaderHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Colors.surfacePrimary)

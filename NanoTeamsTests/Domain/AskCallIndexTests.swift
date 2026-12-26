@@ -281,8 +281,9 @@ final class AskCallIndexTests: XCTestCase {
         let mutation = try NSRegularExpression(pattern:
             #"(?<![A-Za-z0-9_])toolCalls\s*(=(?!=)|\.append\(|\.insert\(|\.remove|\.popLast|\.sort|\.swapAt|\.replaceSubrange|\[[^\]]*\]\s*=(?!=))"#)
         // A lone `&` (not the `&&` operator) directly before the array's name.
-        let inoutPass = try NSRegularExpression(pattern:
+        let byReferencePass = try NSRegularExpression(pattern:
             #"(?<!&)&(?!&)\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*toolCalls\b"#)
+        let keyPathPass = try NSRegularExpression(pattern: #"\\\.toolCalls\b"#)
         let fieldWrite = try NSRegularExpression(pattern:
             #"(?<![A-Za-z0-9_])toolCalls\[[^\]]*\]\.([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)"#)
         let declaration = try NSRegularExpression(pattern: #"\b(let|var)\s+toolCalls\b"#)
@@ -291,11 +292,13 @@ final class AskCallIndexTests: XCTestCase {
         func matches(_ regex: NSRegularExpression, _ probe: String) -> NSTextCheckingResult? {
             regex.firstMatch(in: probe, range: NSRange(probe.startIndex..., in: probe))
         }
-        XCTAssertNotNil(matches(inoutPass, "replayByID(t, into: &streams.toolCalls, index: &i)"),
+        XCTAssertNotNil(matches(byReferencePass, "replayByID(t, into: &streams.toolCalls, index: &i)"),
                         "control: an inout pass of the array is a writer")
-        XCTAssertNil(matches(inoutPass, "let n = streams.toolCalls.count"),
+        XCTAssertNotNil(matches(keyPathPass, "appendStepElement(x, to: s, at: \\.toolCalls, in: &task)"),
+                        "control: a WritableKeyPath pass of the array is a writer")
+        XCTAssertNil(matches(byReferencePass, "let n = streams.toolCalls.count"),
                      "control: a read is not")
-        XCTAssertNil(matches(inoutPass, "wire.isEmpty && toolCalls.isEmpty && messages.isEmpty"),
+        XCTAssertNil(matches(byReferencePass, "wire.isEmpty && toolCalls.isEmpty && messages.isEmpty"),
                      "control: the `&&` operator is not an inout pass")
         let nameProbe = "x.toolCalls[i].name = y"
         let nameMatch = try XCTUnwrap(matches(fieldWrite, nameProbe), "control: a `name` rewrite is seen")
@@ -320,7 +323,8 @@ final class AskCallIndexTests: XCTestCase {
                 let range = NSRange(line.startIndex..., in: line)
                 guard declaration.firstMatch(in: line, range: range) == nil else { continue }
                 if mutation.firstMatch(in: line, range: range) != nil
-                    || inoutPass.firstMatch(in: line, range: range) != nil
+                    || byReferencePass.firstMatch(in: line, range: range) != nil
+                    || keyPathPass.firstMatch(in: line, range: range) != nil
                 {
                     found.insert("\(relative): \(line.trimmingCharacters(in: .whitespaces))")
                 }
@@ -332,8 +336,8 @@ final class AskCallIndexTests: XCTestCase {
 
         // Scan 1 — the closed set. Each line says WHY it is compatible with boundary validation.
         let recorded: Set<String> = [
-            // The ONLY appender.
-            "NanoTeams/Services/Task/TaskMutationService.swift: task.runs[location.runIndex].steps[location.stepIndex].toolCalls.append(toolCall)",
+            // The ONLY appender (via `appendStepElement(..., at: \.toolCalls, ...)`).
+            "NanoTeams/Services/Task/TaskMutationService.swift: appendStepElement(toolCall, to: stepID, at: \\.toolCalls, in: &task)",
             // Count changes.
             "NanoTeams/Domain/StepExecution.swift: toolCalls = []",
             "NanoTeams/Storage/TaskStreamStore.swift: streams.toolCalls = Array(streams.toolCalls.prefix(keep))",
@@ -356,16 +360,15 @@ final class AskCallIndexTests: XCTestCase {
             "NanoTeams/Domain/ChatMessage.swift: self.toolCalls = toolCalls",
             "NanoTeams/Domain/ChatMessage.swift: case toolCalls = \"tool_calls\"",
             "NanoTeams/Domain/ChatMessage.swift: toolCalls = try container.decodeIfPresent([ChatToolCall].self, forKey: .toolCalls)",
-            "NanoTeams/Services/LLM/DelegatedSupervisorAnswerService.swift: captured.toolCalls = resolution.toolCalls.map { call in",
             // Wire DECODERS of a provider's native `tool_calls` chunk (Ollama `/api/chat`,
             // the OpenAI-shaped `/v1/chat/completions`) — a different type, read once per chunk and
             // folded into `ToolCallAccumulator`; nothing here touches a step's record.
             "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: case toolCalls = \"tool_calls\"",
             "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: self.toolCalls = toolCalls",
-            "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: toolCalls = (try? c.decodeIfPresent([ToolCallChunk].self, forKey: .toolCalls)) ?? nil",
+            "NanoTeams/Services/LLM/OllamaClient+WireTypes.swift: toolCalls = c.decodeOptional(forKey: .toolCalls)",
             "NanoTeams/Services/LLM/OpenAIChatWire.swift: case toolCalls = \"tool_calls\"",
             "NanoTeams/Services/LLM/OpenAIChatWire.swift: self.toolCalls = toolCalls",
-            "NanoTeams/Services/LLM/OpenAIChatWire.swift: toolCalls = (try? c.decodeIfPresent([ToolCallDelta].self, forKey: .toolCalls)) ?? nil",
+            "NanoTeams/Services/LLM/OpenAIChatWire.swift: toolCalls = c.decodeOptional(forKey: .toolCalls)",
         ]
 
         XCTAssertFalse(found.isEmpty, "anti-vacuum: the scan must see the recorded writers")

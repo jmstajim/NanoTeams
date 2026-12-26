@@ -412,10 +412,10 @@ final class WorkFolderLifecycleDM10Tests: WorkFolderLifecycleTestCase {
             stagedRelativePath: "binary.bin",
             isProjectReference: true
         )
-        let msg = try XCTUnwrap(QuickCaptureFormState.QueuedChatMessage(
+        let message = try XCTUnwrap(QuickCaptureFormState.QueuedChatMessage(
             text: "yes proceed", attachments: [missingAttachment], clippedTexts: [], targetRoleID: nil
         ))
-        formState.appendQueuedMessage(msg, for: aOne)
+        formState.appendQueuedMessage(message, for: aOne)
 
         let pathA = folderA.path
         let write = TaskWriteHold { written, task in

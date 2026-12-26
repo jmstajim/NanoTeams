@@ -19,7 +19,7 @@ struct TeamPromptsDetailView: View {
         VStack(spacing: 0) {
             // Underline sub-tab bar (each tab hugs its label; underline sits in overlay
             // so Rectangle() never forces equal-width sibling division with Spacer)
-            HStack(spacing: Spacing.m) {
+            HStack(spacing: Spacing.medium) {
                 ForEach(availablePromptTemplates) { template in
                     let isSelected = selectedTemplate == template
                     let isHovered = hoveredTemplate == template
@@ -42,7 +42,11 @@ struct TeamPromptsDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { hovering in
-                        hoveredTemplate = hovering ? template : (hoveredTemplate == template ? nil : hoveredTemplate)
+                        if hovering {
+                            hoveredTemplate = template
+                        } else if hoveredTemplate == template {
+                            hoveredTemplate = nil
+                        }
                     }
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }
@@ -60,7 +64,7 @@ struct TeamPromptsDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Spacing.standard)
-                .padding(.top, Spacing.s)
+                .padding(.top, Spacing.small)
 
             // Editor
             PromptTemplateEditor(
@@ -74,7 +78,7 @@ struct TeamPromptsDetailView: View {
             // it filled `surfaceCard` on a `surfacePrimary` pane, the opposite polarity from
             // every other input in the tree.
             .inputSurfaceBorder()
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xs)
             .onChange(of: templateBinding.wrappedValue) { _, _ in onSave() }
 
@@ -104,7 +108,7 @@ struct TeamPromptsDetailView: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.small)
         }
         .sheet(isPresented: $showPreview) {
             TemplatePreviewSheet(

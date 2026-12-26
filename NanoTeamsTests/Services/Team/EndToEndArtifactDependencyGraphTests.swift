@@ -183,15 +183,15 @@ final class EndToEndArtifactDependencyGraphTests: XCTestCase {
         guard let order else { return }
 
         // A must come before B and C
-        let posA = order.firstIndex(of: "A")!
-        let posB = order.firstIndex(of: "B")!
-        let posC = order.firstIndex(of: "C")!
-        let posD = order.firstIndex(of: "D")!
+        let positionA = order.firstIndex(of: "A")!
+        let positionB = order.firstIndex(of: "B")!
+        let positionC = order.firstIndex(of: "C")!
+        let positionD = order.firstIndex(of: "D")!
 
-        XCTAssertLessThan(posA, posB)
-        XCTAssertLessThan(posA, posC)
-        XCTAssertLessThan(posB, posD)
-        XCTAssertLessThan(posC, posD)
+        XCTAssertLessThan(positionA, positionB)
+        XCTAssertLessThan(positionA, positionC)
+        XCTAssertLessThan(positionB, positionD)
+        XCTAssertLessThan(positionC, positionD)
     }
 
     // MARK: - Test 7: Circular dependency returns nil

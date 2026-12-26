@@ -23,10 +23,8 @@ extension NTMSOrchestrator {
     /// of the same command can't wipe the freshly-republished card and wedge the step.
     // periphery:ignore - protocol conformance (LLMStateDelegate)
     func bashApprovalDidEnd(taskID: Int, stepID: String, commandKey: String, createdAt: Date) {
-        let key = TaskStepKey(taskID: taskID, stepID: stepID)
-        if let request = bashApprovalRequests[key],
-           request.commandKey == commandKey, request.createdAt == createdAt {
-            bashApprovalRequests[key] = nil
+        clearApprovalRequest(at: \.bashApprovalRequests, taskID: taskID, stepID: stepID) {
+            $0.commandKey == commandKey && $0.createdAt == createdAt
         }
     }
 

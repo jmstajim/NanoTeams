@@ -135,145 +135,102 @@ nonisolated extension NTMSRepository {
         tasksIndex: inout TasksIndex,
         paths: NTMSPaths
     ) throws -> BundledUpdateReport {
-        var teamsNeedsWrite = false
-        var tasksIndexNeedsWrite = false
-        var report = BundledUpdateReport()
-
-        // 1. Append bundled templates the user hasn't tombstoned.
-        let existingTemplateIDs = Set(teamsFile.teams.compactMap(\.templateID))
-        let tombstoned = Set(state.deletedTeamTemplateIDs)
-        let missingBootstrap = Team.defaultTeams.filter { bootstrap in
-            guard let tid = bootstrap.templateID else { return false }
-            return !existingTemplateIDs.contains(tid) && !tombstoned.contains(tid)
+        let structural = runStructuralNormalizations(
+            teamsFile: &teamsFile, tasksIndex: &tasksIndex, state: state, paths: paths
+        )
+        let reconciled = try reconcileIfDue(
+            teamsFile: &teamsFile, state: &state, tasksIndex: tasksIndex, paths: paths
+        )
+        let teamsNeedsWrite = structural.teamsChanged || reconciled.teamsChanged
+        if teamsNeedsWrite {
+            try writeTeams(teamsFile, paths: paths)
         }
-        if !missingBootstrap.isEmpty {
-            teamsFile.teams.append(contentsOf: missingBootstrap)
-            teamsNeedsWrite = true
+        if reconciled.stateChanged {
+            try store.write(state, to: paths.workFolderJSON)
         }
-
-        // 2. Legacy additive sync (kept as a narrow safety net — full reconcile
-        //    below covers the same ground but only fires on version bump).
-        if syncSystemRoleDependencies(teams: &teamsFile.teams) {
-            teamsNeedsWrite = true
+        if structural.tasksIndexChanged {
+            try store.write(tasksIndex, to: paths.tasksIndexJSON)
         }
+        return reconciled.report
+    }
 
-        // 2a. Structural invariant for delegation: any role with delegation
-        // settings populated (`hasDelegationConfigured == true`) is peer-level with
-        // Supervisor and MUST NOT have an upstream `reportsTo` entry. Enforced
-        // at construction time in `TeamTemplateFactory.buildSettings` and
-        // `GeneratedTeamBuilder`; legacy `teams.json` files predating that rule
-        // still carry stale entries. Self-healing on every load. Idempotent.
-        if normalizeDelegatorPeerStatus(teams: &teamsFile.teams) {
-            teamsNeedsWrite = true
-        }
-
-        // 2b. Structural invariant for delegation toolset: delegation tools
-        // (`delegate_to_team`, `cancel_delegation`, `resume_delegation`,
-        // `forward_to_team`) are NEVER part of stored `toolIDs` — they
-        // auto-inject into the LLM schema based on the role's delegation
-        // settings (see `LLMExecutionService+ToolResolution`). The legacy
-        // `list_teams` tool (removed; the catalog is now inline in
-        // `delegate_to_team`'s description) is also stripped here for the same
-        // reason — older `teams.json` files still carry it. Strip on every
-        // load so the invariant is self-healing. Idempotent.
-        if normalizeDelegationToolset(teams: &teamsFile.teams) {
-            teamsNeedsWrite = true
-        }
-
-        // 2d. Structural invariant for meetings: every team with a non-Supervisor role
-        // names a coordinator — there is no "Auto" (see
-        // `TeamSettings.meetingCoordinatorRoleID`). Files written before 2026-09-06
-        // carry `nil`, and a role deleted outside the editor leaves an orphan; both
-        // heal to the default rule here and are written back. Idempotent.
-        for i in teamsFile.teams.indices where teamsFile.teams[i].healMeetingCoordinator() {
-            teamsNeedsWrite = true
-        }
-
-        // 2c. Structural invariant for chat mode: a task whose effective team is the
-        // Generated Team placeholder is NEVER a chat task — the placeholder's
-        // `isChatMode` is vacuous (no roles ⇒ no Supervisor deliverables). Enforced at
-        // creation by `Team.seedChatModeForNewTask`; task files written before that
-        // predicate existed still carry `isChatMode: true`, and nothing on the
-        // generation-failure path ever rewrites it. Self-healing on every load,
-        // idempotent, and index-filtered so a healthy folder does zero task reads.
-        if normalizeGeneratedPlaceholderChatMode(
+    private func runStructuralNormalizations(
+        teamsFile: inout TeamsFile,
+        tasksIndex: inout TasksIndex,
+        state: WorkFolderState,
+        paths: NTMSPaths
+    ) -> (teamsChanged: Bool, tasksIndexChanged: Bool) {
+        var teamsChanged = appendMissingBundledTeams(to: &teamsFile.teams, state: state)
+        if syncSystemRoleDependencies(teams: &teamsFile.teams) { teamsChanged = true }
+        if normalizeDelegatorPeerStatus(teams: &teamsFile.teams) { teamsChanged = true }
+        if normalizeDelegationToolset(teams: &teamsFile.teams) { teamsChanged = true }
+        if healMeetingCoordinators(in: &teamsFile.teams) { teamsChanged = true }
+        let tasksIndexChanged = normalizeGeneratedPlaceholderChatMode(
             tasksIndex: &tasksIndex,
             teams: teamsFile.teams,
             activeTeamID: state.activeTeamID,
             paths: paths
-        ) {
-            tasksIndexNeedsWrite = true
-        }
+        )
+        return (teamsChanged, tasksIndexChanged)
+    }
 
-        // 3. Version-bump reconcile — overwrites scalar role fields and prompt
-        //    templates, additively adds missing system roles (with their hierarchy
-        //    edge and invite-list membership) and system artifacts, and re-syncs
-        //    built-in tools. Team settings are the user's and are not rewritten.
+    private func appendMissingBundledTeams(to teams: inout [Team], state: WorkFolderState) -> Bool {
+        let existingTemplateIDs = Set(teams.compactMap(\.templateID))
+        let tombstoned = Set(state.deletedTeamTemplateIDs)
+        let missingBootstrap = Team.defaultTeams.filter { bootstrap in
+            guard let templateID = bootstrap.templateID else { return false }
+            return !existingTemplateIDs.contains(templateID) && !tombstoned.contains(templateID)
+        }
+        guard !missingBootstrap.isEmpty else { return false }
+        teams.append(contentsOf: missingBootstrap)
+        return true
+    }
+
+    private func healMeetingCoordinators(in teams: inout [Team]) -> Bool {
+        var changed = false
+        for index in teams.indices where teams[index].healMeetingCoordinator() {
+            changed = true
+        }
+        return changed
+    }
+
+    private func reconcileIfDue(
+        teamsFile: inout TeamsFile,
+        state: inout WorkFolderState,
+        tasksIndex: TasksIndex,
+        paths: NTMSPaths
+    ) throws -> (teamsChanged: Bool, stateChanged: Bool, report: BundledUpdateReport) {
         let currentAppVersion = AppVersion.current
-        var stateNeedsWrite = false
         let versionBumped = AppVersion.shouldReconcile(
             from: state.lastAppliedAppVersion, to: currentAppVersion
         )
-        // Prune ids for teams that no longer exist. Without this a deferred team
-        // the user later deletes keeps the retry gate open forever, re-running a
-        // scoped pass that matches nothing.
         let liveTeamIDs = Set(teamsFile.teams.map(\.id))
         let pending = Set(state.pendingReconcileTeamIDs).intersection(liveTeamIDs)
 
-        if versionBumped || !pending.isEmpty {
-            var tools = try loadToolDefinitions(paths: paths)
-            let result = applyBundledContentUpdates(
-                teams: &teamsFile.teams,
-                tools: &tools,
-                tasksIndex: tasksIndex,
-                activeTeamID: state.activeTeamID,
-                // A version bump re-applies everything; a pure retry touches only
-                // the teams that still owe a pass, so it can't re-clobber a team
-                // that already reconciled (and whose prompts the user may have
-                // edited since).
-                scope: versionBumped ? .allTemplated : .only(pending),
-                paths: paths
-            )
-            if result.touched { teamsNeedsWrite = true }
-            if result.toolsTouched { try store.write(tools, to: paths.toolsJSON) }
-
-            // The watermark advances on a BUMP, and only there. Outstanding work is
-            // carried in the pending set, which the gate above retries independently of
-            // the version compare — so one permanently-busy team can no longer force a
-            // full reconcile (and a fresh clobber of every other team's stored prompts)
-            // on every single launch.
-            //
-            // Guarded because the gate's second arm fires on a DOWNGRADE too: stamping
-            // an older `currentAppVersion` there rewinds the folder's watermark, and the
-            // newer build then re-runs a full `.allTemplated` pass on its next launch.
-            // When the versions are equal the write was a no-op anyway, so the guard
-            // costs nothing and changes behaviour in exactly the rollback case.
-            if versionBumped {
-                state.lastAppliedAppVersion = currentAppVersion
+        guard versionBumped || !pending.isEmpty else {
+            guard state.pendingReconcileTeamIDs.count != pending.count else {
+                return (false, false, BundledUpdateReport())
             }
-            state.pendingReconcileTeamIDs = result.deferredTeamIDs
-            state.updatedAt = MonotonicClock.shared.now()
-            stateNeedsWrite = true
-            report = result.report
-        } else if state.pendingReconcileTeamIDs.count != pending.count {
-            // Nothing to reconcile, but the stored set named a deleted team —
-            // persist the pruned version so the gate settles.
             state.pendingReconcileTeamIDs = state.pendingReconcileTeamIDs.filter { pending.contains($0) }
             state.updatedAt = MonotonicClock.shared.now()
-            stateNeedsWrite = true
+            return (false, true, BundledUpdateReport())
         }
 
-        if teamsNeedsWrite {
-            try writeTeams(teamsFile, paths: paths)
-        }
-        if stateNeedsWrite {
-            try store.write(state, to: paths.workFolderJSON)
-        }
-        if tasksIndexNeedsWrite {
-            try store.write(tasksIndex, to: paths.tasksIndexJSON)
-        }
-
-        return report
+        var tools = try loadToolDefinitions(paths: paths)
+        let result = applyBundledContentUpdates(
+            teams: &teamsFile.teams,
+            tools: &tools,
+            tasksIndex: tasksIndex,
+            activeTeamID: state.activeTeamID,
+            scope: versionBumped ? .allTemplated : .only(pending),
+            paths: paths
+        )
+        if result.toolsTouched { try store.write(tools, to: paths.toolsJSON) }
+        // Advance watermark only on bump so rollback builds never rewind it.
+        if versionBumped { state.lastAppliedAppVersion = currentAppVersion }
+        state.pendingReconcileTeamIDs = result.deferredTeamIDs
+        state.updatedAt = MonotonicClock.shared.now()
+        return (result.touched, true, result.report)
     }
 
     func bootstrapIfNeeded(paths: NTMSPaths, workFolderRoot: URL) throws {
@@ -395,8 +352,7 @@ nonisolated extension NTMSRepository {
             let teamProducers = Set(
                 teams[teamIndex].roles.flatMap { $0.dependencies.producesArtifacts }
             )
-            if TeamManagementService.syncSystemRoleDependencies(
-                team: &teams[teamIndex],
+            if teams[teamIndex].syncSystemRoleDependencies(
                 templates: SystemTemplates.roles,
                 teamProducers: teamProducers
             ) { changed = true }
@@ -448,7 +404,7 @@ nonisolated extension NTMSRepository {
         // axis ranks. Without the annotation the site was ranked here and skipped only when
         // some OTHER file happened to annotate the same identifier — a correct verdict reached
         // by accident, and one that flips back the moment that unrelated file changes.
-        let delegationTools: Set<String> = ToolHandlerRegistry.delegationToolsExcludedFromToolIDs
+        let delegationTools: Set<String> = ToolNames.delegationToolsExcludedFromToolIDs
         var anyChanged = false
         for teamIndex in teams.indices {
             var teamChanged = false

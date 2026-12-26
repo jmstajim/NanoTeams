@@ -282,11 +282,11 @@ final class SearchExecutorTests: XCTestCase {
             // produces "The operation couldn't be completed. (… error 0.)" —
             // unhelpful in the LLM-facing envelope. Pin readability so a
             // future enum-only refactor doesn't regress the surfaced message.
-            let desc = error.localizedDescription
-            XCTAssertTrue(desc.contains("[unclosed"),
-                          "localizedDescription should reference the bad pattern; got: \(desc)")
-            XCTAssertTrue(desc.contains("regex"),
-                          "localizedDescription should classify the failure mode; got: \(desc)")
+            let description = error.localizedDescription
+            XCTAssertTrue(description.contains("[unclosed"),
+                          "localizedDescription should reference the bad pattern; got: \(description)")
+            XCTAssertTrue(description.contains("regex"),
+                          "localizedDescription should classify the failure mode; got: \(description)")
             // R1.8.2: the argument's vocabulary, never NSRegularExpression's localized compile
             // detail — a token the model cannot map to an argument is copied into the next
             // call, not repaired. The platform text stays on the case for diagnostics only.
@@ -294,11 +294,11 @@ final class SearchExecutorTests: XCTestCase {
                 return XCTFail("expected regexCompileFailed, got \(error)")
             }
             XCTAssertFalse(platformDetail.isEmpty, "anti-vacuum: the platform detail is still captured")
-            XCTAssertFalse(desc.contains(platformDetail),
-                           "the platform compile detail must not reach the envelope; got: \(desc)")
-            XCTAssertFalse(desc.contains("NSRegularExpression"), "got: \(desc)")
-            XCTAssertTrue(desc.contains("mode: substring"),
-                          "the repair names the argument and the value to send; got: \(desc)")
+            XCTAssertFalse(description.contains(platformDetail),
+                           "the platform compile detail must not reach the envelope; got: \(description)")
+            XCTAssertFalse(description.contains("NSRegularExpression"), "got: \(description)")
+            XCTAssertTrue(description.contains("mode: substring"),
+                          "the repair names the argument and the value to send; got: \(description)")
         }
     }
 

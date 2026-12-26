@@ -65,48 +65,10 @@ nonisolated enum SupervisorInquiryLabelRepair {
         var enumerated = 0
         var markersRemoved = 0
         for question in inquiry.questions {
-            guard !question.options.isEmpty else {
-                questions.append(question)
-                continue
-            }
-            var options: [SupervisorInquiryOption] = []
-            var markedIndices: [Int] = []
-            // Where an ALREADY-resolved recommendation sits, captured against the RAW id in
-            // the same walk that rebuilds the options — a rewritten label recomputes a derived
-            // id, so the id itself cannot be carried across, only the position can.
-            var carriedIndex: Int?
-            for (index, option) in question.options.enumerated() {
-                let (label, marked, numbered) = normalizedLabel(option.label)
-                if numbered { enumerated += 1 }
-                if marked { markedIndices.append(index) }
-                if option.id == question.recommendedOptionID { carriedIndex = index }
-                options.append(rebuilt(option, label: label))
-            }
-            // Ids that now collide would merge two options' answers; keep the raw ids then.
-            if Set(options.map(\.id)).count < options.count {
-                options = zip(options, question.options).map { repaired, raw in
-                    SupervisorInquiryOption(id: raw.id, label: repaired.label, detail: raw.detail)
-                }
-            }
-            markersRemoved += markedIndices.count
-            // The label marker wins over the detail sentence when the model wrote both: it is
-            // the more deliberate spelling, and it is the one the model was shown in a
-            // previous form's rendering. Detail prose is the fallback, and by far the commoner
-            // one in the field.
-            var recommended = resolve(markedIndices, in: options)
-            if recommended == nil {
-                recommended = resolve(leadingRecommendIndices(in: options), in: options)
-            }
-            // A resolution already made survives a second pass. The marker that produced it
-            // was STRIPPED from the label, so re-reading finds nothing — and clearing the field
-            // on the way would make this pass lose the very thing it exists to find, the second
-            // time a questionnaire goes through it.
-            if recommended == nil, let carried = carriedIndex {
-                recommended = options[carried].id
-            }
-            questions.append(SupervisorInquiryQuestion(
-                id: question.id, prompt: question.prompt, detail: question.detail,
-                kind: question.kind, options: options, recommendedOptionID: recommended))
+            let repaired = repairQuestion(question)
+            questions.append(repaired.question)
+            enumerated += repaired.enumerated
+            markersRemoved += repaired.markersRemoved
         }
         var notes: [String] = []
         if enumerated > 0 { notes.append(enumerationNote(count: enumerated)) }
@@ -119,6 +81,59 @@ nonisolated enum SupervisorInquiryLabelRepair {
         return Outcome(
             inquiry: SupervisorInquiry(headline: inquiry.headline, questions: questions),
             notes: notes)
+    }
+
+    private static func repairQuestion(
+        _ question: SupervisorInquiryQuestion
+    ) -> (question: SupervisorInquiryQuestion, enumerated: Int, markersRemoved: Int) {
+        guard !question.options.isEmpty else {
+            return (question, 0, 0)
+        }
+        let repaired = repairOptions(in: question)
+        // The label marker wins over the detail sentence when the model wrote both: it is
+        // the more deliberate spelling, and it is the one the model was shown in a
+        // previous form's rendering. Detail prose is the fallback, and by far the commoner
+        // one in the field.
+        let recommended = resolve(repaired.markedIndices, in: repaired.options)
+            ?? resolve(leadingRecommendIndices(in: repaired.options), in: repaired.options)
+            // A resolution already made survives a second pass. The marker that produced it
+            // was STRIPPED from the label, so re-reading finds nothing — and clearing the field
+            // on the way would make this pass lose the very thing it exists to find, the second
+            // time a questionnaire goes through it.
+            ?? repaired.carriedIndex.map { repaired.options[$0].id }
+        return (
+            SupervisorInquiryQuestion(
+                id: question.id, prompt: question.prompt, detail: question.detail,
+                kind: question.kind, options: repaired.options, recommendedOptionID: recommended),
+            repaired.enumerated,
+            repaired.markedIndices.count
+        )
+    }
+
+    private static func repairOptions(
+        in question: SupervisorInquiryQuestion
+    ) -> (options: [SupervisorInquiryOption], markedIndices: [Int], enumerated: Int, carriedIndex: Int?) {
+        var options: [SupervisorInquiryOption] = []
+        var markedIndices: [Int] = []
+        var enumerated = 0
+        // Where an ALREADY-resolved recommendation sits, captured against the RAW id in
+        // the same walk that rebuilds the options — a rewritten label recomputes a derived
+        // id, so the id itself cannot be carried across, only the position can.
+        var carriedIndex: Int?
+        for (index, option) in question.options.enumerated() {
+            let (label, marked, numbered) = normalizedLabel(option.label)
+            if numbered { enumerated += 1 }
+            if marked { markedIndices.append(index) }
+            if option.id == question.recommendedOptionID { carriedIndex = index }
+            options.append(rebuilt(option, label: label))
+        }
+        // Ids that now collide would merge two options' answers; keep the raw ids then.
+        if Set(options.map(\.id)).count < options.count {
+            options = zip(options, question.options).map { repaired, raw in
+                SupervisorInquiryOption(id: raw.id, label: repaired.label, detail: raw.detail)
+            }
+        }
+        return (options, markedIndices, enumerated, carriedIndex)
     }
 
     // MARK: - Notes

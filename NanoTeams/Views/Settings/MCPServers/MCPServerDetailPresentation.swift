@@ -115,21 +115,26 @@ nonisolated struct MCPServerDetailPresentation: Hashable, Sendable {
             // Switched on and allowed, and nothing runs it: the manager is shut down — the
             // folder closed, or failed to open — until the next folder opens.
             return "Not running — it starts when a work folder opens."
-        case .running(.connected):
-            // It published tools and the app could offer none — the collision or the refusals
-            // are printed under this line. Until 2026-10-28 it read "publishes no tools" there.
+        case .running(let connection):
+            return runningEmptyToolsText(for: connection, row: row)
+        }
+    }
+
+    private static func runningEmptyToolsText(for connection: MCPServerStanding.RunningStatus, row: MCPServerRow) -> String {
+        switch connection {
+        case .connected:
             return row.nothingItPublishesCanBeOffered
                 ? "None of what it publishes can be offered — see below."
                 : "The server publishes no tools."
-        case .running(.connecting), .running(.failed):
+        case .connecting, .failed:
             return "Nothing yet — tools appear once the server answers."
-        case .running(.needsAuth):
+        case .needsAuth:
             return row.config.allSecretKeys.isEmpty
                 ? "The server asks for credentials — add a token in Edit to see what it offers."
                 : "The server turned down its credentials — replace them in Edit to see what it offers."
-        case .running(.unsupportedTransport):
+        case .unsupportedTransport:
             return "This address cannot be used — change it in Edit to see what it offers."
-        case .running(.incompatible):
+        case .incompatible:
             return "This app cannot read what the server sends — use Reconnect once the server is updated."
         }
     }

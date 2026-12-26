@@ -99,204 +99,195 @@ extension LLMExecutionService {
         guard let delegate else { return [] }
 
         let currentStep = task.runs[runIndex].steps.first(where: { $0.id == roleID })
-        let expectedArtifacts = currentStep?.expectedArtifacts ?? []
         let resolvedTeam = resolveTeam(task: task)
         let isAutovisor = resolvedTeam?.templateID == AutovisorConstants.teamTemplateID
         let macOSPolicy = delegate.macOSIntegrationsPolicy
         let runsBash = resolvedToolCalls.contains { ToolRegistry.resolveToolName($0.name) == ToolNames.bash }
-        let context = ToolExecutionContext(
-            workFolderRoot: delegate.workFolderURL ?? Self.noWorkFolderSandboxRoot,
-            taskID: task.id,
-            runID: task.runs[runIndex].id,
-            roleID: roleID,
-            expectedArtifacts: expectedArtifacts,
-            isPlanningPhase: isPlanningPhase,
-            // The same set the batch is authorized against below: the plain ask refuses a
-            // questionnaire only when the form is there to receive it.
-            questionnaireAvailable: allowedToolNames.contains(ToolNames.askSupervisorForm),
-            // Read now, per batch: a server added, switched on or re-pointed since the step
-            // began is dialled at once, and this batch's `bash` must already refuse its port.
-            // Only for a batch that runs `bash` — nothing else reads it, and the list costs a
-            // read of the MCP catalogue and of the interface addresses.
-            guardedLoopbackPorts: runsBash
-                ? delegate.seatbeltGuardedLoopbackPorts
-                : SeatbeltSandbox.effectiveGuardedPorts([]),
-            // The sandbox settings too — the switch, the grants, the fallback — so what the
-            // person set since the step began governs this batch's command.
-            bashSandbox: runsBash ? delegate.bashPolicy.sandbox : BashPolicy.Sandbox(),
-            isAutovisorStep: isAutovisor,
-            macOSPolicy: macOSPolicy
-        )
-
-        var results: [ToolExecutionResult] = []
-        var toolsToExecute: [StepToolCall] = []
-        var rejectedResults: [Int: ToolExecutionResult] = [:]
-        // The same reading the resolver stripped the schema with, so a call the model makes
-        // against a withheld family is answered with the reason it was withheld — not with
-        // "not available for this role", which is false for a tool the role holds.
+        let context = makeToolExecutionContext(
+            delegate: delegate, task: task, runIndex: runIndex, roleID: roleID,
+            expectedArtifacts: currentStep?.expectedArtifacts ?? [],
+            isPlanningPhase: isPlanningPhase, allowedToolNames: allowedToolNames,
+            isAutovisor: isAutovisor, macOSPolicy: macOSPolicy, runsBash: runsBash)
         let humanPresent = approvalHumanPresent(
             task: task, step: currentStep, supervisorMode: resolvedTeam?.settings.supervisorMode ?? .manual)
         let approval = ToolApprovalAvailability(
             bashMode: delegate.bashPolicy.mode,
             computerUseMode: delegate.computerUsePolicy.mode,
             humanPresent: humanPresent)
-        let macOSWithheldToolNames: Set<String> = {
-            guard isAutovisor, !humanPresent, macOSPolicy.masterEnabled else { return [] }
-            var withheld: Set<String> = []
-            for kind in MacOSIntegrationKind.allCases {
-                let withHuman = MacOSPermissionService.allowedActions(for: kind, policy: macOSPolicy, humanPresent: true)
-                let withoutHuman = MacOSPermissionService.allowedActions(for: kind, policy: macOSPolicy, humanPresent: false)
-                if !withHuman.isEmpty && withoutHuman.isEmpty {
-                    withheld.insert(kind.toolName)
-                }
-            }
-            return withheld
-        }()
-        // Pre-runtime rejections to mirror into BOTH per-run logs (tool_calls.jsonl +
-        // network_log.json): these never reach ToolRuntime, so they'd otherwise be
-        // invisible in both audits. (call, result, concise reason for `errorMessage`.)
-        var rejectedToLog: [(call: StepToolCall, result: ToolExecutionResult, message: String)] =
-            gateRefusals.map { ($0.call, $0.result, Self.gateRefusedLogMessage) }
+        let effectiveMCPWithheld = mcpWithheldToolNames.union(
+            macOSWithheldTools(isAutovisor: isAutovisor, humanPresent: humanPresent, policy: macOSPolicy))
 
-        for (idx, call) in resolvedToolCalls.enumerated() {
-            // Normalize before authorization; call.name stays as-emitted for display / history.
+        let partition = await partitionExecutableCalls(
+            resolvedToolCalls: resolvedToolCalls, gateRefusals: gateRefusals,
+            allowedToolNames: allowedToolNames, phaseWithheldToolNames: phaseWithheldToolNames,
+            supersededToolNames: supersededToolNames, mcpDrift: mcpDrift,
+            mcpWithheldToolNames: effectiveMCPWithheld, mcpKnownToolNames: mcpKnownToolNames,
+            context: context, approval: approval, tracker: tracker,
+            task: task, roleID: roleID, stepConfig: stepConfig, client: client, delegate: delegate)
+
+        let freshResults = await runToolBatchDetached(
+            runtime: runtime, context: context,
+            toolsToExecute: partition.toolsToExecute, rejectedToLog: partition.rejectedToLog,
+            stepKey: TaskStepKey(taskID: task.id, stepID: roleID))
+        return mergeBatchResults(
+            totalCount: resolvedToolCalls.count,
+            rejectedResults: partition.rejectedResults,
+            freshResults: freshResults)
+    }
+
+    private func makeToolExecutionContext(
+        delegate: any LLMStateDelegate,
+        task: NTMSTask,
+        runIndex: Int,
+        roleID: String,
+        expectedArtifacts: [String],
+        isPlanningPhase: Bool,
+        allowedToolNames: Set<String>,
+        isAutovisor: Bool,
+        macOSPolicy: MacOSIntegrationPolicy,
+        runsBash: Bool
+    ) -> ToolExecutionContext {
+        ToolExecutionContext(
+            workFolderRoot: delegate.workFolderURL ?? Self.noWorkFolderSandboxRoot,
+            taskID: task.id, runID: task.runs[runIndex].id, roleID: roleID,
+            expectedArtifacts: expectedArtifacts, isPlanningPhase: isPlanningPhase,
+            questionnaireAvailable: allowedToolNames.contains(ToolNames.askSupervisorForm),
+            guardedLoopbackPorts: runsBash
+                ? delegate.seatbeltGuardedLoopbackPorts
+                : SeatbeltSandbox.effectiveGuardedPorts([]),
+            bashSandbox: runsBash ? delegate.bashPolicy.sandbox : BashPolicy.Sandbox(),
+            isAutovisorStep: isAutovisor, macOSPolicy: macOSPolicy)
+    }
+
+    private func macOSWithheldTools(
+        isAutovisor: Bool, humanPresent: Bool, policy: MacOSIntegrationPolicy
+    ) -> Set<String> {
+        guard isAutovisor, !humanPresent, policy.masterEnabled else { return [] }
+        return Set(MacOSIntegrationKind.allCases.compactMap { kind in
+            let withHuman = MacOSPermissionService.allowedActions(for: kind, policy: policy, humanPresent: true)
+            let withoutHuman = MacOSPermissionService.allowedActions(for: kind, policy: policy, humanPresent: false)
+            return (!withHuman.isEmpty && withoutHuman.isEmpty) ? kind.toolName : nil
+        })
+    }
+
+    private struct ToolBatchPartition {
+        var toolsToExecute: [StepToolCall] = []
+        var rejectedResults: [Int: ToolExecutionResult] = [:]
+        var rejectedToLog: [(call: StepToolCall, result: ToolExecutionResult, message: String)]
+    }
+
+    private func partitionExecutableCalls(
+        resolvedToolCalls: [StepToolCall],
+        gateRefusals: [GateRefusal],
+        allowedToolNames: Set<String>,
+        phaseWithheldToolNames: Set<String>,
+        supersededToolNames: Set<String>,
+        mcpDrift: MCPToolDrift,
+        mcpWithheldToolNames: Set<String>,
+        mcpKnownToolNames: Set<String>,
+        context: ToolExecutionContext,
+        approval: ToolApprovalAvailability,
+        tracker: ToolCallTracker,
+        task: NTMSTask,
+        roleID: String,
+        stepConfig: LLMConfig?,
+        client: (any LLMClient)?,
+        delegate: any LLMStateDelegate
+    ) async -> ToolBatchPartition {
+        var partition = ToolBatchPartition(
+            rejectedToLog: gateRefusals.map { ($0.call, $0.result, Self.gateRefusedLogMessage) })
+        for (index, call) in resolvedToolCalls.enumerated() {
             let name = ToolRegistry.resolveToolName(call.name)
-
-            // Reject tool calls not in the role's allowed set. The "not allowed"
-            // condition has multiple causes (tool truly absent from role config,
-            // or filtered out at schema-time by a missing precondition like git
-            // repo / vision model / xcode scheme / open work folder). Classify
-            // so the LLM gets an actionable error instead of the catch-all
-            // "not available for this role" — which is misleading when the
-            // role IS configured with the tool but the work folder lacks the
-            // precondition.
             if !allowedToolNames.contains(name) {
-                // I1: `delegate.workFolderURL == nil` means no work folder open
-                // at all — semantically equivalent to default storage for the
-                // purpose of this classifier (file writes / git / xcode are
-                // all blocked). The bare URL equality below would be false
-                // for the `noWorkFolderSandboxRoot` fallback and silently
-                // misroute to `gitRepoMissing`.
-                let isDefault = delegate.workFolderURL == nil
-                    || context.workFolderRoot == NTMSOrchestrator.defaultStorageURL
-                // I2: when snapshot is nil (teardown / task-switch race) we
-                // can't make claims about the user's scheme setting. Pass
-                // `xcodeSchemeKnown: false` so the classifier falls through
-                // to `.notInRoleConfig` instead of blaming a setting it
-                // can't see.
+                let visionConfigured = await resolveVisionAvailabilityForRejection(
+                    toolName: name, task: task, roleID: roleID,
+                    stepConfig: stepConfig, client: client, delegate: delegate)
                 let snapshot = delegate.snapshot
-                let scheme = snapshot?.workFolder.settings.selectedScheme
-                let visionConfigured: Bool
-                if delegate.visionLLMConfig != nil {
-                    visionConfigured = true
-                } else if ToolHandlerRegistry.visionTools.contains(name) {
-                    let targetConfig = stepConfig ?? Self.buildEffectiveConfig(
-                        globalConfig: delegate.globalLLMConfig,
-                        roleOverride: resolveTeam(task: task)?.findRole(byIdentifier: roleID)?.llmOverride)
-                    if let cached = cachedMainModelSeesImages(config: targetConfig) {
-                        visionConfigured = cached
-                    } else if let client {
-                        visionConfigured = await mainModelSeesImages(
-                            config: targetConfig,
-                            client: client,
-                            stepKey: TaskStepKey(taskID: task.id, stepID: roleID))
-                    } else {
-                        visionConfigured = false
-                    }
-                } else {
-                    visionConfigured = false
-                }
                 let reason = Self.classifyUnavailability(
-                    toolName: name,
-                    workFolderRoot: context.workFolderRoot,
-                    isDefaultStorage: isDefault,
+                    toolName: name, workFolderRoot: context.workFolderRoot,
+                    isDefaultStorage: delegate.workFolderURL == nil
+                        || context.workFolderRoot == NTMSOrchestrator.defaultStorageURL,
                     isVisionConfigured: visionConfigured,
-                    selectedScheme: scheme,
+                    selectedScheme: snapshot?.workFolder.settings.selectedScheme,
                     xcodeSchemeKnown: snapshot != nil,
-                    approval: approval,
-                    phaseWithheldToolNames: phaseWithheldToolNames,
-                    supersededToolNames: supersededToolNames,
-                    mcpDrift: mcpDrift,
-                    mcpWithheldToolNames: mcpWithheldToolNames.union(macOSWithheldToolNames),
-                    mcpKnownToolNames: mcpKnownToolNames
-                )
+                    approval: approval, phaseWithheldToolNames: phaseWithheldToolNames,
+                    supersededToolNames: supersededToolNames, mcpDrift: mcpDrift,
+                    mcpWithheldToolNames: mcpWithheldToolNames, mcpKnownToolNames: mcpKnownToolNames)
                 let rejected = Self.makeUnavailableToolResult(
-                    call: call, canonicalName: name, scope: "for this role", reason: reason
-                )
-                rejectedResults[idx] = rejected
-                rejectedToLog.append((call, rejected, "tool not authorized / precondition not met"))
-                continue
-            }
-
-            // Reject a second `write_file` with identical (path, content) in the same step —
-            // the dominant failure mode of smaller models is rewriting the same file in a loop.
-            // First call records its fingerprint atomically and proceeds; from #2 we hand back
-            // an error envelope without touching disk so the model sees a hard signal in its
-            // conversation. `checkAndRecordWrite` fuses the check-then-record sequence inside
-            // the tracker so two identical writes in the same batch are guaranteed to trip on
-            // the second pass regardless of where the call site puts the `append` below.
-            if tracker.checkAndRecordWrite(toolName: call.name, argumentsJSON: call.argumentsJSON) {
+                    call: call, canonicalName: name, scope: "for this role", reason: reason)
+                partition.rejectedResults[index] = rejected
+                partition.rejectedToLog.append((call, rejected, "tool not authorized / precondition not met"))
+            } else if tracker.checkAndRecordWrite(toolName: call.name, argumentsJSON: call.argumentsJSON) {
                 let rejected = Self.makeIdenticalWriteLoopResult(call: call)
-                rejectedResults[idx] = rejected
-                rejectedToLog.append((call, rejected, "identical write loop"))
-                continue
+                partition.rejectedResults[index] = rejected
+                partition.rejectedToLog.append((call, rejected, "identical write loop"))
+            } else {
+                partition.toolsToExecute.append(call)
             }
-
-            toolsToExecute.append(call)
         }
+        return partition
+    }
 
-        // Off-main dispatch. Captures are Sendable: `ToolRuntime`
-        // (`@unchecked Sendable`), `ToolExecutionContext` (value type),
-        // `[StepToolCall]` (Codable values).
+    private func resolveVisionAvailabilityForRejection(
+        toolName: String,
+        task: NTMSTask,
+        roleID: String,
+        stepConfig: LLMConfig?,
+        client: (any LLMClient)?,
+        delegate: any LLMStateDelegate
+    ) async -> Bool {
+        if delegate.visionLLMConfig != nil { return true }
+        guard ToolHandlerRegistry.visionTools.contains(toolName) else { return false }
+        let targetConfig = stepConfig ?? Self.buildEffectiveConfig(
+            globalConfig: delegate.globalLLMConfig,
+            roleOverride: resolveTeam(task: task)?.findRole(byIdentifier: roleID)?.llmOverride)
+        if let cached = cachedMainModelSeesImages(config: targetConfig) { return cached }
+        guard let client else { return false }
+        return await mainModelSeesImages(
+            config: targetConfig, client: client,
+            stepKey: TaskStepKey(taskID: task.id, stepID: roleID))
+    }
+
+    private func runToolBatchDetached(
+        runtime: ToolRuntime,
+        context: ToolExecutionContext,
+        toolsToExecute: [StepToolCall],
+        rejectedToLog: [(call: StepToolCall, result: ToolExecutionResult, message: String)],
+        stepKey: TaskStepKey
+    ) async -> [ToolExecutionResult] {
         let batchTask = Task.detached(priority: .userInitiated) {
             [runtime, context, toolsToExecute, rejectedToLog] in
-            // Mirror the pre-runtime rejections into both per-run logs BEFORE the
-            // executed batch (which logs its own calls inside `executeOne`). All
-            // rejections are grouped first, then executed calls — relative order
-            // within each group is preserved, but a rejected call is NOT interleaved
-            // back into the model's exact emission position. The runtime owns both
-            // shared logger instances → one serial queue each, no race.
             for item in rejectedToLog {
                 runtime.logNonExecutedCall(
-                    taskID: context.taskID,
-                    runID: context.runID,
-                    roleID: context.roleID,
-                    toolName: item.call.name,
-                    argumentsJSON: item.call.argumentsJSON,
-                    resultJSON: item.result.outputJSON,
-                    errorMessage: item.message
-                )
+                    taskID: context.taskID, runID: context.runID, roleID: context.roleID,
+                    toolName: item.call.name, argumentsJSON: item.call.argumentsJSON,
+                    resultJSON: item.result.outputJSON, errorMessage: item.message)
             }
             return await runtime.executeAll(context: context, toolCalls: toolsToExecute)
         }
-        // The handoff itself needs no guard: this method is actor-isolated, so the write below and
-        // any read of it are adjacent statements with no suspension point between them. A guard
-        // here used to claim it covered "state entry removed BETWEEN write and check"; that cannot
-        // happen, and its predicate reduced to `hadStateAtStart && !hadStateAtStart` — dead. Worse
-        // than dead: it told the next reader the orphan window was handled, so nobody checked
-        // whether the PAUSE path cancels this batch. It did not (now fixed in
-        // `cancelStepExecution`).
-        //
-        // The real window is the `await` below, and the guard AFTER it is what covers it: a new
-        // step may install its own batch while we suspend, so the pointer is cleared only when it
-        // still points at OUR task.
-        let stepKey = TaskStepKey(taskID: task.id, stepID: roleID)
         executionStates[stepKey]?.currentToolBatchTask = batchTask
         let freshResults = await batchTask.value
         if executionStates[stepKey]?.currentToolBatchTask == batchTask {
             executionStates[stepKey]?.currentToolBatchTask = nil
         }
+        return freshResults
+    }
 
-        var freshIdx = 0
-        for (idx, _) in resolvedToolCalls.enumerated() {
-            if let rejected = rejectedResults[idx] {
+    private func mergeBatchResults(
+        totalCount: Int,
+        rejectedResults: [Int: ToolExecutionResult],
+        freshResults: [ToolExecutionResult]
+    ) -> [ToolExecutionResult] {
+        var results: [ToolExecutionResult] = []
+        var freshIndex = 0
+        for index in 0..<totalCount {
+            if let rejected = rejectedResults[index] {
                 results.append(rejected)
             } else {
-                results.append(freshResults[freshIdx])
-                freshIdx += 1
+                results.append(freshResults[freshIndex])
+                freshIndex += 1
             }
         }
-
         return results
     }
 
@@ -562,16 +553,28 @@ extension LLMExecutionService {
         /// Nouns that assert THIS blocker. A direction shared by several reasons may carry
         /// none of them.
         var nouns: [String] {
+            if let local = localBlockerNouns { return local }
+            return serverBlockerNouns
+        }
+
+        private var localBlockerNouns: [String]? {
             switch self {
             case .theRoster: return ["your system prompt", "issued to you"]
             case .theWorkFolder: return ["work folder", ".git directory", "vision model", "Xcode scheme"]
             case .sessionPolicy: return ["turned off for this session", "disabled by policy"]
             case .noHumanInTheRun: return ["approval", "has none"]
             case .thisStepSoFar: return ["plan is recorded", "remainder of this step"]
+            default: return nil
+            }
+        }
+
+        private var serverBlockerNouns: [String] {
+            switch self {
             case .theServer: return ["its server", "approved"]
             case .serverConnection: return ["not connected"]
             case .serverSettings: return ["its settings"]
             case .serverToolList: return ["being read again"]
+            default: return []
             }
         }
     }
@@ -624,81 +627,125 @@ extension LLMExecutionService {
         fileManager: FileManager = .default
     ) -> ToolUnavailabilityReason {
         let registry = ToolHandlerRegistry.self
-        // The MCP sets lead, and all five outrank the phase for the same reason the bash
-        // and computer-use arms below it do: recording a plan re-enables nothing here. A
-        // changed tool needs the server put back the way it was approved, a server between
-        // sessions needs to reconnect, a tool list being read again needs the read to
-        // succeed, a server waiting for a person needs its settings changed, and a withheld
-        // tool needs a person in the run — none is a condition the boundary resolves, so
-        // `plan_required`'s "call it again after recording your plan" would name the wrong
-        // thing to wait for. The four drift sets are disjoint (one standing per tool), so
-        // their order among themselves decides nothing.
+        if let mcpReason = classifyMCPUnavailability(
+            toolName: toolName, mcpDrift: mcpDrift, mcpWithheldToolNames: mcpWithheldToolNames)
+        {
+            return mcpReason
+        }
+        if let approvalReason = classifyApprovalUnavailability(
+            toolName: toolName, approval: approval, registry: registry)
+        {
+            return approvalReason
+        }
+        if let preconditionReason = classifyPreconditionUnavailability(
+            toolName: toolName, workFolderRoot: workFolderRoot,
+            isDefaultStorage: isDefaultStorage, isVisionConfigured: isVisionConfigured,
+            selectedScheme: selectedScheme, xcodeSchemeKnown: xcodeSchemeKnown,
+            phaseWithheldToolNames: phaseWithheldToolNames,
+            supersededToolNames: supersededToolNames, registry: registry, fileManager: fileManager)
+        {
+            return preconditionReason
+        }
+        return nameShapedReason(canonical: toolName, dynamicKnownNames: mcpKnownToolNames)
+    }
+
+    private static func classifyMCPUnavailability(
+        toolName: String,
+        mcpDrift: MCPToolDrift,
+        mcpWithheldToolNames: Set<String>
+    ) -> ToolUnavailabilityReason? {
         if mcpDrift.changed.contains(toolName) { return .mcpToolChanged }
         if mcpDrift.serverNotConnected.contains(toolName) { return .mcpServerNotConnected }
         if mcpDrift.toolsBeingReread.contains(toolName) { return .mcpToolsBeingReread }
-        // Ahead of the approver arm too: a person present to approve could not make this call
-        // run either, so "this run has none" would name the wrong thing to fix.
         if mcpDrift.serverNeedsAttention.contains(toolName) { return .mcpServerNeedsAttention }
         if mcpWithheldToolNames.contains(toolName) { return .approverUnavailable }
-        // ABOVE the phase check, and the exception proves that check's rule. Everything else in
-        // `phaseWithheldToolNames` is withheld by a condition the BOUNDARY resolves, which is
-        // what makes `plan_required`'s "call it again after recording your plan" true. A bash
-        // mode of `.off` is not such a condition: recording a plan does not re-enable a disabled
-        // tool, so the retry it invites is doomed and ends in `bash_denied` one turn later.
-        // Name the durable blocker instead.
+        return nil
+    }
+
+    private static func classifyApprovalUnavailability(
+        toolName: String,
+        approval: ToolApprovalAvailability,
+        registry: ToolHandlerRegistry.Type
+    ) -> ToolUnavailabilityReason? {
         if registry.shellTools.contains(toolName) {
-            switch approval.bash {
-            case .withheld(.switchedOff): return .bashDisabled
-            case .withheld(.noApprover): return .approverUnavailable
-            case .readOnlyUnattended, .available: break
-            }
+            return unavailableReasonForBash(approval.bash)
         }
-        // The same durable-blocker precedence for the other approval-gated family: Off and
-        // "nobody to approve" both outrank the phase, and under Semi-automatic with no human
-        // the mutating trio is withheld while the read-only two are not.
         if registry.computerUseTools.contains(toolName) {
-            switch approval.computerUse {
-            case .withheld(.switchedOff): return .computerUseDisabled
-            case .withheld(.noApprover): return .approverUnavailable
-            case .readOnlyUnattended:
-                if registry.computerUseMutatingTools.contains(toolName) { return .approverUnavailable }
-            case .available: break
-            }
+            return unavailableReasonForComputerUse(
+                approval.computerUse, isMutating: registry.computerUseMutatingTools.contains(toolName))
         }
-        // A superseded role's runners, ahead of the phase: both sets are derived from the
-        // already-precondition-filtered tool array, so membership proves every other reason
-        // is inapplicable — and of the two, this one is the durable blocker for the rest of
-        // the step, while `plan_required` invites a retry that would only land here again.
+        return nil
+    }
+
+    private static func unavailableReasonForBash(
+        _ availability: ApprovalGatedAvailability
+    ) -> ToolUnavailabilityReason? {
+        switch availability {
+        case .withheld(.switchedOff): return .bashDisabled
+        case .withheld(.noApprover): return .approverUnavailable
+        case .readOnlyUnattended, .available: return nil
+        }
+    }
+
+    private static func unavailableReasonForComputerUse(
+        _ availability: ApprovalGatedAvailability, isMutating: Bool
+    ) -> ToolUnavailabilityReason? {
+        switch availability {
+        case .withheld(.switchedOff): return .computerUseDisabled
+        case .withheld(.noApprover): return .approverUnavailable
+        case .readOnlyUnattended: return isMutating ? .approverUnavailable : nil
+        case .available: return nil
+        }
+    }
+
+    private static func classifyPreconditionUnavailability(
+        toolName: String,
+        workFolderRoot: URL,
+        isDefaultStorage: Bool,
+        isVisionConfigured: Bool,
+        selectedScheme: String?,
+        xcodeSchemeKnown: Bool,
+        phaseWithheldToolNames: Set<String>,
+        supersededToolNames: Set<String>,
+        registry: ToolHandlerRegistry.Type,
+        fileManager: FileManager
+    ) -> ToolUnavailabilityReason? {
         if supersededToolNames.contains(toolName) { return .workSuperseded }
-        // Checked next, and without an ordering hazard: this set is derived
-        // from the already-precondition-filtered tool array, so membership
-        // proves every other reason is inapplicable.
         if phaseWithheldToolNames.contains(toolName) { return .withheldUntilPlanRecorded }
         if isDefaultStorage && registry.defaultStorageBlocked.contains(toolName) {
             return .workFolderClosed
         }
         let gitTools = registry.gitReadTools.union(registry.gitWriteTools)
         if gitTools.contains(toolName)
-            && !isGitRepository(at: workFolderRoot, fileManager: fileManager) {
+            && !isGitRepository(at: workFolderRoot, fileManager: fileManager)
+        {
             return .gitRepoMissing
         }
+        return classifyRuntimeFeatureUnavailability(
+            toolName: toolName,
+            isVisionConfigured: isVisionConfigured,
+            selectedScheme: selectedScheme,
+            xcodeSchemeKnown: xcodeSchemeKnown,
+            registry: registry
+        )
+    }
+
+    private static func classifyRuntimeFeatureUnavailability(
+        toolName: String,
+        isVisionConfigured: Bool,
+        selectedScheme: String?,
+        xcodeSchemeKnown: Bool,
+        registry: ToolHandlerRegistry.Type
+    ) -> ToolUnavailabilityReason? {
         if registry.visionTools.contains(toolName) && !isVisionConfigured {
             return .visionNotConfigured
         }
-        let tn = ToolNames.self
-        if (toolName == tn.runXcodebuild || toolName == tn.runXcodetests)
-            && xcodeSchemeKnown
-            && (selectedScheme == nil || selectedScheme?.isEmpty == true) {
+        if (toolName == ToolNames.runXcodebuild || toolName == ToolNames.runXcodetests),
+           xcodeSchemeKnown, (selectedScheme?.isEmpty ?? true)
+        {
             return .xcodeSchemeNotSelected
         }
-        // Last: split the residue by whether the name is a tool at all
-        // (`nameShapedReason`). Nothing above this line can reach a name that is not a
-        // tool — every precondition set is derived from the registry — so the order is
-        // free of hazard. `toolName` reaches here canonical (`ToolRegistry.resolveToolName`
-        // at the call site, which lowercases), so a namespaced, aliased or differently
-        // cased emission of a REAL tool resolves before this and is correctly
-        // `.notInRoleConfig`, never "no such tool".
-        return nameShapedReason(canonical: toolName, dynamicKnownNames: mcpKnownToolNames)
+        return nil
     }
 
     /// Builds a tool-unavailable error envelope with cause-specific code and
@@ -721,126 +768,8 @@ extension LLMExecutionService {
         scope: String,
         reason: ToolUnavailabilityReason
     ) -> ToolExecutionResult {
-        let errorCode = reason.errorCode
-        let msg: String
-        switch reason {
-        case .unknownToolName:
-            msg = "No tool named '\(call.name)' exists in this application. The name is not a tool — check your system prompt's tool list and call one of those instead."
-        case .notInRoleConfig:
-            // The substring `is not available \(scope)` is load-bearing and pinned
-            // (`ToolUnavailabilityClassifierTests`, `RepoBrowserNamespaceRejectionTests`).
-            // What follows it changed on 2026-09-11: the old text ended at "use only tools
-            // listed in your system prompt", and the direction added "proceed without this
-            // step" — which a planner read as permission to assert the missing fact. The
-            // tool did not run; the honest remedy is to say so in the output.
-            msg = "Tool '\(call.name)' is not available \(scope), so it did not run and returned nothing. Name the fact you wanted from it as unverified in your own output, and continue with the tools you hold."
-        case .workFolderClosed:
-            // The old text stated the fault and handed the model nothing: the only action it
-            // named — "until the user opens a project folder" — belongs to a party the model
-            // cannot reach, which is the same shape `.gitRepoMissing`'s comment below rejects
-            // for "ask the supervisor" (R3.8.6: prose nobody reads). `default storage` is
-            // load-bearing and pinned (`ToolUnavailabilityClassifierTests`).
-            msg = "Tool '\(call.name)' requires an opened work folder. This session uses default storage, so no file write, git or xcode tool can run at all — name what you wanted them to settle as unverified in your own output, and continue with the tools you hold."
-        case .gitRepoMissing:
-            // The envelope states the FACT and the alternative; the escalation channel, if
-            // the role holds one, is `ToolErrorNotePolicy.direction`'s to add — it knows the
-            // schema, this builder does not, and "ask the supervisor" to a role without
-            // `ask_supervisor` is prose nobody reads (R3.8.6).
-            msg = "Tool '\(call.name)' requires a git repository. The work folder has no .git directory — skip git operations and record anything you wanted them to settle as unverified."
-        case .visionNotConfigured:
-            // "proceed without image analysis" was the retired permission still shipping. The
-            // 2026-09-11 wave stripped "proceed without this step" from `.notInRoleConfig`
-            // because a planner read it as licence to assert the missing fact; vision's whole
-            // job is establishing a fact about an image, so the invitation is sharper here
-            // than anywhere else. `vision model` is pinned.
-            msg = "Tool '\(call.name)' requires a configured vision model. None is configured for this work folder — name what you wanted to learn from the image as unverified in your own output, and continue without it."
-        case .xcodeSchemeNotSelected:
-            msg = "Tool '\(call.name)' requires a selected Xcode scheme. No scheme is configured for this work folder — record the build or test result you wanted as unverified rather than assuming one."
-        case .computerUseDisabled:
-            msg = "Tool '\(call.name)' requires Computer Use, which is turned off for this session. Continue without screen control."
-        case .bashDisabled:
-            // Names the POLICY, not the Settings pane: the model cannot open one. Mirrors the
-            // wording rule `BashPermissionService`'s own mode-off denial follows.
-            msg = "Tool '\(call.name)' requires the bash tool, which is disabled by policy (execution mode: Off). No command can run in this session — continue without a shell."
-        case .approverUnavailable:
-            // Own code — the lowercase executor spelling of `ToolErrorCode.approvalUnavailable`,
-            // so `ToolErrorNotePolicy.direction` reaches its channel-free arm from both shapes.
-            // `precondition_failed` would blame "the work folder" (false: the blocker is the
-            // run's lack of a human) and offer `ask_supervisor` (the answerer that cannot
-            // approve) — the exact ring KNOWN_ISSUES A15 describes, one envelope to the left.
-            msg = ToolHandlerRegistry.shellTools.contains(canonicalName)
-                ? "Tool '\(call.name)' is withheld in this run: every command would need a human's approval, and this run has none. Continue without a shell."
-                : "Tool '\(call.name)' is withheld in this run: this action would need a human's approval, and this run has none. Continue without it."
-        case .workSuperseded:
-            msg = "Tool '\(call.name)' is withheld for the remainder of this step: an approved change request is rewriting the tree a build would read, and this step's output will be superseded by your own re-run, which holds the runners again. Finish this step from what you already have, without further builds."
-        case .mcpToolsBeingReread:
-            // States what holds whichever way the state was reached — the list is being read
-            // again, and no call of that server runs until the read succeeds (the route refuses
-            // every one while its catalogue is unverified, `MCPClientRegistry.callTool`) — and
-            // names no cause: a `list_changed` is the server announcing a change, but a stated
-            // catalogue lifetime running out announces nothing, and "its server announced a
-            // change" was false for it until C-5 (2026-09-24). Nor does it say the tool changed
-            // or what the change is (either would put the server's word in front of the model,
-            // the rug pull's own channel). Leaves a later call open, after other work, as
-            // `.mcpServerNotConnected` does; and it names the outcome the re-read itself can
-            // produce, so a later `mcp_tool_changed` is the promise kept rather than a
-            // contradiction (R1.8.5). A person revoking the tool meanwhile refuses it the same
-            // way; the text claims no exclusivity, so it stays true then too.
-            msg = "Tool '\(call.name)' did not run: the list of tools its server offers is being read again, and none of that server's tools runs until the read succeeds. Nothing in the call is at fault, and it returned nothing. Continue with the tools you hold; if this step still needs it, call it again later in this step, after other work — if the re-read list changed this tool, it will be withheld for the rest of the step instead. Until it answers, treat what it would have settled as unverified."
-        case .mcpToolChanged:
-            // States the fact and the one honest remedy. No retry is invited: the schema
-            // still lists this tool for the rest of the step, so "try again" would be an
-            // invitation to loop against a refusal that cannot change until the next step.
-            // Nor is the change described — the difference is between two server-authored
-            // texts, and putting either in front of the model is the rug pull's own channel.
-            //
-            // "or its approval was withdrawn" since 2026-09-23: the dispatch check now refuses a
-            // call to a tool a person revoked mid-step with this text, and without the clause
-            // it blamed the server for a decision the server never made (R1.8.5).
-            // "or how it is called" since 2026-10-28: a tool whose schema carries
-            // `x-mcp-header` (`callShapeDependsOnEra`), header parameters or not, is refused this
-            // way once its server's session speaks another protocol revision than the one the
-            // step's calls are assembled for — the tool's text did not change, the shape of a call
-            // of it did (`MCPToolCall.era`).
-            msg = "Tool '\(call.name)' is withheld for the remainder of this step: since this step was set up, its server changed what this tool does or how it is called, or stopped offering it, or its approval was withdrawn. The call did not run and returned nothing. Name what you wanted it to settle as unverified in your own output, and continue with the tools you hold."
-        case .mcpServerNotConnected:
-            // States what is known — the server has no session NOW — and nothing it cannot
-            // know: it does not say the server is reconnecting, only that it may be, because
-            // `.connecting` and a retrying `.failed` both reach this arm and neither promises
-            // that the next attempt succeeds (a server switched off reaches
-            // `.mcpServerNeedsAttention` instead). One of the two MCP refusals that
-            // leave a later call open, and it says when: after other work, not on the next
-            // turn, when the same call would meet the same state.
-            msg = "Tool '\(call.name)' did not run: its server is not connected right now, and it may be reconnecting. Nothing in the call is at fault, and it returned nothing. Continue with the tools you hold; if this step still needs it, call it again later in this step, after other work, when its server may be back. Until it answers, treat what it would have settled as unverified."
-        case .mcpServerNeedsAttention:
-            // States what is known — the server cannot be used until a person changes its
-            // settings — and invites no retry: nothing retries a refused credential, a refused
-            // address, an incompatible server or one a person switched off, so a later call in
-            // this step meets the same state. The escalation channel, when the role holds one, rides the direction.
-            msg = "Tool '\(call.name)' did not run: its server cannot be used until a person changes its settings in this app. Nothing in the call is at fault, and it returned nothing. Name what you wanted it to settle as unverified in your own output, and continue with the tools you hold."
-        case .withheldUntilPlanRecorded:
-            // Distinct code so `ToolErrorNotePolicy.direction` can steer toward the
-            // retry. `precondition_failed` would tell the model the blocker is
-            // the work folder — false, and non-retryable.
-            msg = "Tool '\(call.name)' becomes available once your plan is recorded. Call update_scratchpad with your findings and your numbered plan, then call '\(call.name)' again. Only your recorded notes cross into the next phase — file contents you have read do not, so put anything you must reproduce verbatim into the notes before you record them."
-        }
-        // Omit the structured `tool` field for the genuine-hallucination case:
-        // the rejected name is frequently an artifact name (or other non-tool
-        // string the model invented, e.g. "Engineering Notes"), and echoing it
-        // back as `"tool":"X"` reinforces the wrong premise that X is a callable
-        // tool. The precondition reasons keep it — there it names a real blocked
-        // tool (the canonical, namespace-stripped name) that downstream tooling
-        // relies on (retention pinned by `ToolUnavailabilityClassifierTests`'s
-        // `testEnvelope_gitRepoMissing…` `"tool":"git_add"` assertion).
-        // Serialized, not concatenated: the hand-rolled version escaped `msg` and not
-        // `canonicalName`, and its sibling `makeIdenticalWriteLoopResult` escaped neither.
-        // `makeExecutorErrorEnvelope` keeps this shape (the top-level `error` literal the
-        // policy's bespoke arms switch on) and makes the escaping total.
-        // Both name-shaped reasons omit it, for the same reason and with different force:
-        // `unknownToolName` names nothing at all, and `notInRoleConfig` names something
-        // this role may not call — in both, a structured `"tool":"X"` frames X as a
-        // callable handle it is not. The precondition reasons keep it (there it names a
-        // real blocked tool downstream tooling relies on).
+        let message = unavailableToolMessage(
+            toolName: call.name, canonicalName: canonicalName, scope: scope, reason: reason)
         var extra: [String: String] = [:]
         switch reason {
         case .unknownToolName, .notInRoleConfig: break
@@ -848,9 +777,79 @@ extension LLMExecutionService {
         }
         return ToolExecutionResult.synthetic(
             for: call,
-            outputJSON: makeExecutorErrorEnvelope(error: errorCode, message: msg, extra: extra),
-            isError: true
-        )
+            outputJSON: makeExecutorErrorEnvelope(error: reason.errorCode, message: message, extra: extra),
+            isError: true)
+    }
+
+    private nonisolated static func unavailableToolMessage(
+        toolName: String, canonicalName: String, scope: String, reason: ToolUnavailabilityReason
+    ) -> String {
+        if let message = mcpUnavailableMessage(toolName: toolName, reason: reason) {
+            return message
+        }
+        if let message = policyUnavailableMessage(
+            toolName: toolName, canonicalName: canonicalName, reason: reason)
+        {
+            return message
+        }
+        return generalUnavailableMessage(toolName: toolName, scope: scope, reason: reason)
+    }
+
+    private nonisolated static func mcpUnavailableMessage(
+        toolName: String, reason: ToolUnavailabilityReason
+    ) -> String? {
+        switch reason {
+        case .mcpToolsBeingReread:
+            return "Tool '\(toolName)' did not run: the list of tools its server offers is being read again, and none of that server's tools runs until the read succeeds. Nothing in the call is at fault, and it returned nothing. Continue with the tools you hold; if this step still needs it, call it again later in this step, after other work — if the re-read list changed this tool, it will be withheld for the rest of the step instead. Until it answers, treat what it would have settled as unverified."
+        case .mcpToolChanged:
+            return "Tool '\(toolName)' is withheld for the remainder of this step: since this step was set up, its server changed what this tool does or how it is called, or stopped offering it, or its approval was withdrawn. The call did not run and returned nothing. Name what you wanted it to settle as unverified in your own output, and continue with the tools you hold."
+        case .mcpServerNotConnected:
+            return "Tool '\(toolName)' did not run: its server is not connected right now, and it may be reconnecting. Nothing in the call is at fault, and it returned nothing. Continue with the tools you hold; if this step still needs it, call it again later in this step, after other work, when its server may be back. Until it answers, treat what it would have settled as unverified."
+        case .mcpServerNeedsAttention:
+            return "Tool '\(toolName)' did not run: its server cannot be used until a person changes its settings in this app. Nothing in the call is at fault, and it returned nothing. Name what you wanted it to settle as unverified in your own output, and continue with the tools you hold."
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static func policyUnavailableMessage(
+        toolName: String, canonicalName: String, reason: ToolUnavailabilityReason
+    ) -> String? {
+        switch reason {
+        case .computerUseDisabled:
+            return "Tool '\(toolName)' requires Computer Use, which is turned off for this session. Continue without screen control."
+        case .bashDisabled:
+            return "Tool '\(toolName)' requires the bash tool, which is disabled by policy (execution mode: Off). No command can run in this session — continue without a shell."
+        case .approverUnavailable:
+            return ToolHandlerRegistry.shellTools.contains(canonicalName)
+                ? "Tool '\(toolName)' is withheld in this run: every command would need a human's approval, and this run has none. Continue without a shell."
+                : "Tool '\(toolName)' is withheld in this run: this action would need a human's approval, and this run has none. Continue without it."
+        case .workSuperseded:
+            return "Tool '\(toolName)' is withheld for the remainder of this step: an approved change request is rewriting the tree a build would read, and this step's output will be superseded by your own re-run, which holds the runners again. Finish this step from what you already have, without further builds."
+        case .withheldUntilPlanRecorded:
+            return "Tool '\(toolName)' becomes available once your plan is recorded. Call update_scratchpad with your findings and your numbered plan, then call '\(toolName)' again. Only your recorded notes cross into the next phase — file contents you have read do not, so put anything you must reproduce verbatim into the notes before you record them."
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static func generalUnavailableMessage(
+        toolName: String, scope: String, reason: ToolUnavailabilityReason
+    ) -> String {
+        switch reason {
+        case .unknownToolName:
+            return "No tool named '\(toolName)' exists in this application. The name is not a tool — check your system prompt's tool list and call one of those instead."
+        case .notInRoleConfig:
+            return "Tool '\(toolName)' is not available \(scope), so it did not run and returned nothing. Name the fact you wanted from it as unverified in your own output, and continue with the tools you hold."
+        case .workFolderClosed:
+            return "Tool '\(toolName)' requires an opened work folder. This session uses default storage, so no file write, git or xcode tool can run at all — name what you wanted them to settle as unverified in your own output, and continue with the tools you hold."
+        case .gitRepoMissing:
+            return "Tool '\(toolName)' requires a git repository. The work folder has no .git directory — skip git operations and record anything you wanted them to settle as unverified."
+        case .visionNotConfigured:
+            return "Tool '\(toolName)' requires a configured vision model. None is configured for this work folder — name what you wanted to learn from the image as unverified in your own output, and continue without it."
+        default:
+            return "Tool '\(toolName)' requires a selected Xcode scheme. No scheme is configured for this work folder — record the build or test result you wanted as unverified rather than assuming one."
+        }
     }
 
     /// Builds a `tool_not_authorized` error result (delegates to
@@ -886,13 +885,13 @@ extension LLMExecutionService {
         // used to collapse it while restating this sentence, and no longer restates anything.
         let path = parsed ?? "?"
         let target = parsed.map { "'\($0)'" } ?? "the file"
-        let msg = "Identical write to \(target) already executed in this step."
+        let message = "Identical write to \(target) already executed in this step."
         // `path` is model-authored: a `"` or `\` in it used to emit malformed JSON as the
         // answer to the very call the model has to correct.
         return ToolExecutionResult.synthetic(
             for: call,
             outputJSON: makeExecutorErrorEnvelope(
-                error: ToolCallTracker.identicalWriteLoopErrorCode, message: msg,
+                error: ToolCallTracker.identicalWriteLoopErrorCode, message: message,
                 extra: ["path": path]),
             isError: true
         )

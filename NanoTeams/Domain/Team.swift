@@ -10,7 +10,7 @@ import Foundation
 // MARK: - Team
 
 /// Represents a team configuration with per-team roles, artifacts, settings, and graph layout
-nonisolated struct Team: Codable, Identifiable {
+nonisolated struct Team: Codable, Identifiable, Timestamped {
     var id: NTMSID
     var createdAt: Date
     var updatedAt: Date
@@ -206,8 +206,8 @@ nonisolated struct Team: Codable, Identifiable {
 
         // Add node position if missing
         if !graphLayout.nodePositions.contains(where: { $0.roleID == role.id }) {
-            let pos = graphLayout.nextNodePosition()
-            graphLayout.nodePositions.append(TeamNodePosition(roleID: role.id, x: pos.x, y: pos.y))
+            let position = graphLayout.nextNodePosition()
+            graphLayout.nodePositions.append(TeamNodePosition(roleID: role.id, x: position.x, y: position.y))
         }
 
         // The first non-Supervisor role of a team becomes its coordinator (there is no
@@ -280,10 +280,7 @@ nonisolated struct Team: Codable, Identifiable {
     /// `updatedRole.id` — callers that need failure-on-missing must
     /// pre-validate via `roles.contains(where:)`.
     mutating func updateRole(_ updatedRole: TeamRoleDefinition) {
-        if let index = roles.firstIndex(where: { $0.id == updatedRole.id }) {
-            roles[index] = updatedRole.withUpdatedTimestamp()
-            updatedAt = MonotonicClock.shared.now()
-        }
+        updateItem(updatedRole, in: \.roles)
     }
 
     /// Remove a role's upstream `reportsTo` entry, making it peer-level
@@ -298,8 +295,7 @@ nonisolated struct Team: Codable, Identifiable {
 
     /// Add an artifact to the team
     mutating func addArtifact(_ artifact: TeamArtifact) {
-        artifacts.append(artifact)
-        updatedAt = MonotonicClock.shared.now()
+        append(artifact, to: \.artifacts)
     }
 
     /// Remove an artifact from the team.
@@ -320,10 +316,16 @@ nonisolated struct Team: Codable, Identifiable {
 
     /// Update an artifact in the team
     mutating func updateArtifact(_ updatedArtifact: TeamArtifact) {
-        if let index = artifacts.firstIndex(where: { $0.id == updatedArtifact.id }) {
-            artifacts[index] = updatedArtifact.withUpdatedTimestamp()
-            updatedAt = MonotonicClock.shared.now()
-        }
+        updateItem(updatedArtifact, in: \.artifacts)
+    }
+
+    private mutating func updateItem<Element: Identifiable & Timestamped>(
+        _ updatedItem: Element,
+        in keyPath: WritableKeyPath<Team, [Element]>
+    ) {
+        guard let index = self[keyPath: keyPath].firstIndex(where: { $0.id == updatedItem.id }) else { return }
+        self[keyPath: keyPath][index] = updatedItem.withUpdatedTimestamp()
+        updatedAt = MonotonicClock.shared.now()
     }
 
     /// Rewrite every stored reference to an artifact NAME after a rename.
@@ -519,6 +521,32 @@ nonisolated struct Team: Codable, Identifiable {
 
     /// Default team (FAANG configuration).
     static var `default`: Team { TeamTemplateFactory.faang() }
+}
+
+// MARK: - Timestamped
+
+/// Value type carrying a monotonic `updatedAt` stamp so team records share one
+/// timestamp-bumping path for copy updates and collection appends.
+nonisolated protocol Timestamped {
+    var updatedAt: Date { get set }
+}
+
+nonisolated extension Timestamped {
+    /// Returns a copy stamped with the current monotonic timestamp.
+    func withUpdatedTimestamp() -> Self {
+        var copy = self
+        copy.updatedAt = MonotonicClock.shared.now()
+        return copy
+    }
+
+    /// Appends `element` to the array at `keyPath` and stamps `updatedAt`.
+    mutating func append<Element>(
+        _ element: Element,
+        to keyPath: WritableKeyPath<Self, [Element]>
+    ) {
+        self[keyPath: keyPath].append(element)
+        updatedAt = MonotonicClock.shared.now()
+    }
 }
 
 // MARK: - Hashable

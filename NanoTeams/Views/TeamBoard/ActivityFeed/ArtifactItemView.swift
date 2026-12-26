@@ -101,7 +101,7 @@ struct ArtifactItemView: View {
             Spacer()
         }
         .padding(.vertical, Spacing.xs)
-        .padding(.leading, Spacing.s)
+        .padding(.leading, Spacing.small)
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(Colors.artifact)
@@ -143,13 +143,15 @@ struct ArtifactItemView: View {
 extension ArtifactItemView: Equatable {
     static func == (lhs: ArtifactItemView, rhs: ArtifactItemView) -> Bool {
         lhs.artifact == rhs.artifact
-            && lhs.role == rhs.role
-            && lhs.roleDefinition?.renderIdentity == rhs.roleDefinition?.renderIdentity
-            && lhs.showHeader == rhs.showHeader
             && lhs.originTaskID == rhs.originTaskID
             && lhs.workFolderURL == rhs.workFolderURL
-            && lhs.roleLabelOverride == rhs.roleLabelOverride
-            && lhs.roleTeamSuffix == rhs.roleTeamSuffix
+            && ActivityFeedRoleHeaderEquality.matches(
+                role: lhs.role, rhs.role,
+                roleDefinition: lhs.roleDefinition, rhs.roleDefinition,
+                showHeader: lhs.showHeader, rhs.showHeader,
+                roleLabelOverride: lhs.roleLabelOverride, rhs.roleLabelOverride,
+                roleTeamSuffix: lhs.roleTeamSuffix, rhs.roleTeamSuffix
+            )
     }
 }
 

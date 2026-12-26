@@ -138,19 +138,18 @@ struct TeamActivityFeedView: View {
     /// through `CorrectRoleSheet` on the graph/banner, not through this composer.
     ///
     /// Role IDs currently `.working` — used to narrow the composer's "To:" menu.
-    private var workingRoleIDs: Set<String> {
+    private func roleIDs(with status: RoleExecutionStatus) -> Set<String> {
         guard let statuses = run?.roleStatuses else { return [] }
-        return Set(statuses.compactMap { id, status in status == .working ? id : nil })
+        return Set(statuses.compactMap { id, roleStatus in roleStatus == status ? id : nil })
     }
+
+    private var workingRoleIDs: Set<String> { roleIDs(with: .working) }
 
     /// Role IDs currently `.failed` — the composer names one of these as the retry target
     /// ("Send a message to X to retry…") so the resume path (commit "Resume a paused or
     /// failed task by sending a message") gets a meaningful label instead of an arbitrary
     /// `candidateRoles.first`.
-    private var failedRoleIDs: Set<String> {
-        guard let statuses = run?.roleStatuses else { return [] }
-        return Set(statuses.compactMap { id, status in status == .failed ? id : nil })
-    }
+    private var failedRoleIDs: Set<String> { roleIDs(with: .failed) }
 
     private var allowsRoleFallback: Bool {
         Self.allowsRoleFallback(
@@ -248,15 +247,15 @@ struct TeamActivityFeedView: View {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: Spacing.l)
+                    .frame(height: Spacing.large)
                     .allowsHitTesting(false)
                 }
 
                 if hasContent && !viewModel.isNearBottom {
                     scrollToBottomButton
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, Spacing.s)
-                        .padding(.bottom, Spacing.s)
+                        .padding(.trailing, Spacing.small)
+                        .padding(.bottom, Spacing.small)
                         .transition(.opacity)
                 }
             }
@@ -269,13 +268,13 @@ struct TeamActivityFeedView: View {
             // Allow/Deny UI to stay reachable. Self-hides when nothing is held.
             if let taskID = store.activeTaskID {
                 BashApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                 ComputerUseApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                 MCPApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
                 MacOSApprovalCardList(taskID: taskID, roleDefinitions: roleDefinitions)
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
             }
 
             if shouldShowComposer, let taskID = store.activeTaskID {
@@ -446,7 +445,7 @@ struct TeamActivityFeedView: View {
                 // full gutter to their left, which is what made it look like page furniture
                 // instead of the run talking.
                 .padding(.leading, ActivityCardTokens.contentColumnLeading)
-                .padding(.top, Spacing.m)
+                .padding(.top, Spacing.medium)
                 .transition(.opacity)
         }
     }
@@ -609,7 +608,7 @@ struct TeamActivityFeedView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         if showSeparator {
                             TerminalDivider()
-                                .padding(.top, Spacing.s)
+                                .padding(.top, Spacing.small)
                         }
                         if let boundary = leading.boundary {
                             // The band introduces the item, so the gap belongs
@@ -627,17 +626,15 @@ struct TeamActivityFeedView: View {
                                 toolCallGroupView(for: group)
                             }
                         }
-                        .padding(.horizontal, Spacing.s)
-                        .padding(.top, leading.boundary != nil
-                            ? Spacing.xsPlus
-                            : (showSeparator ? Spacing.s : topPadding))
+                        .padding(.horizontal, Spacing.small)
+                        .padding(.top, itemTopPadding(leading: leading, showSeparator: showSeparator, topPadding: topPadding))
                     }
                 }
                 runInitializationRow
-                    .padding(.horizontal, Spacing.s)
+                    .padding(.horizontal, Spacing.small)
             }
             .padding(.top, Spacing.xs)
-            .padding(.bottom, Spacing.m)
+            .padding(.bottom, Spacing.medium)
             // Kill rubber-band scrolling on the feed's NSScrollView. Placed on
             // the content (not the ScrollView) so `enclosingScrollView` resolves.
             .background(ScrollBounceDisabler())
@@ -824,7 +821,7 @@ struct TeamActivityFeedView: View {
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: Spacing.s) {
+        VStack(spacing: Spacing.small) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(Typography.term2xl)
                 .foregroundStyle(Colors.textSecondary)
@@ -881,11 +878,17 @@ struct TeamActivityFeedView: View {
         return { onSelectRole(resolvedID) }
     }
 
+    private func itemTopPadding(leading: ActivityFeedBuilder.TaggedItem, showSeparator: Bool, topPadding: CGFloat) -> CGFloat {
+        if leading.boundary != nil { return Spacing.xsPlus }
+        if showSeparator { return Spacing.small }
+        return topPadding
+    }
+
     @ViewBuilder
     private func timelineItemView(for item: TeamActivityTimelineItem, showHeader: Bool) -> some View {
         switch item {
-        case .llmMessage(let msg, let role, let stepID, let originTaskID):
-            messageBubble(msg: msg, role: role, stepID: stepID, originTaskID: originTaskID, showHeader: showHeader)
+        case .llmMessage(let message, let role, let stepID, let originTaskID):
+            messageBubble(message: message, role: role, stepID: stepID, originTaskID: originTaskID, showHeader: showHeader)
 
         case .toolCall(let call, let role, let stepID, let originTaskID):
             ToolCallItemView(
@@ -913,13 +916,13 @@ struct TeamActivityFeedView: View {
             )
             .equatable()
 
-        case .meetingMessage(let msg, _, let originTaskID):
+        case .meetingMessage(let message, _, let originTaskID):
             MeetingMessageItemView(
-                message: msg,
-                roleDefinition: findRoleDefinition(for: msg.role, originTaskID: originTaskID),
+                message: message,
+                roleDefinition: findRoleDefinition(for: message.role, originTaskID: originTaskID),
                 showHeader: showHeader,
-                onAvatarTap: showHeader ? avatarTap(for: msg.role, originTaskID: originTaskID) : nil,
-                roleLabelOverride: childRoleLabel(for: msg.role, originTaskID: originTaskID),
+                onAvatarTap: showHeader ? avatarTap(for: message.role, originTaskID: originTaskID) : nil,
+                roleLabelOverride: childRoleLabel(for: message.role, originTaskID: originTaskID),
                 roleTeamSuffix: childTeamSuffix(for: originTaskID)
             )
             .equatable()
@@ -952,11 +955,11 @@ struct TeamActivityFeedView: View {
 
     // MARK: - Message Bubble (streaming wrapper)
 
-    private func messageBubble(msg: LLMMessage, role: Role, stepID: String, originTaskID: Int, showHeader: Bool) -> some View {
+    private func messageBubble(message: LLMMessage, role: Role, stepID: String, originTaskID: Int, showHeader: Bool) -> some View {
         // Read on the parent pass. `structuralVersion` — which this body observes through its
         // `onChange` key — moves when a stream begins or commits, so the flip reaches here and
         // becomes a new poll id below; within a stream the bubble's own poll reads live.
-        let isStreaming = streamingManager.isStreaming(messageID: msg.id)
+        let isStreaming = streamingManager.isStreaming(messageID: message.id)
         // O(1) set membership. This used to call `resolveImplicitStreamTarget`,
         // which walks the step's whole conversation — once per rendered bubble,
         // inside a non-lazy `VStack`, i.e. Θ(M²) per body pass in chat mode. The
@@ -966,14 +969,14 @@ struct TeamActivityFeedView: View {
         // rebuilds, and freezing it into the set would lag the streaming →
         // committed transition by a tick.
         let isImplicitStreamTarget = !isStreaming
-            && viewModel.implicitStreamTargetIDs.contains(msg.id)
+            && viewModel.implicitStreamTargetIDs.contains(message.id)
 
         // Empty `.supervisorMessage` C4-race turns are filtered at
         // `ActivityFeedBuilder.shouldSuppressEmptySupervisorMessage`, so every message renders
         // through this one slot; `LiveMessageBubble` keeps `MessageBubbleView` unconditional
         // inside it, so the streaming → committed flip never remounts `SelectableMessageText`.
         return LiveMessageBubble(
-            message: msg,
+            message: message,
             role: role,
             roleDefinition: findRoleDefinition(for: role, originTaskID: originTaskID),
             stepID: stepID,
@@ -1011,26 +1014,17 @@ struct ToolCallGroupRow<ExpandedContent: View>: View {
 
     @State private var isHovered = false
 
-    private var roleName: String { roleLabelOverride ?? roleDefinition?.name ?? group.role.displayName }
-    private var tintColor: Color { roleDefinition?.resolvedTintColor ?? group.role.tintColor }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             if showHeader {
-                HStack(spacing: Spacing.xs) {
-                    ActivityFeedRoleAvatar(
-                        role: group.role,
-                        roleDefinition: roleDefinition,
-                        size: 14,
-                        onTap: onAvatarTap
-                    )
-                    roleNameText(roleName: roleName, teamSuffix: roleTeamSuffix, tintColor: tintColor)
-                    Spacer()
-                    Text(group.createdAt.formatted(date: .omitted, time: .shortened))
-                        .font(Typography.term2xs.monospacedDigit())
-                        .lineLimit(1)
-                        .foregroundStyle(Colors.textSecondary)
-                }
+                ActivityFeedInlineRoleHeader(
+                    role: group.role,
+                    roleDefinition: roleDefinition,
+                    roleLabelOverride: roleLabelOverride,
+                    teamSuffix: roleTeamSuffix,
+                    timestamp: group.createdAt,
+                    onAvatarTap: onAvatarTap
+                )
             }
 
             Button(action: onToggle) {
@@ -1055,7 +1049,7 @@ struct ToolCallGroupRow<ExpandedContent: View>: View {
                     Spacer(minLength: Spacing.xs)
                 }
                 .padding(.vertical, Spacing.xs)
-                .padding(.horizontal, Spacing.s)
+                .padding(.horizontal, Spacing.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(isHovered ? Colors.surfaceHover : Colors.surfaceElevatedSubtle)
                 .contentShape(Rectangle())
@@ -1073,7 +1067,7 @@ struct ToolCallGroupRow<ExpandedContent: View>: View {
                 VStack(alignment: .leading, spacing: ActivityCardTokens.turnHugSpacing) {
                     expandedContent()
                 }
-                .padding(.leading, Spacing.s)
+                .padding(.leading, Spacing.small)
                 .padding(.vertical, Spacing.xxs)
                 .overlay(alignment: .leading) {
                     Rectangle()

@@ -76,7 +76,8 @@ final class QuickCaptureFocusRestorationCoverageTests: XCTestCase {
             hotkeyManager: AcceptingFocusHotkeyManager(),
             modeCoordinator: coordinator,
             formState: QuickCaptureFormState(),
-            selectionCapturer: InertSelectionCapturer()
+            selectionCapturer: InertSelectionCapturer(),
+            panelContentBuilder: QuickCapturePanelContentFactory.makeContentView
         )
         store = TestOrchestrator.make()
         await store.openWorkFolder(tempDir)

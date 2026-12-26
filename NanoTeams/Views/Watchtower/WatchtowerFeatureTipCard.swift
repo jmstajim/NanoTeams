@@ -31,7 +31,7 @@ struct WatchtowerFeatureTipCard: View {
                     .font(Typography.termXs.weight(.semibold))
                     .foregroundStyle(Colors.textPrimary)
                     .lineLimit(1)
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
             }
             .padding(.trailing, Spacing.standard) // keep clear of the dismiss X
 
@@ -41,7 +41,7 @@ struct WatchtowerFeatureTipCard: View {
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isHovered ? Colors.surfaceHover : Colors.surfaceCard)
         .overlay(
@@ -86,8 +86,8 @@ struct WatchtowerFeatureTipCard: View {
 // MARK: - Preview
 
 #Preview {
-    VStack(spacing: Spacing.s) {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Spacing.s) {
+    VStack(spacing: Spacing.small) {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Spacing.small) {
             WatchtowerFeatureTipCard(
                 icon: "brain.head.profile",
                 title: "LLM",
@@ -122,7 +122,7 @@ struct WatchtowerFeatureTipCard: View {
             )
         }
     }
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .frame(width: 600)
     .background(Colors.surfacePrimary)
     .fontDesign(.monospaced)

@@ -447,30 +447,7 @@ nonisolated enum MCPResourceTarget: Hashable, Sendable {
         return found
     }
 
-    /// Expands this target into the concrete URI to send in `resources/read`.
-    /// Each variable value is percent-encoded using RFC 3986 unreserved characters so an
-    /// argument cannot break out of its URI segment or inject path/query delimiters.
-    func resolveURI(arguments: JSONValue) throws -> String {
-        switch self {
-        case .staticResource(let uri):
-            return uri
-        case .template(let uriTemplate, let variables):
-            let dict = arguments.objectValue ?? [:]
-            var values: [String: String] = [:]
-            for variable in variables {
-                guard let raw = dict[variable], let text = Self.scalarString(raw) else {
-                    throw MCPClientError.rpc(
-                        code: MCPErrorCode.invalidParams,
-                        message: "Missing required template variable “\(variable)”.",
-                        data: nil)
-                }
-                values[variable] = text
-            }
-            return Self.expand(uriTemplate: uriTemplate, values: values)
-        }
-    }
-
-    private static func scalarString(_ value: JSONValue) -> String? {
+    static func scalarString(_ value: JSONValue) -> String? {
         switch value {
         case .string(let s): return s
         case .int(let n): return String(n)
@@ -488,7 +465,7 @@ nonisolated enum MCPResourceTarget: Hashable, Sendable {
         return result
     }
 
-    private static func expand(uriTemplate: String, values: [String: String]) -> String {
+    static func expand(uriTemplate: String, values: [String: String]) -> String {
         var out = ""
         var index = uriTemplate.startIndex
         while index < uriTemplate.endIndex {

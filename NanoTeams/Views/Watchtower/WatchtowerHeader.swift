@@ -1,5 +1,12 @@
 import SwiftUI
 
+nonisolated enum WatchtowerLayout {
+    static func isWidthBelow(_ width: CGFloat?, breakpoint: CGFloat) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width < breakpoint
+    }
+}
+
 // MARK: - Watchtower Header
 
 /// Watchtower screen anchor header — 40pt flat `surfacePrimary` bar with plain
@@ -78,8 +85,7 @@ struct WatchtowerHeader: View {
     nonisolated static let narrowBreakpoint: CGFloat = 280
 
     nonisolated static func isNarrow(forWidth width: CGFloat?) -> Bool {
-        guard let width, width.isFinite else { return false }
-        return width < narrowBreakpoint
+        WatchtowerLayout.isWidthBelow(width, breakpoint: narrowBreakpoint)
     }
 
     var body: some View {
@@ -98,7 +104,7 @@ struct WatchtowerHeader: View {
                 shortcutStrip(.compact)
                 shortcutStrip(.keysOnly)
                 Color.clear
-                    .frame(width: Spacing.s, height: 0)
+                    .frame(width: Spacing.small, height: 0)
                     .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -114,7 +120,7 @@ struct WatchtowerHeader: View {
             .layoutPriority(1)
             .keyboardShortcut("n", modifiers: .command)
         }
-        .padding(.horizontal, Self.isNarrow(forWidth: headerWidth) ? Spacing.s : Spacing.m)
+        .padding(.horizontal, Self.isNarrow(forWidth: headerWidth) ? Spacing.small : Spacing.medium)
         .frame(height: 40)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
@@ -145,7 +151,7 @@ struct WatchtowerHeader: View {
                 shortcutHintView(hint, density: density)
             }
         }
-        .padding(.horizontal, Spacing.s)
+        .padding(.horizontal, Spacing.small)
     }
 
     private func shortcutHintView(_ hint: ShortcutHint, density: ShortcutDensity) -> some View {
@@ -206,7 +212,7 @@ struct WatchtowerHeader: View {
 }
 
 #Preview("Responsive Widths") {
-    VStack(alignment: .leading, spacing: Spacing.m) {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
         WatchtowerHeader(onNewTask: {}).frame(width: 640)
         WatchtowerHeader(onNewTask: {}).frame(width: 504)
         WatchtowerHeader(onNewTask: {}).frame(width: 450)
@@ -214,7 +220,7 @@ struct WatchtowerHeader: View {
         WatchtowerHeader(onNewTask: {}).frame(width: 300)
         WatchtowerHeader(onNewTask: {}).frame(width: 230)
     }
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .background(Colors.surfaceBackground)
     .fontDesign(.monospaced)
 }

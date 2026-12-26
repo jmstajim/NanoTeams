@@ -27,7 +27,7 @@ struct GenerateTeamSheet: View {
                 idleBody
             }
         }
-        .padding(Spacing.m)
+        .padding(Spacing.medium)
         .frame(width: 380)
         .background(Colors.surfacePrimary)
         .fontDesign(.monospaced)
@@ -51,7 +51,7 @@ struct GenerateTeamSheet: View {
     }
 
     private var idleBody: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             header
             inputField
             if let errorMessage {
@@ -99,15 +99,13 @@ struct GenerateTeamSheet: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        Text(message)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.error)
+        SettingsCaptionText(text: message, color: Colors.error)
     }
 
     // MARK: - Actions
 
     private var actionBar: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             Spacer()
 
             DictationMicButton(text: $taskDescription)
@@ -123,7 +121,7 @@ struct GenerateTeamSheet: View {
     // MARK: - Generating
 
     private var generatingBody: some View {
-        VStack(spacing: Spacing.m) {
+        VStack(spacing: Spacing.medium) {
             Spacer(minLength: 0)
             NTMSLoader(.large)
             MonoLabel(text: "Generating team", accent: true)

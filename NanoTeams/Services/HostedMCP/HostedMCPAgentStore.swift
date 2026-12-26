@@ -194,9 +194,7 @@ nonisolated final class HostedMCPAgentStore: @unchecked Sendable {
     }
 
     func listAgents() -> [HostedMCPAgentRecord] {
-        lock.lock()
-        defer { lock.unlock() }
-        return records
+        lock.withLock { records }
     }
 
     var agents: [HostedMCPAgentRecord] {
@@ -248,7 +246,10 @@ nonisolated final class HostedMCPAgentStore: @unchecked Sendable {
         let existingShortIDs = Set(records.map { $0.shortID.lowercased() })
         var id = UUID()
         var shortID = Self.deriveShortID(from: id)
-        while existingShortIDs.contains(shortID) { id = UUID(); shortID = Self.deriveShortID(from: id) }
+        while existingShortIDs.contains(shortID) {
+            id = UUID()
+            shortID = Self.deriveShortID(from: id)
+        }
 
         let record = HostedMCPAgentRecord(
             id: id,
@@ -436,66 +437,79 @@ nonisolated final class HostedMCPAgentStore: @unchecked Sendable {
     ///   at most once every `lastSeenPersistenceInterval` seconds (`60 s` by default).
     func verifyBearerToken(_ rawToken: String) -> HostedMCPTokenVerificationResult {
         let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = Self.parseToken(trimmed) else {
-            return .invalidToken
-        }
-
+        guard let parsed = Self.parseToken(trimmed) else { return .invalidToken }
         let candidateDigest = Self.sha256Digest(of: parsed.secret)
 
         lock.lock()
         guard let index = records.firstIndex(where: { $0.shortID.caseInsensitiveCompare(parsed.shortID) == .orderedSame }) else {
             lock.unlock()
-            let dummy = Data(repeating: 0, count: 32)
-            _ = Self.constantTimeEquals(candidateDigest, dummy)
+            Self.burnConstantTimeDummyCheck(against: candidateDigest)
             return .invalidToken
         }
-
         let record = records[index]
-        let storedHex: String?
-        do {
-            storedHex = try secretStorage.loadToken(forKey: record.id.uuidString)
-        } catch {
-            lock.unlock()
+        guard let storedDigest = loadStoredDigestLocked(agentID: record.id) else {
+            Self.burnConstantTimeDummyCheck(against: candidateDigest)
+            return .invalidToken
+        }
+        if case .failure = storedDigest {
             return .storageFailure("keychain_unavailable")
         }
-
-        guard let storedHex,
-              let storedDigest = Self.dataFromHex(storedHex),
-              storedDigest.count == 32
-        else {
-            lock.unlock()
-            let dummy = Data(repeating: 0, count: 32)
-            _ = Self.constantTimeEquals(candidateDigest, dummy)
-            return .invalidToken
-        }
-
-        guard Self.constantTimeEquals(candidateDigest, storedDigest) else {
+        guard case .success(let digest) = storedDigest,
+              Self.constantTimeEquals(candidateDigest, digest) else {
             lock.unlock()
             return .invalidToken
         }
 
         let currentNow = now()
         records[index].lastSeenAt = currentNow
-        let lastPersisted = lastPersistedAtByAgent[record.id]
-        if lastPersisted == nil || currentNow.timeIntervalSince(lastPersisted!) >= lastSeenPersistenceInterval {
-            if (try? persistLocked(records)) != nil {
-                lastPersistedAtByAgent[record.id] = currentNow
-                dirtyLastSeenAgents.remove(record.id)
-            } else {
-                dirtyLastSeenAgents.insert(record.id)
-            }
-        } else {
-            dirtyLastSeenAgents.insert(record.id)
-        }
+        persistLastSeenIfDueLocked(agentID: record.id, at: currentNow)
         let identity = records[index].identity
         let onChange = changeHandlers
         lock.unlock()
 
-        for handler in onChange {
-            handler()
-        }
-
+        for handler in onChange { handler() }
         return .authenticated(identity)
+    }
+
+    private enum StoredDigestResult {
+        case success(Data)
+        case failure
+    }
+
+    private static func burnConstantTimeDummyCheck(against candidateDigest: Data) {
+        let dummy = Data(repeating: 0, count: 32)
+        _ = constantTimeEquals(candidateDigest, dummy)
+    }
+
+    private func loadStoredDigestLocked(agentID: UUID) -> StoredDigestResult? {
+        let storedHex: String?
+        do {
+            storedHex = try secretStorage.loadToken(forKey: agentID.uuidString)
+        } catch {
+            lock.unlock()
+            return .failure
+        }
+        guard let storedHex,
+              let storedDigest = Self.dataFromHex(storedHex),
+              storedDigest.count == 32 else {
+            lock.unlock()
+            return nil
+        }
+        return .success(storedDigest)
+    }
+
+    private func persistLastSeenIfDueLocked(agentID: UUID, at currentNow: Date) {
+        let lastPersisted = lastPersistedAtByAgent[agentID]
+        guard lastPersisted == nil || currentNow.timeIntervalSince(lastPersisted!) >= lastSeenPersistenceInterval else {
+            dirtyLastSeenAgents.insert(agentID)
+            return
+        }
+        if (try? persistLocked(records)) != nil {
+            lastPersistedAtByAgent[agentID] = currentNow
+            dirtyLastSeenAgents.remove(agentID)
+        } else {
+            dirtyLastSeenAgents.insert(agentID)
+        }
     }
 
     /// Flushes any pending in-memory `lastSeenAt` updates to `agents.json` on shutdown.
@@ -568,8 +582,8 @@ nonisolated final class HostedMCPAgentStore: @unchecked Sendable {
             return accumulator == 0
         }
         var diff: UInt8 = 0
-        for idx in 0..<lhsBytes.count {
-            diff |= lhsBytes[idx] ^ rhsBytes[idx]
+        for index in 0..<lhsBytes.count {
+            diff |= lhsBytes[index] ^ rhsBytes[index]
         }
         return diff == 0
     }
@@ -608,18 +622,7 @@ nonisolated final class HostedMCPAgentStore: @unchecked Sendable {
     }
 
     private static func parseToken(_ rawToken: String) -> (shortID: String, secret: String)? {
-        guard rawToken.hasPrefix(HostedMCPConstants.tokenPrefix) else { return nil }
-        let remainder = rawToken.dropFirst(HostedMCPConstants.tokenPrefix.count)
-        guard let underscoreIndex = remainder.firstIndex(of: "_") else { return nil }
-        let shortID = String(remainder[..<underscoreIndex])
-        let secret = String(remainder[remainder.index(after: underscoreIndex)...])
-        guard shortID.utf8.count == HostedMCPConstants.shortIDCharacterCount,
-              HostedMCPHex.isDigits(shortID),
-              !secret.isEmpty
-        else {
-            return nil
-        }
-        return (shortID, secret)
+        HostedMCPStdioRelay.parseBearerToken(rawToken, trimWhitespace: false)
     }
 
     private static func hexString(from data: Data) -> String {

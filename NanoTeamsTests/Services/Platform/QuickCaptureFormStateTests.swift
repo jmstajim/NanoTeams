@@ -76,7 +76,7 @@ final class QuickCaptureFormStateTests: XCTestCase {
 
     // MARK: - Batch pop (popQueuedMessages)
 
-    private func queuedMsg(
+    private func queuedMessage(
         _ text: String, target: String? = nil, id: UUID = UUID()
     ) -> QuickCaptureFormState.QueuedChatMessage {
         QuickCaptureFormState.QueuedChatMessage(
@@ -90,8 +90,8 @@ final class QuickCaptureFormStateTests: XCTestCase {
     /// RED: implement the pop as `queue.filter { ids.contains($0.id) }` → the
     /// result comes back in arrival order and the join is reordered.
     func testPopQueuedMessages_returnsInIdsOrder_notQueueOrder() {
-        let u1 = queuedMsg("u1"), t1 = queuedMsg("t1", target: "pm")
-        let u2 = queuedMsg("u2"), t2 = queuedMsg("t2", target: "pm")
+        let u1 = queuedMessage("u1"), t1 = queuedMessage("t1", target: "pm")
+        let u2 = queuedMessage("u2"), t2 = queuedMessage("t2", target: "pm")
         for m in [u1, t1, u2, t2] { sut.appendQueuedMessage(m, for: 7) }
 
         let popped = sut.popQueuedMessages(withIDs: [t1.id, t2.id, u1.id, u2.id], for: 7)
@@ -105,14 +105,14 @@ final class QuickCaptureFormStateTests: XCTestCase {
     /// RED: write the survivors back unconditionally (`queuedChatMessages[taskID]
     /// = queue`) → the key survives empty and the assertion fails.
     func testPopQueuedMessages_removesTheDictionaryKeyWhenTheQueueEmpties() {
-        let m1 = queuedMsg("a")
+        let m1 = queuedMessage("a")
         sut.appendQueuedMessage(m1, for: 7)
         _ = sut.popQueuedMessages(withIDs: [m1.id], for: 7)
         XCTAssertFalse(sut.taskIDsWithQueuedMessages.contains(7))
     }
 
     func testPopQueuedMessages_survivorsKeepRelativeOrder_andUnknownIDsAreSkipped() {
-        let a = queuedMsg("a"), b = queuedMsg("b"), c = queuedMsg("c")
+        let a = queuedMessage("a"), b = queuedMessage("b"), c = queuedMessage("c")
         for m in [a, b, c] { sut.appendQueuedMessage(m, for: 7) }
         let popped = sut.popQueuedMessages(withIDs: [b.id, UUID()], for: 7)
         XCTAssertEqual(popped.map(\.text), ["b"])
@@ -123,7 +123,7 @@ final class QuickCaptureFormStateTests: XCTestCase {
     /// through the batch pop: prepend restores the exact head-of-queue position
     /// ahead of anything that arrived during the failed delivery's await.
     func testPopQueuedMessages_prependRoundTrip_restoresHeadPosition() {
-        let a = queuedMsg("a"), b = queuedMsg("b"), late = queuedMsg("late")
+        let a = queuedMessage("a"), b = queuedMessage("b"), late = queuedMessage("late")
         for m in [a, b] { sut.appendQueuedMessage(m, for: 7) }
         let popped = sut.popQueuedMessages(withIDs: [a.id, b.id], for: 7)
         sut.appendQueuedMessage(late, for: 7)
@@ -734,6 +734,16 @@ final class QuickCaptureFormStateTests: XCTestCase {
         // Live fields untouched — no draft existed for that taskID
         XCTAssertEqual(sut.answerText, "live")
         XCTAssertEqual(sut.answerClippedTexts.texts, ["c"])
+    }
+
+    func testExitAnswerMode_whenAlreadyIdle_clearsLiveFieldsWithoutParking() {
+        sut.answerText = "orphan reply"
+
+        sut.exitAnswerMode()
+
+        XCTAssertFalse(sut.isInAnswerMode)
+        XCTAssertNil(sut.pendingAnswer)
+        XCTAssertEqual(sut.answerText, "")
     }
 
 }

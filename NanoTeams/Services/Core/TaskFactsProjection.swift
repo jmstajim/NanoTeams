@@ -114,10 +114,10 @@ final class TaskFactsProjection {
     /// Whole-row inequality with `updatedAt` neutralised — the synthesized
     /// `TaskSummary ==`, so a field added to the summary joins the fingerprint without
     /// anyone remembering to list it here.
-    private static func differsIgnoringStamp(_ a: TaskSummary, _ b: TaskSummary) -> Bool {
-        var a = a
-        a.updatedAt = b.updatedAt
-        return a != b
+    private static func differsIgnoringStamp(_ first: TaskSummary, _ second: TaskSummary) -> Bool {
+        var adjustedFirst = first
+        adjustedFirst.updatedAt = second.updatedAt
+        return adjustedFirst != second
     }
 
     /// Whole-index replacement — work-folder open/switch, task DELETE, and any
@@ -169,7 +169,10 @@ final class TaskFactsProjection {
     /// one folder's task 3 answer for another's.
     func clear() {
         if !statusByTaskID.isEmpty { statusByTaskID = [:] }
-        if !waitStateByTaskID.isEmpty { waitStateByTaskID = [:]; waitRevision &+= 1 }
+        if !waitStateByTaskID.isEmpty {
+            waitStateByTaskID = [:]
+            waitRevision &+= 1
+        }
         if !updatedAtByTaskID.isEmpty { updatedAtByTaskID = [:] }
         if !previousSummariesByTaskID.isEmpty { previousSummariesByTaskID = [:] }
         rowsRevision &+= 1

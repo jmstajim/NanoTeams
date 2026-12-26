@@ -90,16 +90,16 @@ final class ChangeRequestDownstreamPauseTests: NTMSOrchestratorTestBase, @unchec
         guard let tid else { return XCTFail("create failed") }
 
         // A→B→C artifact chain so getDownstreamRoles(of: A) == {B, C}.
-        func role(_ id: String, req: [String], prod: [String]) -> TeamRoleDefinition {
+        func role(_ id: String, required: [String], prod: [String]) -> TeamRoleDefinition {
             TeamRoleDefinition(id: id, name: id, prompt: "", toolIDs: [],
                                usePlanningPhase: false,
-                               dependencies: RoleDependencies(requiredArtifacts: req, producesArtifacts: prod))
+                               dependencies: RoleDependencies(requiredArtifacts: required, producesArtifacts: prod))
         }
         let team = Team(
             id: NTMSID.from(name: "chain-\(UUID().uuidString)"), name: "Chain", description: "",
-            roles: [role("A", req: [], prod: ["ArtX"]),
-                    role("B", req: ["ArtX"], prod: ["ArtY"]),
-                    role("C", req: ["ArtY"], prod: [])],
+            roles: [role("A", required: [], prod: ["ArtX"]),
+                    role("B", required: ["ArtX"], prod: ["ArtY"]),
+                    role("C", required: ["ArtY"], prod: [])],
             artifacts: [], settings: .default, graphLayout: .default
         )
 

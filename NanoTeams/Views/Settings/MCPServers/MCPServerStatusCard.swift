@@ -54,8 +54,8 @@ struct MCPServerStatusCard: View {
                     .foregroundStyle(Colors.textSecondary)
                     .textSelection(.enabled)
             }
-            if let line = presentation.protocolLine { caption(line) }
-            if let line = presentation.selfReport { caption(line) }
+            if let line = presentation.protocolLine { SettingsCaptionText(text: line) }
+            if let line = presentation.selfReport { SettingsCaptionText(text: line) }
 
             // No sentence about the missing token here: the badge says "Needs a token", the
             // list row says it, and the Tools card says where to paste it. A fourth line said
@@ -71,7 +71,7 @@ struct MCPServerStatusCard: View {
     private var switches: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             ForEach(presentation.switchRows) { switchRow in
-                let titleIndent = 16 + Spacing.s + Spacing.xs
+                let titleIndent = 16 + Spacing.small + Spacing.xs
                 let indent: CGFloat = switchRow.isNested ? titleIndent : 0
                 SettingsToggleRow(
                     title: switchRow.title, icon: switchRow.icon,
@@ -81,7 +81,7 @@ struct MCPServerStatusCard: View {
                     .padding(.leading, indent)
                     .opacity(switchRow.waitingNote == nil ? 1 : 0.55)
                 if let note = switchRow.waitingNote {
-                    caption(note)
+                    SettingsCaptionText(text: note)
                         .padding(.leading, indent + titleIndent)
                 }
             }
@@ -96,14 +96,14 @@ struct MCPServerStatusCard: View {
     /// than the pane at the Settings window's default size (until 2026-10-28).
     private var badgeRow: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 statusBadge
                 tags
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 statusBadge
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     tags
                 }
             }
@@ -143,7 +143,7 @@ struct MCPServerStatusCard: View {
                 Spacer(minLength: 0)
                 removePill
             }
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.xs) {
                     editPill
                     reconnectPill
@@ -176,11 +176,5 @@ struct MCPServerStatusCard: View {
     private var removePill: some View {
         SettingsPillButton(title: "Remove server", icon: "trash", isDestructive: true, action: onDelete)
             .help("Removing takes its approvals and its stored token with it.")
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
     }
 }

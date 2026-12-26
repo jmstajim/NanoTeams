@@ -47,19 +47,24 @@ enum AppMenuCommand: String, CaseIterable, Identifiable, Sendable {
         case toggleQuickCapture
     }
 
+    nonisolated private static let notificationsByCommand: [AppMenuCommand: Notification.Name] = [
+        .openWorkFolder: .openProject,
+        .closeWorkFolder: .closeProject,
+        .newTask: .createNewTask,
+        .watchtower: .navigateToWatchtower,
+        .autovisor: .navigateToAutovisor,
+        .activeTask: .navigateToActiveTask,
+        .startRun: .startRun,
+        .pause: .pauseRun,
+        .resume: .resumeRun,
+    ]
+
     nonisolated var effect: Effect {
-        switch self {
-        case .openWorkFolder: return .post(.openProject)
-        case .closeWorkFolder: return .post(.closeProject)
-        case .newTask: return .post(.createNewTask)
-        case .watchtower: return .post(.navigateToWatchtower)
-        case .autovisor: return .post(.navigateToAutovisor)
-        case .activeTask: return .post(.navigateToActiveTask)
-        case .quickTask: return .toggleQuickCapture
-        case .startRun: return .post(.startRun)
-        case .pause: return .post(.pauseRun)
-        case .resume: return .post(.resumeRun)
+        if case .quickTask = self { return .toggleQuickCapture }
+        guard let name = Self.notificationsByCommand[self] else {
+            preconditionFailure("Missing notification mapping for \(self)")
         }
+        return .post(name)
     }
 
     // MARK: - Presentation

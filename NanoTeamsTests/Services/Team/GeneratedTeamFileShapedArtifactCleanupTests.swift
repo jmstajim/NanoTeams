@@ -90,10 +90,10 @@ final class GeneratedTeamFileShapedArtifactCleanupTests: XCTestCase {
 
         // Supervisor's requires_artifacts: stripped names rewritten + deduped to fallback.
         let supervisor = result.team.roles.first { $0.isSupervisor }
-        let supReq = supervisor?.dependencies.requiredArtifacts ?? []
-        XCTAssertTrue(supReq.contains("Frontend Developer Summary"))
-        XCTAssertTrue(supReq.contains("Review Report"))
-        XCTAssertFalse(supReq.contains("index.html"))
+        let supRequest = supervisor?.dependencies.requiredArtifacts ?? []
+        XCTAssertTrue(supRequest.contains("Frontend Developer Summary"))
+        XCTAssertTrue(supRequest.contains("Review Report"))
+        XCTAssertFalse(supRequest.contains("index.html"))
 
         // Warning surfaced — operator sees what was rewritten.
         XCTAssertTrue(
@@ -129,10 +129,10 @@ final class GeneratedTeamFileShapedArtifactCleanupTests: XCTestCase {
         XCTAssertFalse(result.team.artifacts.contains { $0.name == "build.log" })
 
         // Supervisor's requires lost build.log, kept the other two.
-        let supReq = result.team.roles.first { $0.isSupervisor }?.dependencies.requiredArtifacts ?? []
-        XCTAssertTrue(supReq.contains("Engineering Notes"))
-        XCTAssertTrue(supReq.contains("Implementation Plan"))
-        XCTAssertFalse(supReq.contains("build.log"))
+        let supRequest = result.team.roles.first { $0.isSupervisor }?.dependencies.requiredArtifacts ?? []
+        XCTAssertTrue(supRequest.contains("Engineering Notes"))
+        XCTAssertTrue(supRequest.contains("Implementation Plan"))
+        XCTAssertFalse(supRequest.contains("build.log"))
     }
 
     // MARK: - All-valid config passes through unchanged (no warnings)

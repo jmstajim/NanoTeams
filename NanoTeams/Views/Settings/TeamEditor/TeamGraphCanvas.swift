@@ -89,13 +89,13 @@ struct TeamGraphCanvas: View {
 
                 // Source: bottom edge of producer node (with port offset)
                 let fromPoint = CGPoint(
-                    x: conn.fromPos.x + drawingOffset.x + sourcePortX,
-                    y: conn.fromPos.y + drawingOffset.y + fromNodeH / 2
+                    x: conn.fromPosition.x + drawingOffset.x + sourcePortX,
+                    y: conn.fromPosition.y + drawingOffset.y + fromNodeH / 2
                 )
                 // Target: top edge of consumer node (with port offset)
                 let toPoint = CGPoint(
-                    x: conn.toPos.x + drawingOffset.x + targetPortX,
-                    y: conn.toPos.y + drawingOffset.y - toNodeH / 2
+                    x: conn.toPosition.x + drawingOffset.x + targetPortX,
+                    y: conn.toPosition.y + drawingOffset.y - toNodeH / 2
                 )
 
                 // Determine connection color based on selection
@@ -213,12 +213,12 @@ struct TeamGraphCanvas: View {
         let arrowDepth = arrowLength * cos(.pi / 6)
         let tangentDx = to.x - controlPoint2.x
         let tangentDy = to.y - controlPoint2.y
-        let tangentLen = hypot(tangentDx, tangentDy)
+        let tangentLength = hypot(tangentDx, tangentDy)
         let lineEnd: CGPoint
-        if tangentLen > 0 {
+        if tangentLength > 0 {
             lineEnd = CGPoint(
-                x: to.x - (tangentDx / tangentLen) * arrowDepth,
-                y: to.y - (tangentDy / tangentLen) * arrowDepth
+                x: to.x - (tangentDx / tangentLength) * arrowDepth,
+                y: to.y - (tangentDy / tangentLength) * arrowDepth
             )
         } else {
             lineEnd = to
@@ -268,7 +268,14 @@ struct TeamGraphCanvas: View {
         let midY = (from.y + to.y) / 2
 
         let dx = controlX - from.x
-        let offsetX: CGFloat = abs(dx) < 1 ? -4 : (dx > 0 ? 4 : -4)
+        let offsetX: CGFloat
+        if abs(dx) < 1 {
+            offsetX = -4
+        } else if dx > 0 {
+            offsetX = 4
+        } else {
+            offsetX = -4
+        }
         let labelPoint = CGPoint(x: midX + offsetX, y: midY)
 
         let labelFont = isHighlighted ? Typography.term2xs.weight(.medium) : Typography.term2xs

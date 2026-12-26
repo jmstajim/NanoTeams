@@ -66,18 +66,18 @@ final class InputControlServiceTests: XCTestCase {
             (0, 0), (1512, 982), (756, 491), (100, 900), (1400, 50),
         ]
         for c in cases {
-            guard let img = InputControlService.globalPointToImagePixel(
+            guard let image = InputControlService.globalPointToImagePixel(
                 globalX: c.gx, globalY: c.gy, originX: 0, originY: 0,
                 regionWidthPt: 1512, regionHeightPt: 982, pixelWidth: 756, pixelHeight: 491) else {
                 return XCTFail("inverse returned nil for \(c)")
             }
             // Feed the image coord back through the forward map (only in-range coords are valid;
             // the far corner (756,491) is the exclusive edge, so nudge it inside for the forward map).
-            let ix = min(img.x, 755.999), iy = min(img.y, 490.999)
+            let ix = min(image.x, 755.999), iy = min(image.y, 490.999)
             guard let back = InputControlService.imagePixelToGlobalPoint(
                 imageX: ix, imageY: iy, originX: 0, originY: 0,
                 regionWidthPt: 1512, regionHeightPt: 982, pixelWidth: 756, pixelHeight: 491) else {
-                return XCTFail("forward returned nil for image \(img)")
+                return XCTFail("forward returned nil for image \(image)")
             }
             XCTAssertEqual(back.x, c.gx, accuracy: 2.0, "x drift for \(c)")
             XCTAssertEqual(back.y, c.gy, accuracy: 2.0, "y drift for \(c)")
@@ -106,11 +106,11 @@ final class InputControlServiceTests: XCTestCase {
     }
 
     func testInverse_originMapsToZero_farEdgeMapsToPixelDim() {
-        let img = InputControlService.globalPointToImagePixel(
+        let image = InputControlService.globalPointToImagePixel(
             globalX: 300, globalY: 200, originX: 300, originY: 200,
             regionWidthPt: 100, regionHeightPt: 100, pixelWidth: 50, pixelHeight: 50)
-        XCTAssertEqual(img?.x, 0)
-        XCTAssertEqual(img?.y, 0)
+        XCTAssertEqual(image?.x, 0)
+        XCTAssertEqual(image?.y, 0)
         // The region's far corner maps to exactly pixelWidth/pixelHeight (the exclusive edge).
         let far = InputControlService.globalPointToImagePixel(
             globalX: 400, globalY: 300, originX: 300, originY: 200,

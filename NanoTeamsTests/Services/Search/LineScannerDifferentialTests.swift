@@ -31,14 +31,14 @@ final class LineScannerDifferentialTests: XCTestCase {
     }
 
     private func assertAgreesWithICU(
-        line: String, query: String, file: StaticString = #filePath, line srcLine: UInt = #line
+        line: String, query: String, file: StaticString = #filePath, line sourceLine: UInt = #line
     ) {
         guard let byte = byteScanResult(line: line, query: query) else { return }  // deferred to ICU
         let icu = line.localizedCaseInsensitiveContains(query)
         XCTAssertEqual(
             byte, icu,
             "byte scan and ICU disagree for line \(line.debugDescription) / query \(query.debugDescription)",
-            file: file, line: srcLine
+            file: file, line: sourceLine
         )
     }
 

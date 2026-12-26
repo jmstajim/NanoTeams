@@ -160,7 +160,7 @@ extension TeamActivityFeedView {
     /// matters: `displayContent` first strips the leading
     /// `Supervisor:\n` attribution prefix, then `stripAttachedFiles`
     /// scans the remainder for marker sections.
-    static func resolveBubbleInputs(msg: LLMMessage, streaming: StreamingSnapshot) -> BubbleInputs {
+    static func resolveBubbleInputs(message: LLMMessage, streaming: StreamingSnapshot) -> BubbleInputs {
         if streaming.isStreaming {
             return .streaming(
                 content: streaming.content ?? "",
@@ -176,12 +176,12 @@ extension TeamActivityFeedView {
         // question is asked by `ConversationTranscriptRenderer`, and the two
         // lists had already drifted apart.
         let inputs = ActivityFeedBuilder.bubbleDisplayInputs(
-            raw: msg.displayContent,
-            isSupervisorMessage: msg.sourceContext?.mayEmbedAttachmentMarkers == true
+            raw: message.displayContent,
+            isSupervisorMessage: message.sourceContext?.mayEmbedAttachmentMarkers == true
         )
         return .committed(
             content: inputs.text,
-            thinking: msg.thinking,
+            thinking: message.thinking,
             attachmentPaths: inputs.paths,
             clippedTexts: inputs.clippedTexts
         )

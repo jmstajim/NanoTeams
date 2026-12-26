@@ -125,16 +125,16 @@ final class ApplyPlanningPhaseWiringTests: XCTestCase {
             var conversation = baseConversation()
             let auth = await apply(step: freshStep(), role: role(usePlanning: true),
                                    into: &conversation, tools: toolsWithBash)
-            let ctx = "mode=\(row.mode) sandbox=\(row.sandbox)"
+            let context = "mode=\(row.mode) sandbox=\(row.sandbox)"
 
-            XCTAssertEqual(auth.allowed.contains(ToolNames.bash), row.admitted, ctx)
+            XCTAssertEqual(auth.allowed.contains(ToolNames.bash), row.admitted, context)
             // Never merely absent: a withheld tool must be ATTRIBUTED to the phase, which is
             // what turns the rejection into `plan_required` instead of "not in your role".
-            XCTAssertEqual(auth.withheldByPhase.contains(ToolNames.bash), !row.admitted, ctx)
+            XCTAssertEqual(auth.withheldByPhase.contains(ToolNames.bash), !row.admitted, context)
             // And the brief must agree with the authorization — advertising a tool the same
             // iteration refuses is the failure mode this whole seam exists to avoid.
             let brief = conversation.last?.content ?? ""
-            XCTAssertEqual(brief.contains(ToolNames.bash), row.admitted, ctx)
+            XCTAssertEqual(brief.contains(ToolNames.bash), row.admitted, context)
         }
     }
 

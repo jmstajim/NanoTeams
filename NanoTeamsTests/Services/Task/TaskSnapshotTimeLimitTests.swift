@@ -119,11 +119,11 @@ final class TaskSnapshotTimeLimitTests: XCTestCase {
     // MARK: - Helpers
 
     private func looseObjectCount(_ gitDir: URL) throws -> Int {
-        let res = try ProcessRunner.run(
+        let result = try ProcessRunner.run(
             executable: "/usr/bin/git",
             arguments: ["--git-dir=\(gitDir.path)", "count-objects", "-v"],
             currentDirectory: root)
-        for line in res.stdout.split(separator: "\n") where line.hasPrefix("count: ") {
+        for line in result.stdout.split(separator: "\n") where line.hasPrefix("count: ") {
             return Int(line.dropFirst("count: ".count)) ?? -1
         }
         return -1

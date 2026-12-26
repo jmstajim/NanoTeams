@@ -70,12 +70,12 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// RED: add `.autovisorEvent` to `sourceContextDisplayLabel`'s nil early-returns → the
     /// transcript stops naming these turns at all.
     func testSourceContextDisplayLabel_autovisorEvent_isNotSuppressed() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.autovisorEventNoticeHeader + "\n- Task #1 failed.",
             sourceContext: .autovisorEvent
         )
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "event")
+        XCTAssertEqual(message.sourceContextDisplayLabel, "event")
     }
 
     func testAutovisorEventNoticeHeader_constantValue() {
@@ -98,8 +98,8 @@ final class LLMMessageSourceContextTests: XCTestCase {
     func testDisplayContent_autovisorEvent_isUntouched() {
         let raw = MessageSourceContext.autovisorEventNoticeHeader
             + "\n- Task #35 \"M15\" is waiting for a supervisor answer (answer_task_question)."
-        let msg = LLMMessage(role: .user, content: raw, sourceContext: .autovisorEvent)
-        XCTAssertEqual(msg.displayContent, raw)
+        let message = LLMMessage(role: .user, content: raw, sourceContext: .autovisorEvent)
+        XCTAssertEqual(message.displayContent, raw)
     }
 
     /// Corner: a notice whose body happens to open with the Supervisor marker must NOT have
@@ -107,8 +107,8 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// that text is content, not attribution.
     func testDisplayContent_autovisorEvent_keepsASupervisorLookalikePrefix() {
         let raw = MessageSourceContext.supervisorMessagePrefix + "- Task #1 failed."
-        let msg = LLMMessage(role: .user, content: raw, sourceContext: .autovisorEvent)
-        XCTAssertEqual(msg.displayContent, raw)
+        let message = LLMMessage(role: .user, content: raw, sourceContext: .autovisorEvent)
+        XCTAssertEqual(message.displayContent, raw)
     }
 
     /// `correctRole` Branch A stacks two markers: it hands the feedback to
@@ -124,24 +124,24 @@ final class LLMMessageSourceContextTests: XCTestCase {
         let content = MessageSourceContext.supervisorAnswerPrefix
             + MessageSourceContext.supervisorFeedbackPrefix
             + "Use the other API."
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: content,
             sourceRole: .supervisor, sourceContext: .supervisorAnswer
         )
-        XCTAssertEqual(msg.displayContent, "Use the other API.")
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "supervisor answer",
+        XCTAssertEqual(message.displayContent, "Use the other API.")
+        XCTAssertEqual(message.sourceContextDisplayLabel, "supervisor answer",
                        "the label survives — it names which question came back")
     }
 
     /// The controlled comparison for the test above: a PLAIN answer still strips exactly one
     /// marker, so the composed entry cannot be over-eager.
     func testDisplayContent_plainSupervisorAnswer_stripsOneMarker() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorAnswerPrefix + "Yes, proceed.",
             sourceRole: .supervisor, sourceContext: .supervisorAnswer
         )
-        XCTAssertEqual(msg.displayContent, "Yes, proceed.")
+        XCTAssertEqual(message.displayContent, "Yes, proceed.")
     }
 
     // MARK: - displayLabel completeness
@@ -223,13 +223,13 @@ final class LLMMessageSourceContextTests: XCTestCase {
         // a `.supervisor` one with the feedback prefix is the shape the legacy-decode rule
         // re-tags, so pinning it here would document a state production cannot produce
         // (CLAUDE.md #126).
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Change request APPROVED by team vote.",
             sourceRole: .codeReviewer,
             sourceContext: .changeRequest
         )
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "change request")
+        XCTAssertEqual(message.sourceContextDisplayLabel, "change request")
     }
 
     /// The Supervisor's revision feedback shows NO secondary label — the crowned avatar and
@@ -239,19 +239,19 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// RED: drop `.supervisorFeedback` from `rendersAsSupervisorUtterance` → this fails, and
     /// the bubble goes back to carrying a label.
     func testSourceContextDisplayLabel_supervisorFeedback_isSuppressed() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorFeedbackPrefix + "fix it",
             sourceRole: .supervisor,
             sourceContext: .supervisorFeedback
         )
-        XCTAssertNil(msg.sourceContextDisplayLabel)
+        XCTAssertNil(message.sourceContextDisplayLabel)
         XCTAssertEqual(
-            msg.displayContent, "fix it",
+            message.displayContent, "fix it",
             "and the wire-side marker is stripped for display — it stays in `content`"
         )
         XCTAssertTrue(
-            msg.content.hasPrefix(MessageSourceContext.supervisorFeedbackPrefix),
+            message.content.hasPrefix(MessageSourceContext.supervisorFeedbackPrefix),
             "anti-vacuity: the strip must be a DISPLAY transform, not a rewrite of the "
                 + "persisted body, which is replayed onto the wire verbatim"
         )
@@ -261,29 +261,29 @@ final class LLMMessageSourceContextTests: XCTestCase {
         // The trap branch: ANY message with a sourceRole but no sourceContext renders
         // "(consultation)". This is why revision feedback must set a context at all —
         // the original mislabel bug was exactly this fallback firing.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Supervisor Feedback: fix it",
             sourceRole: .supervisor,
             sourceContext: nil
         )
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "consultation")
+        XCTAssertEqual(message.sourceContextDisplayLabel, "consultation")
     }
 
     func testSourceContextDisplayLabel_plainUserMessage_isInput() {
-        let msg = LLMMessage(role: .user, content: "Hello")
-        XCTAssertEqual(msg.sourceContextDisplayLabel, "input")
+        let message = LLMMessage(role: .user, content: "Hello")
+        XCTAssertEqual(message.sourceContextDisplayLabel, "input")
     }
 
     func testSourceContextDisplayLabel_supervisorMessage_isNil() {
         // `.supervisorMessage` bubbles already show the role name — no secondary label.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "hi",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertNil(msg.sourceContextDisplayLabel)
+        XCTAssertNil(message.sourceContextDisplayLabel)
     }
 
     func testSupervisorFeedbackPrefix_constantValue() {
@@ -351,23 +351,23 @@ final class LLMMessageSourceContextTests: XCTestCase {
     // MARK: - displayContent strip for .supervisorMessage
 
     func testDisplayContent_stripsMultilineSupervisorHeader() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "остановись",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertEqual(msg.displayContent, "остановись")
+        XCTAssertEqual(message.displayContent, "остановись")
     }
 
     func testDisplayContent_stripsMultiMessageBatch() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "msg 1\nmsg 2\nmsg 3",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertEqual(msg.displayContent, "msg 1\nmsg 2\nmsg 3")
+        XCTAssertEqual(message.displayContent, "msg 1\nmsg 2\nmsg 3")
     }
 
     /// The live marker is a `## ` heading (R1.3.2 — one marker family per conversation); a
@@ -379,49 +379,49 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// Turns persisted by builds up to 2026-09-06 used the colon-label line. Those must
     /// still strip cleanly after upgrade — the second legacy form after the inline one.
     func testDisplayContent_stripsLegacyColonLinePrefix() {
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Supervisor:\ncolon-line style",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertEqual(msg.displayContent, "colon-line style")
+        XCTAssertEqual(message.displayContent, "colon-line style")
     }
 
     func testDisplayContent_stripsLegacyInlinePrefix() {
         // Backward compat: turns persisted by earlier builds used the inline
         // "Supervisor: " form. Those must still strip cleanly after upgrade.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Supervisor: old-style",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertEqual(msg.displayContent, "old-style")
+        XCTAssertEqual(message.displayContent, "old-style")
     }
 
     func testDisplayContent_nonSupervisorMessage_returnsRawContent() {
         // The strip ONLY applies to `.supervisorMessage`. A regular user turn
         // whose content happens to start with "Supervisor:" must NOT be stripped.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: MessageSourceContext.supervisorMessagePrefix + "should not strip",
             sourceRole: nil,
             sourceContext: nil
         )
-        XCTAssertEqual(msg.displayContent, MessageSourceContext.supervisorMessagePrefix + "should not strip")
+        XCTAssertEqual(message.displayContent, MessageSourceContext.supervisorMessagePrefix + "should not strip")
     }
 
     func testDisplayContent_supervisorMessage_withoutPrefix_returnsContentUnchanged() {
         // Defensive: if somehow a .supervisorMessage landed without the header,
         // don't mangle its content.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "no header here",
             sourceRole: .supervisor,
             sourceContext: .supervisorMessage
         )
-        XCTAssertEqual(msg.displayContent, "no header here")
+        XCTAssertEqual(message.displayContent, "no header here")
     }
 
     // MARK: - displayContent strip for .supervisorAnswer
@@ -438,31 +438,31 @@ final class LLMMessageSourceContextTests: XCTestCase {
         // Unpaired escalation/idle-park answers render as Supervisor bubbles —
         // the header already attributes the speaker, so the LLM-facing marker
         // must not show inline.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "Supervisor answer: проверь задачу №5",
             sourceRole: .supervisor,
             sourceContext: .supervisorAnswer
         )
-        XCTAssertEqual(msg.displayContent, "проверь задачу №5")
+        XCTAssertEqual(message.displayContent, "проверь задачу №5")
     }
 
     func testDisplayContent_supervisorAnswer_withoutPrefix_returnsContentUnchanged() {
         // Defensive: an answer message that somehow lacks the marker renders raw.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user,
             content: "no marker here",
             sourceRole: .supervisor,
             sourceContext: .supervisorAnswer
         )
-        XCTAssertEqual(msg.displayContent, "no marker here")
+        XCTAssertEqual(message.displayContent, "no marker here")
     }
 
     func testDisplayContent_nonAnswerMessage_keepsAnswerLookalikePrefix() {
         // The strip applies ONLY to `.supervisorAnswer` — a regular user turn
         // whose content happens to start with the marker is user content.
-        let msg = LLMMessage(role: .user, content: "Supervisor answer: looks like one")
-        XCTAssertEqual(msg.displayContent, "Supervisor answer: looks like one")
+        let message = LLMMessage(role: .user, content: "Supervisor answer: looks like one")
+        XCTAssertEqual(message.displayContent, "Supervisor answer: looks like one")
     }
 
     // MARK: - displayContent strip for .loopCorrection
@@ -479,8 +479,8 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// The feed row is already labelled `system: loop correction`, so leaving them in made the
     /// row's one-line preview read `--- LOOP CORRECTION ---`: a duplicate of its own label.
     func testDisplayContent_loopCorrection_stripsBothDelimiters() {
-        let msg = loopCorrection("\(loopOpen)\nThe turn immediately before this note…\n\(loopClose)")
-        XCTAssertEqual(msg.displayContent, "The turn immediately before this note…")
+        let message = loopCorrection("\(loopOpen)\nThe turn immediately before this note…\n\(loopClose)")
+        XCTAssertEqual(message.displayContent, "The turn immediately before this note…")
     }
 
     /// Each half is stripped on its own merit — a body that somehow carries only one marker
@@ -527,9 +527,9 @@ final class LLMMessageSourceContextTests: XCTestCase {
     /// `ConversationReplay.rebuildFromDisplayRecord` replays onto the wire — keeps the markers.
     func testDisplayContent_loopCorrection_doesNotMutateStoredContent() {
         let raw = "\(loopOpen)\nbody\n\(loopClose)"
-        let msg = loopCorrection(raw)
-        _ = msg.displayContent
-        XCTAssertEqual(msg.content, raw)
+        let message = loopCorrection(raw)
+        _ = message.displayContent
+        XCTAssertEqual(message.content, raw)
     }
 
     func testLLMMessage_WithSupervisorMessageContext_CodableRoundTrip() throws {
@@ -703,9 +703,9 @@ final class LLMMessageSourceContextTests: XCTestCase {
         XCTAssertEqual(decoded.llmConversation.count, 4)
 
         // Verify the consultation message preserved sourceRole/sourceContext
-        let consultationMsg = decoded.llmConversation[3]
-        XCTAssertEqual(consultationMsg.sourceRole, .uxDesigner)
-        XCTAssertEqual(consultationMsg.sourceContext, .consultation)
+        let consultationMessage = decoded.llmConversation[3]
+        XCTAssertEqual(consultationMessage.sourceRole, .uxDesigner)
+        XCTAssertEqual(consultationMessage.sourceContext, .consultation)
     }
 
     func testStepExecution_BackwardCompatibility_NoOptionalFields() throws {
@@ -768,9 +768,9 @@ final class LLMMessageSourceContextTests: XCTestCase {
 
     func testSourceContextDisplayLabel_serverError_isNil() {
         // The red bubble + self-describing text convey "server error" — no label.
-        let msg = LLMMessage(role: .assistant, content: "LLM server error (attempt 3)…",
+        let message = LLMMessage(role: .assistant, content: "LLM server error (attempt 3)…",
                              sourceContext: .serverError)
-        XCTAssertNil(msg.sourceContextDisplayLabel)
+        XCTAssertNil(message.sourceContextDisplayLabel)
     }
 
     func testServerError_displayLabel_fallsBackToRawValue() {

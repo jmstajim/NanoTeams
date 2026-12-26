@@ -5,9 +5,9 @@ nonisolated enum ActivityCardTokens {
     /// Avatar size for all card types
     static let avatarSize: CGFloat = 22
     /// Card outer padding
-    static let cardPadding: CGFloat = Spacing.m  // 12pt
+    static let cardPadding: CGFloat = Spacing.medium  // 12pt
     /// Spacing between content elements
-    static let contentSpacing: CGFloat = Spacing.s  // 8pt
+    static let contentSpacing: CGFloat = Spacing.small  // 8pt
 
     /// Leading inset of the feed's CONTENT column — where a row's text starts once the
     /// avatar gutter and the gap after it are cleared.
@@ -57,7 +57,7 @@ nonisolated enum ActivityCardTokens {
     /// The 10 that read as a regression was not too large on its own — the row
     /// also carried 4pt BELOW it then, so it floated between two gaps instead
     /// of hugging one. With that at 0 and intra-role horizontal wire dividers
-    /// removed, `Spacing.s` (8pt) gives consecutive same-role turns clean air
+    /// removed, `Spacing.small` (8pt) gives consecutive same-role turns clean air
     /// while staying well above `2 * turnHugSpacing`.
-    static let turnGapSpacing: CGFloat = Spacing.s
+    static let turnGapSpacing: CGFloat = Spacing.small
 }

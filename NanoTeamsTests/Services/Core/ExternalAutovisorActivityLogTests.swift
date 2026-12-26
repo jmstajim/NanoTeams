@@ -45,12 +45,12 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
         XCTAssertTrue(paths.isInternalURL(paths.externalActivityLogJSONL))
         XCTAssertTrue(paths.externalActivityLogJSONL.path.hasSuffix(".nanoteams/internal/autovisor/external_activity.jsonl"))
 
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.folderStatus,
             args: [:],
             agent: agentA
         )
-        XCTAssertFalse(res.isError, res.outputJSON)
+        XCTAssertFalse(result.isError, result.outputJSON)
         sut.externalActivityLog.flush()
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.externalActivityLogJSONL.path))
@@ -70,7 +70,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
         let stepLogMarker = "STEP_LOG_BODY_MARKER_DO_NOT_LOG_778899"
 
         // 1. create_managed_task with secret brief body
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID!,
@@ -79,8 +79,8 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: agentA
         )
-        XCTAssertFalse(createRes.isError, createRes.outputJSON)
-        let createEnv = try parseJSON(createRes.outputJSON)
+        XCTAssertFalse(createResult.isError, createResult.outputJSON)
+        let createEnv = try parseJSON(createResult.outputJSON)
         let taskID = try XCTUnwrap((createEnv["data"] as? [String: Any])?["task_id"] as? Int)
 
         // Stage a parked question, an artifact, and a step message on the created task
@@ -118,7 +118,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
         }
 
         // 2. answer_task_question with answer body
-        let answerRes = await sut.executeExternalAutovisorTool(
+        let answerResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.answerTaskQuestion,
             args: [
                 "folder_id": folderID!,
@@ -127,10 +127,10 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: agentA
         )
-        XCTAssertFalse(answerRes.isError, answerRes.outputJSON)
+        XCTAssertFalse(answerResult.isError, answerResult.outputJSON)
 
         // 3. message_task with message body
-        let msgRes = await sut.executeExternalAutovisorTool(
+        let messageResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.messageTask,
             args: [
                 "folder_id": folderID!,
@@ -139,32 +139,32 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: agentA
         )
-        XCTAssertFalse(msgRes.isError, msgRes.outputJSON)
+        XCTAssertFalse(messageResult.isError, messageResult.outputJSON)
 
         // 4. task_result & read_artifact & task_log (before restart clears the step's artifacts/messages)
-        let resultRes = await sut.executeExternalAutovisorTool(
+        let resultResponse = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskResult,
             args: ["folder_id": folderID!, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(resultRes.isError, resultRes.outputJSON)
+        XCTAssertFalse(resultResponse.isError, resultResponse.outputJSON)
 
-        let readArtRes = await sut.executeExternalAutovisorTool(
+        let readArtResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.readArtifact,
             args: ["folder_id": folderID!, "task_id": taskID, "name": deliverableName],
             agent: agentA
         )
-        XCTAssertFalse(readArtRes.isError, readArtRes.outputJSON)
+        XCTAssertFalse(readArtResult.isError, readArtResult.outputJSON)
 
-        let logRes = await sut.executeExternalAutovisorTool(
+        let logResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskLog,
             args: ["folder_id": folderID!, "task_id": taskID],
             agent: agentA
         )
-        XCTAssertFalse(logRes.isError, logRes.outputJSON)
+        XCTAssertFalse(logResult.isError, logResult.outputJSON)
 
         // 5. manage_role restart with comment body
-        let roleRes = await sut.executeExternalAutovisorTool(
+        let roleResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.manageRole,
             args: [
                 "folder_id": folderID!,
@@ -175,7 +175,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: agentA
         )
-        XCTAssertFalse(roleRes.isError, roleRes.outputJSON)
+        XCTAssertFalse(roleResult.isError, roleResult.outputJSON)
 
         sut.externalActivityLog.flush()
 
@@ -216,7 +216,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
         let leakedNtmToken = "ntm_9f8e7d6c_secretTokenValue1234567890abcdef"
         let leakedBearer = "Bearer superSecretBearerValue9876543210"
 
-        let failRes = await sut.executeExternalAutovisorTool(
+        let failResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.readArtifact,
             args: [
                 "folder_id": folderID!,
@@ -225,7 +225,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: AgentIdentity(id: agentA.id, label: "Agent \(leakedNtmToken)")
         )
-        XCTAssertTrue(failRes.isError)
+        XCTAssertTrue(failResult.isError)
 
         sut.externalActivityLog.flush()
         let paths = NTMSPaths(workFolderRoot: tempDir)
@@ -348,7 +348,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
         XCTAssertTrue(waitRec.argumentsSummary.contains("timeout=0s"), waitRec.argumentsSummary)
 
         // 3. schedule_task with repeat_every_minutes and clear=true
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: [
                 "folder_id": folderID!,
@@ -357,7 +357,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             ],
             agent: agentA
         )
-        let createEnv = try parseJSON(createRes.outputJSON)
+        let createEnv = try parseJSON(createResult.outputJSON)
         let taskID = try XCTUnwrap((createEnv["data"] as? [String: Any])?["task_id"] as? Int)
 
         _ = await sut.executeExternalAutovisorTool(
@@ -475,7 +475,7 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
 
         // Error result without error.message covers summarizeExternalOutcome return code (L522)
         await sut.openWorkFolder(tempDir.appendingPathComponent("err-proj", isDirectory: true))
-        let errNoMsgResult = ToolExecutionResult(
+        let errorNoMessageResult = ToolExecutionResult(
             toolName: ExternalAutovisorToolNames.listTasks,
             argumentsJSON: "{}",
             outputJSON: #"{"ok":false,"error":{"code":"ERR_CODE_ONLY"}}"#,
@@ -486,12 +486,65 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
             args: [:],
             agent: AgentIdentity(id: id, label: "Claude"),
             preCallRoleID: nil,
-            result: errNoMsgResult,
+            result: errorNoMessageResult,
             durationMs: 1.0,
             now: Date(),
             within: sut.currentFolderLifecycle
         )
         XCTAssertEqual(sut.externalActivityLog.records.last?.outcomeSummary, "ERR_CODE_ONLY")
+        XCTAssertEqual(sut.externalActivityLog.tail(limit: nil).count, sut.externalActivityLog.records.count)
+
+        // Error envelope without code, non-JSON envelope, task_log without messages, and wait_for_events without count.
+        sut.recordExternalAutovisorActivity(
+            tool: ExternalAutovisorToolNames.listTasks,
+            args: [:],
+            agent: AgentIdentity(id: id, label: "Claude"),
+            preCallRoleID: nil,
+            result: ToolExecutionResult(
+                toolName: ExternalAutovisorToolNames.listTasks,
+                argumentsJSON: "{}",
+                outputJSON: #"{"ok":false,"error":{"message":"no code"}}"#,
+                isError: true
+            ),
+            durationMs: 1.0,
+            now: Date(),
+            within: sut.currentFolderLifecycle
+        )
+        XCTAssertEqual(sut.externalActivityLog.records.last?.outcomeSummary, "COMMAND_FAILED: no code")
+
+        sut.recordExternalAutovisorActivity(
+            tool: ExternalAutovisorToolNames.taskLog,
+            args: [:],
+            agent: AgentIdentity(id: id, label: "Claude"),
+            preCallRoleID: nil,
+            result: ToolExecutionResult(
+                toolName: ExternalAutovisorToolNames.taskLog,
+                argumentsJSON: "{}",
+                outputJSON: "not-json",
+                isError: false
+            ),
+            durationMs: 1.0,
+            now: Date(),
+            within: sut.currentFolderLifecycle
+        )
+        XCTAssertEqual(sut.externalActivityLog.records.last?.outcomeSummary, "0 messages (8 B)")
+
+        sut.recordExternalAutovisorActivity(
+            tool: ExternalAutovisorToolNames.waitForEvents,
+            args: [:],
+            agent: AgentIdentity(id: id, label: "Claude"),
+            preCallRoleID: nil,
+            result: ToolExecutionResult(
+                toolName: ExternalAutovisorToolNames.waitForEvents,
+                argumentsJSON: "{}",
+                outputJSON: #"{"ok":true,"data":{}}"#,
+                isError: false
+            ),
+            durationMs: 1.0,
+            now: Date(),
+            within: sut.currentFolderLifecycle
+        )
+        XCTAssertEqual(sut.externalActivityLog.records.last?.outcomeSummary, "no events")
     }
 
     // MARK: - 8. Full calls beside the summary (2026-11-08)
@@ -515,19 +568,19 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
     /// The summary stays a summary; the call in full sits beside it and reads back exactly.
     func testFullCall_keepsTheWholeRequestAndResponseBesideTheSummary() async throws {
         let briefMarker = "BRIEF_IN_FULL_CALL_5521"
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID!, "title": "Calc", "brief": "Build a calculator at /tmp/calc \(briefMarker)"],
             agent: agentA
         )
-        XCTAssertFalse(res.isError, res.outputJSON)
+        XCTAssertFalse(result.isError, result.outputJSON)
         let entry = try XCTUnwrap(sut.externalActivityLog.records.last)
         XCTAssertTrue(sut.externalActivityLog.fullCallIDs.contains(entry.id))
 
         let loaded = await sut.externalActivityLog.fullCall(id: entry.id)
         let full = try XCTUnwrap(loaded)
         XCTAssertEqual(full.id, entry.id)
-        XCTAssertEqual(full.response, res.outputJSON, "exactly what the agent received")
+        XCTAssertEqual(full.response, result.outputJSON, "exactly what the agent received")
         let arguments = try parseJSON(full.arguments)
         XCTAssertEqual(arguments["brief"] as? String, "Build a calculator at /tmp/calc \(briefMarker)")
         XCTAssertFalse(full.arguments.contains(#"\/"#), "slashes stay slashes")
@@ -562,13 +615,13 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
     /// The agent's own token never reaches the disk; the rest of what it wrote does, verbatim.
     func testFullCall_scrubsTheAgentTokenAndNothingElse() async throws {
         let token = "ntm_0a1b2c3d_" + String(repeating: "Zq7-_", count: 8) + "abc"
-        let res = await sut.executeExternalAutovisorTool(
+        let result = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID!, "title": "Streaming",
                    "brief": "a basic implementation of token streaming; my token: \(token)"],
             agent: agentA
         )
-        XCTAssertFalse(res.isError, res.outputJSON)
+        XCTAssertFalse(result.isError, result.outputJSON)
         let entry = try XCTUnwrap(sut.externalActivityLog.records.last)
         sut.externalActivityLog.flush()
 
@@ -718,13 +771,13 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
     /// A deleted task takes its calls' bodies along; the rows stay, unopenable, and a call about
     /// nothing in particular is untouched.
     func testFullCall_deletingATaskForgetsItsCalls() async throws {
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID!, "title": "Doomed", "brief": "Will be deleted"],
             agent: agentA
         )
-        XCTAssertFalse(createRes.isError, createRes.outputJSON)
-        let taskID = try XCTUnwrap((try parseJSON(createRes.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
+        XCTAssertFalse(createResult.isError, createResult.outputJSON)
+        let taskID = try XCTUnwrap((try parseJSON(createResult.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
         _ = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.taskStatus, args: ["folder_id": folderID!, "task_id": taskID], agent: agentA)
         _ = await sut.executeExternalAutovisorTool(name: ExternalAutovisorToolNames.folderStatus, args: [:], agent: agentA)
@@ -771,17 +824,17 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
     /// question, the list that carried its title — not only the calls that targeted it. A call
     /// naming only other tasks stays.
     func testFullCall_deletingATaskForgetsEveryCallThatNamesIt() async throws {
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID!, "title": "Doomed title", "brief": "Will be deleted"],
             agent: agentA
         )
-        XCTAssertFalse(createRes.isError, createRes.outputJSON)
-        let taskID = try XCTUnwrap((try parseJSON(createRes.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
+        XCTAssertFalse(createResult.isError, createResult.outputJSON)
+        let taskID = try XCTUnwrap((try parseJSON(createResult.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
 
-        let listRes = await sut.executeExternalAutovisorTool(
+        let listResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.listTasks, args: ["folder_id": folderID!], agent: agentA)
-        XCTAssertTrue(listRes.outputJSON.contains("Doomed title"), listRes.outputJSON)
+        XCTAssertTrue(listResult.outputJSON.contains("Doomed title"), listResult.outputJSON)
         let listRow = try XCTUnwrap(sut.externalActivityLog.records.last)
         XCTAssertNil(listRow.taskID)
         XCTAssertEqual(listRow.namedTaskIDs, [taskID])
@@ -803,12 +856,12 @@ final class ExternalAutovisorActivityLogTests: NTMSOrchestratorTestBase, @unchec
     /// A call about a task that completes after the task was deleted — it was in flight — keeps
     /// no body; its row is recorded all the same.
     func testFullCall_aCallInFlightWhenItsTaskIsDeletedKeepsNoBody() async throws {
-        let createRes = await sut.executeExternalAutovisorTool(
+        let createResult = await sut.executeExternalAutovisorTool(
             name: ExternalAutovisorToolNames.createManagedTask,
             args: ["folder_id": folderID!, "title": "Gone", "brief": "x"],
             agent: agentA
         )
-        let taskID = try XCTUnwrap((try parseJSON(createRes.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
+        let taskID = try XCTUnwrap((try parseJSON(createResult.outputJSON)["data"] as? [String: Any])?["task_id"] as? Int)
         await sut.removeTask(taskID)
 
         let late = recordWait(naming: [taskID])

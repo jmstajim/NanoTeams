@@ -61,7 +61,7 @@ final class ContextTruncationObservationTests: XCTestCase {
 
     func testShouldReportTruncation_firesWhenWeGrewAndTheServerDidNot() {
         XCTAssertEqual(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 3000, serverPromptTokens: 1026,
                 previousServerPromptTokens: 1026),
             1026,
@@ -71,7 +71,7 @@ final class ContextTruncationObservationTests: XCTestCase {
     func testShouldReportTruncation_firesWhenTheServerCountEvenDropped() {
         // Measured: at num_ctx 4096 a doubling took the count from 3675 down to 2050.
         XCTAssertEqual(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 4000, serverPromptTokens: 2050,
                 previousServerPromptTokens: 3675),
             2050)
@@ -79,7 +79,7 @@ final class ContextTruncationObservationTests: XCTestCase {
 
     func testShouldReportTruncation_staysQuietWhileTheServerKeepsUp() {
         XCTAssertNil(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 3000, serverPromptTokens: 9000,
                 previousServerPromptTokens: 6000),
             "the count grew with the conversation — nothing is being dropped")
@@ -101,7 +101,7 @@ final class ContextTruncationObservationTests: XCTestCase {
         for row in measured {
             // Healthy: the count tracks growth. Previous is deliberately SMALLER than current.
             XCTAssertNil(
-                ContextBudgetPolicy.shouldReportTruncation(
+                ContextBudgetPolicy.truncationDeltaToReport(
                     appendedTokens: row.estimate, serverPromptTokens: row.server,
                     previousServerPromptTokens: max(1, row.server / 2)),
                 "\(row.0): a healthy request must never be reported, whatever the estimator said")
@@ -113,7 +113,7 @@ final class ContextTruncationObservationTests: XCTestCase {
 
     func testShouldReportTruncation_needsAMaterialAppend() {
         XCTAssertNil(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 40, serverPromptTokens: 1026,
                 previousServerPromptTokens: 1026),
             "a tiny append tokenising to nothing is not evidence of a clamp")
@@ -121,16 +121,16 @@ final class ContextTruncationObservationTests: XCTestCase {
 
     func testShouldReportTruncation_needsBothCounts() {
         XCTAssertNil(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 3000, serverPromptTokens: nil,
                 previousServerPromptTokens: 1026))
         XCTAssertNil(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 3000, serverPromptTokens: 1026,
                 previousServerPromptTokens: nil),
             "the first request of a step has no baseline, so it can only leave one")
         XCTAssertNil(
-            ContextBudgetPolicy.shouldReportTruncation(
+            ContextBudgetPolicy.truncationDeltaToReport(
                 appendedTokens: 3000, serverPromptTokens: 0,
                 previousServerPromptTokens: 1026),
             "zero is 'not reported', never 'it processed nothing'")

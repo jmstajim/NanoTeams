@@ -33,55 +33,28 @@ nonisolated enum LLMRetryPolicy {
             return true // network / transport / unknown → transient, retry
         }
         switch clientError {
-        case .invalidBaseURL:
-            // A malformed/empty server URL won't fix itself by retrying — the
-            // user has to correct the configuration.
+        case .invalidBaseURL, .nativeToolCallRejected, .modelNotServed:
             return false
-        case .rateLimited:
-            // Throttling is transient; the loop backs off and retries.
-            return true
-        case .missingResponse:
-            // Could be a transient server hiccup — retry.
+        case .rateLimited, .missingResponse:
             return true
         case .providerError(let message):
-            // Model-load failures ("no free memory to load", "failed to load model", …)
-            // arrive as mid-stream provider errors too — never spin on them.
             return !ModelLoadFailureClassifier.matches(message)
-        case .nativeToolCallRejected:
-            // The MODEL wrote a call the server's grammar could not read. A byte-identical
-            // resend re-rolls the same dice; the step's malformed-call branch nudges instead
-            // and escalates on the third strike (`handleNoToolCalls`).
-            return false
         case .serverRefused(let refusal):
-            // Decided where the envelope was decoded, by the client that knows what its
-            // server means by each code — this policy knows no server (CLAUDE.md #410).
-            switch refusal.disposition {
-            case .permanent: return false
-            case .retry: return true
-            }
-        case .modelNotServed:
-            // The server will not start serving another model because it was asked twice.
-            return false
-        case .badHTTPStatus(let code, let body):
-            // Checked BEFORE the 4xx/5xx split: "LM Studio has no free memory
-            // to load this model" arrives as a 500, which the rule below would
-            // call transient. It is not — it cannot clear by waiting, and with
-            // `maxLLMRetries = 0` (unlimited) it produced an unbounded retry
-            // loop that never reached `.failed`, so the user got "attempt N"
-            // forever and never an error bubble.
-            if let body, ModelLoadFailureClassifier.matches(body) { return false }
-            // 4xx are client errors and permanent EXCEPT:
-            //   400 — poisoned-chain recovery: the loop clears the session and
-            //         rebuilds the conversation statelessly, which can succeed.
-            //   408 — request timeout (transient).
-            //   429 — rate limit (normally surfaced as `.rateLimited`, guarded here too).
-            // Everything else 4xx (401/403/404/405/409/410/422/…) is permanent.
-            // 5xx are transient server errors → retry.
-            if (400..<500).contains(code) {
-                return code == 400 || code == 408 || code == 429
-            }
+            guard case .retry = refusal.disposition else { return false }
             return true
+        case .badHTTPStatus(let code, let body):
+            return isRetryableHTTPStatus(code: code, body: body)
         }
+    }
+
+    private static func isRetryableHTTPStatus(code: Int, body: String?) -> Bool {
+        // Checked BEFORE the 4xx/5xx split: "LM Studio has no free memory
+        // to load this model" arrives as a 500, which the rule below would
+        // call transient.
+        if let body, ModelLoadFailureClassifier.matches(body) { return false }
+        // 4xx are permanent EXCEPT 400 (poisoned-chain repair), 408 (timeout), 429 (rate limit).
+        guard (400..<500).contains(code) else { return true }
+        return code == 400 || code == 408 || code == 429
     }
 
     /// `true` for errors whose ONLY recoverable path is repairing a poisoned conversation

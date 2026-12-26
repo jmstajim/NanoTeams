@@ -146,7 +146,10 @@ nonisolated extension SearchExecutor {
             case .candidate(let url, let relativePath):
                 scanFile(at: url, relativePath: relativePath, plan: plan, into: &results)
             }
-            if results.budgetExhausted(plan) { stopStep = step; break }
+            if results.budgetExhausted(plan) {
+                stopStep = step
+                break
+            }
         }
         return finish(walker: walker, stopStep: stopStep, dispatched: 0, adopted: 0,
                       into: &results)
@@ -159,116 +162,125 @@ nonisolated extension SearchExecutor {
         concurrency: Int,
         into results: inout SearchScanResults
     ) async -> ParallelScanOutcome {
-        // Every step the walk has produced, in order. The merge replays this list; a step is
-        // never acted on out of position, which is what keeps `skipped` interleaved correctly.
-        var steps: [SearchDirectoryWalker.Step] = []
-        var mergeCursor = 0
-        // Scan results that arrived before their turn, keyed by step index.
-        var arrived: [Int: SearchScanResults] = [:]
-        var dispatched = 0
-        var harvested = 0
-        /// Parallel-lane candidates the merge has decided about — adopted, or rejected and
-        /// re-scanned. This is what the window is measured against, NOT the in-flight count: a
-        /// result that has arrived but is waiting its turn has already cost its read, so pacing
-        /// on `dispatched - harvested` lets the read-ahead grow without bound whenever the merge
-        /// stalls on one slow file. Measured before the fix: a 5-result page over 300 files
-        /// discarded 9 scans at width 8.
-        var settled = 0
-        var adoptedFromParallel = 0
-        var walkerExhausted = false
-        var stopped = false
-        // The step whose merge filled the budget — the rollback anchor. `nil` means the walk ran
-        // to completion, in which case the walker's own counters are already the right answer.
-        var stopStep: SearchDirectoryWalker.Step?
-
+        var state = ParallelScanState(plan: plan, queryCount: queryCount, concurrency: concurrency)
         await withTaskExecutorPreference(BlockingIOTaskExecutor.shared) {
             await withTaskGroup(of: (Int, SearchScanResults).self) { group in
-
-                /// Pulls walk steps until the window is full. Only non-document candidates get a
-                /// task; documents are scanned in the merge loop, in order, one at a time.
-                func fillWindow() {
-                    while !walkerExhausted, dispatched - settled < concurrency {
-                        guard let step = walker.next() else { walkerExhausted = true; return }
-                        let index = steps.count
-                        steps.append(step)
-                        guard case .candidate(let url, let relativePath) = step.event,
-                              !requiresSequentialScan(url)
-                        else { continue }
-                        dispatched += 1
-                        group.addTask {
-                            (index, scanCandidate(
-                                at: url, relativePath: relativePath,
-                                plan: plan, queryCount: queryCount))
-                        }
-                    }
-                }
-
-                /// Merges every step whose result is already in hand, in walk order. Returns once
-                /// it needs a scan that has not arrived, or once the budget is full.
-                func mergeReady() {
-                    while mergeCursor < steps.count {
-                        let step = steps[mergeCursor]
-                        switch step.event {
-                        case .skip(let entry):
-                            results.skipped.append(entry)
-                        case .candidate(let url, let relativePath):
-                            if requiresSequentialScan(url) {
-                                scanFile(
-                                    at: url, relativePath: relativePath,
-                                    plan: plan, into: &results)
-                            } else if let candidate = arrived.removeValue(forKey: mergeCursor) {
-                                settled += 1
-                                if results.canAdopt(candidate, plan: plan) {
-                                    results.adopt(candidate)
-                                    adoptedFromParallel += 1
-                                } else {
-                                    // The isolated scan would have diverged: a cap or the page
-                                    // budget would have bitten mid-file. Re-run it against the
-                                    // real accumulated state, which is by construction what the
-                                    // sequential walk did. With one query this happens at most
-                                    // once per run — on the candidate that fills the page.
-                                    scanFile(
-                                        at: url, relativePath: relativePath,
-                                        plan: plan, into: &results)
-                                }
-                            } else {
-                                return
-                            }
-                        }
-                        mergeCursor += 1
-                        if results.budgetExhausted(plan) {
-                            stopped = true
-                            stopStep = step
-                            return
-                        }
-                    }
-                }
-
                 while true {
-                    fillWindow()
-                    mergeReady()
-                    if stopped { break }
-                    // The ONLY exit besides the budget: the walk is over and every step it
-                    // produced has been merged. Not "nothing is in flight" — with a window of
-                    // one, the merge catches up after every single candidate, and treating that
-                    // as done ends the search on its first file.
-                    if walkerExhausted && mergeCursor >= steps.count { break }
-                    // Nothing outstanding means the merge is caught up and the window has room;
-                    // the next `fillWindow` is what makes progress, so loop rather than wait.
-                    guard dispatched > harvested else { continue }
-                    // Otherwise `mergeReady` stopped on a candidate still in flight.
-                    // `group.next()` yields in COMPLETION order, so the arrival may be a later
-                    // index — it waits in `arrived` until its turn comes.
+                    state.fillWindow(walker: &walker, group: &group)
+                    state.mergeReady(into: &results)
+                    if state.shouldStopAfterMerge { break }
+                    guard state.hasInFlightWork else { continue }
                     guard let (index, scanned) = await group.next() else { break }
-                    harvested += 1
-                    arrived[index] = scanned
+                    state.recordArrival(index: index, scanned: scanned)
                 }
                 group.cancelAll()
             }
         }
+        return finish(
+            walker: walker,
+            stopStep: state.stopStep,
+            dispatched: state.dispatched,
+            adopted: state.adoptedFromParallel,
+            into: &results
+        )
+    }
 
-        return finish(walker: walker, stopStep: stopStep, dispatched: dispatched,
-                      adopted: adoptedFromParallel, into: &results)
+    private struct ParallelScanState {
+        let plan: SearchScanPlan
+        let queryCount: Int
+        let concurrency: Int
+        var steps: [SearchDirectoryWalker.Step] = []
+        var mergeCursor = 0
+        var arrived: [Int: SearchScanResults] = [:]
+        var dispatched = 0
+        var harvested = 0
+        var settled = 0
+        var adoptedFromParallel = 0
+        var walkerExhausted = false
+        var stopped = false
+        var stopStep: SearchDirectoryWalker.Step?
+
+        var shouldStopAfterMerge: Bool {
+            stopped || (walkerExhausted && mergeCursor >= steps.count)
+        }
+
+        var hasInFlightWork: Bool { dispatched > harvested }
+
+        mutating func recordArrival(index: Int, scanned: SearchScanResults) {
+            harvested += 1
+            arrived[index] = scanned
+        }
+
+        mutating func fillWindow(
+            walker: inout SearchDirectoryWalker,
+            group: inout TaskGroup<(Int, SearchScanResults)>
+        ) {
+            while !walkerExhausted, dispatched - settled < concurrency {
+                guard let step = walker.next() else {
+                    walkerExhausted = true
+                    return
+                }
+                let index = steps.count
+                steps.append(step)
+                guard case .candidate(let url, let relativePath) = step.event,
+                      !requiresSequentialScan(url)
+                else { continue }
+                dispatched += 1
+                let planCopy = plan
+                let count = queryCount
+                group.addTask {
+                    (index, scanCandidate(at: url, relativePath: relativePath, plan: planCopy, queryCount: count))
+                }
+            }
+        }
+
+        mutating func mergeReady(into results: inout SearchScanResults) {
+            while mergeCursor < steps.count {
+                let step = steps[mergeCursor]
+                guard mergeStep(step, into: &results) else { return }
+                mergeCursor += 1
+                if results.budgetExhausted(plan) {
+                    stopped = true
+                    stopStep = step
+                    return
+                }
+            }
+        }
+
+        private mutating func mergeStep(
+            _ step: SearchDirectoryWalker.Step,
+            into results: inout SearchScanResults
+        ) -> Bool {
+            switch step.event {
+            case .skip(let entry):
+                results.skipped.append(entry)
+                return true
+            case .candidate(let url, let relativePath):
+                return mergeCandidate(url: url, relativePath: relativePath, into: &results)
+            }
+        }
+
+        private mutating func mergeCandidate(
+            url: URL,
+            relativePath: String,
+            into results: inout SearchScanResults
+        ) -> Bool {
+            if requiresSequentialScan(url) {
+                scanFile(at: url, relativePath: relativePath, plan: plan, into: &results)
+                return true
+            }
+            guard let candidate = arrived.removeValue(forKey: mergeCursor) else {
+                return false
+            }
+            settled += 1
+            if results.canAdopt(candidate, plan: plan) {
+                results.adopt(candidate)
+                adoptedFromParallel += 1
+            } else {
+                scanFile(at: url, relativePath: relativePath, plan: plan, into: &results)
+            }
+            return true
+        }
     }
 
     /// Settles the walk-level counters both drives share.

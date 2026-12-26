@@ -61,35 +61,37 @@ nonisolated struct SSEFrameParser {
     /// Feeds one line — as `URLSession.AsyncBytes.lines` yields them, with the terminator
     /// already stripped. Returns a frame when the line dispatched one.
     mutating func consume(line rawLine: String) throws -> Frame? {
-        // A stream written with CRLF terminators keeps the CR when split on LF.
         let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
-
         if line.isEmpty { return dispatch() }
         if line.hasPrefix(":") { return nil }
-
         let (field, value) = split(line)
+        try applyField(field, value: value)
+        return nil
+    }
+
+    private mutating func applyField(_ field: String, value: String) throws {
         switch field {
         case "event":
             eventType = value
         case "data":
-            pendingBytes += value.utf8.count + 1
-            guard pendingBytes <= byteLimit else {
-                // Read the count BEFORE resetting: the reset is what makes the parser
-                // reusable after the connection is torn down, and it zeroes the counter.
-                let overflow = pendingBytes
-                reset()
-                throw Failure.frameTooLarge(bytes: overflow, limit: byteLimit)
-            }
-            dataLines.append(value)
+            try appendDataLine(value)
         case "id":
-            // The specification: an id containing NUL is ignored rather than stored.
             if !value.unicodeScalars.contains(where: { $0.value == 0 }) { lastEventID = value }
         case "retry":
             if let milliseconds = Int(value), milliseconds >= 0 { retryMilliseconds = milliseconds }
         default:
-            break   // unknown field — ignored, per the specification
+            break
         }
-        return nil
+    }
+
+    private mutating func appendDataLine(_ value: String) throws {
+        pendingBytes += value.utf8.count + 1
+        guard pendingBytes <= byteLimit else {
+            let overflow = pendingBytes
+            reset()
+            throw Failure.frameTooLarge(bytes: overflow, limit: byteLimit)
+        }
+        dataLines.append(value)
     }
 
     /// Drains a final event a stream ended without a blank line after. Servers do this on

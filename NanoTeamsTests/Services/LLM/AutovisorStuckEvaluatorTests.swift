@@ -45,11 +45,11 @@ final class AutovisorStuckEvaluatorTests: XCTestCase {
     func testLoop_acrossMessages() {
         let line = "Reading the configuration file, but it is too large to load, let me try again."
         // Explicit RECENT createdAt so the loop-recency gate is exercised deterministically.
-        let msgs = (0..<3).map { _ in
+        let messages = (0..<3).map { _ in
             LLMMessage(createdAt: now.addingTimeInterval(-5), role: .assistant, content: line)
         }
         // Fresh token activity — proves the LOOP path fires even when NOT idle.
-        let s = step(createdAt: now.addingTimeInterval(-30), llm: msgs)
+        let s = step(createdAt: now.addingTimeInterval(-30), llm: messages)
         let v = AutovisorStuckEvaluator.evaluate(step: s, now: now, lastStreamActivityAt: now)
         XCTAssertTrue(v.isStuck)
         XCTAssertEqual(v.wireRow?.kind, "loop")
@@ -209,9 +209,9 @@ final class AutovisorStuckEvaluatorTests: XCTestCase {
         // tool-call gate — guards against the two gates being swapped.
         let stale = now.addingTimeInterval(-(AutovisorConstants.stuckLoopRecencySeconds + 10))
         let line = "Reading the configuration file, but it is too large to load, let me try again."
-        let msgs = (0..<3).map { _ in LLMMessage(createdAt: stale, role: .assistant, content: line) }
+        let messages = (0..<3).map { _ in LLMMessage(createdAt: stale, role: .assistant, content: line) }
         // createdAt close enough that the gap isn't a hang either (< stuckHangSeconds).
-        let s = step(createdAt: now.addingTimeInterval(-135), llm: msgs)
+        let s = step(createdAt: now.addingTimeInterval(-135), llm: messages)
         let v = AutovisorStuckEvaluator.evaluate(step: s, now: now, lastStreamActivityAt: nil)
         XCTAssertFalse(v.isStuck, "stale overlapping messages (pre-revision) must not flag a loop")
     }
@@ -227,14 +227,14 @@ final class AutovisorStuckEvaluatorTests: XCTestCase {
         let line = "Reading the configuration file, but it is too large to load, let me try again."
         let stale = now.addingTimeInterval(-(AutovisorConstants.stuckLoopRecencySeconds + 10))
         let recent = now.addingTimeInterval(-5)
-        let msgs = [
+        let messages = [
             LLMMessage(createdAt: stale, role: .assistant, content: line),
             LLMMessage(createdAt: stale, role: .assistant, content: line),
             LLMMessage(createdAt: recent, role: .assistant, content: line),  // only this survives the cutoff
         ]
         // Fresh token activity → not a hang either, so a non-`.notStuck` verdict could
         // only come from the loop path we're asserting stays silent.
-        let s = step(createdAt: now.addingTimeInterval(-30), llm: msgs)
+        let s = step(createdAt: now.addingTimeInterval(-30), llm: messages)
         let v = AutovisorStuckEvaluator.evaluate(step: s, now: now, lastStreamActivityAt: now)
         XCTAssertFalse(v.isStuck,
                        "Mixed recency: only the fresh last turn survives the per-entry cutoff → across-messages must not fire")

@@ -44,8 +44,8 @@ final class ExploratorySearchDelegateWiringTests: NTMSOrchestratorTestBase, @unc
     func testAwaitSearchIndex_disabled_returnsNil() async {
         await sut.openWorkFolder(tempDir)
         XCTAssertFalse(sut.exploratorySearchEnabled)
-        let idx = await sut.awaitSearchIndex()
-        XCTAssertNil(idx, "Disabled feature must return nil so the processor falls back.")
+        let index = await sut.awaitSearchIndex()
+        XCTAssertNil(index, "Disabled feature must return nil so the processor falls back.")
     }
 
     func testAwaitSearchIndex_enabled_returnsBuiltIndex() async throws {
@@ -57,9 +57,9 @@ final class ExploratorySearchDelegateWiringTests: NTMSOrchestratorTestBase, @unc
         sut.configuration.exploratorySearchEnabled = true
         await sut.onExploratorySearchSettingChanged()
 
-        let idx = await sut.awaitSearchIndex()
-        XCTAssertNotNil(idx)
-        XCTAssertTrue(idx?.vocabulary.contains("marker") ?? false,
+        let index = await sut.awaitSearchIndex()
+        XCTAssertNotNil(index)
+        XCTAssertTrue(index?.vocabulary.contains("marker") ?? false,
                       "awaitSearchIndex must return the built index, not a fresh empty one.")
     }
 
@@ -91,13 +91,13 @@ final class ExploratorySearchDelegateWiringTests: NTMSOrchestratorTestBase, @unc
         await sut.openWorkFolder(tempDir)
         sut.configuration.exploratorySearchEnabled = true
         await sut.onExploratorySearchSettingChanged()
-        let idxEnabled = await sut.awaitSearchIndex()
-        XCTAssertNotNil(idxEnabled)
+        let indexEnabled = await sut.awaitSearchIndex()
+        XCTAssertNotNil(indexEnabled)
 
         sut.configuration.exploratorySearchEnabled = false
         await sut.onExploratorySearchSettingChanged()
-        let idxDisabled = await sut.awaitSearchIndex()
-        XCTAssertNil(idxDisabled,
+        let indexDisabled = await sut.awaitSearchIndex()
+        XCTAssertNil(indexDisabled,
                      "After disable, the delegate must report no index available.")
     }
 }

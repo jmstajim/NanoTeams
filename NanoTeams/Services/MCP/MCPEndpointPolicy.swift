@@ -56,31 +56,42 @@ nonisolated enum MCPEndpointPolicy {
     }
 
     static func validate(_ url: URL, hostedServerPort: UInt16? = nil) throws -> URL {
+        let (scheme, normalizedHost) = try validateSchemeAndHost(of: url)
+        if scheme == "http", !LoopbackHost.isLoopback(normalizedHost) {
+            throw Failure.plainHTTPOffLoopback(host: normalizedHost)
+        }
+        try validateNonLoopbackHost(normalizedHost)
+        try validateNotSelfConnection(url: url, scheme: scheme, host: normalizedHost, hostedServerPort: hostedServerPort)
+        return url
+    }
+
+    private static func validateSchemeAndHost(of url: URL) throws -> (scheme: String, host: String) {
         guard let scheme = url.scheme?.lowercased() else { throw Failure.missingScheme(url.absoluteString) }
         guard scheme == "http" || scheme == "https" else { throw Failure.unsupportedScheme(scheme) }
         guard url.user == nil, url.password == nil else { throw Failure.userInfoPresent }
         guard let host = url.host, !host.isEmpty else { throw Failure.missingHost(url.absoluteString) }
+        return (scheme, LoopbackHost.normalize(host))
+    }
 
-        let normalized = LoopbackHost.normalize(host)
-        if scheme == "http", !LoopbackHost.isLoopback(normalized) {
-            throw Failure.plainHTTPOffLoopback(host: normalized)
+    private static func validateNonLoopbackHost(_ normalizedHost: String) throws {
+        guard !LoopbackHost.isLoopback(normalizedHost) else { return }
+        if let range = forbiddenRange(of: normalizedHost) {
+            throw Failure.forbiddenAddress(host: normalizedHost, range: range)
         }
-        if !LoopbackHost.isLoopback(normalized) {
-            if let range = forbiddenRange(of: normalized) {
-                throw Failure.forbiddenAddress(host: normalized, range: range)
-            }
-            if isShorthandIPv4(normalized) {
-                throw Failure.shorthandAddress(host: normalized)
-            }
+        if isShorthandIPv4(normalizedHost) {
+            throw Failure.shorthandAddress(host: normalizedHost)
         }
-        if isThisMachineLoopback(normalized) {
-            let effectivePort = url.port ?? (scheme == "https" ? 443 : 80)
-            let blockedPort = Int(hostedServerPort ?? configuredHostedServerPort())
-            if effectivePort == blockedPort {
-                throw Failure.hostedSelfConnection(port: blockedPort)
-            }
+    }
+
+    private static func validateNotSelfConnection(
+        url: URL, scheme: String, host normalizedHost: String, hostedServerPort: UInt16?
+    ) throws {
+        guard isThisMachineLoopback(normalizedHost) else { return }
+        let effectivePort = url.port ?? (scheme == "https" ? 443 : 80)
+        let blockedPort = Int(hostedServerPort ?? configuredHostedServerPort())
+        if effectivePort == blockedPort {
+            throw Failure.hostedSelfConnection(port: blockedPort)
         }
-        return url
     }
 
     /// `true` without telling the caller why — for a live-validating text field, where the
@@ -122,8 +133,8 @@ nonisolated enum MCPEndpointPolicy {
         return octets.map(String.init).joined(separator: ".") != host
     }
 
-    private static func forbiddenIPv4Range(_ o: [UInt8]) -> String? {
-        switch (o[0], o[1]) {
+    private static func forbiddenIPv4Range(_ octets: [UInt8]) -> String? {
+        switch (octets[0], octets[1]) {
         case (0, _): return "0.0.0.0/8"
         case (10, _): return "10.0.0.0/8"
         case (100, 64...127): return "100.64.0.0/10"
@@ -138,24 +149,28 @@ nonisolated enum MCPEndpointPolicy {
 
     private static func forbiddenIPv6Range(_ bytes: [UInt8]) -> String? {
         if bytes.allSatisfy({ $0 == 0 }) { return "::/128" }
+        if let embeddedRange = forbiddenEmbeddedIPv4Range(bytes) { return embeddedRange }
+        return forbiddenNativeIPv6Prefix(bytes)
+    }
+
+    private static func forbiddenEmbeddedIPv4Range(_ bytes: [UInt8]) -> String? {
         switch embeddedIPv4(bytes) {
         case .thisMachine(let octets)?:
             return forbiddenIPv4Range(octets)
         case .anotherMachine(let octets)?:
-            // The IPv4 table leaves 127/8 out because there it means THIS machine; here the
-            // translator or the relay dials it, and it means that one.
-            return octets[0] == 127 ? "127.0.0.0/8 (the loopback of a translator or relay)" : forbiddenIPv4Range(octets)
+            return octets[0] == 127
+                ? "127.0.0.0/8 (the loopback of a translator or relay)"
+                : forbiddenIPv4Range(octets)
         case nil:
-            break
+            return nil
         }
-        // RFC 8215's local-use translation prefix exists to carry NON-global IPv4, at a place
-        // in the address that depends on a prefix length only the network's operator knows —
-        // so it is refused whole rather than decoded.
+    }
+
+    private static func forbiddenNativeIPv6Prefix(_ bytes: [UInt8]) -> String? {
         if bytes[0...5] == [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01] { return "64:ff9b:1::/48" }
         switch bytes[0] {
         case 0xFC, 0xFD: return "fc00::/7"
         case 0xFE where bytes[1] & 0xC0 == 0x80: return "fe80::/10"
-        // Site-local: deprecated (RFC 3879), still a private network's address.
         case 0xFE where bytes[1] & 0xC0 == 0xC0: return "fec0::/10"
         case 0xFF: return "ff00::/8"
         default: return nil

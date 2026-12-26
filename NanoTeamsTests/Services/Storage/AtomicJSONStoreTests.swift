@@ -177,14 +177,14 @@ final class AtomicJSONStoreTests: XCTestCase, @unchecked Sendable {
 
         let content = try String(contentsOf: testURL, encoding: .utf8)
         // Keys should appear in alphabetical order: count, createdAt, id, name
-        let countPos = content.range(of: "\"count\"")!.lowerBound
-        let createdAtPos = content.range(of: "\"createdAt\"")!.lowerBound
-        let idPos = content.range(of: "\"id\"")!.lowerBound
-        let namePos = content.range(of: "\"name\"")!.lowerBound
+        let countPosition = content.range(of: "\"count\"")!.lowerBound
+        let createdAtPosition = content.range(of: "\"createdAt\"")!.lowerBound
+        let idPosition = content.range(of: "\"id\"")!.lowerBound
+        let namePosition = content.range(of: "\"name\"")!.lowerBound
 
-        XCTAssertLessThan(countPos, createdAtPos)
-        XCTAssertLessThan(createdAtPos, idPos)
-        XCTAssertLessThan(idPos, namePos)
+        XCTAssertLessThan(countPosition, createdAtPosition)
+        XCTAssertLessThan(createdAtPosition, idPosition)
+        XCTAssertLessThan(idPosition, namePosition)
     }
 
     func testJSONUsesISO8601Dates() throws {

@@ -128,16 +128,16 @@ nonisolated enum LoopScanner {
             return .identicalToolCallSequence(diagnostic: match.diagnostic)
         }
 
-        let freshMsgs = recentAssistant.filter { $0.createdAt > cutoffDate }
+        let freshMessages = recentAssistant.filter { $0.createdAt > cutoffDate }
 
         // 2. Within the most recent committed assistant turn.
-        if let last = freshMsgs.last,
+        if let last = freshMessages.last,
            let match = detectWithin(combine(thinking: last.thinking ?? "", content: last.content, scope: scope)) {
             return .withinMessage(diagnostic: match.diagnostic)
         }
 
         // 3. Strategic overlap across recent turns.
-        let texts = freshMsgs.map { combine(thinking: $0.thinking ?? "", content: $0.content, scope: scope) }
+        let texts = freshMessages.map { combine(thinking: $0.thinking ?? "", content: $0.content, scope: scope) }
         if let match = MessageRepetitionDetector.detectAcrossMessages(texts) {
             return .acrossMessages(diagnostic: match.diagnostic)
         }

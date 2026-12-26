@@ -101,13 +101,13 @@ extension LLMExecutionService {
         delegate: any LLMStateDelegate
     ) async {
         await delegate.mutateTask(taskID: parentTID) { task in
-            guard let runIdx = task.runs.indices.last,
-                  let stepIdx = task.runs[runIdx].steps.firstIndex(where: { $0.id == stepID })
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: { $0.id == stepID })
             else { return }
             // Single mutator clears both `activeChildID` and `session` while
             // preserving the chronological `history` for audit / graph
             // history layers.
-            task.runs[runIdx].steps[stepIdx].clearActiveDelegation()
+            task.runs[runIndex].steps[stepIndex].clearActiveDelegation()
         }
     }
 

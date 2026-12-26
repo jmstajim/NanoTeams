@@ -148,20 +148,7 @@ nonisolated extension AutovisorTeamPolicy {
     ///     `.unknown`-beats-`.generationDisabled` precedence for a bogus id.
     func classify(teamID raw: String?, allTeams: [Team], activeTeam: Team?) -> ManagedTeamResolution {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            guard let active = activeTeam else { return .useActiveTeam }
-            // Omission means "use the default", not "pick anything". Every way the default can
-            // be unusable fails loudly rather than silently creating the task somewhere the
-            // supervisor did not sanction — otherwise the block list is one omitted argument
-            // away from being bypassed.
-            // HIDDEN first: infrastructure is not a user decision, so a blocked-AND-hidden
-            // active team must not be reported as "blocked" — that would announce a decision
-            // the UI cannot even express (hidden teams get no checkbox) and would put the
-            // hidden team's NAME into a model-read message. Same reasoning as `blocks` vs
-            // `allows` on the explicit-id arm, applied to the omit branch.
-            if active.isHiddenFromPickers { return .activeTeamNotUsable }
-            if blocks(id: active.id) { return .activeTeamBlocked(active.name) }
-            if active.isChatMode { return .activeTeamIsChat(active.name) }
-            return .useActiveTeam
+            return classifyOmittedTeam(activeTeam: activeTeam)
         }
         if raw == DelegationConstants.generatedTeamSentinel {
             return allowGeneration ? .generated : .generationDisabled
@@ -170,6 +157,23 @@ nonisolated extension AutovisorTeamPolicy {
             return .unknown(raw)
         }
         return blocks(id: team.id) ? .teamBlocked(team.name) : .team(team.id)
+    }
+
+    private func classifyOmittedTeam(activeTeam: Team?) -> ManagedTeamResolution {
+        guard let active = activeTeam else { return .useActiveTeam }
+        // Omission means "use the default", not "pick anything". Every way the default can
+        // be unusable fails loudly rather than silently creating the task somewhere the
+        // supervisor did not sanction — otherwise the block list is one omitted argument
+        // away from being bypassed.
+        // HIDDEN first: infrastructure is not a user decision, so a blocked-AND-hidden
+        // active team must not be reported as "blocked" — that would announce a decision
+        // the UI cannot even express (hidden teams get no checkbox) and would put the
+        // hidden team's NAME into a model-read message. Same reasoning as `blocks` vs
+        // `allows` on the explicit-id arm, applied to the omit branch.
+        if active.isHiddenFromPickers { return .activeTeamNotUsable }
+        if blocks(id: active.id) { return .activeTeamBlocked(active.name) }
+        if active.isChatMode { return .activeTeamIsChat(active.name) }
+        return .useActiveTeam
     }
 
     /// runtime-prompt
@@ -210,27 +214,35 @@ nonisolated extension AutovisorTeamPolicy {
     /// What the manager can actually do next, given this folder's state. Never advertises a
     /// path that is currently closed.
     private func remedy(_ allTeams: [Team], _ omitPathIsViable: Bool, surface: Surface) -> String {
-        var options: [String] = []
-        if !hasNoSelectableTeam(in: allTeams) {
-            switch surface {
-            case .inApp:
-                options.append("pick a team id from the catalog in create_managed_task's description")
-            case .externalMCP:
-                options.append("pick a team id returned by list_teams")
-            }
-        }
-        if omitPathIsViable { options.append("omit team_id to use the folder's active team") }
-        if allowGeneration { options.append("use 'generated' to assemble a new team") }
+        let options = remedyOptions(allTeams, omitPathIsViable, surface: surface)
         guard !options.isEmpty else {
-            switch surface {
-            case .inApp:
-                return "No team is available for new tasks in this folder — report that to your Supervisor and carry on with the rest of the pass."
-            case .externalMCP:
-                return "No team is available for new tasks in this folder — ask the user to enable a team or team generation for the Autovisor."
-            }
+            return noTeamAvailableMessage(for: surface)
         }
         return options.count == 1
             ? "Instead, \(options[0])."
             : "Instead, " + options.dropLast().joined(separator: ", ") + ", or \(options.last!)."
+    }
+
+    private func remedyOptions(_ allTeams: [Team], _ omitPathIsViable: Bool, surface: Surface) -> [String] {
+        var options: [String] = []
+        if !hasNoSelectableTeam(in: allTeams) {
+            options.append(
+                surface == .inApp
+                    ? "pick a team id from the catalog in create_managed_task's description"
+                    : "pick a team id returned by list_teams"
+            )
+        }
+        if omitPathIsViable { options.append("omit team_id to use the folder's active team") }
+        if allowGeneration { options.append("use 'generated' to assemble a new team") }
+        return options
+    }
+
+    private func noTeamAvailableMessage(for surface: Surface) -> String {
+        switch surface {
+        case .inApp:
+            return "No team is available for new tasks in this folder — report that to your Supervisor and carry on with the rest of the pass."
+        case .externalMCP:
+            return "No team is available for new tasks in this folder — ask the user to enable a team or team generation for the Autovisor."
+        }
     }
 }

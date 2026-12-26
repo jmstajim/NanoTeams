@@ -241,14 +241,14 @@ final class StepStatusTests: XCTestCase {
     }
 
     func testStepMessageHashable() {
-        let msg1 = StepMessage(role: .sre, content: "Test")
-        let msg2 = StepMessage(role: .sre, content: "Test")
+        let message1 = StepMessage(role: .sre, content: "Test")
+        let message2 = StepMessage(role: .sre, content: "Test")
 
-        var msgSet = Set<StepMessage>()
-        msgSet.insert(msg1)
-        msgSet.insert(msg2)
+        var messageSet = Set<StepMessage>()
+        messageSet.insert(message1)
+        messageSet.insert(message2)
 
-        XCTAssertEqual(msgSet.count, 2) // Different IDs
+        XCTAssertEqual(messageSet.count, 2) // Different IDs
     }
 
     // MARK: - StepToolCall Tests
@@ -338,40 +338,40 @@ final class StepStatusTests: XCTestCase {
     // MARK: - LLMMessage Tests
 
     func testLLMMessageDefaultInit() {
-        let msg = LLMMessage(role: .user, content: "Hello")
+        let message = LLMMessage(role: .user, content: "Hello")
 
-        XCTAssertNotNil(msg.id)
-        XCTAssertEqual(msg.role, .user)
-        XCTAssertEqual(msg.content, "Hello")
+        XCTAssertNotNil(message.id)
+        XCTAssertEqual(message.role, .user)
+        XCTAssertEqual(message.content, "Hello")
     }
 
     func testLLMMessageFullInit() {
         let customID = UUID()
         let customDate = Date(timeIntervalSince1970: 2000)
 
-        let msg = LLMMessage(
+        let message = LLMMessage(
             id: customID,
             createdAt: customDate,
             role: .assistant,
             content: "I can help with that."
         )
 
-        XCTAssertEqual(msg.id, customID)
-        XCTAssertEqual(msg.createdAt, customDate)
-        XCTAssertEqual(msg.role, .assistant)
-        XCTAssertEqual(msg.content, "I can help with that.")
+        XCTAssertEqual(message.id, customID)
+        XCTAssertEqual(message.createdAt, customDate)
+        XCTAssertEqual(message.role, .assistant)
+        XCTAssertEqual(message.content, "I can help with that.")
     }
 
     func testLLMMessageRoles() {
-        let systemMsg = LLMMessage(role: .system, content: "You are a helpful assistant.")
-        let userMsg = LLMMessage(role: .user, content: "What is 2+2?")
-        let assistantMsg = LLMMessage(role: .assistant, content: "2+2 equals 4.")
-        let toolMsg = LLMMessage(role: .tool, content: "{\"result\": 4}")
+        let systemMessage = LLMMessage(role: .system, content: "You are a helpful assistant.")
+        let userMessage = LLMMessage(role: .user, content: "What is 2+2?")
+        let assistantMessage = LLMMessage(role: .assistant, content: "2+2 equals 4.")
+        let toolMessage = LLMMessage(role: .tool, content: "{\"result\": 4}")
 
-        XCTAssertEqual(systemMsg.role, .system)
-        XCTAssertEqual(userMsg.role, .user)
-        XCTAssertEqual(assistantMsg.role, .assistant)
-        XCTAssertEqual(toolMsg.role, .tool)
+        XCTAssertEqual(systemMessage.role, .system)
+        XCTAssertEqual(userMessage.role, .user)
+        XCTAssertEqual(assistantMessage.role, .assistant)
+        XCTAssertEqual(toolMessage.role, .tool)
     }
 
     func testLLMMessageCodable() throws {
@@ -391,14 +391,14 @@ final class StepStatusTests: XCTestCase {
     }
 
     func testLLMMessageHashable() {
-        let msg1 = LLMMessage(role: .user, content: "Test")
-        let msg2 = LLMMessage(role: .user, content: "Test")
+        let message1 = LLMMessage(role: .user, content: "Test")
+        let message2 = LLMMessage(role: .user, content: "Test")
 
-        var msgSet = Set<LLMMessage>()
-        msgSet.insert(msg1)
-        msgSet.insert(msg2)
+        var messageSet = Set<LLMMessage>()
+        messageSet.insert(message1)
+        messageSet.insert(message2)
 
-        XCTAssertEqual(msgSet.count, 2)
+        XCTAssertEqual(messageSet.count, 2)
     }
 
     // MARK: - StepExecution Status Transition Tests

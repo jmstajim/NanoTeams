@@ -57,7 +57,7 @@ struct MCPToolReviewSheet: View {
             headerBar
             TerminalDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.s) {
+                VStack(alignment: .leading, spacing: Spacing.small) {
                     // Built once per render: the raw schema's escape is a pass over the frame.
                     let serverText = MCPToolReviewText(descriptor: descriptor)
                     if let actionError {
@@ -77,7 +77,7 @@ struct MCPToolReviewSheet: View {
                     annotationsCard
                     rawSchemaCard(serverText)
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
@@ -100,7 +100,7 @@ struct MCPToolReviewSheet: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             MonoLabel(text: "Review tool", rule: true)
             // Which tool, in the bar that holds the decision: the name the model would call.
             Text(descriptor.modelFacingName)
@@ -109,15 +109,15 @@ struct MCPToolReviewSheet: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(descriptor.modelFacingName)
-            Spacer(minLength: Spacing.s)
+            Spacer(minLength: Spacing.small)
             ForEach(chrome.actions) { action in
                 Button(action.title) { press(action) }
                     .buttonStyle(buttonStyle(for: action.kind))
                     .keyboardShortcut(keyboardShortcut(for: action.shortcut))
             }
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
     }
 
     private func press(_ action: MCPToolReviewChrome.Action) {
@@ -186,20 +186,7 @@ struct MCPToolReviewSheet: View {
     }
 
     private func banner(_ text: String, tint: Color, ink: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-            StatusGlyph(glyph: TerminalGlyph.review, color: ink)
-            Text(text)
-                .font(Typography.caption)
-                .foregroundStyle(Colors.textSecondary)
-            Spacer(minLength: 0)
-        }
-        .padding(Spacing.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint)
-        .overlay(
-            Rectangle()
-                .strokeBorder(ink.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
-        )
+        SettingsStatusBanner(text: text, glyph: TerminalGlyph.review, tint: tint, ink: ink)
     }
 
     // MARK: - Cards
@@ -212,9 +199,9 @@ struct MCPToolReviewSheet: View {
         ) {
             switch approvedPin.map({ MCPToolChangeReview.between(approved: $0, live: descriptor) }) ?? .notRecorded {
             case .notRecorded:
-                note("The previously approved text was not recorded.")
+                SettingsCaptionText(text: "The previously approved text was not recorded.")
             case .changed(let sections) where sections.isEmpty:
-                note(MCPToolReviewText.invisibleOnlyChangeNote)
+                SettingsCaptionText(text: MCPToolReviewText.invisibleOnlyChangeNote)
             case .changed(let sections):
                 ForEach(sections) { section in
                     VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -255,20 +242,14 @@ struct MCPToolReviewSheet: View {
         return text
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.caption)
-            .foregroundStyle(Colors.textSecondary)
-    }
-
     private func originCard(_ serverText: MCPToolReviewText) -> some View {
         SettingsCard(
             header: "Origin",
             footer: "Everything below is what the server said about itself. None of it is verified."
         ) {
-            field("Server", serverName)
-            field("Its name for the tool", serverText.originalName)
-            field("Name the model sees", descriptor.modelFacingName)
+            field(title: "Server", value: serverName)
+            field(title: "Its name for the tool", value: serverText.originalName)
+            field(title: "Name the model sees", value: descriptor.modelFacingName)
             fingerprintField(serverText)
         }
     }
@@ -278,7 +259,7 @@ struct MCPToolReviewSheet: View {
     /// middle, since the two ends are what a person compares — with the whole value in the
     /// tooltip, selectable, and one press away (the text's `fingerprintToCopy`).
     private func fingerprintField(_ serverText: MCPToolReviewText) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             Text("Fingerprint")
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)
@@ -329,7 +310,7 @@ struct MCPToolReviewSheet: View {
         ) {
             MCPAnnotationChipsView(chips: descriptor.annotations.chips)
             if let note = headerNote {
-                field(note.title, note.value)
+                field(title: note.title, value: note.value)
             }
         }
     }
@@ -344,8 +325,8 @@ struct MCPToolReviewSheet: View {
         }
     }
 
-    private func field(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+    private func field(title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             Text(title)
                 .font(Typography.caption)
                 .foregroundStyle(Colors.textSecondary)

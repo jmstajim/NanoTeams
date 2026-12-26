@@ -25,7 +25,7 @@ struct WorkFolderContextEditorSheet: View {
 
             TerminalDivider()
 
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 if replacedWhileEditing {
                     WorkFolderContextReplacedBanner(onUseNewText: onUseNewText, onKeepMine: onKeepMine)
                 }
@@ -35,7 +35,7 @@ struct WorkFolderContextEditorSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .inputSurface(.editor) { PromptMarker() }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Colors.surfacePrimary)
         }
@@ -45,7 +45,7 @@ struct WorkFolderContextEditorSheet: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             HStack(spacing: Spacing.xs) {
                 MonoLabel(text: "Work Folder Context")
                 InfoTip(
@@ -68,8 +68,8 @@ struct WorkFolderContextEditorSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.terminalSecondary)
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
     }
 }
 
@@ -81,7 +81,7 @@ struct WorkFolderContextReplacedBanner: View {
     let onKeepMine: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
             Text("The context was replaced while you were editing. Your edits wait until you choose.")
                 .font(Typography.captionSemibold)
@@ -93,7 +93,7 @@ struct WorkFolderContextReplacedBanner: View {
             Button("Keep mine", action: onKeepMine)
                 .buttonStyle(.terminalPrimary)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.warningTint)
         .overlay(

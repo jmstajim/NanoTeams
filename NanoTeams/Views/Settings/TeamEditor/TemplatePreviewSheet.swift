@@ -56,7 +56,7 @@ struct TemplatePreviewSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 MonoLabel(text: "Template Preview", rule: true)
                 Spacer()
                 if templateType == .meeting {
@@ -74,7 +74,7 @@ struct TemplatePreviewSheet: View {
                     .buttonStyle(TerminalButtonStyle(variant: .secondary, size: .compact))
             }
             .padding(.horizontal, Spacing.standard)
-            .padding(.vertical, Spacing.m)
+            .padding(.vertical, Spacing.medium)
 
             TerminalDivider()
 
@@ -169,24 +169,14 @@ struct TemplatePreviewSheet: View {
         guard let role = team.roles.first(where: { $0.id == id }) else {
             return .failure(.roleNotFoundInTeam(roleID: id, teamName: team.name))
         }
-        let inputs = PromptBuilder.WirePreviewInputs(
+        let inputs = makeWirePreviewInputs(
             role: role,
             team: team,
-            allTeams: store.snapshot?.projection.teams ?? [],
+            store: store,
             workFolder: workFolder,
-            workFolderState: PromptBuilder.WireWorkFolder.from(orchestratorURL: store.workFolderURL),
-            selectedScheme: workFolder?.settings.selectedScheme,
-            isVisionConfigured: isVisionAvailable,
-            approval: ToolApprovalAvailability.forTeam(
-                bashMode: config.bashMode,
-                computerUseMode: config.computerUseMode,
-                team: team,
-                workFolderSettings: workFolder?.settings),
-            macOSPolicy: config.effectiveMacOSIntegrationsPolicy,
-            globalContext: config.globalContext,
+            config: config,
+            isVisionAvailable: isVisionAvailable,
             isCoordinator: previewAsCoordinator,
-            agentInstructions: store.agentInstructions,
-            attachedSkills: store.roleSkills?.resolve(role.attachedSkillIDs) ?? [],
             toolCallingMode: toolCallingMode
         )
         return renderWirePreview(kind: templateType.kind, inputs: inputs)

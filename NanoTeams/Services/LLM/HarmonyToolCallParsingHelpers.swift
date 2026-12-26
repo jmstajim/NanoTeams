@@ -21,15 +21,23 @@ nonisolated enum ToolCallParsingHelpers {
         guard index < s.endIndex else { return nil }
         let ch = s[index]
         if ch == "\"" || ch == "'" {
-            let innerStart = s.index(after: index)
-            guard let closeIdx = s[innerStart...].firstIndex(of: ch) else { return nil }
-            let inner = String(s[innerStart..<closeIdx])
-            guard !inner.isEmpty,
-                  inner.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." })
-            else { return nil }
-            return (inner, s.index(after: closeIdx))
+            return extractQuotedIdentifier(in: s, from: index, quote: ch)
         }
         return extractIdentifier(in: s, from: index)
+    }
+
+    private static func extractQuotedIdentifier(
+        in source: Substring, from index: String.Index, quote: Character
+    ) -> (String, String.Index)? {
+        let innerStart = source.index(after: index)
+        guard let closeIndex = source[innerStart...].firstIndex(of: quote) else { return nil }
+        let inner = String(source[innerStart..<closeIndex])
+        guard !inner.isEmpty, inner.allSatisfy(isIdentifierCharacter) else { return nil }
+        return (inner, source.index(after: closeIndex))
+    }
+
+    private static func isIdentifierCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == "_" || character == "-" || character == "."
     }
 
     static func extractIdentifier(in s: Substring, from index: String.Index) -> (
@@ -141,125 +149,130 @@ nonisolated enum ToolCallParsingHelpers {
     /// when a walked span fails to parse, and `parseAfterRepairAndRewalk` re-walks the
     /// REPAIRED bytes, whose parity is correct. Do not read the family's tests as
     /// evidence about the colon discriminator.
-    static func extractJSONBracedValue(
-        in s: Substring, from index: String.Index, salvageEndMarker: String? = nil
-    ) -> (
-        String, String.Index
-    )? {
-        let i = index
-        guard i < s.endIndex else { return nil }
-
-        let startChar = s[i]
-        guard startChar == "{" || startChar == "[" else { return nil }
-
+    private struct JSONBraceScanState {
         var depth = 0
         var inString = false
         var escape = false
-        // Track the index *after* the last closing `}`/`]` we processed (any depth, not
-        // only the outer one). When the walker exits unbalanced, we truncate there and
-        // pad with synthetic closers — anything after the last close is junk (e.g.
-        // trailing `<|end|>`).
         var lastCloseEnd: String.Index?
-        // Whether a member BEGAN after the salvage anchor: set on a structural
-        // (outside-string) `:`, cleared every time `lastCloseEnd` moves. The mid-string
-        // salvage arm below is gated on this, and only this is what makes it safe — a
-        // member is `key : value`, so no structural colon after the anchor means the
-        // truncation discards at most a partial key name, never a value the model sent.
         var memberBeganAfterLastClose = false
-        // The boundary arm's cheap gate and its once-per-walk latch. Comparing one
-        // Character before `hasPrefix` keeps the common path at a single extra comparison,
-        // and the latch keeps the arm from turning every outside-string `<` into a slice
-        // plus a `JSONSerialization` parse — which would make this walk quadratic and move
-        // `Ratchet/ComplexityRatchetPinTests`. The latch is also literally "the FIRST
-        // occurrence", which is what the doc comment above promises.
-        let boundaryFirst: Character? = salvageEndMarker?.first
         var triedEndMarkerBoundary = false
 
-        var end = i
-        while end < s.endIndex {
-            let ch = s[end]
-
-            // Handle escapes uniformly — inside AND outside strings. Valid JSON only
-            // contains `\` inside string literals, but the gemma-4-26b-a4b over-escape
-            // defect emits `\"` at structural positions (`,\"key\":\"value\"`). Treating a
-            // backslash-escaped quote as a literal pair everywhere stops that stray `\"`
-            // from spuriously OPENING a string — without this the walker swallows the
-            // closing braces as string content, never balances, and drops the whole tool
-            // call before `parseToolCallFromJSON`'s repair pass can recover it. For valid
-            // JSON the outside-string branch is unreachable (no `\` there), so for valid
-            // input this is a pure superset of the prior behaviour and inside a string it is
-            // byte-identical. (Behaviour differs only for already-malformed input — e.g. a
-            // stray `\` before a structural close now returns nil instead of a broken span —
-            // which fails closed, the correct outcome.)
+        mutating func step(
+            character: Character,
+            at end: String.Index,
+            in source: Substring,
+            start: String.Index,
+            salvageEndMarker: String?,
+            boundaryFirst: Character?
+        ) -> (String, String.Index)? {
             if escape {
                 escape = false
-            } else if ch == "\\" {
-                escape = true
-            } else if inString {
-                if ch == "\"" {
-                    inString = false
-                }
-            } else {
-                if ch == "\"" {
-                    inString = true
-                } else if ch == "{" || ch == "[" {
-                    depth += 1
-                } else if ch == "}" || ch == "]" {
-                    depth -= 1
-                    lastCloseEnd = s.index(after: end)
-                    memberBeganAfterLastClose = false
-                    if depth == 0 {
-                        let jsonText = String(s[i...end])
-                        let next = s.index(after: end)
-                        return (jsonText, next)
-                    }
-                } else if ch == ":" {
-                    memberBeganAfterLastClose = true
-                } else if !triedEndMarkerBoundary, ch == boundaryFirst,
-                          let marker = salvageEndMarker,
-                          depth <= Self.maxSalvageDepth,
-                          s[end...].hasPrefix(marker)
-                {
-                    // The model's own terminator, outside a string, with the object still
-                    // open: everything from here belongs to a later envelope or to prose it
-                    // hallucinated. Close what it wrote and take that iff it parses.
-                    //
-                    // `depth > 0` needs no test — the walk returns at the first depth-0
-                    // close, so it cannot be standing here otherwise. An escaped `\<` never
-                    // reaches this branch (the escape arm consumed it), which fails closed
-                    // and is the correct outcome for bytes that are already malformed.
-                    triedEndMarkerBoundary = true
-                    if let padded = Self.paddedAtEndMarkerBoundary(
-                        s, from: i, upTo: end, depth: depth)
-                    {
-                        return (padded, end)
-                    }
-                }
-            }
-
-            end = s.index(after: end)
-        }
-
-        // Walker reached end with unbalanced braces. Some models emit
-        // `<|call|>{"name":"X","arguments":{…}<|end|>` — missing the outer `}`.
-        // Salvage by truncating at the last `}`/`]` we saw (any depth) and padding
-        // with synthetic closers. `maxSalvageDepth` guards against truly garbled
-        // input; `lastCloseEnd != nil` guards against input with no observed
-        // structure. The two arms are asymmetric on purpose — see the doc comment.
-        guard depth > 0, depth <= Self.maxSalvageDepth, let truncate = lastCloseEnd else {
-            return nil
-        }
-        if inString {
-            guard !memberBeganAfterLastClose else { return nil }
-            if let marker = salvageEndMarker,
-               let boundary = s.range(of: marker, range: i..<s.endIndex)?.lowerBound,
-               truncate > boundary
-            {
                 return nil
             }
+            if character == "\\" {
+                escape = true
+                return nil
+            }
+            if inString {
+                if character == "\"" { inString = false }
+                return nil
+            }
+            return stepOutsideString(
+                character: character, at: end, in: source, start: start,
+                salvageEndMarker: salvageEndMarker, boundaryFirst: boundaryFirst)
         }
-        let salvaged = String(s[i..<truncate]) + String(repeating: "}", count: depth)
-        return (salvaged, truncate)
+
+        private mutating func stepOutsideString(
+            character: Character,
+            at end: String.Index,
+            in source: Substring,
+            start: String.Index,
+            salvageEndMarker: String?,
+            boundaryFirst: Character?
+        ) -> (String, String.Index)? {
+            if character == "\"" {
+                inString = true
+            } else if character == "{" || character == "[" {
+                depth += 1
+            } else if character == "}" || character == "]" {
+                depth -= 1
+                lastCloseEnd = source.index(after: end)
+                memberBeganAfterLastClose = false
+                if depth == 0 {
+                    return (String(source[start...end]), source.index(after: end))
+                }
+            } else if character == ":" {
+                memberBeganAfterLastClose = true
+            } else {
+                return tryEndMarkerBoundary(
+                    character: character,
+                    at: end,
+                    in: source,
+                    start: start,
+                    salvageEndMarker: salvageEndMarker,
+                    boundaryFirst: boundaryFirst)
+            }
+            return nil
+        }
+
+        private mutating func tryEndMarkerBoundary(
+            character: Character,
+            at end: String.Index,
+            in source: Substring,
+            start: String.Index,
+            salvageEndMarker: String?,
+            boundaryFirst: Character?
+        ) -> (String, String.Index)? {
+            guard !triedEndMarkerBoundary, character == boundaryFirst,
+                  let marker = salvageEndMarker, depth <= ToolCallParsingHelpers.maxSalvageDepth,
+                  source[end...].hasPrefix(marker) else {
+                return nil
+            }
+            triedEndMarkerBoundary = true
+            return ToolCallParsingHelpers.paddedAtEndMarkerBoundary(
+                source, from: start, upTo: end, depth: depth)
+                .map { ($0, end) }
+        }
+
+        func salvageUnbalanced(
+            in source: Substring, start: String.Index, salvageEndMarker: String?
+        ) -> (String, String.Index)? {
+            guard depth > 0, depth <= ToolCallParsingHelpers.maxSalvageDepth,
+                  let truncate = lastCloseEnd
+            else { return nil }
+            if inString {
+                guard !memberBeganAfterLastClose else { return nil }
+                if let marker = salvageEndMarker,
+                   let boundary = source.range(of: marker, range: start..<source.endIndex)?.lowerBound,
+                   truncate > boundary
+                {
+                    return nil
+                }
+            }
+            return (String(source[start..<truncate]) + String(repeating: "}", count: depth), truncate)
+        }
+    }
+
+    static func extractJSONBracedValue(
+        in source: Substring, from index: String.Index, salvageEndMarker: String? = nil
+    ) -> (String, String.Index)? {
+        guard index < source.endIndex else { return nil }
+        let startChar = source[index]
+        guard startChar == "{" || startChar == "[" else { return nil }
+
+        var state = JSONBraceScanState()
+        let boundaryFirst = salvageEndMarker?.first
+        var end = index
+        while end < source.endIndex {
+            if let result = state.step(
+                character: source[end], at: end, in: source, start: index,
+                salvageEndMarker: salvageEndMarker, boundaryFirst: boundaryFirst)
+            {
+                return result
+            }
+            end = source.index(after: end)
+        }
+        return state.salvageUnbalanced(in: source, start: index, salvageEndMarker: salvageEndMarker)
     }
 
     /// The bytes before the model's own end marker, closed with `depth` synthetic `}` —
@@ -279,9 +292,9 @@ nonisolated enum ToolCallParsingHelpers {
     /// validation and declines rather than producing `[1,2}` — fail-closed by construction,
     /// with no separate branch to keep in step.
     private static func paddedAtEndMarkerBoundary(
-        _ s: Substring, from start: String.Index, upTo boundary: String.Index, depth: Int
+        _ text: Substring, from start: String.Index, upTo boundary: String.Index, depth: Int
     ) -> String? {
-        let candidate = String(s[start..<boundary]) + String(repeating: "}", count: depth)
+        let candidate = String(text[start..<boundary]) + String(repeating: "}", count: depth)
         let sanitized = JSONUtilities.sanitizeJSONControlCharacters(candidate)
         guard let data = sanitized.data(using: .utf8),
               (try? JSONSerialization.jsonObject(with: data, options: [])) != nil
@@ -297,14 +310,14 @@ nonisolated enum ToolCallParsingHelpers {
     /// walker cannot see the difference: it returns at the first depth-0 close, which
     /// for the defect below is several members too soon.
     static func continuesMemberList(
-        _ s: Substring, from index: String.Index, limit: String.Index
+        _ text: Substring, from index: String.Index, limit: String.Index
     ) -> Bool {
         var i = index
-        while i < limit, s[i].isWhitespace { i = s.index(after: i) }
-        guard i < limit, s[i] == "," else { return false }
-        i = s.index(after: i)
-        while i < limit, s[i].isWhitespace { i = s.index(after: i) }
-        return i < limit && s[i] == "\""
+        while i < limit, text[i].isWhitespace { i = text.index(after: i) }
+        guard i < limit, text[i] == "," else { return false }
+        i = text.index(after: i)
+        while i < limit, text[i].isWhitespace { i = text.index(after: i) }
+        return i < limit && text[i] == "\""
     }
 
     /// `extractJSONBracedValue` plus one repair the walker structurally cannot perform:
@@ -394,67 +407,83 @@ nonisolated enum ToolCallParsingHelpers {
     /// Bounded by `maxSalvageDepth` removals for the same reason the EOF salvage is:
     /// beyond that the input is garbled rather than off by a brace, and inventing a
     /// shape for it would dispatch a call the model never made.
-    private static func repairPrematureObjectClose(_ body: String) -> String? {
+    private struct PrematureCloseScanState {
+        enum Step { case append, skip, abort }
+
         var out = ""
-        out.reserveCapacity(body.count)
         var depth = 0
         var inString = false
         var escape = false
         var removed = 0
 
-        var i = body.startIndex
-        while i < body.endIndex {
-            let ch = body[i]
-            let after = body.index(after: i)
-
+        mutating func advance(character: Character, in body: String, after: String.Index) -> Step {
             if escape {
                 escape = false
-            } else if ch == "\\" {
+            } else if character == "\\" {
                 escape = true
             } else if inString {
-                if ch == "\"" { inString = false }
-            } else if ch == "\"" {
+                if character == "\"" { inString = false }
+            } else if let step = advanceOutsideString(character, in: body, after: after) {
+                return step
+            }
+            out.append(character)
+            return .append
+        }
+
+        private mutating func advanceOutsideString(
+            _ character: Character, in body: String, after: String.Index
+        ) -> Step? {
+            if character == "\"" {
                 inString = true
-            } else if ch == "{" || ch == "[" {
+            } else if character == "{" || character == "[" {
                 depth += 1
-            } else if ch == "}" || ch == "]" {
-                // A closer that would end the OUTER object while members continue is the
-                // defect. Deeper closers are legitimate (`{"a":{"b":1},"c":2}` is valid
-                // JSON), so only depth-to-zero is a candidate.
-                if depth == 1, continuesMemberList(body[...], from: after, limit: body.endIndex) {
+            } else if character == "}" || character == "]" {
+                if depth == 1,
+                   ToolCallParsingHelpers.continuesMemberList(body[...], from: after, limit: body.endIndex)
+                {
                     removed += 1
-                    guard removed <= maxSalvageDepth else { return nil }
-                    i = after
-                    continue
+                    return removed <= ToolCallParsingHelpers.maxSalvageDepth ? .skip : .abort
                 }
                 depth -= 1
             }
-
-            out.append(ch)
-            i = after
+            return nil
         }
+    }
 
-        guard !inString else { return nil }
-        guard removed > 0 else { return nil }
+    private static func repairPrematureObjectClose(_ body: String) -> String? {
+        var state = PrematureCloseScanState()
+        state.out.reserveCapacity(body.count)
 
-        // Surplus trailing closers (the model closed twice at the end after closing early
-        // in the middle) — drop them; missing ones — pad, on the EOF salvage's budget.
+        var cursor = body.startIndex
+        while cursor < body.endIndex {
+            let after = body.index(after: cursor)
+            if state.advance(character: body[cursor], in: body, after: after) == .abort {
+                return nil
+            }
+            cursor = after
+        }
+        return balancedPrematureCloseCandidate(state)
+    }
+
+    private static func balancedPrematureCloseCandidate(_ state: PrematureCloseScanState) -> String? {
+        guard !state.inString, state.removed > 0 else { return nil }
+        var output = state.out
+        var depth = state.depth
         while depth < 0 {
-            while let last = out.last, last.isWhitespace { out.removeLast() }
-            guard let last = out.last, last == "}" || last == "]" else { return nil }
-            out.removeLast()
+            while let last = output.last, last.isWhitespace { output.removeLast() }
+            guard let last = output.last, last == "}" || last == "]" else { return nil }
+            output.removeLast()
             depth += 1
         }
         if depth > 0 {
             guard depth <= maxSalvageDepth else { return nil }
-            out += String(repeating: "}", count: depth)
+            output += String(repeating: "}", count: depth)
         }
-
-        guard let data = out.data(using: .utf8),
+        guard let data = output.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data, options: []),
               object is [String: Any]
         else { return nil }
-        return out
+        return output
     }
 
     /// The RAW bytes between a call object's opening brace and the model's own `<|end|>`,
@@ -542,72 +571,96 @@ nonisolated enum ToolCallParsingHelpers {
     /// Returns nil (not the input) when nothing changed, so callers can use it as a
     /// "was this defect present" test without bumping the repair-rate metric on healthy
     /// calls.
-    static func repairUnquotedJSONKeys(_ text: String) -> String? {
+    private struct UnquotedKeyScanState {
         enum Container { case object, array }
-
         var stack: [Container] = []
         var out = ""
-        out.reserveCapacity(text.count)
         var inString = false
         var escape = false
         var expectKey = false
         var changed = false
 
-        var i = text.startIndex
-        while i < text.endIndex {
-            let ch = text[i]
-
+        mutating func advance(at cursor: String.Index, in text: String) -> String.Index {
+            let character = text[cursor]
             if escape {
                 escape = false
-            } else if ch == "\\" {
+            } else if character == "\\" {
                 escape = true
             } else if inString {
-                if ch == "\"" { inString = false }
-            } else if ch == "\"" {
-                inString = true
-                expectKey = false
-            } else if ch == "{" {
-                stack.append(.object)
-                expectKey = true
-            } else if ch == "[" {
-                stack.append(.array)
-                expectKey = false
-            } else if ch == "}" || ch == "]" {
-                if !stack.isEmpty { stack.removeLast() }
-                expectKey = false
-            } else if ch == "," {
-                expectKey = stack.last == .object
-            } else if !ch.isWhitespace {
-                if expectKey, ch.isLetter || ch == "_" {
-                    var identifierEnd = i
-                    while identifierEnd < text.endIndex,
-                          text[identifierEnd].isLetter || text[identifierEnd].isNumber
-                          || text[identifierEnd] == "_"
-                    {
-                        identifierEnd = text.index(after: identifierEnd)
-                    }
-                    var colon = identifierEnd
-                    while colon < text.endIndex, text[colon].isWhitespace {
-                        colon = text.index(after: colon)
-                    }
-                    if colon < text.endIndex, text[colon] == ":" {
-                        out += "\"\(text[i..<identifierEnd])\""
-                        out += text[identifierEnd..<colon]
-                        changed = true
-                        expectKey = false
-                        i = colon
-                        continue
-                    }
-                }
-                expectKey = false
+                if character == "\"" { inString = false }
+            } else if let nextIndex = advanceOutsideString(character, at: cursor, in: text) {
+                return nextIndex
             }
-
-            out.append(ch)
-            i = text.index(after: i)
+            out.append(character)
+            return text.index(after: cursor)
         }
 
-        guard changed, !inString else { return nil }
-        return out
+        private mutating func advanceOutsideString(
+            _ character: Character, at cursor: String.Index, in text: String
+        ) -> String.Index? {
+            switch character {
+            case "\"":
+                inString = true
+                expectKey = false
+            case "{":
+                stack.append(.object)
+                expectKey = true
+            case "[":
+                stack.append(.array)
+                expectKey = false
+            case "}", "]":
+                if !stack.isEmpty { stack.removeLast() }
+                expectKey = false
+            case ",":
+                expectKey = stack.last == .object
+            default:
+                return advanceNonDelimiter(character, at: cursor, in: text)
+            }
+            return nil
+        }
+
+        private mutating func advanceNonDelimiter(
+            _ character: Character, at cursor: String.Index, in text: String
+        ) -> String.Index? {
+            guard !character.isWhitespace else { return nil }
+            defer { expectKey = false }
+            guard expectKey, character.isLetter || character == "_",
+                  let match = ToolCallParsingHelpers.unquotedKeySpan(in: text, from: cursor)
+            else { return nil }
+            out += "\"\(text[cursor..<match.identifierEnd])\""
+            out += text[match.identifierEnd..<match.colonIndex]
+            changed = true
+            return match.colonIndex
+        }
+    }
+
+    private static func unquotedKeySpan(
+        in text: String, from start: String.Index
+    ) -> (identifierEnd: String.Index, colonIndex: String.Index)? {
+        var identifierEnd = start
+        while identifierEnd < text.endIndex,
+              text[identifierEnd].isLetter || text[identifierEnd].isNumber
+              || text[identifierEnd] == "_"
+        {
+            identifierEnd = text.index(after: identifierEnd)
+        }
+        var colonIndex = identifierEnd
+        while colonIndex < text.endIndex, text[colonIndex].isWhitespace {
+            colonIndex = text.index(after: colonIndex)
+        }
+        guard colonIndex < text.endIndex, text[colonIndex] == ":" else { return nil }
+        return (identifierEnd, colonIndex)
+    }
+
+    static func repairUnquotedJSONKeys(_ text: String) -> String? {
+        var state = UnquotedKeyScanState()
+        state.out.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            cursor = state.advance(at: cursor, in: text)
+        }
+        guard state.changed, !state.inString else { return nil }
+        return state.out
     }
 
     /// Stable re-serialisation, or `nil` when `text` is not a JSON object/array.
@@ -616,7 +669,7 @@ nonisolated enum ToolCallParsingHelpers {
               let object = try? JSONSerialization.jsonObject(with: data, options: [])
         else { return nil }
         if let dict = object as? [String: Any] { return stableJSONString(from: dict) }
-        if let arr = object as? [Any] { return stableJSONString(from: arr) }
+        if let array = object as? [Any] { return stableJSONString(from: array) }
         return nil
     }
 
@@ -776,8 +829,8 @@ nonisolated enum ToolCallParsingHelpers {
         if let dict = value as? [String: Any] {
             return stableJSONString(from: dict) ?? ""
         }
-        if let arr = value as? [Any] {
-            return stableJSONString(from: arr) ?? ""
+        if let array = value as? [Any] {
+            return stableJSONString(from: array) ?? ""
         }
         return String(describing: value)
     }
@@ -1039,15 +1092,18 @@ nonisolated enum ToolCallParsingHelpers {
     ///
     /// Replacement inserts a backslash before the bare `"`, recreating the
     /// escape the model omitted.
-    static func repairUnescapedHTMLAttributeClose(_ raw: String) -> String {
-        // Pattern is a compile-time literal that cannot fail. `try!` turns a
-        // future typo into a deterministic crash in dev/CI rather than silently
-        // disabling repairs for everyone (`try?` would collapse "regex broken"
-        // into "no repair needed" with no signal).
-        let regex = try! NSRegularExpression(pattern: #"\)">(?=[^,}\]:\s])"#)
+    private static func replacingRegex(
+        _ pattern: String, with template: String, in raw: String
+    ) -> String {
+        // Pattern is a compile-time literal that cannot fail. `try!` turns a future typo into a
+        // deterministic crash in dev/CI rather than silently disabling repairs.
+        let regex = try! NSRegularExpression(pattern: pattern)
         let range = NSRange(raw.startIndex..., in: raw)
-        return regex.stringByReplacingMatches(
-            in: raw, range: range, withTemplate: #")\\">"#)
+        return regex.stringByReplacingMatches(in: raw, range: range, withTemplate: template)
+    }
+
+    static func repairUnescapedHTMLAttributeClose(_ raw: String) -> String {
+        replacingRegex(#"\)">(?=[^,}\]:\s])"#, with: #")\\">"#, in: raw)
     }
 
     /// `qwen3.5-9b-mlx` defect (Team Generator emitting `team_config`):
@@ -1072,11 +1128,7 @@ nonisolated enum ToolCallParsingHelpers {
     ///
     /// Replacement re-inserts the missing opening quote.
     static func repairMissingQuoteBeforeJSONKey(_ raw: String) -> String {
-        // Same try!-on-compile-time-literal rationale as above.
-        let regex = try! NSRegularExpression(pattern: #"([{,])\s*([A-Za-z_][A-Za-z0-9_]*)":"#)
-        let range = NSRange(raw.startIndex..., in: raw)
-        return regex.stringByReplacingMatches(
-            in: raw, range: range, withTemplate: #"$1"$2":"#)
+        replacingRegex(#"([{,])\s*([A-Za-z_][A-Za-z0-9_]*)":"#, with: #"$1"$2":"#, in: raw)
     }
 
     /// `ornith-1.0-35b` defect: the closing quote of a NUMERIC string value and the member
@@ -1197,11 +1249,7 @@ nonisolated enum ToolCallParsingHelpers {
     /// simply doesn't match and we fall through unchanged. Same try!-on-compile-time-literal
     /// rationale as the two repairs above.
     static func repairOverescapedKeyValuePair(_ raw: String) -> String {
-        let regex = try! NSRegularExpression(
-            pattern: #"([{,])\s*\\"([A-Za-z_][A-Za-z0-9_]*)\\":\\"([^"\\]*)\\""#)
-        let range = NSRange(raw.startIndex..., in: raw)
-        return regex.stringByReplacingMatches(
-            in: raw, range: range, withTemplate: #"$1"$2":"$3""#)
+        replacingRegex(#"([{,])\s*\\"([A-Za-z_][A-Za-z0-9_]*)\\":\\"([^"\\]*)\\""#, with: #"$1"$2":"$3""#, in: raw)
     }
 
     // MARK: - Nudge Classification
@@ -1322,35 +1370,26 @@ nonisolated enum ToolCallParsingHelpers {
             jsonText = extracted
         }
         let sanitized = JSONUtilities.sanitizeJSONControlCharacters(jsonText)
-        let dict: [String: Any]
-        if let data = sanitized.data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data, options: []),
-           let strictDict = object as? [String: Any]
-        {
-            dict = strictDict
-        } else if let repaired = parseAfterRepair(sanitized) {
-            // Strict parse failed but a known-defect repair recovered the
-            // envelope. The actual tool call dispatch path (`parseToolCallFromJSON`)
-            // will also rescue it, so this is not a real "malformed" failure
-            // from the role's perspective.
-            dict = repaired.dict
-        } else {
+        guard let dict = parseStrictOrRepairedJSONDictionary(sanitized) else {
             return .malformedJSON
         }
+        return classifyToolNamePosition(in: dict, knownNames: knownNames)
+    }
 
-        // Where the id sits is the recognizer's fact, not ours. This block used to restate
-        // `resolve`'s key precedence by hand, with no shared constant and no test asserting
-        // the two agreed — one edit away from reporting a missing name for a payload the
-        // parser had dispatched.
+    private static func parseStrictOrRepairedJSONDictionary(_ sanitized: String) -> [String: Any]? {
+        if let data = sanitized.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data, options: []),
+           let strictDict = object as? [String: Any] {
+            return strictDict
+        }
+        return parseAfterRepair(sanitized)?.dict
+    }
+
+    private static func classifyToolNamePosition(
+        in dict: [String: Any], knownNames: Set<String>
+    ) -> HarmonyCallIssue {
         switch ToolCallShapeRecognizer.toolNamePosition(in: dict, knownNames: knownNames) {
-        case .topLevel:
-            // A recognised name field is present, so the parser should have succeeded —
-            // either the name was reserved (e.g. `commentary`) or something novel tripped
-            // us. The generic nudge, rather than a false "missing name".
-            return .malformedJSON
-        case .insideArguments(_, isRegisteredTool: true):
-            // `resolve` recovers this shape, so reaching here means a different defect in
-            // the same envelope. Same reasoning as `.topLevel`.
+        case .topLevel, .insideArguments(_, isRegisteredTool: true):
             return .malformedJSON
         case .insideArguments(let name, isRegisteredTool: false):
             return .toolNameInsideArguments(name: name)
@@ -1413,26 +1452,17 @@ nonisolated enum ToolCallParsingHelpers {
             _ = try JSONSerialization.jsonObject(with: data, options: [])
             return nil
         } catch let error as NSError {
-            if parseAfterRepair(sanitized) != nil { return nil }
-            // The one defect Foundation names in a way that points AWAY from it: an
-            // unterminated string is reported at the position the string OPENED, and a model
-            // reading "column 125" fixes whatever stands at column 125. Live, twice in one
-            // day: the closing quote of a JSON-document argument was missing at the very END
-            // of the emission, and `ornith-1.5:35b` answered "I accidentally used non-ASCII
-            // curly quotes" and rewrote the quotes instead (MeditationApp task 71 run 5 and
-            // task 74 run 1, 2026-09-12). Same lesson as #295 one layer down: the fault
-            // first, in our words, or the text printed after it becomes the diagnosis.
-            if let unterminated = unterminatedStringDefect(in: sanitized) { return unterminated }
-            // `NSDebugDescriptionErrorKey` alone: it is JSONSerialization's English diagnostic
-            // ("Unexpected character … around line 1, column 12"). The former
-            // `localizedDescription` fallback was the system-language "The data couldn't be
-            // read…", which the malformed-JSON nudge would then quote to the model (R1.8.2);
-            // with no debug description the nudge falls back to its own guess list.
-            let detail = (error.userInfo[NSDebugDescriptionErrorKey] as? String)?
-                .components(separatedBy: .newlines).first?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-            return detail.isEmpty ? nil : detail
+            return jsonSerializationDefect(error: error, sanitized: sanitized)
         }
+    }
+
+    private static func jsonSerializationDefect(error: NSError, sanitized: String) -> String? {
+        if parseAfterRepair(sanitized) != nil { return nil }
+        if let unterminated = unterminatedStringDefect(in: sanitized) { return unterminated }
+        let detail = (error.userInfo[NSDebugDescriptionErrorKey] as? String)?
+            .components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        return detail.isEmpty ? nil : detail
     }
 
     /// The tool a malformed call was FOR, when its name survived the defect and names a
@@ -1512,45 +1542,62 @@ nonisolated enum ToolCallParsingHelpers {
     /// One walk, because both answers come from the same pass — the last `"key":` seen before
     /// the string opened, and where that string's content begins.
     private static func openStringAtEnd(in text: String) -> (key: String?, content: String)? {
+        var state = OpenStringScanState()
+        var index = text.startIndex
+        while index < text.endIndex {
+            state.advance(text[index], nextIndex: text.index(after: index))
+            index = text.index(after: index)
+        }
+        guard state.inString, state.contentStart != nil else { return nil }
+        return (key: state.key, content: state.current)
+    }
+
+    private struct OpenStringScanState {
         var key: String?
         var lastClosedString: String?
-        /// Whether the last thing seen outside a string was that string's closing quote.
-        /// Whitespace does not clear it — `"form" :` is one pair — but anything else does.
         var justClosedAString = false
         var current = ""
         var contentStart: String.Index?
         var inString = false
         var escaped = false
-        var index = text.startIndex
-        while index < text.endIndex {
-            let ch = text[index]
+
+        mutating func advance(_ character: Character, nextIndex: String.Index) {
             if inString {
-                if escaped { escaped = false; current.append(ch) }
-                else if ch == "\\" { escaped = true; current.append(ch) }
-                else if ch == "\"" { inString = false; lastClosedString = current; justClosedAString = true }
-                else { current.append(ch) }
-            } else if ch == "\"" {
+                advanceInString(character)
+            } else {
+                advanceOutsideString(character, nextIndex: nextIndex)
+            }
+        }
+
+        private mutating func advanceInString(_ character: Character) {
+            if escaped {
+                escaped = false
+                current.append(character)
+            } else if character == "\\" {
+                escaped = true
+                current.append(character)
+            } else if character == "\"" {
+                inString = false
+                lastClosedString = current
+                justClosedAString = true
+            } else {
+                current.append(character)
+            }
+        }
+
+        private mutating func advanceOutsideString(_ character: Character, nextIndex: String.Index) {
+            if character == "\"" {
                 inString = true
                 current = ""
-                contentStart = text.index(after: index)
+                contentStart = nextIndex
                 justClosedAString = false
-            } else if ch == ":" {
-                // A `:` RIGHT AFTER a closed string makes that string the key of what follows.
-                // The adjacency is the whole rule: without it the last string closed anywhere
-                // earlier is taken, and an emission whose keys are unquoted — a live defect,
-                // the one `repairUnquotedJSONKeys` exists for — named the TOOL as the argument
-                // that broke (`{name:"ask_supervisor_form",arguments:{form:"…`, 2026-09-12).
-                // A subject that is merely absent degrades to "a string argument"; a subject
-                // that is WRONG sends the model to fix a key it never wrote.
+            } else if character == ":" {
                 if justClosedAString { key = lastClosedString }
                 justClosedAString = false
-            } else if !ch.isWhitespace {
+            } else if !character.isWhitespace {
                 justClosedAString = false
             }
-            index = text.index(after: index)
         }
-        guard inString, contentStart != nil else { return nil }
-        return (key: key, content: current)
     }
 
     /// Returns true when the buffer's only envelope-shaped markers are

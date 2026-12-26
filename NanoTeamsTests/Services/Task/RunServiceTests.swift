@@ -60,7 +60,7 @@ final class RunServiceTests: XCTestCase {
             description: "Supervisor's task"
         )
 
-        let reqsArtifact = TeamArtifact(
+        let requirementsArtifact = TeamArtifact(
             id: "artifact-reqs",
             name: "Product Requirements",
             icon: "doc.text",
@@ -79,7 +79,7 @@ final class RunServiceTests: XCTestCase {
         return Team(
             name: "Test Team",
             roles: [supervisorRole, independentRole, dependentRole],
-            artifacts: [supervisorTaskArtifact, reqsArtifact, notesArtifact],
+            artifacts: [supervisorTaskArtifact, requirementsArtifact, notesArtifact],
             settings: .default,
             graphLayout: .default
         )

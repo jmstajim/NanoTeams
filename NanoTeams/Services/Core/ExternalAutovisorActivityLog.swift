@@ -103,72 +103,82 @@ nonisolated struct ExternalAutovisorActivityRecord: Codable, Hashable, Identifia
     /// Compact one-line human-readable description for the External Autovisor pane (§11).
     var headline: String {
         let taskPart = taskID.map { "#\($0)" } ?? "task"
-        if !ok {
-            let code = errorCode ?? "ERROR"
-            if taskID != nil {
-                return "\(agentLabel): \(tool) on task \(taskPart) failed (\(code))"
-            }
-            return "\(agentLabel): \(tool) failed (\(code))"
+        guard ok else { return errorHeadline(taskPart: taskPart) }
+        return taskMutationHeadline(taskPart: taskPart)
+            ?? taskReadHeadline(taskPart: taskPart)
+            ?? "\(agentLabel) called \(tool)"
+    }
+
+    private func errorHeadline(taskPart: String) -> String {
+        let code = errorCode ?? "ERROR"
+        if taskID != nil {
+            return "\(agentLabel): \(tool) on task \(taskPart) failed (\(code))"
         }
+        return "\(agentLabel): \(tool) failed (\(code))"
+    }
+
+    private func taskMutationHeadline(taskPart: String) -> String? {
         switch tool {
         case ExternalAutovisorToolNames.createManagedTask:
-            let titlePart = taskTitle.map { " '\($0)'" } ?? ""
-            if let teamName, !teamName.isEmpty {
-                return "\(agentLabel) created task \(taskPart)\(titlePart) on team \(teamName)"
-            }
-            return "\(agentLabel) created task \(taskPart)\(titlePart)"
-
+            return createdTaskHeadline(taskPart: taskPart)
         case ExternalAutovisorToolNames.answerTaskQuestion:
-            if let roleID, !roleID.isEmpty {
-                return "\(agentLabel) answered question of role \(roleID) in task \(taskPart)"
-            }
-            return "\(agentLabel) answered question in task \(taskPart)"
-
+            return roleOrTaskHeadline(
+                roleText: { "answered question of role \($0) in task \(taskPart)" },
+                taskText: "answered question in task \(taskPart)"
+            )
         case ExternalAutovisorToolNames.manageRole:
-            let verb = action ?? "updated"
-            let rolePart = roleID ?? "role"
-            return "\(agentLabel): \(verb) role \(rolePart) in task \(taskPart)"
-
+            return "\(agentLabel): \(action ?? "updated") role \(roleID ?? "role") in task \(taskPart)"
         case ExternalAutovisorToolNames.controlTask:
-            let verb = action ?? "controlled"
-            return "\(agentLabel): \(verb) task \(taskPart)"
-
+            return "\(agentLabel): \(action ?? "controlled") task \(taskPart)"
         case ExternalAutovisorToolNames.messageTask:
-            if let roleID, !roleID.isEmpty {
-                return "\(agentLabel) messaged role \(roleID) in task \(taskPart)"
-            }
-            return "\(agentLabel) messaged task \(taskPart)"
-
+            return roleOrTaskHeadline(
+                roleText: { "messaged role \($0) in task \(taskPart)" },
+                taskText: "messaged task \(taskPart)"
+            )
         case ExternalAutovisorToolNames.scheduleTask:
             return "\(agentLabel) updated schedule for task \(taskPart)"
-
         case ExternalAutovisorToolNames.setWorkFolderContext:
             return "\(agentLabel) replaced the Work Folder Context"
+        default:
+            return nil
+        }
+    }
 
+    private func createdTaskHeadline(taskPart: String) -> String {
+        let titlePart = taskTitle.map { " '\($0)'" } ?? ""
+        if let teamName, !teamName.isEmpty {
+            return "\(agentLabel) created task \(taskPart)\(titlePart) on team \(teamName)"
+        }
+        return "\(agentLabel) created task \(taskPart)\(titlePart)"
+    }
+
+    private func roleOrTaskHeadline(roleText: (String) -> String, taskText: String) -> String {
+        if let roleID, !roleID.isEmpty {
+            return "\(agentLabel) \(roleText(roleID))"
+        }
+        return "\(agentLabel) \(taskText)"
+    }
+
+    private func taskReadHeadline(taskPart: String) -> String? {
+        switch tool {
         case ExternalAutovisorToolNames.waitForEvents:
             if let count = eventCount, count > 0 {
                 return "\(agentLabel) received \(count) event(s)"
             }
             return "\(agentLabel) waited for events"
-
         case ExternalAutovisorToolNames.taskResult:
             if !artifactNames.isEmpty {
                 return "\(agentLabel) read result of task \(taskPart) (\(artifactNames.joined(separator: ", ")))"
             }
             return "\(agentLabel) read result of task \(taskPart)"
-
         case ExternalAutovisorToolNames.readArtifact:
-            let namePart = artifactNames.first ?? "artifact"
-            return "\(agentLabel) read artifact '\(namePart)' of task \(taskPart)"
-
+            return "\(agentLabel) read artifact '\(artifactNames.first ?? "artifact")' of task \(taskPart)"
         case ExternalAutovisorToolNames.taskLog:
             return "\(agentLabel) read log of task \(taskPart)"
-
         case ExternalAutovisorToolNames.taskStatus:
             return "\(agentLabel) checked status of task \(taskPart)"
-
         default:
-            return "\(agentLabel) called \(tool)"
+            return nil
         }
     }
 }
@@ -502,94 +512,41 @@ extension NTMSOrchestrator {
 
         let scrubbedLabel = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(agent.label, limit: 80))
         let resultBytes = result.outputJSON.utf8.count
-        let parsedEnvelope = (result.outputJSON.data(using: .utf8))
+        let parsedEnvelope = result.outputJSON.data(using: .utf8)
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let dataDict = parsedEnvelope?["data"] as? [String: Any]
         let errorDict = parsedEnvelope?["error"] as? [String: Any]
 
         let ok = !result.isError && ((parsedEnvelope?["ok"] as? Bool) != false)
-        let errorCode: String? = ok
-            ? nil
-            : ((errorDict?["code"] as? String) ?? ToolErrorCode.commandFailed.rawValue)
+        let errorCode = ok ? nil : ((errorDict?["code"] as? String) ?? ToolErrorCode.commandFailed.rawValue)
 
-        let taskID: Int? = (dataDict?["task_id"] as? Int)
-            ?? (try? requiredInt(args, "task_id"))
+        let taskID: Int? = (dataDict?["task_id"] as? Int) ?? (try? requiredInt(args, "task_id"))
         var namedTaskIDs = parsedEnvelope.map(Self.namedTaskIDs(inResponse:)) ?? []
         if let taskID { namedTaskIDs.remove(taskID) }
 
-        var roleID: String? = extractString(args, "role_id")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if roleID?.isEmpty == true { roleID = nil }
-        if roleID == nil {
-            roleID = (dataDict?["role_id"] as? String) ?? preCallRoleID
-        }
-        roleID = roleID.map { MCPTextSanitizer.singleLine(MCPRedaction.excerpt($0, limit: 80)) }
-
-        var action: String? = extractString(args, "action")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if action?.isEmpty == true { action = nil }
-        action = action.map { MCPTextSanitizer.singleLine(MCPRedaction.excerpt($0, limit: 40)) }
-
-        var taskTitle: String? = extractString(args, "title")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if taskTitle?.isEmpty == true { taskTitle = nil }
-        if taskTitle == nil, let taskID, let loaded = loadedTask(taskID) {
-            taskTitle = loaded.title
-        }
-        taskTitle = taskTitle.map { MCPTextSanitizer.singleLine(MCPRedaction.excerpt($0, limit: 120)) }
-
-        var teamName: String?
-        if tool == ExternalAutovisorToolNames.createManagedTask {
-            if let taskID, let loaded = loadedTask(taskID) {
-                teamName = resolvedTeam(for: loaded).name
-            } else if let rawTeam = (extractString(args, "team_id") ?? extractString(args, "team"))?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !rawTeam.isEmpty
-            {
-                teamName = rawTeam
-            }
-            teamName = teamName.map { MCPTextSanitizer.singleLine(MCPRedaction.excerpt($0, limit: 80)) }
-        }
-
-        var artifactNames: [String] = []
-        if tool == ExternalAutovisorToolNames.taskResult {
-            let rows = (dataDict?["deliverables"] as? [[String: Any]]) ?? (dataDict?["index"] as? [[String: Any]]) ?? []
-            artifactNames = rows.compactMap { row -> String? in
-                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
-                return MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))
-            }
-        } else if tool == ExternalAutovisorToolNames.readArtifact {
-            if let name = (dataDict?["name"] as? String) ?? extractString(args, "name"), !name.isEmpty {
-                artifactNames = [MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))]
-            }
-        }
-
-        var eventCount: Int?
-        if tool == ExternalAutovisorToolNames.waitForEvents,
-           let events = dataDict?["events"] as? [[String: Any]]
-        {
-            eventCount = events.count
-        }
+        let roleID = Self.activityExcerpt(
+            Self.trimmedNonEmpty(extractString(args, "role_id")) ?? (dataDict?["role_id"] as? String) ?? preCallRoleID,
+            limit: 80
+        )
+        let action = Self.activityExcerpt(Self.trimmedNonEmpty(extractString(args, "action")), limit: 40)
+        let taskTitle = Self.activityExcerpt(
+            Self.trimmedNonEmpty(extractString(args, "title")) ?? taskID.flatMap { loadedTask($0)?.title },
+            limit: 120
+        )
+        let teamName = resolveActivityTeamName(tool: tool, args: args, taskID: taskID)
+        let artifactNames = Self.resolveActivityArtifactNames(tool: tool, args: args, dataDict: dataDict)
+        let eventCount: Int? = tool == ExternalAutovisorToolNames.waitForEvents
+            ? (dataDict?["events"] as? [[String: Any]])?.count
+            : nil
 
         let argumentsSummary = Self.summarizeExternalArguments(
-            tool: tool,
-            args: args,
-            taskID: taskID,
-            roleID: roleID,
-            action: action,
-            teamName: teamName,
-            taskTitle: taskTitle
+            tool: tool, args: args, taskID: taskID, roleID: roleID,
+            action: action, teamName: teamName, taskTitle: taskTitle
         )
         let outcomeSummary = Self.summarizeExternalOutcome(
-            tool: tool,
-            ok: ok,
-            errorCode: errorCode,
-            errorMessage: errorDict?["message"] as? String,
-            dataDict: dataDict,
-            resultBytes: resultBytes,
-            artifactNames: artifactNames,
-            eventCount: eventCount,
-            cancelled: cancelled
+            tool: tool, ok: ok, errorCode: errorCode, errorMessage: errorDict?["message"] as? String,
+            dataDict: dataDict, resultBytes: resultBytes, artifactNames: artifactNames,
+            eventCount: eventCount, cancelled: cancelled
         )
 
         let entry = ExternalAutovisorActivityRecord(
@@ -612,15 +569,51 @@ extension NTMSOrchestrator {
             outcomeSummary: outcomeSummary,
             durationMs: max(0, durationMs)
         )
-        // The call in full beside the summary. The arguments are encoded HERE, on the main
-        // actor, because `[String: Any]` is not `Sendable`; the token scrub and the write run
-        // on the log's queue.
         let fullCall = ExternalAutovisorFullCall(
             id: entry.id,
             arguments: Self.fullCallArgumentsJSON(args),
             response: result.outputJSON
         )
         externalActivityLog.record(entry, fullCall: fullCall)
+    }
+
+    nonisolated private static func trimmedNonEmpty(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    nonisolated private static func activityExcerpt(_ raw: String?, limit: Int) -> String? {
+        raw.map { MCPTextSanitizer.singleLine(MCPRedaction.excerpt($0, limit: limit)) }
+    }
+
+    private func resolveActivityTeamName(tool: String, args: [String: Any], taskID: Int?) -> String? {
+        guard tool == ExternalAutovisorToolNames.createManagedTask else { return nil }
+        if let taskID, let loaded = loadedTask(taskID) {
+            return Self.activityExcerpt(resolvedTeam(for: loaded).name, limit: 80)
+        }
+        let fallback = Self.trimmedNonEmpty(extractString(args, "team_id") ?? extractString(args, "team"))
+        return Self.activityExcerpt(fallback, limit: 80)
+    }
+
+    nonisolated private static func resolveActivityArtifactNames(
+        tool: String,
+        args: [String: Any],
+        dataDict: [String: Any]?
+    ) -> [String] {
+        if tool == ExternalAutovisorToolNames.taskResult {
+            let rows = (dataDict?["deliverables"] as? [[String: Any]]) ?? (dataDict?["index"] as? [[String: Any]]) ?? []
+            return rows.compactMap { row in
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+                return MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))
+            }
+        }
+        if tool == ExternalAutovisorToolNames.readArtifact,
+           let name = (dataDict?["name"] as? String) ?? extractString(args, "name"), !name.isEmpty {
+            return [MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))]
+        }
+        return []
     }
 
     /// Every task id the response names, anywhere in it: each `task_id` / `…_task_id` at any
@@ -635,20 +628,24 @@ extension NTMSOrchestrator {
 
     nonisolated private static func collectNamedTaskIDs(in value: Any, into ids: inout Set<Int>) {
         if let object = value as? [String: Any] {
-            for (key, child) in object {
-                if key == "task_id" || key.hasSuffix("_task_id"), let id = child as? Int {
-                    ids.insert(id)
-                } else if key == "tasks", let rows = child as? [[String: Any]] {
-                    for row in rows {
-                        if let id = row["id"] as? Int { ids.insert(id) }
-                    }
-                }
-                collectNamedTaskIDs(in: child, into: &ids)
-            }
+            collectNamedTaskIDs(inObject: object, into: &ids)
         } else if let array = value as? [Any] {
             for element in array {
                 collectNamedTaskIDs(in: element, into: &ids)
             }
+        }
+    }
+
+    nonisolated private static func collectNamedTaskIDs(inObject object: [String: Any], into ids: inout Set<Int>) {
+        for (key, child) in object {
+            if key == "task_id" || key.hasSuffix("_task_id"), let id = child as? Int {
+                ids.insert(id)
+            } else if key == "tasks", let rows = child as? [[String: Any]] {
+                for row in rows {
+                    if let id = row["id"] as? Int { ids.insert(id) }
+                }
+            }
+            collectNamedTaskIDs(in: child, into: &ids)
         }
     }
 
@@ -675,6 +672,36 @@ extension NTMSOrchestrator {
         teamName: String?,
         taskTitle: String?
     ) -> String {
+        var parts = commonArgumentParts(
+            tool: tool, taskID: taskID, roleID: roleID, action: action,
+            teamName: teamName, taskTitle: taskTitle
+        )
+        if tool == ExternalAutovisorToolNames.readArtifact,
+           let name = extractString(args, "name"), !name.isEmpty {
+            let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))
+            parts.append("name=\(clean)")
+        }
+        if tool == ExternalAutovisorToolNames.scheduleTask {
+            parts.append(contentsOf: scheduleArgumentParts(args))
+        }
+        if tool == ExternalAutovisorToolNames.setWorkFolderContext,
+           let content = args["content"] as? String {
+            parts.append("characters=\(content.trimmingCharacters(in: .whitespacesAndNewlines).count)")
+        }
+        if tool == ExternalAutovisorToolNames.waitForEvents {
+            parts.append(contentsOf: waitArgumentParts(args))
+        }
+        return parts.joined(separator: " ")
+    }
+
+    nonisolated private static func commonArgumentParts(
+        tool: String,
+        taskID: Int?,
+        roleID: String?,
+        action: String?,
+        teamName: String?,
+        taskTitle: String?
+    ) -> [String] {
         var parts: [String] = []
         if let taskID { parts.append("task=#\(taskID)") }
         if let roleID, !roleID.isEmpty { parts.append("role=\(roleID)") }
@@ -683,46 +710,37 @@ extension NTMSOrchestrator {
         if let taskTitle, !taskTitle.isEmpty, tool == ExternalAutovisorToolNames.createManagedTask {
             parts.append("title=\(taskTitle)")
         }
-        if tool == ExternalAutovisorToolNames.readArtifact,
-           let name = extractString(args, "name"), !name.isEmpty
-        {
-            let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(name, limit: 80))
-            parts.append("name=\(clean)")
+        return parts
+    }
+
+    nonisolated private static func scheduleArgumentParts(_ args: [String: Any]) -> [String] {
+        var parts: [String] = []
+        if (args["clear"] as? Bool) == true { parts.append("clear=true") }
+        if let mins = try? requiredInt(args, "repeat_every_minutes") {
+            parts.append("repeat_every_minutes=\(mins)")
         }
-        if tool == ExternalAutovisorToolNames.scheduleTask {
-            if (args["clear"] as? Bool) == true {
-                parts.append("clear=true")
-            }
-            if let mins = try? requiredInt(args, "repeat_every_minutes") {
-                parts.append("repeat_every_minutes=\(mins)")
-            }
-            if let daily = extractString(args, "repeat_daily_at"), !daily.isEmpty {
-                let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(daily, limit: 40))
-                parts.append("repeat_daily_at=\(clean)")
-            }
-            if let day = try? requiredInt(args, "repeat_monthly_day") {
-                parts.append("repeat_monthly_day=\(day)")
-            }
-            if let once = extractString(args, "run_once_at"), !once.isEmpty {
-                let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(once, limit: 40))
-                parts.append("run_once_at=\(clean)")
-            }
+        if let daily = extractString(args, "repeat_daily_at"), !daily.isEmpty {
+            parts.append("repeat_daily_at=\(MCPTextSanitizer.singleLine(MCPRedaction.excerpt(daily, limit: 40)))")
         }
-        if tool == ExternalAutovisorToolNames.setWorkFolderContext,
-           let content = args["content"] as? String
-        {
-            parts.append("characters=\(content.trimmingCharacters(in: .whitespacesAndNewlines).count)")
+        if let day = try? requiredInt(args, "repeat_monthly_day") {
+            parts.append("repeat_monthly_day=\(day)")
         }
-        if tool == ExternalAutovisorToolNames.waitForEvents {
-            if let cursor = extractString(args, "after") ?? extractString(args, "cursor"), !cursor.isEmpty {
-                let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(cursorTail(cursor), limit: 40))
-                parts.append("after=\(clean)")
-            }
-            if let timeout = try? requiredInt(args, "timeout_seconds") {
-                parts.append("timeout=\(timeout)s")
-            }
+        if let once = extractString(args, "run_once_at"), !once.isEmpty {
+            parts.append("run_once_at=\(MCPTextSanitizer.singleLine(MCPRedaction.excerpt(once, limit: 40)))")
         }
-        return parts.joined(separator: " ")
+        return parts
+    }
+
+    nonisolated private static func waitArgumentParts(_ args: [String: Any]) -> [String] {
+        var parts: [String] = []
+        if let cursor = extractString(args, "after") ?? extractString(args, "cursor"), !cursor.isEmpty {
+            let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(cursorTail(cursor), limit: 40))
+            parts.append("after=\(clean)")
+        }
+        if let timeout = try? requiredInt(args, "timeout_seconds") {
+            parts.append("timeout=\(timeout)s")
+        }
+        return parts
     }
 
     /// A cursor as a person reads it in a row: past its folder id — the same on every cursor of the
@@ -748,43 +766,63 @@ extension NTMSOrchestrator {
         cancelled: Bool
     ) -> String {
         if !ok {
-            let code = errorCode ?? "ERROR"
-            if let errorMessage, !errorMessage.isEmpty {
-                let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(errorMessage, limit: 120))
-                return "\(code): \(clean)"
-            }
-            return code
+            return failureOutcome(errorCode: errorCode, errorMessage: errorMessage)
         }
         switch tool {
         case ExternalAutovisorToolNames.waitForEvents:
-            let count = eventCount ?? 0
-            // The agent withdrew the call; it got no answer, so "no events" would claim one.
-            if cancelled, count == 0 { return "cancelled" }
-            let timedOut = (dataDict?["timed_out"] as? Bool) ?? false
-            let events = count == 0 ? "no events" : (count == 1 ? "1 event" : "\(count) events")
-            return timedOut ? "\(events), timed out" : events
-
+            return waitForEventsOutcome(eventCount: eventCount, dataDict: dataDict, cancelled: cancelled)
         case ExternalAutovisorToolNames.taskResult:
-            if artifactNames.isEmpty {
-                return "\(resultBytes) B"
-            }
-            let deliverables = artifactNames.count == 1 ? "1 deliverable" : "\(artifactNames.count) deliverables"
-            return "\(deliverables): \(artifactNames.joined(separator: ", ")) (\(resultBytes) B)"
-
+            return taskResultOutcome(artifactNames: artifactNames, resultBytes: resultBytes)
         case ExternalAutovisorToolNames.readArtifact:
             let bytes = (dataDict?["bytes"] as? Int) ?? resultBytes
             return "\(bytes) B"
-
         case ExternalAutovisorToolNames.taskLog:
             let count = (dataDict?["messages"] as? [[String: Any]])?.count ?? 0
             return "\(count == 1 ? "1 message" : "\(count) messages") (\(resultBytes) B)"
-
         default:
-            if let status = dataDict?["status"] as? String {
-                let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(status, limit: 60))
-                return "status=\(clean)"
-            }
-            return "ok (\(resultBytes) B)"
+            return defaultOutcome(dataDict: dataDict, resultBytes: resultBytes)
         }
+    }
+
+    nonisolated private static func failureOutcome(errorCode: String?, errorMessage: String?) -> String {
+        let code = errorCode ?? "ERROR"
+        if let errorMessage, !errorMessage.isEmpty {
+            let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(errorMessage, limit: 120))
+            return "\(code): \(clean)"
+        }
+        return code
+    }
+
+    nonisolated private static func waitForEventsOutcome(
+        eventCount: Int?,
+        dataDict: [String: Any]?,
+        cancelled: Bool
+    ) -> String {
+        let count = eventCount ?? 0
+        if cancelled, count == 0 { return "cancelled" }
+        let timedOut = (dataDict?["timed_out"] as? Bool) ?? false
+        let events: String
+        if count == 0 {
+            events = "no events"
+        } else if count == 1 {
+            events = "1 event"
+        } else {
+            events = "\(count) events"
+        }
+        return timedOut ? "\(events), timed out" : events
+    }
+
+    nonisolated private static func taskResultOutcome(artifactNames: [String], resultBytes: Int) -> String {
+        if artifactNames.isEmpty { return "\(resultBytes) B" }
+        let deliverables = artifactNames.count == 1 ? "1 deliverable" : "\(artifactNames.count) deliverables"
+        return "\(deliverables): \(artifactNames.joined(separator: ", ")) (\(resultBytes) B)"
+    }
+
+    nonisolated private static func defaultOutcome(dataDict: [String: Any]?, resultBytes: Int) -> String {
+        if let status = dataDict?["status"] as? String {
+            let clean = MCPTextSanitizer.singleLine(MCPRedaction.excerpt(status, limit: 60))
+            return "status=\(clean)"
+        }
+        return "ok (\(resultBytes) B)"
     }
 }

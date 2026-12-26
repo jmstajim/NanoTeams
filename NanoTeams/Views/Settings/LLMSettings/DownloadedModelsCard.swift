@@ -74,7 +74,7 @@ struct DownloadedModelsCard: View {
             header: "Downloaded Models",
             info: footerText
         ) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 if let lastErrorMessage {
                     Text(lastErrorMessage)
                         .font(Typography.caption)
@@ -118,24 +118,13 @@ struct DownloadedModelsCard: View {
             // raised from are about to be replaced.
             pendingRemoval = nil
         }
-        .confirmationDialog(
-            "Remove downloaded model?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { model in
-            Button("Remove \(model.displayName)", role: .destructive) {
-                let captured = model
-                pendingRemoval = nil
-                Task { await remove(model: captured) }
-            }
-            Button("Cancel", role: .cancel) { pendingRemoval = nil }
-        } message: { model in
-            Text(confirmationMessage(for: model))
-        }
+        .removalConfirmationDialog(
+            title: "Remove downloaded model?",
+            item: $pendingRemoval,
+            actionTitle: { "Remove \($0.displayName)" },
+            message: confirmationMessage(for:),
+            onConfirm: { model in Task { await remove(model: model) } }
+        )
     }
 
     // MARK: - Content
@@ -143,14 +132,14 @@ struct DownloadedModelsCard: View {
     @ViewBuilder
     private var content: some View {
         if isLoading && models.isEmpty {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 NTMSLoader(.small)
                 Text("Reading downloaded models…")
                     .font(Typography.caption)
                     .foregroundStyle(Colors.textSecondary)
                 Spacer()
             }
-            .padding(.vertical, Spacing.s)
+            .padding(.vertical, Spacing.small)
         } else if models.isEmpty {
             if let emptyStateText {
                 Text(emptyStateText)
@@ -366,7 +355,7 @@ private struct DownloadedModelRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text(model.displayName)
                     .font(Typography.subheadlineMedium)
@@ -403,8 +392,8 @@ private struct DownloadedModelRow: View {
             }
         }
         .frame(minHeight: Spacing.barHeight)
-        .padding(.horizontal, Spacing.s)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.small)
+        .padding(.vertical, Spacing.small)
         .background(isHovered ? Colors.surfaceHover : Color.clear)
         .contentShape(Rectangle())
         .trackHover($isHovered)

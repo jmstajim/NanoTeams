@@ -231,8 +231,8 @@ private struct FolderContextPopover: View {
                         .help("Regenerating folder context…")
                 }
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
 
             TerminalDivider()
 
@@ -245,7 +245,7 @@ private struct FolderContextPopover: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Spacing.m)
+                        .padding(Spacing.medium)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             if height > 0 { measuredBodyHeight = height }
                         }
@@ -258,19 +258,19 @@ private struct FolderContextPopover: View {
                         .font(Typography.termSm)
                         .foregroundStyle(Colors.textSecondary)
                 }
-                .padding(Spacing.m)
+                .padding(Spacing.medium)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text("No folder context yet.")
                     .font(Typography.termSm)
                     .foregroundStyle(Colors.textSecondary)
-                    .padding(Spacing.m)
+                    .padding(Spacing.medium)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             TerminalDivider()
 
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 if isGenerating {
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.terminalGhostCompact)
@@ -278,12 +278,12 @@ private struct FolderContextPopover: View {
                     Button(hasContext ? "Regenerate" : "Generate", action: onGenerate)
                         .buttonStyle(.terminalGhostCompact)
                 }
-                Spacer(minLength: Spacing.s)
+                Spacer(minLength: Spacing.small)
                 Button("Edit in Settings…", action: onEditInSettings)
                     .buttonStyle(.terminalGhostCompact)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.small)
         }
         .frame(width: 380)
         .fixedSize(horizontal: false, vertical: true)
@@ -384,7 +384,7 @@ private func makeCardPreviewStore(folder: URL?) -> NTMSOrchestrator {
         onCancel: {},
         onEditInSettings: {}
     )
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .background(Colors.surfacePrimary)
 }
 
@@ -397,6 +397,6 @@ private func makeCardPreviewStore(folder: URL?) -> NTMSOrchestrator {
         onCancel: {},
         onEditInSettings: {}
     )
-    .padding(Spacing.m)
+    .padding(Spacing.medium)
     .background(Colors.surfacePrimary)
 }

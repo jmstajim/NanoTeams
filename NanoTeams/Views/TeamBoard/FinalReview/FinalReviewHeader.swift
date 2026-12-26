@@ -13,10 +13,10 @@ struct FinalReviewHeader: View {
     let onClose: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: Spacing.m) {
+        HStack(alignment: .center, spacing: Spacing.medium) {
             titleColumn
 
-            Spacer(minLength: Spacing.m)
+            Spacer(minLength: Spacing.medium)
 
             progressBadge
 
@@ -55,8 +55,8 @@ struct FinalReviewHeader: View {
                 : "Accept the completed task and mark as Done"
             )
         }
-        .padding(.horizontal, Spacing.m)
-        .padding(.vertical, Spacing.s)
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, minHeight: 40)
         .background(Colors.surfacePrimary)
         .overlay(alignment: .bottom) {
@@ -104,23 +104,30 @@ struct FinalReviewHeader: View {
                 .lineLimit(1)
                 .foregroundStyle(color)
         }
-        .padding(.horizontal, Spacing.xsPlus)
-        .padding(.vertical, Spacing.xxs)
-        .background(
-            RoundedRectangle.squircle(CornerRadius.micro)
-                .fill(color.opacity(DynamicTintOpacity.background))
-        )
-        .overlay(
-            RoundedRectangle.squircle(CornerRadius.micro)
-                .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
-        )
-        .fixedSize()
+        .tintedBadgeChrome(color: color, horizontalPadding: Spacing.xsPlus)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             progress.missing > 0
                 ? "\(progress.ready) of \(progress.total) artifacts ready, \(progress.missing) missing"
                 : "\(progress.ready) of \(progress.total) artifacts ready"
         )
+    }
+}
+
+extension View {
+    func tintedBadgeChrome(color: Color, horizontalPadding: CGFloat = Spacing.xs) -> some View {
+        self
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, Spacing.xxs)
+            .background(
+                RoundedRectangle.squircle(CornerRadius.micro)
+                    .fill(color.opacity(DynamicTintOpacity.background))
+            )
+            .overlay(
+                RoundedRectangle.squircle(CornerRadius.micro)
+                    .strokeBorder(color.opacity(DynamicTintOpacity.stroke), lineWidth: Spacing.hairline)
+            )
+            .fixedSize()
     }
 }
 

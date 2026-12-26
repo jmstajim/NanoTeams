@@ -123,102 +123,160 @@ final class GenerationBenchmarkRunner {
         resolveServedModel: Bool = false,
         onServedModelResolved: (@MainActor (ServedModel, String, LLMProvider) -> Void)? = nil
     ) async -> BenchmarkRunOutcome {
-        // The guard lives HERE, on the shared resource, not only on the sequencer that normally
-        // calls it. There is one machine and one model may be resident on it; two overlapping runs
-        // would each unload the other's target and then measure the two streams together, which is
-        // the exact contamination the residency preparer and `isBusy` exist to prevent. A guard
-        // that sat only at the call site would be a coincidence rather than a defence (#51).
         guard !isRunning else { return .nothingRecorded }
         phase = .preparing
         summary = nil
 
         var config = config
-        var prefetchedServedModel: ServedModelReading?
-        if resolveServedModel, config.provider.modelChosenByServer {
-            let reading = await client.servedModel(config: config)
-            guard !Task.isCancelled else {
-                phase = .idle
-                return .nothingRecorded
-            }
-            prefetchedServedModel = reading
-            switch reading {
-            case .served(let served):
-                config.modelName = served.resolvedModelName(for: config.modelName)
-                onServedModelResolved?(served, config.baseURLString, config.provider)
-            case .foreignServer:
-                let failure = ServedModelRefusal.foreignServer(
-                    provider: config.provider, baseURLString: config.baseURLString
-                ).userDescription
-                phase = .failed(failure)
-                return BenchmarkRunOutcome(run: nil, summary: nil, failure: failure)
-            case .unknown:
-                break
-            }
+        let prefetchedServedModel: ServedModelReading?
+        switch await resolveServedModelIfRequested(
+            config: &config,
+            resolveServedModel: resolveServedModel,
+            onServedModelResolved: onServedModelResolved
+        ) {
+        case .proceed(let reading): prefetchedServedModel = reading
+        case .finished(let outcome): return outcome
         }
 
-        // Clear the machine BEFORE anything is measured: a co-resident model competes for memory
-        // bandwidth and unified memory, so a figure taken beside one describes the pair rather
-        // than the model. What this achieved rides into the run's provenance either way — a
-        // benchmark that could not clear the machine is still worth running, but the reader has
-        // to be able to tell which of the two happened.
         let residency = await BenchmarkResidencyPreparer.prepare(
             target: BenchmarkTarget(seededFrom: config),
             otherServers: otherServers,
             client: client,
             prefetchedServedModel: prefetchedServedModel)
-        guard !Task.isCancelled else {
-            phase = .idle
-            return .nothingRecorded
-        }
+        if let early = earlyExitAfterResidency(residency) { return early }
 
-        // The target's server serves another model, and said so — or another server answered on
-        // its address: every sample would be refused or measure that server, so nothing was
-        // cleared and nothing is measured or recorded. A FAILURE, never an empty success — the
-        // sweep marks the entry failed with this sentence, and the screen shows it.
-        if let refusal = residency.targetRefusal {
-            let failure = refusal.userDescription
-            phase = .failed(failure)
-            return BenchmarkRunOutcome(run: nil, summary: nil, failure: failure)
-        }
-
-        // Ask the server about itself BEFORE anything is measured, so the row can name what
-        // produced it even if the measurement later fails.
         let provenance = await probe.serverProvenance(config: config)
         let details = await client.modelLoadDetails(config: config)
+        if Task.isCancelled { return idleOutcome() }
 
-        guard !Task.isCancelled else {
-            phase = .idle
-            return .nothingRecorded
-        }
-
-        // The serving-engine probe SPENDS a one-token completion, so it runs only once the
-        // preparer has confirmed the model is already in memory. Against a cold server it would
-        // instead trigger a load outside `ChatModelEnsurer` — undoing the residency just
-        // established, and leaving the warm-up to face a second instance of the same model.
         let servingEngine = residency.targetResidentAfterPrepare
             ? await probe.probeServingEngine(config: config)
             : nil
+        if Task.isCancelled { return idleOutcome() }
 
-        guard !Task.isCancelled else {
-            phase = .idle
-            return .nothingRecorded
+        return await executeAndRecordRun(
+            config: config,
+            repeats: repeats,
+            residency: residency,
+            provenance: provenance,
+            details: details,
+            servingEngine: servingEngine)
+    }
+
+    private enum ServedModelStepOutcome {
+        case proceed(ServedModelReading?)
+        case finished(BenchmarkRunOutcome)
+    }
+
+    private func idleOutcome() -> BenchmarkRunOutcome {
+        phase = .idle
+        return .nothingRecorded
+    }
+
+    private func resolveServedModelIfRequested(
+        config: inout LLMConfig,
+        resolveServedModel: Bool,
+        onServedModelResolved: (@MainActor (ServedModel, String, LLMProvider) -> Void)?
+    ) async -> ServedModelStepOutcome {
+        guard resolveServedModel, config.provider.modelChosenByServer else {
+            return .proceed(nil)
         }
+        let reading = await client.servedModel(config: config)
+        guard !Task.isCancelled else { return .finished(idleOutcome()) }
+        switch reading {
+        case .served(let served):
+            config.modelName = served.resolvedModelName(for: config.modelName)
+            onServedModelResolved?(served, config.baseURLString, config.provider)
+            return .proceed(reading)
+        case .foreignServer:
+            let failure = ServedModelRefusal.foreignServer(
+                provider: config.provider, baseURLString: config.baseURLString
+            ).userDescription
+            phase = .failed(failure)
+            return .finished(BenchmarkRunOutcome(run: nil, summary: nil, failure: failure))
+        case .unknown:
+            return .proceed(reading)
+        }
+    }
 
+    private func earlyExitAfterResidency(_ residency: BenchmarkResidencyPreparer.Report) -> BenchmarkRunOutcome? {
+        if Task.isCancelled { return idleOutcome() }
+        guard let refusal = residency.targetRefusal else { return nil }
+        let failure = refusal.userDescription
+        phase = .failed(failure)
+        return BenchmarkRunOutcome(run: nil, summary: nil, failure: failure)
+    }
+
+    private func executeAndRecordRun(
+        config: LLMConfig,
+        repeats: Int,
+        residency: BenchmarkResidencyPreparer.Report,
+        provenance: ServerProvenance,
+        details: ModelLoadDetails?,
+        servingEngine: ServerProvenance.Engine?
+    ) async -> BenchmarkRunOutcome {
         let runID = UUID()
         let startedAt = Date()
-        var samples: [GenerationBenchmarkSample] = []
+        let samples = await collectSamples(config: config, runID: runID, repeats: repeats)
+        let run = makeRunRecord(
+            runID: runID,
+            startedAt: startedAt,
+            config: config,
+            repeats: repeats,
+            residency: residency,
+            provenance: provenance,
+            details: details,
+            servingEngine: servingEngine,
+            samples: samples)
+        store.append(run: run)
+        store.append(samples: samples)
+        store.prune()
 
+        let result = BenchmarkMetricsPolicy.summarize(samples)
+        summary = result
+        lastRun = run
+        let failure = result.isFailed ? Self.failureMessage(for: samples) : nil
+        phase = failure.map(Phase.failed) ?? .finished
+        return BenchmarkRunOutcome(run: run, summary: result, failure: failure)
+    }
+
+    private func collectSamples(
+        config: LLMConfig, runID: UUID, repeats: Int
+    ) async -> [GenerationBenchmarkSample] {
+        var samples: [GenerationBenchmarkSample] = []
         phase = .warmingUp
         samples.append(await measure(config: config, runID: runID, phase: .warmup, index: 0))
-
         for index in 0..<max(repeats, 0) {
             if Task.isCancelled { break }
             phase = .measuring(sample: index + 1, of: repeats)
             samples.append(
                 await measure(config: config, runID: runID, phase: .measured, index: index))
         }
+        return samples
+    }
 
-        let run = GenerationBenchmarkRun(
+    private func makeRunRecord(
+        runID: UUID,
+        startedAt: Date,
+        config: LLMConfig,
+        repeats: Int,
+        residency: BenchmarkResidencyPreparer.Report,
+        provenance: ServerProvenance,
+        details: ModelLoadDetails?,
+        servingEngine: ServerProvenance.Engine?,
+        samples: [GenerationBenchmarkSample]
+    ) -> GenerationBenchmarkRun {
+        let serverFields = BenchmarkProvenance.serverFields(from: details)
+            .merging(BenchmarkProvenance.residencyFields(residency)) { current, _ in current }
+            .merging(BenchmarkProvenance.provenanceFields(provenance, servingEngine: servingEngine)) {
+                current, _ in current
+            }
+            .merging(
+                BenchmarkProvenance.outputCapField(
+                    requested: config.maxOutputTokens,
+                    measuredSamples: samples.filter { $0.phase == .measured })
+            ) { current, _ in current }
+        return GenerationBenchmarkRun(
             id: runID,
             startedAt: startedAt,
             provider: config.provider,
@@ -228,16 +286,7 @@ final class GenerationBenchmarkRunner {
             providerVersion: provenance.version,
             modelFormat: details?.format,
             quantization: details?.quantization,
-            serverFields: BenchmarkProvenance.serverFields(from: details)
-                .merging(BenchmarkProvenance.residencyFields(residency)) { current, _ in current }
-                .merging(BenchmarkProvenance.provenanceFields(provenance, servingEngine: servingEngine)) {
-                    current, _ in current
-                }
-                .merging(
-                    BenchmarkProvenance.outputCapField(
-                        requested: config.maxOutputTokens,
-                        measuredSamples: samples.filter { $0.phase == .measured })
-                ) { current, _ in current },
+            serverFields: serverFields,
             samplingParameters: BenchmarkProvenance.samplingParameters(from: details),
             temperature: config.temperature,
             requestTimeoutSeconds: config.requestTimeoutSeconds,
@@ -245,39 +294,11 @@ final class GenerationBenchmarkRunner {
             promptID: BenchmarkPrompt.id,
             promptVersion: BenchmarkPrompt.version,
             repeats: repeats,
-            // The WORST reading taken during the run, not the last one. Read once after the
-            // loop, a run that throttled in the middle and cooled by then recorded `nominal` and
-            // dragged the median down unmarked, while a run merely warm at that instant was
-            // excluded whole. The final read joins the samples' so a run with no samples at all
-            // still records something rather than `unknown`.
             thermalState: BenchmarkThermalState.worst(
                 of: samples.compactMap(\.thermalState) + [thermal()]),
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-            // The preparer's answer, and only it. It asked the server directly, before anything
-            // was measured. Inferring residency from the warm-up's reported load time is now
-            // POSSIBLE — since 2026-09-20 the warm-up reaches the terminal frame that number
-            // rides in — and it is still not taken: a load time reads the same whether a model
-            // was absent or merely slow to warm, so a measurement of residency beats an
-            // inference from it. Same reasoning as `BenchmarkProvenance`'s closing note.
             modelWasResident: residency.targetWasResident,
             appVersion: appVersion)
-
-        store.append(run: run)
-        store.append(samples: samples)
-        store.prune()
-
-        let result = BenchmarkMetricsPolicy.summarize(samples)
-        summary = result
-        lastRun = run
-        // A run with nothing usable is a FAILURE, never an empty success — the whole reason void
-        // reasons are recorded rather than dropped.
-        let failure = result.isFailed ? Self.failureMessage(for: samples) : nil
-        phase = failure.map(Phase.failed) ?? .finished
-        // Returned rather than left for the caller to read off `phase` and `summary`. A sweep
-        // records an outcome per target, and reading two observable properties after an `await` —
-        // even correctly, on one actor — is a contract that holds only until someone adds a
-        // suspension point. The value says what happened; the properties say what to render.
-        return BenchmarkRunOutcome(run: run, summary: result, failure: failure)
     }
 
     // MARK: - One sample

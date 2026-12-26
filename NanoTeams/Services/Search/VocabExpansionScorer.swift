@@ -57,7 +57,7 @@ nonisolated enum VocabExpansionScorer {
         for token in tokens {
             if let vec = index.vector(for: token) {
                 let hits = index.nearestTokens(
-                    to: vec, k: perTokenK, threshold: threshold, excluding: excluding
+                    to: vec, limit: perTokenK, threshold: threshold, excluding: excluding
                 )
                 related.formUnion(hits.map(\.token))
             }
@@ -92,7 +92,7 @@ nonisolated enum VocabExpansionScorer {
         }
         let normalized = VectorMath.normalize(rawVector)
         let hits = index.nearestTokens(
-            to: normalized, k: phraseK, threshold: threshold, excluding: excluding
+            to: normalized, limit: phraseK, threshold: threshold, excluding: excluding
         )
         return .hits(Set(hits.map(\.token)))
     }

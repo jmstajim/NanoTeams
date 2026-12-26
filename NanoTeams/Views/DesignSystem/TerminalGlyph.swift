@@ -72,9 +72,13 @@ extension RoleExecutionStatus {
 
     /// Contextual glyph honoring meeting / paused overrides.
     func glyph(isInMeeting: Bool, isPaused: Bool) -> String {
-        if isInMeeting { return TerminalGlyph.meeting }
-        if isPaused && self == .working { return TerminalGlyph.paused }
-        return glyph
+        resolveContextual(
+            isInMeeting: isInMeeting,
+            isPaused: isPaused,
+            meeting: TerminalGlyph.meeting,
+            paused: TerminalGlyph.paused,
+            fallback: glyph
+        )
     }
 }
 extension TaskStatus {

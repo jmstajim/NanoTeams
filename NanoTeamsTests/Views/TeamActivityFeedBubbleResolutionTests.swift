@@ -1,7 +1,7 @@
 import XCTest
 @testable import NanoTeams
 
-/// Pins `TeamActivityFeedView.resolveBubbleInputs(msg:streaming:)` —
+/// Pins `TeamActivityFeedView.resolveBubbleInputs(message:streaming:)` —
 /// the static helper that maps `(LLMMessage, StreamingSnapshot)` into
 /// the typed `BubbleInputs` discriminated union the dispatcher
 /// forwards to `MessageBubbleView`.
@@ -25,7 +25,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     // MARK: - Streaming branch
 
     func testResolveBubbleInputs_streaming_returnsStreamingCase() async {
-        let msg = LLMMessage(role: .assistant, content: "committed text — should be ignored")
+        let message = LLMMessage(role: .assistant, content: "committed text — should be ignored")
         let snap = StreamingSnapshot(
             isStreaming: true,
             content: "live tokens…",
@@ -34,7 +34,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             hasStreamActivity: true,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .streaming(let content, let thinking, let progress, let hasActivity, let toolCall, let compacting) = inputs else {
             return XCTFail("Expected .streaming case, got \(inputs)")
         }
@@ -58,7 +58,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
         ## Attached Files
         /path/to/file.swift
         """
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: raw,
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
@@ -70,7 +70,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             hasStreamActivity: true,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         // The discriminated union enforces this at compile time: a
         // `.streaming` case has no `attachmentPaths`/`clippedTexts`
         // fields. We pin runtime that the branch resolves to `.streaming`
@@ -84,7 +84,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     /// string. Important because `streamingContent(stepID:taskID:)` returns
     /// `Optional` from the manager.
     func testResolveBubbleInputs_streaming_nilContent_isEmptyString() async {
-        let msg = LLMMessage(role: .assistant, content: "")
+        let message = LLMMessage(role: .assistant, content: "")
         let snap = StreamingSnapshot(
             isStreaming: true,
             content: nil,
@@ -93,7 +93,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             hasStreamActivity: false,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .streaming(let content, _, _, _, _, _) = inputs else {
             return XCTFail("Expected .streaming")
         }
@@ -105,7 +105,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     /// envelope text streams into the thinking preview) and backs the
     /// indicator's "Generating" fallback while that preview is empty.
     func testResolveBubbleInputs_streaming_carriesStreamingToolCall() async {
-        let msg = LLMMessage(role: .assistant, content: "")
+        let message = LLMMessage(role: .assistant, content: "")
         let snap = StreamingSnapshot(
             isStreaming: true,
             content: "I will now implement the fix.",
@@ -114,7 +114,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             hasStreamActivity: true,
             isStreamingToolCall: true, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .streaming(_, _, _, _, let toolCall, _) = inputs else {
             return XCTFail("Expected .streaming case")
         }
@@ -127,14 +127,14 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     /// hard-returns false, regardless of what the manager's dictionaries
     /// hold at poll time.
     func testBubbleInputs_committed_isStreamingToolCallIsFalse() async {
-        let msg = LLMMessage(role: .assistant, content: "done")
+        let message = LLMMessage(role: .assistant, content: "done")
         let snap = StreamingSnapshot(
             isStreaming: false, content: nil, thinking: nil,
             processingStatus: nil, hasStreamActivity: false,
             isStreamingToolCall: true,  // stale manager state must be discarded
             isCompacting: true
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .committed = inputs else {
             return XCTFail("Expected .committed case")
         }
@@ -166,7 +166,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
         ## Attached Files
         - /path/to/file.swift
         """
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: raw,
             sourceRole: .supervisor, sourceContext: .supervisorMessage
         )
@@ -175,7 +175,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             processingStatus: nil, hasStreamActivity: false,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .committed(let content, _, let paths, let clips) = inputs else {
             return XCTFail("Expected .committed case")
         }
@@ -203,7 +203,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
         ## Attached Files
         - /path/to/file.swift
         """
-        let msg = LLMMessage(
+        let message = LLMMessage(
             role: .user, content: raw,
             sourceRole: .supervisor, sourceContext: .supervisorAnswer
         )
@@ -212,7 +212,7 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
             processingStatus: nil, hasStreamActivity: false,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .committed(let content, _, let paths, let clips) = inputs else {
             return XCTFail("Expected .committed case")
         }
@@ -230,13 +230,13 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     /// path is supervisor-only.
     func testResolveBubbleInputs_committedRegularMessage_doesNotStripMarkers() async {
         let raw = "Here's the format: ## Attached Files\n- /foo"
-        let msg = LLMMessage(role: .assistant, content: raw, sourceContext: nil)
+        let message = LLMMessage(role: .assistant, content: raw, sourceContext: nil)
         let snap = StreamingSnapshot(
             isStreaming: false, content: nil, thinking: nil,
             processingStatus: nil, hasStreamActivity: false,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .committed(let content, _, let paths, let clips) = inputs else {
             return XCTFail("Expected .committed case")
         }
@@ -249,13 +249,13 @@ final class TeamActivityFeedBubbleResolutionTests: XCTestCase {
     /// Committed branch propagates `msg.thinking` through the inputs.
     /// nil in → nil out.
     func testResolveBubbleInputs_committedNilThinking_propagates() async {
-        let msg = LLMMessage(role: .assistant, content: "x", thinking: nil)
+        let message = LLMMessage(role: .assistant, content: "x", thinking: nil)
         let snap = StreamingSnapshot(
             isStreaming: false, content: nil, thinking: nil,
             processingStatus: nil, hasStreamActivity: false,
             isStreamingToolCall: false, isCompacting: false
         )
-        let inputs = TeamActivityFeedView.resolveBubbleInputs(msg: msg, streaming: snap)
+        let inputs = TeamActivityFeedView.resolveBubbleInputs(message: message, streaming: snap)
         guard case .committed(_, let thinking, _, _) = inputs else {
             return XCTFail("Expected .committed case")
         }

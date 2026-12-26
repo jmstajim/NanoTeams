@@ -127,28 +127,45 @@ extension NTMSOrchestrator {
         at now: Date
     ) -> [RunSnapshotFailure] {
         var failures = current
-        func set(_ request: TaskSnapshotRequest, _ reason: RunSnapshotFailure.Reason, _ detail: String?) {
-            failures.removeAll { $0.round == request.round && $0.phase == request.phase }
-            failures.append(RunSnapshotFailure(
-                round: request.round, phase: request.phase, reason: reason, detail: detail, recordedAt: now))
-        }
         for (request, outcome) in outcomes {
-            switch outcome {
-            case .landed where late:
-                set(request, .completedLate, nil)
-            case .landed:
-                failures.removeAll {
-                    $0.round == request.round
-                        && ($0.phase == request.phase || (request.phase.endsRound && $0.phase.endsRound))
-                }
-            case .failed(let detail):
-                set(request, .failed, detail)
-            }
+            applySnapshotOutcome(outcome, for: request, late: late, at: now, into: &failures)
         }
         for request in timedOut {
-            set(request, .timedOut, nil)
+            replaceSnapshotFailure(for: request, reason: .timedOut, detail: nil, at: now, in: &failures)
         }
         return failures
+    }
+
+    nonisolated private static func applySnapshotOutcome(
+        _ outcome: TaskSnapshotOutcome,
+        for request: TaskSnapshotRequest,
+        late: Bool,
+        at now: Date,
+        into failures: inout [RunSnapshotFailure]
+    ) {
+        switch outcome {
+        case .landed where late:
+            replaceSnapshotFailure(for: request, reason: .completedLate, detail: nil, at: now, in: &failures)
+        case .landed:
+            failures.removeAll {
+                $0.round == request.round
+                    && ($0.phase == request.phase || (request.phase.endsRound && $0.phase.endsRound))
+            }
+        case .failed(let detail):
+            replaceSnapshotFailure(for: request, reason: .failed, detail: detail, at: now, in: &failures)
+        }
+    }
+
+    nonisolated private static func replaceSnapshotFailure(
+        for request: TaskSnapshotRequest,
+        reason: RunSnapshotFailure.Reason,
+        detail: String?,
+        at now: Date,
+        in failures: inout [RunSnapshotFailure]
+    ) {
+        failures.removeAll { $0.round == request.round && $0.phase == request.phase }
+        failures.append(RunSnapshotFailure(
+            round: request.round, phase: request.phase, reason: reason, detail: detail, recordedAt: now))
     }
 
     /// What a snapshot failure said — the git error the service raised, not Foundation's generic

@@ -32,8 +32,8 @@ final class AXInspectorFinalizationTests: XCTestCase {
         x: Int, y: Int = 0, w: Int = 80, h: Int = 80, web: Bool = false
     ) -> AXElementInfo {
         let c = AccessibilityInspector.clampedCenter(
-            x: x, y: y, w: w, h: h, pixelWidth: 1_000_000, pixelHeight: 1_000_000)
-        return AXElementInfo(role: role, label: label, x: x, y: y, w: w, h: h,
+            x: x, y: y, width: w, height: h, pixelWidth: 1_000_000, pixelHeight: 1_000_000)
+        return AXElementInfo(role: role, label: label, x: x, y: y, width: w, height: h,
                              cx: c.cx, cy: c.cy, web: web)
     }
 
@@ -45,7 +45,7 @@ final class AXInspectorFinalizationTests: XCTestCase {
 
     /// A same-role/same-label copy fully inside `original` — the shape `dedupNested` collapses.
     private func nestedCopy(of original: AXElementInfo) -> AXElementInfo {
-        make(label: original.label, x: original.x + 5, y: original.y + 5, w: original.w - 10, h: original.h - 10)
+        make(label: original.label, x: original.x + 5, y: original.y + 5, w: original.width - 10, h: original.height - 10)
     }
 
     // MARK: empty / clean
@@ -277,7 +277,7 @@ final class AXInspectorLabelNormalizationTests: XCTestCase {
     /// must not be able to inflate one element's encoded label without bound.
     func testNormalize_boundsTheEncodedLabelOnTheWire() throws {
         let huge = AccessibilityInspector.normalizedLabel(String(repeating: "x", count: 50_000))
-        let el = AXElementInfo(role: "AXTextArea", label: huge, x: 0, y: 0, w: 10, h: 10,
+        let el = AXElementInfo(role: "AXTextArea", label: huge, x: 0, y: 0, width: 10, height: 10,
                                cx: 5, cy: 5, web: false)
         let data = try JSONCoderFactory.makeWireEncoder().encode(el)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -389,9 +389,9 @@ final class AXInspectorFrameMappingTests: XCTestCase {
                 guard let m = geom.mapFrame(frame) else { continue }
                 advertised += 1
                 let c = AccessibilityInspector.clampedCenter(
-                    x: m.x, y: m.y, w: m.w, h: m.h, pixelWidth: 500, pixelHeight: 500)
+                    x: m.x, y: m.y, width: m.w, height: m.h, pixelWidth: 500, pixelHeight: 500)
                 let el = AXElementInfo(role: "AXButton", label: "Edge",
-                                       x: m.x, y: m.y, w: m.w, h: m.h, cx: c.cx, cy: c.cy, web: false)
+                                       x: m.x, y: m.y, width: m.w, height: m.h, cx: c.cx, cy: c.cy, web: false)
                 XCTAssertNotNil(
                     AccessibilityInspector.elementContaining(imageX: c.cx, imageY: c.cy, in: [el]),
                     "centre (\(c.cx), \(c.cy)) fell outside its own box \(m) for \(frame)")
@@ -466,8 +466,8 @@ final class AXInspectorFrameMappingTests: XCTestCase {
         let elements: [AXElementInfo] = frames.compactMap { frame in
             guard let m = geom.mapFrame(frame) else { return nil }
             let c = AccessibilityInspector.clampedCenter(
-                x: m.x, y: m.y, w: m.w, h: m.h, pixelWidth: 500, pixelHeight: 500)
-            return AXElementInfo(role: "AXButton", label: "Same", x: m.x, y: m.y, w: m.w, h: m.h,
+                x: m.x, y: m.y, width: m.w, height: m.h, pixelWidth: 500, pixelHeight: 500)
+            return AXElementInfo(role: "AXButton", label: "Same", x: m.x, y: m.y, width: m.w, height: m.h,
                                  cx: c.cx, cy: c.cy, web: false)
         }
         XCTAssertEqual(elements.count, 2, "the two hostile frames are dropped, the two real ones survive")
@@ -522,7 +522,7 @@ final class AXInspectorFrameMappingTests: XCTestCase {
                 continue
             }
             let c = AccessibilityInspector.clampedCenter(
-                x: m.x, y: m.y, w: m.w, h: m.h, pixelWidth: 500, pixelHeight: 500)
+                x: m.x, y: m.y, width: m.w, height: m.h, pixelWidth: 500, pixelHeight: 500)
             XCTAssertTrue((0..<500).contains(c.cx), "\(name) cx")
             XCTAssertTrue((0..<500).contains(c.cy), "\(name) cy")
         }

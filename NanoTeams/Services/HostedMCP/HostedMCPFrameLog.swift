@@ -171,29 +171,23 @@ nonisolated final class HostedMCPFrameLog: @unchecked Sendable {
     }
 
     func entries() -> [HostedMCPFrameLogEntry] {
-        lock.lock()
-        defer { lock.unlock() }
-        return ring
+        lock.withLock { ring }
     }
 
     func clear() {
-        lock.lock()
-        ring.removeAll()
-        lastRefusalByKey.removeAll()
-        lock.unlock()
+        lock.withLock {
+            ring.removeAll()
+            lastRefusalByKey.removeAll()
+        }
     }
 
     #if DEBUG
     var _testTrackedRefusalKeyCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastRefusalByKey.count
+        lock.withLock { lastRefusalByKey.count }
     }
 
     var _testSensitiveValueCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return sensitiveValues.count
+        lock.withLock { sensitiveValues.count }
     }
     #endif
 

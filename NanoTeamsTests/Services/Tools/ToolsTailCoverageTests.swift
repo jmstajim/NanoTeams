@@ -20,14 +20,14 @@ private struct ToolsTailEnvelope {
 
     init?(_ json: String) {
         guard let bytes = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
         else { return nil }
-        self.ok = (obj["ok"] as? Bool) ?? false
-        let err = obj["error"] as? [String: Any]
-        self.errorCode = err?["code"] as? String
-        self.errorMessage = err?["message"] as? String
-        self.data = obj["data"] as? [String: Any]
-        self.next = obj["next"] as? [String: Any]
+        self.ok = (object["ok"] as? Bool) ?? false
+        let error = object["error"] as? [String: Any]
+        self.errorCode = error?["code"] as? String
+        self.errorMessage = error?["message"] as? String
+        self.data = object["data"] as? [String: Any]
+        self.next = object["next"] as? [String: Any]
     }
 }
 
@@ -585,9 +585,9 @@ final class ToolsTailProcessRunnerTests: XCTestCase {
     func testTimeoutError_partialOutputIsNotPartOfTheMessage() {
         // The captured output rides in the associated values, NOT the message —
         // otherwise a 100 KB partial build log would end up in the error banner.
-        let err = ProcessRunnerError.timeout(30, stdout: "STDOUT-MARKER", stderr: "STDERR-MARKER")
-        XCTAssertEqual(err.errorDescription, "Process timed out after 30 seconds")
-        guard case let .timeout(seconds, stdout, stderr) = err else {
+        let error = ProcessRunnerError.timeout(30, stdout: "STDOUT-MARKER", stderr: "STDERR-MARKER")
+        XCTAssertEqual(error.errorDescription, "Process timed out after 30 seconds")
+        guard case let .timeout(seconds, stdout, stderr) = error else {
             return XCTFail("associated values must survive")
         }
         XCTAssertEqual(seconds, 30)
@@ -1348,9 +1348,9 @@ final class ToolsTailBashHandlerTests: XCTestCase {
         let start = await tool().handle(
             context: context(), args: ["command": "echo hinted", "run_in_background": true])
         XCTAssertFalse(start.isError)
-        guard let obj = try JSONSerialization.jsonObject(with: Data(start.outputJSON.utf8))
+        guard let object = try JSONSerialization.jsonObject(with: Data(start.outputJSON.utf8))
             as? [String: Any],
-            let next = obj["next"] as? [String: Any]
+            let next = object["next"] as? [String: Any]
         else { return XCTFail("background start must carry a `next` hint: \(start.outputJSON)") }
         XCTAssertEqual(next["suggested_cmd"] as? String, ToolNames.bashOutput)
         let suggestedArgs = next["suggested_args"] as? [String: String]
@@ -1422,20 +1422,20 @@ final class ToolsTailAutovisorHandlerTests: XCTestCase {
     // MARK: - task_id validation across every task-targeted tool
 
     func testMissingTaskID_isRejectedByEveryTaskTargetedTool() async {
-        let ctx = context()
-        await assertInvalidArgs(TaskStatusTool().handle(context: ctx, args: [:]), contains: "task_id")
+        let toolContext = context()
+        await assertInvalidArgs(TaskStatusTool().handle(context: toolContext, args: [:]), contains: "task_id")
         await assertInvalidArgs(
-            ControlTaskTool().handle(context: ctx, args: ["action": "pause"]), contains: "task_id")
+            ControlTaskTool().handle(context: toolContext, args: ["action": "pause"]), contains: "task_id")
         await assertInvalidArgs(
-            ManageRoleTool().handle(context: ctx, args: ["role_id": "r", "action": "accept"]),
+            ManageRoleTool().handle(context: toolContext, args: ["role_id": "r", "action": "accept"]),
             contains: "task_id")
         await assertInvalidArgs(
-            AnswerTaskQuestionTool().handle(context: ctx, args: ["answer": "yes"]),
+            AnswerTaskQuestionTool().handle(context: toolContext, args: ["answer": "yes"]),
             contains: "task_id")
         await assertInvalidArgs(
-            MessageTaskTool().handle(context: ctx, args: ["message": "go"]), contains: "task_id")
+            MessageTaskTool().handle(context: toolContext, args: ["message": "go"]), contains: "task_id")
         await assertInvalidArgs(
-            ScheduleTaskTool().handle(context: ctx, args: ["interval_minutes": 5]),
+            ScheduleTaskTool().handle(context: toolContext, args: ["interval_minutes": 5]),
             contains: "task_id")
     }
 

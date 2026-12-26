@@ -48,7 +48,7 @@ final class AccessibilityWalkCoverageTests: XCTestCase {
         let element = outcome.elements[0]
         XCTAssertEqual(element.role, "AXButton")
         XCTAssertEqual(element.label, "OK")
-        XCTAssertEqual([element.x, element.y, element.w, element.h], [10, 20, 30, 40])
+        XCTAssertEqual([element.x, element.y, element.width, element.height], [10, 20, 30, 40])
         XCTAssertEqual([element.cx, element.cy], [25, 40], "centre of the visible part")
         XCTAssertFalse(element.web)
     }
@@ -107,9 +107,9 @@ final class AccessibilityWalkCoverageTests: XCTestCase {
             role: "AXButton", value: "from value", frame: CGRect(x: 0, y: 0, width: 9, height: 9))
         XCTAssertEqual(walk(valueOnly, reader: reader).elements.first?.label, "from value")
 
-        let descOnly = FakeAXNode(
-            role: "AXButton", desc: "from desc", frame: CGRect(x: 0, y: 0, width: 9, height: 9))
-        XCTAssertEqual(walk(descOnly, reader: FakeAXReader()).elements.first?.label, "from desc")
+        let descriptionOnly = FakeAXNode(
+            role: "AXButton", description: "from desc", frame: CGRect(x: 0, y: 0, width: 9, height: 9))
+        XCTAssertEqual(walk(descriptionOnly, reader: FakeAXReader()).elements.first?.label, "from desc")
     }
 
     /// `maxLabelChars` × the emission cap is the worst-case payload of a capture, so the cap has to
@@ -309,9 +309,9 @@ final class AccessibilityWalkCoverageTests: XCTestCase {
         }
         let reader = FakeAXReader(root: app)
         reader.onChildren = { _ in Thread.sleep(forTimeInterval: 0.002) }
-        let req = request()
+        let walkRequest = request()
 
-        let task = Task { await AccessibilityInspector.collectElements(req, reader: reader) }
+        let task = Task { await AccessibilityInspector.collectElements(walkRequest, reader: reader) }
         try? await Task.sleep(for: .milliseconds(30))
         task.cancel()
         let result = await task.value

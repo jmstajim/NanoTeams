@@ -224,8 +224,8 @@ final class HeadlessRunner {
                 outcome: .folderInUse, duration: Date().timeIntervalSince(startTime),
                 roleResults: [], artifacts: [], errors: [refusal])
         }
-        if let err = orchestrator.lastErrorMessage {
-            return errorResult("openWorkFolder failed: \(err)", startTime: startTime)
+        if let error = orchestrator.lastErrorMessage {
+            return errorResult("openWorkFolder failed: \(error)", startTime: startTime)
         }
 
         // 4-bis. Trust-on-first-use, once the servers have answered. Approving before the
@@ -287,10 +287,10 @@ final class HeadlessRunner {
 
         // 9. Set supervisorMode to autonomous for headless runs (and grant configured MCP servers to the active team's roles)
         await orchestrator.mutateWorkFolder { [mcp] wf in
-            if let idx = wf.teams.firstIndex(where: { $0.id == wf.activeTeamID }) {
-                wf.teams[idx].settings.supervisorMode = .autonomous
+            if let index = wf.teams.firstIndex(where: { $0.id == wf.activeTeamID }) {
+                wf.teams[index].settings.supervisorMode = .autonomous
                 if let servers = mcp?.servers {
-                    HeadlessMCPSetup.grantConfiguredServers(to: &wf.teams[idx], servers: servers)
+                    HeadlessMCPSetup.grantConfiguredServers(to: &wf.teams[index], servers: servers)
                 }
             }
         }

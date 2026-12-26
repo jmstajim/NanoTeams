@@ -76,8 +76,8 @@ nonisolated enum MessageRepetitionDetector {
         // needs only `veryLargeBlockMinRepeats`) can still be tested at its true period;
         // the per-P run check below enforces the actual tier requirement.
         let minTierReps = max(1, min(minRepeats, min(largeBlockMinRepeats, veryLargeBlockMinRepeats)))
-        let upperLen = min(maxSubstringChars, n / minTierReps)
-        guard upperLen >= minSubstringChars else { return nil }
+        let upperLength = min(maxSubstringChars, n / minTierReps)
+        guard upperLength >= minSubstringChars else { return nil }
 
         // Required reps scale UP with block size (a big block stamped a few times is
         // scaffolding) but back DOWN for very-large multi-paragraph cycles (4 verbatim
@@ -89,24 +89,15 @@ nonisolated enum MessageRepetitionDetector {
             return minRepeats
         }
 
-        // Longest period first — higher signal. A non-divisor P bails after one
-        // comparison (chars[n-1] != chars[n-1-P]); only true-period multiples extend.
-        for P in stride(from: upperLen, through: minSubstringChars, by: -1) {
-            let required = requiredReps(forPeriod: P)
-            // Maximal tail run satisfying chars[i] == chars[i-P]. A run of `r` means
-            // the trailing `r + P` chars form `(r + P) / P` consecutive reps of a
-            // P-block (the +P accounts for the block the run points back into).
-            var run = 0
-            var i = n - 1
-            while i - P >= 0 && chars[i] == chars[i - P] {
-                run += 1
-                i -= 1
+        for period in stride(from: upperLength, through: minSubstringChars, by: -1) {
+            let run = tailRepeatRunLength(in: chars, period: period)
+            let required = requiredReps(forPeriod: period)
+            guard run >= (required - 1) * period,
+                  isSubstantiveBlock(chars: chars, start: n - period, length: period) else {
+                continue
             }
-            // Need `required` reps → run ≥ (required - 1) · P.
-            guard run >= (required - 1) * P else { continue }
-            guard isSubstantiveBlock(chars: chars, start: n - P, length: P) else { continue }
-            let substring = String(chars[(n - P)..<n])
-            let reps = run / P + 1
+            let substring = String(chars[(n - period)..<n])
+            let reps = run / period + 1
             return Match(
                 substring: substring,
                 repeatCount: reps,
@@ -114,6 +105,16 @@ nonisolated enum MessageRepetitionDetector {
             )
         }
         return nil
+    }
+
+    private static func tailRepeatRunLength(in chars: [Character], period: Int) -> Int {
+        var run = 0
+        var index = chars.count - 1
+        while index - period >= 0 && chars[index] == chars[index - period] {
+            run += 1
+            index -= 1
+        }
+        return run
     }
 
     /// True unless the block is substantively empty — all the same character, or
@@ -218,47 +219,47 @@ nonisolated enum MessageRepetitionDetector {
 
     // MARK: - Across-messages helpers
 
-    private static func tail(_ s: String, max: Int) -> String {
-        s.count <= max ? s : String(s.suffix(max))
+    private static func tail(_ text: String, max: Int) -> String {
+        text.count <= max ? text : String(text.suffix(max))
     }
 
     /// Computes longest common substring via DP. O(|a| · |b|) time, O(min(|a|,|b|))
     /// space. Bounded by `compareTailChars` cap on the caller side so this
     /// stays cheap even for long messages.
-    private static func longestCommonSubstring(_ a: String, _ b: String) -> String {
-        let aChars = Array(a)
-        let bChars = Array(b)
+    private static func longestCommonSubstring(_ first: String, _ second: String) -> String {
+        let aChars = Array(first)
+        let bChars = Array(second)
         let n = aChars.count
         let m = bChars.count
         if n == 0 || m == 0 { return "" }
-        var prev = [Int](repeating: 0, count: m + 1)
-        var curr = [Int](repeating: 0, count: m + 1)
-        var bestLen = 0
+        var previous = [Int](repeating: 0, count: m + 1)
+        var current = [Int](repeating: 0, count: m + 1)
+        var bestLength = 0
         var bestEndA = 0
         for i in 1...n {
             for j in 1...m {
                 if aChars[i - 1] == bChars[j - 1] {
-                    curr[j] = prev[j - 1] + 1
-                    if curr[j] > bestLen {
-                        bestLen = curr[j]
+                    current[j] = previous[j - 1] + 1
+                    if current[j] > bestLength {
+                        bestLength = current[j]
                         bestEndA = i
                     }
                 } else {
-                    curr[j] = 0
+                    current[j] = 0
                 }
             }
-            swap(&prev, &curr)
-            for k in 0...m { curr[k] = 0 }
+            swap(&previous, &current)
+            for k in 0...m { current[k] = 0 }
         }
-        guard bestLen > 0 else { return "" }
-        let start = bestEndA - bestLen
-        return String(aChars[start..<(start + bestLen)])
+        guard bestLength > 0 else { return "" }
+        let start = bestEndA - bestLength
+        return String(aChars[start..<(start + bestLength)])
     }
 
-    private static func truncate(_ s: String, max: Int) -> String {
+    private static func truncate(_ text: String, max: Int) -> String {
         // `dropFirst(K).isEmpty` == `count <= K` but stops at K graphemes; `String.count` walks
         // the WHOLE receiver to answer a bounded question (see `ModelTokenCleaner.isTokenSpan`).
-        if s.dropFirst(max).isEmpty { return s.replacingOccurrences(of: "\n", with: " ") }
-        return String(s.prefix(max - 1)).replacingOccurrences(of: "\n", with: " ") + "…"
+        if text.dropFirst(max).isEmpty { return text.replacingOccurrences(of: "\n", with: " ") }
+        return String(text.prefix(max - 1)).replacingOccurrences(of: "\n", with: " ") + "…"
     }
 }

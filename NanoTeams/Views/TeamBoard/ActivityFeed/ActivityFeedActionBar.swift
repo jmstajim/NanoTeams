@@ -61,7 +61,7 @@ struct ActivityFeedActionBar: View {
     ) -> some View {
         let isHovered = hoveredCardID == id
         return content()
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.xsPlus)
             .padding(.leading, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,7 +84,7 @@ struct ActivityFeedActionBar: View {
 
     private var taskCompletedCard: some View {
         cardChrome(id: "task-review", accentColor: allArtifactsReady ? Colors.success : Colors.purple) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(
                     glyph: allArtifactsReady ? TerminalGlyph.done : TerminalGlyph.review,
                     color: allArtifactsReady ? Colors.success : Colors.purple,
@@ -129,7 +129,7 @@ struct ActivityFeedActionBar: View {
 
     private func acceptanceCard(roleID: String, roleName: String) -> some View {
         cardChrome(id: "accept-\(roleID)", accentColor: Colors.purple) {
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 StatusGlyph(glyph: TerminalGlyph.review, color: Colors.purple, font: Typography.termMd)
                     .accessibilityHidden(true)
 
@@ -146,7 +146,7 @@ struct ActivityFeedActionBar: View {
                 Spacer()
 
                 // Inline actions — compact row aligned right
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     if filterRoleID != roleID {
                         Button { onSelectRole?(roleID) } label: {
                             Image(systemName: "arrow.right")
@@ -298,7 +298,7 @@ private func previewSection<Content: View>(_ title: String, @ViewBuilder content
             .font(Typography.term2xs.weight(.semibold))
             .lineLimit(1)
             .foregroundStyle(Colors.textSecondary)
-            .padding(.leading, Spacing.s)
+            .padding(.leading, Spacing.small)
         content()
     }
 }

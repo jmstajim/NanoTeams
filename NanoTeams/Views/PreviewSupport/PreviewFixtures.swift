@@ -14,7 +14,6 @@ import SwiftUI
 /// seams remain inert (`OrchestratorTestConstructionPinTests` & `swiftui_declarations.py --axis v1`).
 /// Sample strings stay in English to satisfy `UIStringLanguagePinTests`, preserving full-length
 /// shared prefixes to stress-test sidebar and narrow-window truncation.
-// periphery:ignore - used in #Preview macros
 @MainActor
 enum PreviewFixtures {
 
@@ -142,186 +141,246 @@ enum PreviewFixtures {
 
     // MARK: - Task Scenarios
 
-    private static func makeAllClearTasks(team: Team, now: Date) -> [NTMSTask] {
-        let runningTask = NTMSTask(
-            id: 1,
-            title: "Castle Against the Dark: full combat system refactor and enemy wave pacing",
-            supervisorTask: "Move damage calculation, enemy waves, and tower cooldowns onto a deterministic 60 Hz tick without Canvas FPS drops.",
-            status: .running,
-            createdAt: now.addingTimeInterval(-1_800),
-            updatedAt: now.addingTimeInterval(-120),
-            runs: [
-                Run(
-                    id: 1,
-                    createdAt: now.addingTimeInterval(-1_800),
-                    updatedAt: now.addingTimeInterval(-120),
-                    steps: [
-                        makeStep(
-                            in: team,
-                            systemRoleID: "productManager",
-                            status: .done,
-                            createdAt: now.addingTimeInterval(-1_680),
-                            completedAt: now.addingTimeInterval(-1_260),
-                            artifacts: [
-                                Artifact(name: "Product Requirements", createdAt: now.addingTimeInterval(-1_260))
-                            ]
-                        ),
-                        makeStep(
-                            in: team,
-                            systemRoleID: "techLead",
-                            status: .done,
-                            createdAt: now.addingTimeInterval(-1_200),
-                            completedAt: now.addingTimeInterval(-600),
-                            artifacts: [
-                                Artifact(name: "Implementation Plan", createdAt: now.addingTimeInterval(-600))
-                            ]
-                        ),
-                        makeStep(
-                            in: team,
-                            systemRoleID: "softwareEngineer",
-                            status: .running,
-                            createdAt: now.addingTimeInterval(-540),
-                            messages: [
-                                StepMessage(
-                                    role: .softwareEngineer,
-                                    content: "Migrating WaveDirector and CombatLoop to a fixed 16.6 ms timestep."
-                                )
-                            ]
-                        ),
-                    ],
-                    roleStatuses: roleStatuses(in: team, overrides: [
-                        "supervisor": .done,
-                        "productManager": .done,
-                        "techLead": .done,
-                        "softwareEngineer": .working,
-                    ]),
-                    teamID: team.id
-                )
-            ],
-            preferredTeamID: team.id
-        )
+    private static let activeTaskTitle =
+        "Castle Against the Dark: full combat system refactor and enemy wave pacing"
+    private static let nightlyTaskTitle =
+        "Nightly Canvas build smoke test and FPS benchmark across waves 1–20"
 
-        let donePolish = makeCompletedTask(
-            id: 2,
-            title: "Castle Against the Dark: micro-polish for HUD layout and WebAudio SFX",
-            brief: "Improve gold counter contrast, add subtle camera shake, and tune tower shot audio cues.",
-            team: team,
-            finishedAt: now.addingTimeInterval(-10_800)
+    private static func makeProductManagerDoneStep(
+        in team: Team,
+        createdAt: Date,
+        completedAt: Date,
+        llmConversation: [LLMMessage] = []
+    ) -> StepExecution {
+        makeStep(
+            in: team,
+            systemRoleID: "productManager",
+            status: .done,
+            createdAt: createdAt,
+            completedAt: completedAt,
+            artifacts: [Artifact(name: "Product Requirements", createdAt: completedAt)],
+            llmConversation: llmConversation
         )
+    }
 
-        let donePrototype = makeCompletedTask(
-            id: 3,
-            title: #"2D web game "Castle Against the Dark" on Canvas — core loop prototype"#,
-            brief: "Build the first playable castle-defense loop with 3 tower types and a fog-of-war map.",
-            team: team,
-            finishedAt: now.addingTimeInterval(-12_600)
+    private static func makeTechLeadDoneStep(
+        in team: Team,
+        createdAt: Date,
+        completedAt: Date,
+        toolCalls: [StepToolCall] = [],
+        llmConversation: [LLMMessage] = []
+    ) -> StepExecution {
+        makeStep(
+            in: team,
+            systemRoleID: "techLead",
+            status: .done,
+            createdAt: createdAt,
+            completedAt: completedAt,
+            artifacts: [Artifact(name: "Implementation Plan", createdAt: completedAt)],
+            toolCalls: toolCalls,
+            llmConversation: llmConversation
         )
+    }
 
-        let scheduledSmoke = NTMSTask(
+    private static func makeNightlySmokeTask(
+        team: Team,
+        now: Date,
+        status: TaskStatus,
+        supervisorTask: String,
+        createdAtOffset: TimeInterval,
+        updatedAtOffset: TimeInterval,
+        lastFiredAtOffset: TimeInterval,
+        runs: [Run] = []
+    ) -> NTMSTask {
+        NTMSTask(
             id: 4,
-            title: "Nightly Canvas build smoke test and FPS benchmark across waves 1–20",
-            supervisorTask: "Run headless waves 1–20 at 23:30 and record minimum 1% low FPS.",
-            status: .paused,
-            createdAt: now.addingTimeInterval(-14_400),
-            updatedAt: now.addingTimeInterval(-2_400),
-            runs: [],
+            title: nightlyTaskTitle,
+            supervisorTask: supervisorTask,
+            status: status,
+            createdAt: now.addingTimeInterval(createdAtOffset),
+            updatedAt: now.addingTimeInterval(updatedAtOffset),
+            runs: runs,
             preferredTeamID: team.id,
             recurrence: TaskRecurrence(
                 rule: .dailyAt(hour: 23, minute: 30, weekdays: []),
                 isEnabled: true,
                 nextFireAt: now.addingTimeInterval(2_700),
-                lastFiredAt: now.addingTimeInterval(-86_400)
+                lastFiredAt: now.addingTimeInterval(lastFiredAtOffset)
             )
         )
-
-        return [runningTask, donePolish, donePrototype, scheduledSmoke]
     }
 
-    private static func makeNeedsYouTasks(team: Team, now: Date) -> [NTMSTask] {
-        let activeNeedsYou = NTMSTask(
+    private static func makeActiveTask(
+        team: Team,
+        now: Date,
+        supervisorTask: String,
+        status: TaskStatus,
+        createdAtOffset: TimeInterval,
+        updatedAtOffset: TimeInterval,
+        steps: [StepExecution],
+        roleOverrides: [String: RoleExecutionStatus]
+    ) -> NTMSTask {
+        let createdAt = now.addingTimeInterval(createdAtOffset)
+        let updatedAt = now.addingTimeInterval(updatedAtOffset)
+        return NTMSTask(
             id: 1,
-            title: "Castle Against the Dark: full combat system refactor and enemy wave pacing",
-            supervisorTask: "Move damage calculation, enemy waves, and tower cooldowns onto a deterministic 60 Hz tick.",
-            status: .needsSupervisorInput,
-            createdAt: now.addingTimeInterval(-1_900),
-            updatedAt: now.addingTimeInterval(-90),
+            title: activeTaskTitle,
+            supervisorTask: supervisorTask,
+            status: status,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
             runs: [
                 Run(
                     id: 1,
-                    createdAt: now.addingTimeInterval(-1_900),
-                    updatedAt: now.addingTimeInterval(-90),
-                    steps: [
-                        makeStep(
-                            in: team,
-                            systemRoleID: "productManager",
-                            status: .done,
-                            createdAt: now.addingTimeInterval(-1_800),
-                            completedAt: now.addingTimeInterval(-1_400),
-                            artifacts: [
-                                Artifact(name: "Product Requirements", createdAt: now.addingTimeInterval(-1_400))
-                            ]
-                        ),
-                        makeStep(
-                            in: team,
-                            systemRoleID: "techLead",
-                            status: .needsSupervisorInput,
-                            createdAt: now.addingTimeInterval(-1_200),
-                            updatedAt: now.addingTimeInterval(-180),
-                            supervisorQuestion:
-                            "Keep a fixed 60 Hz physics timestep with an accumulator, or switch to clamped deltaTime (50 ms max) for lower-power laptops?"
-                        ),
-                        makeStep(
-                            in: team,
-                            systemRoleID: "softwareEngineer",
-                            status: .needsApproval,
-                            createdAt: now.addingTimeInterval(-900),
-                            updatedAt: now.addingTimeInterval(-90),
-                            artifacts: [
-                                Artifact(name: "Engineering Notes", createdAt: now.addingTimeInterval(-90))
-                            ],
-                            messages: [
-                                StepMessage(
-                                    role: .softwareEngineer,
-                                    content: "Implemented spatial hash grid and projectile pools — ready for acceptance."
-                                )
-                            ]
-                        ),
-                    ],
-                    roleStatuses: roleStatuses(in: team, overrides: [
-                        "supervisor": .done,
-                        "productManager": .done,
-                        "techLead": .working,
-                        "softwareEngineer": .needsAcceptance,
-                    ]),
+                    createdAt: createdAt,
+                    updatedAt: updatedAt,
+                    steps: steps,
+                    roleStatuses: roleStatuses(in: team, overrides: roleOverrides),
                     teamID: team.id
                 )
             ],
             preferredTeamID: team.id
         )
+    }
 
-        let donePolish = makeCompletedTask(
-            id: 2,
-            title: "Castle Against the Dark: micro-polish for HUD layout and WebAudio SFX",
-            brief: "Improve gold counter contrast and tune WebAudio shot effects.",
+    private static func makeCompletedSiblingTasks(
+        team: Team,
+        now: Date,
+        polishBrief: String = "Improve gold counter contrast, add subtle camera shake, and tune tower shot audio cues.",
+        prototypeBrief: String = "Build the first playable castle-defense loop with 3 tower types and a fog-of-war map."
+    ) -> [NTMSTask] {
+        [
+            makeCompletedTask(
+                id: 2,
+                title: "Castle Against the Dark: micro-polish for HUD layout and WebAudio SFX",
+                brief: polishBrief,
+                team: team,
+                finishedAt: now.addingTimeInterval(-10_800)
+            ),
+            makeCompletedTask(
+                id: 3,
+                title: #"2D web game "Castle Against the Dark" on Canvas — core loop prototype"#,
+                brief: prototypeBrief,
+                team: team,
+                finishedAt: now.addingTimeInterval(-12_600)
+            ),
+        ]
+    }
+
+    private static func makeSoftwareEngineerStep(
+        in team: Team,
+        status: StepStatus,
+        createdAt: Date,
+        updatedAt: Date? = nil,
+        artifacts: [Artifact] = [],
+        content: String
+    ) -> StepExecution {
+        makeStep(
+            in: team,
+            systemRoleID: "softwareEngineer",
+            status: status,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            artifacts: artifacts,
+            messages: [StepMessage(role: .softwareEngineer, content: content)]
+        )
+    }
+
+    private static func makeAllClearTasks(team: Team, now: Date) -> [NTMSTask] {
+        let runningTask = makeActiveTask(
             team: team,
-            finishedAt: now.addingTimeInterval(-10_800)
+            now: now,
+            supervisorTask: "Move damage calculation, enemy waves, and tower cooldowns onto a deterministic 60 Hz tick without Canvas FPS drops.",
+            status: .running,
+            createdAtOffset: -1_800,
+            updatedAtOffset: -120,
+            steps: [
+                makeProductManagerDoneStep(
+                    in: team,
+                    createdAt: now.addingTimeInterval(-1_680),
+                    completedAt: now.addingTimeInterval(-1_260)
+                ),
+                makeTechLeadDoneStep(
+                    in: team,
+                    createdAt: now.addingTimeInterval(-1_200),
+                    completedAt: now.addingTimeInterval(-600)
+                ),
+                makeSoftwareEngineerStep(
+                    in: team,
+                    status: .running,
+                    createdAt: now.addingTimeInterval(-540),
+                    content: "Migrating WaveDirector and CombatLoop to a fixed 16.6 ms timestep."
+                ),
+            ],
+            roleOverrides: [
+                "supervisor": .done,
+                "productManager": .done,
+                "techLead": .done,
+                "softwareEngineer": .working,
+            ]
         )
 
-        let donePrototype = makeCompletedTask(
-            id: 3,
-            title: #"2D web game "Castle Against the Dark" on Canvas — core loop prototype"#,
-            brief: "First playable castle-defense loop with 3 tower types.",
+        let scheduledSmoke = makeNightlySmokeTask(
             team: team,
-            finishedAt: now.addingTimeInterval(-12_600)
+            now: now,
+            status: .paused,
+            supervisorTask: "Run headless waves 1–20 at 23:30 and record minimum 1% low FPS.",
+            createdAtOffset: -14_400,
+            updatedAtOffset: -2_400,
+            lastFiredAtOffset: -86_400
         )
 
-        let failedNightly = NTMSTask(
-            id: 4,
-            title: "Nightly Canvas build smoke test and FPS benchmark across waves 1–20",
-            supervisorTask: "Run headless waves 1–20 at 23:30 and verify the bundle build.",
+        return [runningTask] + makeCompletedSiblingTasks(team: team, now: now) + [scheduledSmoke]
+    }
+
+    private static func makeNeedsYouTasks(team: Team, now: Date) -> [NTMSTask] {
+        let activeNeedsYou = makeActiveTask(
+            team: team,
+            now: now,
+            supervisorTask: "Move damage calculation, enemy waves, and tower cooldowns onto a deterministic 60 Hz tick.",
+            status: .needsSupervisorInput,
+            createdAtOffset: -1_900,
+            updatedAtOffset: -90,
+            steps: [
+                makeProductManagerDoneStep(
+                    in: team,
+                    createdAt: now.addingTimeInterval(-1_800),
+                    completedAt: now.addingTimeInterval(-1_400)
+                ),
+                makeStep(
+                    in: team,
+                    systemRoleID: "techLead",
+                    status: .needsSupervisorInput,
+                    createdAt: now.addingTimeInterval(-1_200),
+                    updatedAt: now.addingTimeInterval(-180),
+                    supervisorQuestion:
+                    "Keep a fixed 60 Hz physics timestep with an accumulator, or switch to clamped deltaTime (50 ms max) for lower-power laptops?"
+                ),
+                makeSoftwareEngineerStep(
+                    in: team,
+                    status: .needsApproval,
+                    createdAt: now.addingTimeInterval(-900),
+                    updatedAt: now.addingTimeInterval(-90),
+                    artifacts: [Artifact(name: "Engineering Notes", createdAt: now.addingTimeInterval(-90))],
+                    content: "Implemented spatial hash grid and projectile pools — ready for acceptance."
+                ),
+            ],
+            roleOverrides: [
+                "supervisor": .done,
+                "productManager": .done,
+                "techLead": .working,
+                "softwareEngineer": .needsAcceptance,
+            ]
+        )
+
+        let failedNightly = makeNightlySmokeTask(
+            team: team,
+            now: now,
             status: .failed,
-            createdAt: now.addingTimeInterval(-3_600),
-            updatedAt: now.addingTimeInterval(-300),
+            supervisorTask: "Run headless waves 1–20 at 23:30 and verify the bundle build.",
+            createdAtOffset: -3_600,
+            updatedAtOffset: -300,
+            lastFiredAtOffset: -600,
             runs: [
                 Run(
                     id: 1,
@@ -348,43 +407,33 @@ enum PreviewFixtures {
                     ]),
                     teamID: team.id
                 )
-            ],
-            preferredTeamID: team.id,
-            recurrence: TaskRecurrence(
-                rule: .dailyAt(hour: 23, minute: 30, weekdays: []),
-                isEnabled: true,
-                nextFireAt: now.addingTimeInterval(2_700),
-                lastFiredAt: now.addingTimeInterval(-600)
-            )
+            ]
         )
 
-        return [activeNeedsYou, donePolish, donePrototype, failedNightly]
+        return [activeNeedsYou]
+            + makeCompletedSiblingTasks(
+                team: team,
+                now: now,
+                polishBrief: "Improve gold counter contrast and tune WebAudio shot effects.",
+                prototypeBrief: "First playable castle-defense loop with 3 tower types."
+            )
+            + [failedNightly]
     }
 
     private static func makeTeamBoardTasks(team: Team, now: Date) -> [NTMSTask] {
-        let richTask = NTMSTask(
-            id: 1,
-            title: "Castle Against the Dark: full combat system refactor and enemy wave pacing",
+        let richTask = makeActiveTask(
+            team: team,
+            now: now,
             supervisorTask:
             "Move damage calculation, enemy waves, and tower cooldowns onto a deterministic 60 Hz tick, eliminate per-frame allocations, and document the engine architecture.",
             status: .running,
-            createdAt: now.addingTimeInterval(-2_400),
-            updatedAt: now.addingTimeInterval(-45),
-            runs: [
-                Run(
-                    id: 1,
-                    createdAt: now.addingTimeInterval(-2_400),
-                    updatedAt: now.addingTimeInterval(-45),
-                    steps: [
-                        makeStep(
+            createdAtOffset: -2_400,
+            updatedAtOffset: -45,
+            steps: [
+                        makeProductManagerDoneStep(
                             in: team,
-                            systemRoleID: "productManager",
-                            status: .done,
                             createdAt: now.addingTimeInterval(-2_340),
                             completedAt: now.addingTimeInterval(-1_920),
-                            artifacts: [
-                                Artifact(name: "Product Requirements", createdAt: now.addingTimeInterval(-1_920))
-                            ],
                             llmConversation: [
                                 LLMMessage(
                                     createdAt: now.addingTimeInterval(-2_040),
@@ -396,15 +445,10 @@ enum PreviewFixtures {
                                 )
                             ]
                         ),
-                        makeStep(
+                        makeTechLeadDoneStep(
                             in: team,
-                            systemRoleID: "techLead",
-                            status: .done,
                             createdAt: now.addingTimeInterval(-1_860),
                             completedAt: now.addingTimeInterval(-1_140),
-                            artifacts: [
-                                Artifact(name: "Implementation Plan", createdAt: now.addingTimeInterval(-1_140))
-                            ],
                             toolCalls: [
                                 StepToolCall(
                                     createdAt: now.addingTimeInterval(-1_740),
@@ -471,21 +515,17 @@ enum PreviewFixtures {
                             ]
                         ),
                     ],
-                    roleStatuses: roleStatuses(in: team, overrides: [
-                        "supervisor": .done,
-                        "productManager": .done,
-                        "uxResearcher": .done,
-                        "uxDesigner": .done,
-                        "techLead": .done,
-                        "softwareEngineer": .working,
-                        "codeReviewer": .idle,
-                        "sre": .idle,
-                        "tpm": .idle,
-                    ]),
-                    teamID: team.id
-                )
-            ],
-            preferredTeamID: team.id
+            roleOverrides: [
+                "supervisor": .done,
+                "productManager": .done,
+                "uxResearcher": .done,
+                "uxDesigner": .done,
+                "techLead": .done,
+                "softwareEngineer": .working,
+                "codeReviewer": .idle,
+                "sre": .idle,
+                "tpm": .idle,
+            ]
         )
 
         var siblingTasks = Array(makeAllClearTasks(team: team, now: now).dropFirst())
@@ -675,7 +715,7 @@ struct PreviewMainWindowHost: View {
 /// Pins the hosting preview window's `NSAppearance` locally so `Colors.nsThemed`'s dynamic
 /// `NSColor` provider resolves `.aqua` for light palettes (e.g. `.blush`) regardless of the
 /// host Mac's system appearance.
-private struct PreviewAppearanceAnchor: NSViewRepresentable {
+struct PreviewAppearanceAnchor: NSViewRepresentable {
     let isDark: Bool
 
     func makeNSView(context: Context) -> AppearancePinView {

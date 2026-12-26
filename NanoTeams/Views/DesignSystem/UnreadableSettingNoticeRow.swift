@@ -14,7 +14,7 @@ struct UnreadableSettingNoticeRow: View {
 
     var body: some View {
         if let text = UnreadableSettingNotice.text(keptProvider: keptProvider) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Image(systemName: "info.circle")
                     .foregroundStyle(Colors.info)
                     .font(Typography.caption)
@@ -46,7 +46,7 @@ struct UnreadableSettingNoticeRow: View {
 
 /// A provider this build knows: no line at all.
 #Preview("Kept setting — none") {
-    VStack(alignment: .leading, spacing: Spacing.s) {
+    VStack(alignment: .leading, spacing: Spacing.small) {
         Text("Row above").font(Typography.caption).foregroundStyle(Colors.textTertiary)
         UnreadableSettingNoticeRow(keptProvider: "splash")
         UnreadableSettingNoticeRow(keptProvider: nil)

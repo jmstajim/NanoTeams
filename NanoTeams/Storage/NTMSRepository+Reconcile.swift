@@ -117,380 +117,35 @@ nonisolated extension NTMSRepository {
         scope: ReconcileScope = .allTemplated,
         paths: NTMSPaths
     ) -> BundledReconcileResult {
+        let toolsTouched = Self.mergeToolDefinitionsIfFullPass(tools: &tools, scope: scope)
+        let bundledByTemplateID = Self.bundledTeamsByTemplateID()
+        let (evidenceByTeam, scanFailure) = resolveScanEvidence(
+            teams: teams,
+            tasksIndex: tasksIndex,
+            activeTeamID: activeTeamID,
+            paths: paths,
+            bundledByTemplateID: bundledByTemplateID
+        )
+
         var touched = false
         var deferred: [BundledUpdateReport.DeferredTeam] = []
+        for index in teams.indices {
+            guard !teams[index].isGeneratedPlaceholder,
+                  let templateID = teams[index].templateID,
+                  scope.includes(teams[index])
+            else { continue }
 
-        /// Resolves the scan's role IDs to display names using the team's own
-        /// roster, and folds several blocking tasks into one reportable entry.
-        func makeDeferredTeam(
-            team: Team,
-            evidence: [RunningRoleEvidence]
-        ) -> BundledUpdateReport.DeferredTeam {
-            let nameByRoleID = Dictionary(
-                team.roles.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }
-            )
-            var seen = Set<String>()
-            let roleNames = evidence
-                .flatMap(\.roleIDs)
-                .compactMap { nameByRoleID[$0] }
-                .filter { seen.insert($0).inserted }
-            // The retirement reason outranks "busy" in the copy: a busy task resolves
-            // itself, a task holding a retired role needs the user to close it. One pass:
-            // the first entry and the distinct-task count are kept per reason, and the
-            // retirement's pair wins when it exists.
-            var firstAny: RunningRoleEvidence?
-            var firstRetirement: RunningRoleEvidence?
-            var anyTasks = Set<Int>()
-            var retirementTasks = Set<Int>()
-            for item in evidence {
-                if firstAny == nil { firstAny = item }
-                anyTasks.insert(item.taskID)
-                if item.reason == .retiredRoleInUnclosedTask {
-                    if firstRetirement == nil { firstRetirement = item }
-                    retirementTasks.insert(item.taskID)
+            if let evidence = evidenceByTeam[teams[index].id],
+               templateID != AutovisorConstants.teamTemplateID {
+                if Self.isReconcilable(teams[index], bundledByTemplateID: bundledByTemplateID) {
+                    deferred.append(Self.makeDeferredTeam(team: teams[index], evidence: evidence))
                 }
-            }
-            let first = firstRetirement ?? firstAny
-            let blockingTaskCount = firstRetirement == nil ? anyTasks.count : retirementTasks.count
-            return BundledUpdateReport.DeferredTeam(
-                teamID: team.id,
-                teamName: team.name,
-                roleNames: roleNames,
-                taskID: first?.taskID ?? -1,
-                taskTitle: first?.taskTitle ?? "",
-                otherBlockingTaskCount: max(0, blockingTaskCount - 1),
-                reason: firstRetirement == nil ? .busy : .retiredRoleInUnclosedTask
-            )
-        }
-
-        // 0. Tools — merged BEFORE the running-role scan, so a scan that can't
-        //    complete no longer blocks it. `mergeWithDefaults` is additive and
-        //    normalizing: it never REMOVES a tool, so it cannot revoke anything a
-        //    live tool loop is currently authorized to call, which is the only
-        //    thing deferral protects. Blocking it on the scan just meant a single
-        //    unreadable task.json also froze the built-in tool definitions.
-        //
-        //    Skipped on a scoped retry: the merge is version-keyed and already
-        //    ran on the pass that deferred these teams.
-        var toolsTouched = false
-        if scope.isFullPass {
-            let merged = ToolDefinitionRecord.mergeWithDefaults(existing: tools)
-            if merged != tools {
-                tools = merged
-                toolsTouched = true
-            }
-        }
-
-        // Index bundled defaults by templateID once. Hoisted above the scan so
-        // the fail-closed arm below can tell a team that HAS a bundled
-        // counterpart from one whose template this build no longer ships —
-        // reporting the latter as "deferred" would name a team reconcile would
-        // never have touched anyway.
-        var bundledByTemplateID: [String: Team] = [:]
-        for t in Team.defaultTeams {
-            if let tid = t.templateID { bundledByTemplateID[tid] = t }
-        }
-        // The Autovisor team is bundled but hidden (not in `Team.defaultTeams`) —
-        // index it explicitly so its manager role's prompt reconciles on version
-        // bumps like every other system role. Without this, prompt improvements
-        // never reach work folders whose Autovisor team was seeded by an older build.
-        bundledByTemplateID[AutovisorConstants.teamTemplateID] = TeamTemplateFactory.autovisor()
-
-        /// Teams the reconcile could actually act on — the only ones worth
-        /// deferring or reporting.
-        func isReconcilable(_ team: Team) -> Bool {
-            guard !team.isGeneratedPlaceholder, let tid = team.templateID else { return false }
-            return bundledByTemplateID[tid] != nil || SystemTemplates.templateConfigs[tid] != nil
-        }
-
-        // Fail-closed: if the running-role scan can't complete, treat every
-        // reconcilable team as busy. An I/O failure tells us nothing about
-        // whether a role is live, and changing `role.toolIDs` under a live tool
-        // loop silently breaks tool authorization.
-        //
-        // Modelled as "everything is busy" rather than an early return so the
-        // single deferral branch below — including its Autovisor carve-out — is
-        // shared by both arms. An early return here duplicated that carve-out,
-        // and the duplicate skipped the Autovisor from the DEFERRED list without
-        // actually reconciling it, so its prompt silently never updated.
-        let evidenceByTeam: [NTMSID: [RunningRoleEvidence]]
-        var scanFailure: BundledUpdateReport.ScanFailure?
-        switch scanRunningTeamRoles(
-            tasksIndex: tasksIndex, teams: teams, activeTeamID: activeTeamID, paths: paths
-        ) {
-        case .clean(let map):
-            evidenceByTeam = map
-        case .inconclusive(let taskID, let relativePath, let reason):
-            evidenceByTeam = Dictionary(
-                teams.filter { isReconcilable($0) }.map { ($0.id, []) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            scanFailure = .taskFileUnreadable(
-                taskID: taskID, relativePath: relativePath, reason: reason
-            )
-        }
-
-        for i in teams.indices {
-            guard !teams[i].isGeneratedPlaceholder, let tid = teams[i].templateID else { continue }
-            guard scope.includes(teams[i]) else { continue }
-
-            if let evidence = evidenceByTeam[teams[i].id] {
-                // The Autovisor manager parks at `.needsSupervisorInput` at the
-                // end of every review pass while its role status stays `.working`,
-                // so an enabled Autovisor would defer reconcile — and hold the
-                // watermark — on EVERY open, and bundled updates would never land.
-                // Deferral exists to protect `role.toolIDs` under a live tool
-                // loop, and the autovisor branch below never rewrites toolIDs, so
-                // reconciling this team is safe: the refreshed prompt/template
-                // are only read at the next pass start.
-                if tid != AutovisorConstants.teamTemplateID {
-                    // Only report a team the reconcile could actually have acted
-                    // on. A stored `templateID` this build no longer ships has no
-                    // bundled counterpart, so steps 1/3/4 would skip it anyway —
-                    // naming it as "deferred" would blame a team that was never
-                    // going to change, and (with the pending set) keep the retry
-                    // gate open forever for nothing.
-                    if isReconcilable(teams[i]) {
-                        deferred.append(
-                            makeDeferredTeam(team: teams[i], evidence: evidence)
-                        )
-                    }
-                    continue
-                }
+                continue
             }
 
-            var teamChanged = false
-
-            // 1. System roles — scalar field overwrite.
-            //
-            // Uses per-team bundled values (`Team.defaultTeams`), not the
-            // generic `SystemTemplates.roles`: FAANG's Supervisor requires
-            // "Release Notes" while the generic template is empty, and
-            // Engineering's TechLead must not pick up PM-dependent artifacts
-            // since PM isn't in the team.
-            let bundledRolesBySystemID: [String: TeamRoleDefinition]? = bundledByTemplateID[tid]
-                .map { Dictionary(uniqueKeysWithValues: $0.roles.compactMap { r in
-                    r.systemRoleID.map { ($0, r) }
-                }) }
-            for r in teams[i].roles.indices where teams[i].roles[r].isSystemRole {
-                guard let systemID = teams[i].roles[r].systemRoleID,
-                      let bundled = bundledRolesBySystemID?[systemID]
-                else { continue }
-
-                let role = teams[i].roles[r]
-                let nextPrompt = bundled.prompt
-                let nextMeetingGuidance = bundled.meetingGuidance
-                // The Autovisor manager's tool policy is owned by
-                // `syncAutovisorTeamToTemplate` (runs on every open): it union-enforces the
-                // mandatory tools, preserves the user's choices among the allowed-optional
-                // tools, and strips any tool outside the allowed set (mandatory ∪ optional).
-                // The reconcile therefore does NOT overwrite the manager's toolIDs — but it
-                // IS the delivery path for optional-tool GROUPS newly bundled in this app
-                // version (e.g. computer-use): a group entirely absent from the stored
-                // toolset predates its introduction and is added whole; a partially-present
-                // group means the user has seen it and pruned — their per-tool toggles are
-                // preserved (pinned by `testVersionBump_..._preservingToolToggles`).
-                let nextToolIDs: [String]
-                if tid == AutovisorConstants.teamTemplateID {
-                    let stored = Set(role.toolIDs)
-                    let bundledSet = Set(bundled.toolIDs)
-                    var toolIDs = role.toolIDs
-                    for group in AutovisorConstants.managerOptionalToolGroups
-                        where stored.isDisjoint(with: group) {
-                        toolIDs.append(contentsOf: group.filter { bundledSet.contains($0) })
-                    }
-                    nextToolIDs = toolIDs
-                } else {
-                    nextToolIDs = Self.reconcileSystemRoleToolIDs(bundled: bundled.toolIDs, stored: role.toolIDs)
-                }
-                let nextDeps = bundled.dependencies
-                let nextIcon = bundled.icon
-                let nextIconColor = bundled.iconColor
-                let nextIconBG = bundled.iconBackground
-                // Template-owned like the prompt and the toolset. The phase used
-                // to be a single `update_scratchpad` call and was on for every
-                // role; it is now a multi-turn read-and-plan stretch that only
-                // the Software Engineer gets. Without this line a folder created
-                // before that change keeps `usePlanningPhase: true` on all eight
-                // FAANG roles and pays the phase everywhere. CUSTOM roles are
-                // untouched (the loop is `isSystemRole`-gated), so a user's own
-                // choice survives — which is also why the decoder's legacy-key
-                // fallback in `TeamRoleDefinition` still matters.
-                let nextUsesPlanning = bundled.usePlanningPhase
-
-                let changed = role.prompt != nextPrompt
-                    || role.meetingGuidance != nextMeetingGuidance
-                    || role.toolIDs != nextToolIDs
-                    || role.dependencies != nextDeps
-                    || role.icon != nextIcon
-                    || role.iconColor != nextIconColor
-                    || role.iconBackground != nextIconBG
-                    || role.usePlanningPhase != nextUsesPlanning
-
-                if changed {
-                    teams[i].roles[r].prompt = nextPrompt
-                    teams[i].roles[r].meetingGuidance = nextMeetingGuidance
-                    teams[i].roles[r].toolIDs = nextToolIDs
-                    teams[i].roles[r].dependencies = nextDeps
-                    teams[i].roles[r].icon = nextIcon
-                    teams[i].roles[r].iconColor = nextIconColor
-                    teams[i].roles[r].iconBackground = nextIconBG
-                    teams[i].roles[r].usePlanningPhase = nextUsesPlanning
-                    teams[i].roles[r].updatedAt = MonotonicClock.shared.now()
-                    teamChanged = true
-                }
-            }
-
-            // 2. Prompt templates (system/consultation/meeting).
-            if let cfg = SystemTemplates.templateConfigs[tid] {
-                if teams[i].systemPromptTemplate != cfg.system {
-                    teams[i].systemPromptTemplate = cfg.system
-                    teamChanged = true
-                }
-                if teams[i].consultationPromptTemplate != cfg.consultation {
-                    teams[i].consultationPromptTemplate = cfg.consultation
-                    teamChanged = true
-                }
-                if teams[i].meetingPromptTemplate != cfg.meeting {
-                    teams[i].meetingPromptTemplate = cfg.meeting
-                    teamChanged = true
-                }
-            }
-
-            // 3. Team settings are NOT rewritten — they are the user's (see the header).
-            //    The only settings writes below are additive, for a role step 4 re-adds.
-
-            // 4. Team structure — additive: add missing system roles/artifacts,
-            //    never remove stored entries the user may be using. Respects
-            //    tombstones.
-            if let bundledTeam = bundledByTemplateID[tid] {
-                // 4a. Retire system roles the BUNDLE dropped. Runs before the additive pass,
-                //     so a renamed role is replaced rather than doubled. `Team.removeRole`
-                //     clears `reportsTo`, `invitableRoles` and `graphLayout` with it, and the
-                //     orphan-artifact prune below then takes the artifacts that lose their
-                //     only producer.
-                let retiredIDs = teams[i].roles
-                    .filter { $0.systemRoleID.map(SystemTemplates.retiredSystemRoleIDs.contains) == true }
-                    .map(\.id)
-                // Whether the chair is about to be deleted — read BEFORE the removals, because
-                // `removeRole` heals the coordinator itself and the healed value would hide the
-                // answer. `defaultCoordinatorID` picks the first non-Supervisor role in STORED
-                // order, and the additive pass below appends new roles at the END — so on a
-                // stored Ultra Team the heal lands on the Solution Architect, a role that IS a
-                // repair target, which is the seat `coordinatorIndex: 1` exists to keep clear.
-                // The carry-over itself has to wait until the replacement role EXISTS, so it
-                // runs after the additive pass.
-                let chairWasRetired = teams[i].settings.meetingCoordinatorRoleID
-                    .flatMap { id in teams[i].roles.first { $0.id == id } }
-                    .flatMap(\.systemRoleID)
-                    .map(SystemTemplates.retiredSystemRoleIDs.contains) == true
-                if !retiredIDs.isEmpty {
-                    // `retireSystemRole`, not `removeRole`: no tombstone. The tombstone is the
-                    // USER's mark, and this is the bundle's decision.
-                    for roleID in retiredIDs { teams[i].retireSystemRole(roleID) }
-                    teamChanged = true
-                }
-
-                let storedSystemRoleIDs = Set(teams[i].roles.compactMap(\.systemRoleID))
-                let tombstonedRoles = Set(teams[i].deletedSystemRoleIDs)
-
-                for bundledRole in bundledTeam.roles where bundledRole.isSystemRole {
-                    guard let sid = bundledRole.systemRoleID else { continue }
-                    if storedSystemRoleIDs.contains(sid) { continue }
-                    if tombstonedRoles.contains(sid) { continue }
-                    teams[i].roles.append(bundledRole)
-                    if let supervisorID = bundledTeam.settings.hierarchy.reportsTo[bundledRole.id] {
-                        teams[i].settings.hierarchy.reportsTo[bundledRole.id] = supervisorID
-                    }
-                    // `Team.removeRole` drops a role from `invitableRoles`, so a role that
-                    // comes back must be re-admitted to an EXPLICIT list — otherwise it
-                    // returns silently un-invitable. An empty list means "everyone" and
-                    // must stay empty. The Supervisor is never in the list (it is not a
-                    // meeting participant), even if a hand-edited file lost its row.
-                    if !bundledRole.isSupervisor, !teams[i].settings.invitableRoles.isEmpty {
-                        teams[i].settings.invitableRoles.insert(bundledRole.id)
-                    }
-                    teamChanged = true
-                }
-
-                let tombstonedArtifacts = Set(teams[i].deletedSystemArtifactIDs)
-                for bundledArt in bundledTeam.artifacts where bundledArt.isSystemArtifact {
-                    if tombstonedArtifacts.contains(bundledArt.id) { continue }
-                    guard let a = teams[i].artifacts.firstIndex(where: { $0.id == bundledArt.id })
-                    else {
-                        teams[i].artifacts.append(bundledArt)
-                        teamChanged = true
-                        continue
-                    }
-                    // REFRESH, not merely add. A system artifact's `description` is SHIPPED
-                    // CONTENT: `PromptBuilder+TeamContext` puts it on the wire beside the role's
-                    // prompt, so the two are one contract for one deliverable and an edit to
-                    // either half must reach a stored folder. Until 2026-09-12 this loop skipped
-                    // every artifact it already had, so a description edit reached NO existing
-                    // work folder at any version — the prompt half moved (step 1 rewrites it) and
-                    // the description half stayed, which is worse than neither moving. Same
-                    // ownership rule as step 1: `isSystemArtifact`-gated, so a user's own
-                    // artifacts are untouched, and a user's edit to a SYSTEM one survives until
-                    // the next app upgrade exactly as their edit to a system prompt does.
-                    // `id` is `Artifact.slugify(name)`, so a renamed artifact is a different id
-                    // and arrives through the append branch above; the old one is taken by
-                    // `pruneOrphanSystemArtifacts` below.
-                    let stored = teams[i].artifacts[a]
-                    if stored.name != bundledArt.name
-                        || stored.icon != bundledArt.icon
-                        || stored.mimeType != bundledArt.mimeType
-                        || stored.description != bundledArt.description
-                        || stored.isSystemArtifact != bundledArt.isSystemArtifact
-                    {
-                        teams[i].artifacts[a] = bundledArt
-                        teamChanged = true
-                    }
-                }
-
-                // 4b. The chair the bundle chose, now that its role exists. Inside the one
-                //     settings write reconciliation already allows for the coordinator
-                //     (step 5), and narrower: it fires only when the stored chair was a role
-                //     the BUNDLE retired.
-                if chairWasRetired,
-                   let bundledChairSystemID = bundledTeam.settings.meetingCoordinatorRoleID
-                       .flatMap({ id in bundledTeam.roles.first { $0.id == id } })
-                       .flatMap(\.systemRoleID),
-                   let stored = teams[i].roles.first(where: { $0.systemRoleID == bundledChairSystemID }),
-                   teams[i].settings.meetingCoordinatorRoleID != stored.id
-                {
-                    teams[i].settings.meetingCoordinatorRoleID = stored.id
-                    teamChanged = true
-                }
-
-                // Prune orphan system artifacts — see helper for safety
-                // contract. Without this, a bundled rename ("Code Review" →
-                // "Code Review Summary") leaves the legacy artifact in the
-                // team editor's list as a selectable but unproduced ghost.
-                if Self.pruneOrphanSystemArtifacts(in: &teams[i], bundled: bundledTeam) {
-                    teamChanged = true
-                }
-
-                // Refresh layout — keeps user-dragged positions for existing
-                // nodes, auto-positions any newly-added role.
-                let nextLayout = TeamGraphLayoutCalculator.mergeLayout(
-                    existing: teams[i].graphLayout,
-                    roles: teams[i].roles
-                )
-                if nextLayout != teams[i].graphLayout {
-                    teams[i].graphLayout = nextLayout
-                    teamChanged = true
-                }
-            }
-
-            // 5. The coordinator must name a live role after step 4 moved the roster
-            //    (a coordinator the user deleted heals to the default rule; there is
-            //    no "Auto"). The one settings field a bump may still change.
-            if teams[i].healMeetingCoordinator() {
-                teamChanged = true
-            }
-
-            if teamChanged {
-                teams[i].updatedAt = MonotonicClock.shared.now()
+            if Self.reconcileTeam(
+                &teams[index], templateID: templateID, bundledByTemplateID: bundledByTemplateID
+            ) {
                 touched = true
             }
         }
@@ -500,6 +155,311 @@ nonisolated extension NTMSRepository {
             toolsTouched: toolsTouched,
             report: BundledUpdateReport(scanFailure: scanFailure, deferred: deferred)
         )
+    }
+
+    private static func mergeToolDefinitionsIfFullPass(
+        tools: inout [ToolDefinitionRecord],
+        scope: ReconcileScope
+    ) -> Bool {
+        guard scope.isFullPass else { return false }
+        let merged = ToolDefinitionRecord.mergeWithDefaults(existing: tools)
+        guard merged != tools else { return false }
+        tools = merged
+        return true
+    }
+
+    private static func bundledTeamsByTemplateID() -> [String: Team] {
+        var bundledByTemplateID: [String: Team] = [:]
+        for team in Team.defaultTeams {
+            if let templateID = team.templateID { bundledByTemplateID[templateID] = team }
+        }
+        // Hidden Autovisor team is indexed explicitly so its manager prompt reconciles on bumps.
+        bundledByTemplateID[AutovisorConstants.teamTemplateID] = TeamTemplateFactory.autovisor()
+        return bundledByTemplateID
+    }
+
+    private static func isReconcilable(
+        _ team: Team,
+        bundledByTemplateID: [String: Team]
+    ) -> Bool {
+        guard !team.isGeneratedPlaceholder, let templateID = team.templateID else { return false }
+        return bundledByTemplateID[templateID] != nil || SystemTemplates.templateConfigs[templateID] != nil
+    }
+
+    private func resolveScanEvidence(
+        teams: [Team],
+        tasksIndex: TasksIndex,
+        activeTeamID: NTMSID?,
+        paths: NTMSPaths,
+        bundledByTemplateID: [String: Team]
+    ) -> ([NTMSID: [RunningRoleEvidence]], BundledUpdateReport.ScanFailure?) {
+        switch scanRunningTeamRoles(
+            tasksIndex: tasksIndex, teams: teams, activeTeamID: activeTeamID, paths: paths
+        ) {
+        case .clean(let map):
+            return (map, nil)
+        case .inconclusive(let taskID, let relativePath, let reason):
+            let evidence: [NTMSID: [RunningRoleEvidence]] = Dictionary(
+                teams.filter { Self.isReconcilable($0, bundledByTemplateID: bundledByTemplateID) }
+                    .map { ($0.id, [RunningRoleEvidence]()) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            return (evidence, .taskFileUnreadable(taskID: taskID, relativePath: relativePath, reason: reason))
+        }
+    }
+
+    /// Resolves role IDs to display names and folds multiple blocking tasks into one entry.
+    private static func makeDeferredTeam(
+        team: Team,
+        evidence: [RunningRoleEvidence]
+    ) -> BundledUpdateReport.DeferredTeam {
+        let nameByRoleID = Dictionary(
+            team.roles.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }
+        )
+        var seen = Set<String>()
+        let roleNames = evidence
+            .flatMap(\.roleIDs)
+            .compactMap { nameByRoleID[$0] }
+            .filter { seen.insert($0).inserted }
+        let blocking = summarizeBlockingTasks(evidence)
+        return BundledUpdateReport.DeferredTeam(
+            teamID: team.id,
+            teamName: team.name,
+            roleNames: roleNames,
+            taskID: blocking.first?.taskID ?? -1,
+            taskTitle: blocking.first?.taskTitle ?? "",
+            otherBlockingTaskCount: max(0, blocking.count - 1),
+            reason: blocking.reason
+        )
+    }
+
+    private static func summarizeBlockingTasks(
+        _ evidence: [RunningRoleEvidence]
+    ) -> (first: RunningRoleEvidence?, count: Int, reason: BundledUpdateReport.DeferralReason) {
+        var firstAny: RunningRoleEvidence?
+        var firstRetirement: RunningRoleEvidence?
+        var anyTasks = Set<Int>()
+        var retirementTasks = Set<Int>()
+        for item in evidence {
+            firstAny = firstAny ?? item
+            anyTasks.insert(item.taskID)
+            if item.reason == .retiredRoleInUnclosedTask {
+                firstRetirement = firstRetirement ?? item
+                retirementTasks.insert(item.taskID)
+            }
+        }
+        guard let retirement = firstRetirement else {
+            return (firstAny, anyTasks.count, .busy)
+        }
+        return (retirement, retirementTasks.count, .retiredRoleInUnclosedTask)
+    }
+
+    private static func reconcileTeam(
+        _ team: inout Team,
+        templateID: String,
+        bundledByTemplateID: [String: Team]
+    ) -> Bool {
+        var changed = reconcileSystemRoles(
+            in: &team,
+            templateID: templateID,
+            bundledTeam: bundledByTemplateID[templateID]
+        )
+        if reconcilePromptTemplates(in: &team, templateID: templateID) { changed = true }
+        if let bundledTeam = bundledByTemplateID[templateID],
+           reconcileTeamStructure(in: &team, bundledTeam: bundledTeam) {
+            changed = true
+        }
+        if team.healMeetingCoordinator() { changed = true }
+        if changed { team.updatedAt = MonotonicClock.shared.now() }
+        return changed
+    }
+
+    private static func reconcileSystemRoles(
+        in team: inout Team,
+        templateID: String,
+        bundledTeam: Team?
+    ) -> Bool {
+        guard let bundledTeam else { return false }
+        let bundledRolesBySystemID = Dictionary(
+            uniqueKeysWithValues: bundledTeam.roles.compactMap { role in
+                role.systemRoleID.map { ($0, role) }
+            }
+        )
+        var changed = false
+        for roleIndex in team.roles.indices where team.roles[roleIndex].isSystemRole {
+            guard let systemID = team.roles[roleIndex].systemRoleID,
+                  let bundled = bundledRolesBySystemID[systemID]
+            else { continue }
+            if reconcileSingleSystemRole(
+                &team.roles[roleIndex],
+                bundled: bundled,
+                isAutovisor: templateID == AutovisorConstants.teamTemplateID
+            ) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private static func reconcileSingleSystemRole(
+        _ role: inout TeamRoleDefinition,
+        bundled: TeamRoleDefinition,
+        isAutovisor: Bool
+    ) -> Bool {
+        let nextToolIDs = isAutovisor
+            ? reconcileAutovisorToolIDs(stored: role.toolIDs, bundled: bundled.toolIDs)
+            : reconcileSystemRoleToolIDs(bundled: bundled.toolIDs, stored: role.toolIDs)
+        guard systemRoleDiffers(role, from: bundled, nextToolIDs: nextToolIDs) else { return false }
+        role.prompt = bundled.prompt
+        role.meetingGuidance = bundled.meetingGuidance
+        role.toolIDs = nextToolIDs
+        role.dependencies = bundled.dependencies
+        role.icon = bundled.icon
+        role.iconColor = bundled.iconColor
+        role.iconBackground = bundled.iconBackground
+        role.usePlanningPhase = bundled.usePlanningPhase
+        role.updatedAt = MonotonicClock.shared.now()
+        return true
+    }
+
+    private static func reconcileAutovisorToolIDs(stored: [String], bundled: [String]) -> [String] {
+        let storedSet = Set(stored)
+        let bundledSet = Set(bundled)
+        var toolIDs = stored
+        for group in AutovisorConstants.managerOptionalToolGroups
+            where storedSet.isDisjoint(with: group) {
+            toolIDs.append(contentsOf: group.filter { bundledSet.contains($0) })
+        }
+        return toolIDs
+    }
+
+    private static func systemRoleDiffers(
+        _ role: TeamRoleDefinition,
+        from bundled: TeamRoleDefinition,
+        nextToolIDs: [String]
+    ) -> Bool {
+        role.prompt != bundled.prompt
+            || role.meetingGuidance != bundled.meetingGuidance
+            || role.toolIDs != nextToolIDs
+            || role.dependencies != bundled.dependencies
+            || role.icon != bundled.icon
+            || role.iconColor != bundled.iconColor
+            || role.iconBackground != bundled.iconBackground
+            || role.usePlanningPhase != bundled.usePlanningPhase
+    }
+
+    private static func reconcilePromptTemplates(in team: inout Team, templateID: String) -> Bool {
+        guard let config = SystemTemplates.templateConfigs[templateID] else { return false }
+        var changed = false
+        if team.systemPromptTemplate != config.system {
+            team.systemPromptTemplate = config.system
+            changed = true
+        }
+        if team.consultationPromptTemplate != config.consultation {
+            team.consultationPromptTemplate = config.consultation
+            changed = true
+        }
+        if team.meetingPromptTemplate != config.meeting {
+            team.meetingPromptTemplate = config.meeting
+            changed = true
+        }
+        return changed
+    }
+
+    private static func reconcileTeamStructure(in team: inout Team, bundledTeam: Team) -> Bool {
+        let chairWasRetired = isChairRetired(in: team)
+        var changed = retireDroppedSystemRoles(in: &team)
+        if addMissingSystemRoles(in: &team, from: bundledTeam) { changed = true }
+        if syncSystemArtifacts(in: &team, from: bundledTeam) { changed = true }
+        if restoreRetiredChairIfNeeded(in: &team, from: bundledTeam, chairWasRetired: chairWasRetired) {
+            changed = true
+        }
+        if pruneOrphanSystemArtifacts(in: &team, bundled: bundledTeam) { changed = true }
+        let nextLayout = TeamGraphLayoutCalculator.mergeLayout(existing: team.graphLayout, roles: team.roles)
+        if nextLayout != team.graphLayout {
+            team.graphLayout = nextLayout
+            changed = true
+        }
+        return changed
+    }
+
+    private static func isChairRetired(in team: Team) -> Bool {
+        team.settings.meetingCoordinatorRoleID
+            .flatMap { id in team.roles.first { $0.id == id } }
+            .flatMap(\.systemRoleID)
+            .map(SystemTemplates.retiredSystemRoleIDs.contains) == true
+    }
+
+    private static func retireDroppedSystemRoles(in team: inout Team) -> Bool {
+        let retiredIDs = team.roles
+            .filter { $0.systemRoleID.map(SystemTemplates.retiredSystemRoleIDs.contains) == true }
+            .map(\.id)
+        guard !retiredIDs.isEmpty else { return false }
+        for roleID in retiredIDs { team.retireSystemRole(roleID) }
+        return true
+    }
+
+    private static func addMissingSystemRoles(in team: inout Team, from bundledTeam: Team) -> Bool {
+        let storedSystemRoleIDs = Set(team.roles.compactMap(\.systemRoleID))
+        let tombstonedRoles = Set(team.deletedSystemRoleIDs)
+        var changed = false
+        for bundledRole in bundledTeam.roles where bundledRole.isSystemRole {
+            guard let systemID = bundledRole.systemRoleID,
+                  !storedSystemRoleIDs.contains(systemID),
+                  !tombstonedRoles.contains(systemID)
+            else { continue }
+            team.roles.append(bundledRole)
+            if let supervisorID = bundledTeam.settings.hierarchy.reportsTo[bundledRole.id] {
+                team.settings.hierarchy.reportsTo[bundledRole.id] = supervisorID
+            }
+            if !bundledRole.isSupervisor, !team.settings.invitableRoles.isEmpty {
+                team.settings.invitableRoles.insert(bundledRole.id)
+            }
+            changed = true
+        }
+        return changed
+    }
+
+    private static func syncSystemArtifacts(in team: inout Team, from bundledTeam: Team) -> Bool {
+        let tombstonedArtifacts = Set(team.deletedSystemArtifactIDs)
+        var changed = false
+        for bundledArtifact in bundledTeam.artifacts where bundledArtifact.isSystemArtifact {
+            if tombstonedArtifacts.contains(bundledArtifact.id) { continue }
+            guard let artifactIndex = team.artifacts.firstIndex(where: { $0.id == bundledArtifact.id }) else {
+                team.artifacts.append(bundledArtifact)
+                changed = true
+                continue
+            }
+            if systemArtifactDiffers(team.artifacts[artifactIndex], from: bundledArtifact) {
+                team.artifacts[artifactIndex] = bundledArtifact
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private static func systemArtifactDiffers(_ stored: TeamArtifact, from bundled: TeamArtifact) -> Bool {
+        stored.name != bundled.name
+            || stored.icon != bundled.icon
+            || stored.mimeType != bundled.mimeType
+            || stored.description != bundled.description
+            || stored.isSystemArtifact != bundled.isSystemArtifact
+    }
+
+    private static func restoreRetiredChairIfNeeded(
+        in team: inout Team,
+        from bundledTeam: Team,
+        chairWasRetired: Bool
+    ) -> Bool {
+        guard chairWasRetired,
+              let bundledChairSystemID = bundledTeam.settings.meetingCoordinatorRoleID
+                  .flatMap({ id in bundledTeam.roles.first { $0.id == id } })
+                  .flatMap(\.systemRoleID),
+              let stored = team.roles.first(where: { $0.systemRoleID == bundledChairSystemID }),
+              team.settings.meetingCoordinatorRoleID != stored.id
+        else { return false }
+        team.settings.meetingCoordinatorRoleID = stored.id
+        return true
     }
 
     // MARK: - Orphan system artifact prune
@@ -823,88 +783,101 @@ nonisolated extension NTMSRepository {
             let entry = tasksIndex.tasks[i]
             let ancestors = tasksIndex.ancestorIDs(of: entry.id, links: links)
             let taskURL = paths.taskJSON(taskID: entry.id, ancestors: ancestors)
-            guard fileManager.fileExists(atPath: taskURL.path) else { continue }
-
-            let task: NTMSTask
-            do {
-                task = try store.read(NTMSTask.self, from: taskURL)
-            } catch {
-                // Fail OPEN, for BOTH decode and I/O failures — unlike the reconcile scan
-                // there is nothing to protect by failing closed. Skipping leaves the entry
-                // untouched, so the next open retries it.
-                print("[NTMSRepository] WARNING: task \(entry.id) task.json unreadable — "
-                    + "skipping the generated-placeholder chat-mode heal: \(error)")
-                continue
+            if healPlaceholderChatEntry(
+                at: i, taskURL: taskURL, tasksIndex: &tasksIndex,
+                teamsByID: teamsByID, placeholderIDs: placeholderIDs,
+                effectiveActiveTeam: effectiveActiveTeam)
+            {
+                changed = true
             }
-
-            guard task.isChatMode,
-                  let resolved = TeamResolution.resolveTeamID(
-                      task: task,
-                      teamProvider: { teamsByID[$0] },
-                      activeTeam: effectiveActiveTeam
-                  ),
-                  placeholderIDs.contains(resolved)
-            else {
-                // The read was PAID and the verdict is "not a candidate" — converge
-                // the row so this task decides from the index on every later open
-                // instead of re-paying the read forever (an `.unknown` legacy row
-                // gains the mirrored fields here; a stale `.decidedCandidate` row
-                // gains the facts that cleared it). Same expression `updateTaskOnly`
-                // uses, so the surfaces can't drift.
-                // The read was PAID and the verdict is "not a candidate" — converge
-                // the row so this task decides from the index on every later open
-                // instead of re-paying the read forever (an `.unknown` legacy row
-                // gains the mirrored fields here; a stale `.decidedCandidate` row
-                // gains the facts that cleared it). Same expression `updateTaskOnly`
-                // uses, so the surfaces can't drift.
-                var refreshed = task.toSummary()
-                if !task.streamsHydrated {
-                    // Raw read of a split task: its stream arrays are empty on
-                    // disk, so the recomputed supervisor-wait facts would be a
-                    // false NEGATIVE — and writing `false`/`0` over a true row
-                    // wipes persisted seen-state (#91). Keep the row's answers.
-                    //
-                    // Which fields those are lives on `preserveSupervisorWaitFacts`, not
-                    // spelled out at each of the two seams: the flag and the count are one
-                    // fact in two shapes, and a seam that patched one would leave a row
-                    // claiming "waiting" beside a count of zero.
-                    //
-                    // The list is per FIELD, not per row: `hasRolesAwaitingAcceptance`
-                    // is deliberately absent because it reads `run.roleStatuses` and
-                    // `step.effectiveRoleID`, which the split does not strip (it takes
-                    // only the four per-step stream arrays), so it recomputes faithfully
-                    // here. That is a property of what `splittingStreams` strips and can
-                    // change, so it is pinned rather than trusted.
-                    refreshed.preserveSupervisorWaitFacts(from: tasksIndex.tasks[i])
-                }
-                if tasksIndex.tasks[i] != refreshed {
-                    tasksIndex.tasks[i] = refreshed
-                    changed = true
-                }
-                continue
-            }
-
-            var healed = task
-            healed.setStoredChatMode(false)
-            do {
-                try store.write(healed, to: taskURL)
-            } catch {
-                // Do NOT touch the index when the blob write failed — the two must never
-                // disagree about which surface has been healed.
-                print("[NTMSRepository] WARNING: could not rewrite task \(entry.id) task.json "
-                    + "for the generated-placeholder chat-mode heal: \(error)")
-                continue
-            }
-            // The same expression `updateTaskOnly` uses, so the two can't drift —
-            // except the supervisor field on a raw-read split task (see the
-            // convergence branch above for why `false` must not be recomputed).
-            var refreshed = healed.toSummary()
-            if !healed.streamsHydrated {
-                refreshed.preserveSupervisorWaitFacts(from: tasksIndex.tasks[i])
-            }
-            tasksIndex.tasks[i] = refreshed
-            changed = true
         }
         return changed
+    }
+
+    private func healPlaceholderChatEntry(
+        at index: Int,
+        taskURL: URL,
+        tasksIndex: inout TasksIndex,
+        teamsByID: [NTMSID: Team],
+        placeholderIDs: Set<NTMSID>,
+        effectiveActiveTeam: Team?
+    ) -> Bool {
+        let entry = tasksIndex.tasks[index]
+        guard fileManager.fileExists(atPath: taskURL.path) else { return false }
+
+        let task: NTMSTask
+        do {
+            task = try store.read(NTMSTask.self, from: taskURL)
+        } catch {
+            // Fail OPEN, for BOTH decode and I/O failures — unlike the reconcile scan
+            // there is nothing to protect by failing closed. Skipping leaves the entry
+            // untouched, so the next open retries it.
+            print("[NTMSRepository] WARNING: task \(entry.id) task.json unreadable — "
+                + "skipping the generated-placeholder chat-mode heal: \(error)")
+            return false
+        }
+
+        guard task.isChatMode,
+              let resolved = TeamResolution.resolveTeamID(
+                  task: task,
+                  teamProvider: { teamsByID[$0] },
+                  activeTeam: effectiveActiveTeam
+              ),
+              placeholderIDs.contains(resolved)
+        else {
+            // The read was PAID and the verdict is "not a candidate" — converge
+            // the row so this task decides from the index on every later open
+            // instead of re-paying the read forever (an `.unknown` legacy row
+            // gains the mirrored fields here; a stale `.decidedCandidate` row
+            // gains the facts that cleared it). Same expression `updateTaskOnly`
+            // uses, so the surfaces can't drift.
+            let refreshed = Self.refreshedSummary(for: task, preservingFrom: tasksIndex.tasks[index])
+            guard tasksIndex.tasks[index] != refreshed else { return false }
+            tasksIndex.tasks[index] = refreshed
+            return true
+        }
+
+        var healed = task
+        healed.setStoredChatMode(false)
+        do {
+            try store.write(healed, to: taskURL)
+        } catch {
+            // Do NOT touch the index when the blob write failed — the two must never
+            // disagree about which surface has been healed.
+            print("[NTMSRepository] WARNING: could not rewrite task \(entry.id) task.json "
+                + "for the generated-placeholder chat-mode heal: \(error)")
+            return false
+        }
+        // The same expression `updateTaskOnly` uses, so the two can't drift —
+        // except the supervisor field on a raw-read split task (see the
+        // convergence branch above for why `false` must not be recomputed).
+        tasksIndex.tasks[index] = Self.refreshedSummary(for: healed, preservingFrom: tasksIndex.tasks[index])
+        return true
+    }
+
+    private static func refreshedSummary(
+        for task: NTMSTask, preservingFrom existing: TaskSummary
+    ) -> TaskSummary {
+        var refreshed = task.toSummary()
+        if !task.streamsHydrated {
+            // Raw read of a split task: its stream arrays are empty on
+            // disk, so the recomputed supervisor-wait facts would be a
+            // false NEGATIVE — and writing `false`/`0` over a true row
+            // wipes persisted seen-state (#91). Keep the row's answers.
+            //
+            // Which fields those are lives on `preserveSupervisorWaitFacts`, not
+            // spelled out at each of the two seams: the flag and the count are one
+            // fact in two shapes, and a seam that patched one would leave a row
+            // claiming "waiting" beside a count of zero.
+            //
+            // The list is per FIELD, not per row: `hasRolesAwaitingAcceptance`
+            // is deliberately absent because it reads `run.roleStatuses` and
+            // `step.effectiveRoleID`, which the split does not strip (it takes
+            // only the four per-step stream arrays), so it recomputes faithfully
+            // here. That is a property of what `splittingStreams` strips and can
+            // change, so it is pinned rather than trusted.
+            refreshed.preserveSupervisorWaitFacts(from: existing)
+        }
+        return refreshed
     }
 }

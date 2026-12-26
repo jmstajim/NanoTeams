@@ -138,9 +138,9 @@ final class MeetingMessageItemEquatableTests: XCTestCase {
     /// This is the regression test for that.
     func testNotEqual_whenToolSummaryIsErrorFlips() async {
         let okSummary = [Self.toolSummary(isError: false)]
-        let errSummary = [Self.toolSummary(isError: true)]
+        let errorSummary = [Self.toolSummary(isError: true)]
         let a = Self.makeView(message: Self.defaultMessage(toolSummaries: okSummary))
-        let b = Self.makeView(message: Self.defaultMessage(toolSummaries: errSummary))
+        let b = Self.makeView(message: Self.defaultMessage(toolSummaries: errorSummary))
         XCTAssertNotEqual(a, b, "isError flip with same count must invalidate equality.")
     }
 

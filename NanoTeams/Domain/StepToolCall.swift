@@ -129,25 +129,23 @@ nonisolated struct StepToolCall: Codable, Identifiable, Hashable {
     /// True while a vision analysis is in progress (interim placeholder result).
     /// Matches the structured `"status":"analyzing"` marker set by `VisionHandlers.swift`.
     var isAnalyzing: Bool {
-        name == ToolNames.analyzeImage
-            && resultJSON?.contains("\"status\":\"analyzing\"") == true
-            && isError != true
+        matchesNonErrorResult(tool: ToolNames.analyzeImage, marker: "\"status\":\"analyzing\"")
     }
 
     /// True while a team generation is in progress (interim placeholder result).
     /// Matches the structured `"status":"generating"` marker set at generation start.
     var isGeneratingTeam: Bool {
-        name == ToolNames.createTeam
-            && resultJSON?.contains("\"status\":\"generating\"") == true
-            && isError != true
+        matchesNonErrorResult(tool: ToolNames.createTeam, marker: "\"status\":\"generating\"")
     }
 
     /// True when this `search` call requested exploratory mode but it was downgraded
     /// to plain search because the user has `exploratorySearchEnabled = false`.
     /// Matches the `"exploratory_disabled":true` flag set by `ExploratorySearchEnvelope.make`.
     var isExploratorySearchDisabled: Bool {
-        name == ToolNames.search
-            && resultJSON?.contains("\"exploratory_disabled\":true") == true
-            && isError != true
+        matchesNonErrorResult(tool: ToolNames.search, marker: "\"exploratory_disabled\":true")
+    }
+
+    private func matchesNonErrorResult(tool toolName: String, marker: String) -> Bool {
+        name == toolName && resultJSON?.contains(marker) == true && isError != true
     }
 }

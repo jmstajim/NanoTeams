@@ -366,3 +366,15 @@ nonisolated struct TeamsFile: Codable, Hashable {
         self.teams = try c.decodeIfPresent([Team].self, forKey: .teams) ?? []
     }
 }
+
+// MARK: - Beta Features
+
+/// Settings tabs that reach outside this app and stand behind an acknowledgement gate
+/// (`StoreConfiguration.acknowledgedBetaFeatures`). Lives in `Domain/` so `StoreConfiguration`
+/// does not depend on `Views/Settings/BetaGate.swift`.
+nonisolated enum BetaFeature: String, CaseIterable, Sendable {
+    /// Stored in `acknowledgedBetaFeatures` under the tab's pre-2026-11-08 name: a new
+    /// spelling would put the gate back up in front of everyone who has already accepted it.
+    case externalAgents = "agentAccess"
+    case mcpServers = "mcpServers"
+}

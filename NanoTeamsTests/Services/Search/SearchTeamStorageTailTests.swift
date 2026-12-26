@@ -30,7 +30,7 @@ nonisolated private final class TailEmbedClient: EmbeddingClient, @unchecked Sen
     var callCount: Int { lock.withLock { _callCount } }
 
     func embed(texts: [String], config: EmbeddingConfig) async throws -> [[Float]] {
-        let (idx, shouldFail, always): (Int, Bool, Error?) = lock.withLock {
+        let (index, shouldFail, always): (Int, Bool, Error?) = lock.withLock {
             let i = _callCount
             _callCount += 1
             let fail = texts.contains { text in failTokens.contains { text.hasSuffix($0) } }
@@ -43,7 +43,7 @@ nonisolated private final class TailEmbedClient: EmbeddingClient, @unchecked Sen
         return texts.enumerated().map { (j, _) -> [Float] in
             var v = [Float](repeating: 0, count: dims)
             v[0] = 1
-            if dims > 1 { v[1] = Float(idx) * 0.1 + Float(j) * 0.01 }
+            if dims > 1 { v[1] = Float(index) * 0.1 + Float(j) * 0.01 }
             return v
         }
     }
@@ -315,11 +315,11 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
 
         let indexFile = internalDir.appendingPathComponent("search_index.json")
         let raw = try Data(contentsOf: indexFile)
-        guard var obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+        guard var object = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             return XCTFail("search_index.json is not a JSON object")
         }
-        obj["version"] = SearchIndex.currentVersion + 99
-        try JSONSerialization.data(withJSONObject: obj).write(to: indexFile)
+        object["version"] = SearchIndex.currentVersion + 99
+        try JSONSerialization.data(withJSONObject: object).write(to: indexFile)
 
         // Fresh actor so the in-memory cache can't mask the disk read.
         let reopened = makeSearchIndexService()
@@ -382,19 +382,19 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
     func testVectorLoad_metaVersionDrift_fallsBackToMissing() async throws {
         let client = TailEmbedClient()
         let service = makeVectorService(client: client)
-        let cfg = makeTailEmbeddingConfig()
+        let config = makeTailEmbeddingConfig()
         await service.rebuildIfNeeded(
             searchIndex: makeTailSearchIndex(tokens: ["alpha", "beta"]),
-            config: cfg, force: false
+            config: config, force: false
         )
         XCTAssertTrue(fm.fileExists(atPath: vectorMetaURL.path))
 
         let raw = try Data(contentsOf: vectorMetaURL)
-        guard var obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+        guard var object = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             return XCTFail("vocab_vectors.meta.json is not a JSON object")
         }
-        obj["version"] = VocabVectorIndex.Meta.currentVersion + 42
-        try JSONSerialization.data(withJSONObject: obj).write(to: vectorMetaURL)
+        object["version"] = VocabVectorIndex.Meta.currentVersion + 42
+        try JSONSerialization.data(withJSONObject: object).write(to: vectorMetaURL)
 
         let reopened = makeVectorService(client: TailEmbedClient())
         await reopened.load()
@@ -772,8 +772,8 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
                 current: nil, config: makeTailEmbeddingConfig(batchSize: 1), force: false
             )
             XCTFail("A terminal EmbeddingClientError must propagate out of build()")
-        } catch let err as EmbeddingClientError {
-            XCTAssertEqual(err, .modelNotLoaded("nomic"))
+        } catch let error as EmbeddingClientError {
+            XCTAssertEqual(error, .modelNotLoaded("nomic"))
         } catch {
             XCTFail("Wrong error type: \(error)")
         }
@@ -814,16 +814,16 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
             client: client, batchRetries: 0, retryBackoffSeconds: [0]
         )
         let index = makeTailSearchIndex(tokens: ["alpha", "beta"])
-        let cfg = makeTailEmbeddingConfig(batchSize: 1)
+        let config = makeTailEmbeddingConfig(batchSize: 1)
 
         let first = try await builder.build(
-            searchIndex: index, current: nil, config: cfg, force: false
+            searchIndex: index, current: nil, config: config, force: false
         )
         XCTAssertEqual(first.index.meta.failedTokens, ["beta"])
 
         client.failTokens = []
         let second = try await builder.build(
-            searchIndex: index, current: first.index, config: cfg, force: false
+            searchIndex: index, current: first.index, config: config, force: false
         )
 
         XCTAssertTrue(second.index.meta.tokenMap.keys.contains("beta"),
@@ -842,11 +842,11 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
         let builder = VocabVectorIndexBuilder(
             client: client, batchRetries: 0, retryBackoffSeconds: [0]
         )
-        let cfg = makeTailEmbeddingConfig(batchSize: 1)
+        let config = makeTailEmbeddingConfig(batchSize: 1)
 
         let first = try await builder.build(
             searchIndex: makeTailSearchIndex(tokens: ["alpha", "beta", "ghost"]),
-            current: nil, config: cfg, force: false
+            current: nil, config: config, force: false
         )
         XCTAssertEqual(first.index.meta.failedTokens, ["ghost"])
         XCTAssertEqual(Set(first.index.meta.tokenMap.keys), ["alpha", "beta"])
@@ -857,7 +857,7 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
         // `staleFailedCount` is the ONLY reason left to persist.
         let second = try await builder.build(
             searchIndex: makeTailSearchIndex(tokens: ["alpha", "beta"]),
-            current: first.index, config: cfg, force: false
+            current: first.index, config: config, force: false
         )
 
         XCTAssertTrue(second.needsPersist,
@@ -877,15 +877,15 @@ final class SearchTeamStorageSearchTailTests: XCTestCase {
             client: client, batchRetries: 0, retryBackoffSeconds: [0]
         )
         let index = makeTailSearchIndex(tokens: ["alpha", "beta"])
-        let cfg = makeTailEmbeddingConfig(batchSize: 2)
+        let config = makeTailEmbeddingConfig(batchSize: 2)
 
         let first = try await builder.build(
-            searchIndex: index, current: nil, config: cfg, force: false
+            searchIndex: index, current: nil, config: config, force: false
         )
         let callsAfterFirst = client.callCount
 
         let second = try await builder.build(
-            searchIndex: index, current: first.index, config: cfg, force: false
+            searchIndex: index, current: first.index, config: config, force: false
         )
 
         XCTAssertFalse(second.needsPersist)
@@ -1881,11 +1881,11 @@ final class SearchTeamStorageTeamTailTests: XCTestCase {
             id: "a", name: "A", icon: "doc", mimeType: "text/markdown", description: ""
         )
         let data = try TeamImportExportService.exportArtifact(artifact)
-        guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return XCTFail("artifact export is not a JSON object")
         }
-        obj["version"] = 99
-        let bumped = try JSONSerialization.data(withJSONObject: obj)
+        object["version"] = 99
+        let bumped = try JSONSerialization.data(withJSONObject: object)
 
         var team = makeTailTeam(roles: [])
         XCTAssertThrowsError(
@@ -2386,13 +2386,13 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
         state.activeTeamID = NTMSID.from(name: "a team that no longer exists")
         try store.write(state, to: paths.workFolderJSON)
 
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
+        let context = try sut.openOrCreateWorkFolder(at: root)
 
         let repaired = try store.read(WorkFolderState.self, from: paths.workFolderJSON)
         let teams = try store.read(TeamsFile.self, from: paths.teamsJSON)
         XCTAssertEqual(repaired.activeTeamID, teams.teams.first?.id,
                        "A dangling id must be repaired, not left to dangle.")
-        XCTAssertNotNil(ctx.projection.activeTeam)
+        XCTAssertNotNil(context.projection.activeTeam)
     }
 
     /// Orphan `.tmp` files are leftovers from an interrupted atomic write. They
@@ -2663,7 +2663,7 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
     /// EVERY team in the folder — permanently, since nothing auto-recovers an
     /// individual task file.
     func testScanRunningTeamRoles_undecodableTaskJSON_failsOpenAndKeepsScanning() throws {
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
+        let context = try sut.openOrCreateWorkFolder(at: root)
         let broken = try sut.createTask(at: root, title: "Broken", supervisorTask: "b")
         try Data("{\"id\": \"not an int\"}".utf8).write(
             to: paths.taskJSON(taskID: broken.taskID)
@@ -2672,8 +2672,8 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
         let index = try AtomicJSONStore().read(TasksIndex.self, from: paths.tasksIndexJSON)
         let result = sut.scanRunningTeamRoles(
             tasksIndex: index,
-            teams: ctx.projection.teams,
-            activeTeamID: ctx.projection.activeTeamID,
+            teams: context.projection.teams,
+            activeTeamID: context.projection.activeTeamID,
             paths: paths
         )
 
@@ -2687,15 +2687,15 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
     /// An index entry whose file is gone is simply skipped; nothing about a
     /// missing file says a role is live.
     func testScanRunningTeamRoles_missingTaskFile_isSkipped() throws {
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
+        let context = try sut.openOrCreateWorkFolder(at: root)
         let created = try sut.createTask(at: root, title: "Gone", supervisorTask: "g")
         try fm.removeItem(at: paths.taskJSON(taskID: created.taskID))
 
         let index = try AtomicJSONStore().read(TasksIndex.self, from: paths.tasksIndexJSON)
         let result = sut.scanRunningTeamRoles(
             tasksIndex: index,
-            teams: ctx.projection.teams,
-            activeTeamID: ctx.projection.activeTeamID,
+            teams: context.projection.teams,
+            activeTeamID: context.projection.activeTeamID,
             paths: paths
         )
 
@@ -2708,8 +2708,8 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
     /// The happy path: a genuinely live role is attributed to its team with
     /// enough detail for the deferral banner.
     func testScanRunningTeamRoles_liveRole_isAttributedToItsTeam() throws {
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
-        let teamID = try XCTUnwrap(ctx.projection.activeTeam?.id)
+        let context = try sut.openOrCreateWorkFolder(at: root)
+        let teamID = try XCTUnwrap(context.projection.activeTeam?.id)
         let created = try sut.createTask(at: root, title: "Live", supervisorTask: "l")
 
         var task = try sut.loadTask(at: root, taskID: created.taskID)
@@ -2725,8 +2725,8 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
         let index = try AtomicJSONStore().read(TasksIndex.self, from: paths.tasksIndexJSON)
         let result = sut.scanRunningTeamRoles(
             tasksIndex: index,
-            teams: ctx.projection.teams,
-            activeTeamID: ctx.projection.activeTeamID,
+            teams: context.projection.teams,
+            activeTeamID: context.projection.activeTeamID,
             paths: paths
         )
 
@@ -2743,14 +2743,14 @@ final class SearchTeamStorageStorageTailTests: XCTestCase {
     /// An idle folder must pin nothing, or the very first open would defer every
     /// team's bundled content for no reason.
     func testScanRunningTeamRoles_idleFolder_isCleanAndEmpty() throws {
-        let ctx = try sut.openOrCreateWorkFolder(at: root)
+        let context = try sut.openOrCreateWorkFolder(at: root)
         _ = try sut.createTask(at: root, title: "Idle", supervisorTask: "i")
 
         let index = try AtomicJSONStore().read(TasksIndex.self, from: paths.tasksIndexJSON)
         let result = sut.scanRunningTeamRoles(
             tasksIndex: index,
-            teams: ctx.projection.teams,
-            activeTeamID: ctx.projection.activeTeamID,
+            teams: context.projection.teams,
+            activeTeamID: context.projection.activeTeamID,
             paths: paths
         )
 

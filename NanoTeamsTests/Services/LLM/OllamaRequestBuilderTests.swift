@@ -231,7 +231,7 @@ final class OllamaRequestBuilderTests: XCTestCase {
         let request = OllamaClient.buildRequest(
             config: config, messages: [ChatMessage(role: .user, content: "hi")], tools: [])
 
-        XCTAssertEqual(request.options?.numPredict, 512)
+        XCTAssertEqual(request.options?.maxOutputTokens, 512)
         let json = String(
             data: try JSONCoderFactory.makeWireEncoder().encode(request), encoding: .utf8)!
         XCTAssertTrue(json.contains(#""num_predict":512"#), json)
@@ -249,7 +249,7 @@ final class OllamaRequestBuilderTests: XCTestCase {
             config: config, messages: [ChatMessage(role: .user, content: "hi")], tools: [])
 
         XCTAssertEqual(request.options?.temperature, 0)
-        XCTAssertEqual(request.options?.numPredict, 128)
+        XCTAssertEqual(request.options?.maxOutputTokens, 128)
     }
 
     /// A configured keep-alive MUST reach the wire, on every request — Ollama restarts the

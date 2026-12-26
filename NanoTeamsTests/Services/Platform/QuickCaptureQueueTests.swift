@@ -24,7 +24,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
     /// Force-unwrap helper — the failable init only fails on empty payload, which
     /// these tests never produce.
-    private func msg(
+    private func message(
         _ text: String,
         target: String? = nil,
         id: UUID = UUID()
@@ -68,8 +68,8 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testQueuedChatMessage_id_uniquePerInstance() {
-        let a = msg("same text")
-        let b = msg("same text")
+        let a = message("same text")
+        let b = message("same text")
         XCTAssertNotEqual(a.id, b.id, "Each instance must have a distinct UUID")
         XCTAssertNotEqual(a, b,
                           "Structural equality includes id — two equal-content messages with different ids are NOT equal")
@@ -95,17 +95,17 @@ final class QuickCaptureQueueTests: XCTestCase {
     // MARK: - Multi-message FIFO storage
 
     func testAppend_storesInFIFOOrder() {
-        sut.appendQueuedMessage(msg("first"), for: 1)
-        sut.appendQueuedMessage(msg("second"), for: 1)
-        sut.appendQueuedMessage(msg("third"), for: 1)
+        sut.appendQueuedMessage(message("first"), for: 1)
+        sut.appendQueuedMessage(message("second"), for: 1)
+        sut.appendQueuedMessage(message("third"), for: 1)
 
         XCTAssertEqual(sut.queuedMessages(for: 1).map(\.text), ["first", "second", "third"])
         XCTAssertTrue(sut.hasQueuedMessage(for: 1))
     }
 
     func testAppend_differentTaskIDsIsolated() {
-        sut.appendQueuedMessage(msg("A"), for: 1)
-        sut.appendQueuedMessage(msg("B"), for: 2)
+        sut.appendQueuedMessage(message("A"), for: 1)
+        sut.appendQueuedMessage(message("B"), for: 2)
 
         XCTAssertEqual(sut.queuedMessages(for: 1).map(\.text), ["A"])
         XCTAssertEqual(sut.queuedMessages(for: 2).map(\.text), ["B"])
@@ -113,9 +113,9 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testPopFirst_matchingTargetRole() {
-        sut.appendQueuedMessage(msg("for PM", target: "pm-id"), for: 1)
-        sut.appendQueuedMessage(msg("for anyone"), for: 1)
-        sut.appendQueuedMessage(msg("for TL", target: "tl-id"), for: 1)
+        sut.appendQueuedMessage(message("for PM", target: "pm-id"), for: 1)
+        sut.appendQueuedMessage(message("for anyone"), for: 1)
+        sut.appendQueuedMessage(message("for TL", target: "tl-id"), for: 1)
 
         let popped = sut.popFirstQueuedMessage(for: 1) { $0.targetRoleID == "tl-id" }
 
@@ -125,16 +125,16 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testPopFirst_returnsNilWhenNoMatch() {
-        sut.appendQueuedMessage(msg("for PM", target: "pm-id"), for: 1)
+        sut.appendQueuedMessage(message("for PM", target: "pm-id"), for: 1)
         let popped = sut.popFirstQueuedMessage(for: 1) { $0.targetRoleID == "missing" }
         XCTAssertNil(popped)
         XCTAssertEqual(sut.queuedMessages(for: 1).count, 1, "Queue unchanged on no-match")
     }
 
     func testPopFirst_matchesByStableID() {
-        let a = msg("a")
-        let b = msg("b")
-        let c = msg("c")
+        let a = message("a")
+        let b = message("b")
+        let c = message("c")
         sut.appendQueuedMessage(a, for: 1)
         sut.appendQueuedMessage(b, for: 1)
         sut.appendQueuedMessage(c, for: 1)
@@ -152,8 +152,8 @@ final class QuickCaptureQueueTests: XCTestCase {
     /// RED: assign the emptied queue back (`queuedChatMessages[taskID] = queue`) unconditionally
     /// → the id stays in `taskIDsWithQueuedMessages` with nothing to deliver.
     func testPopFirst_lastMessage_dropsTheTaskEntirely() {
-        sut.appendQueuedMessage(msg("only"), for: 1)
-        sut.appendQueuedMessage(msg("other task"), for: 2)
+        sut.appendQueuedMessage(message("only"), for: 1)
+        sut.appendQueuedMessage(message("other task"), for: 2)
 
         XCTAssertNotNil(sut.popFirstQueuedMessage(for: 1) { _ in true })
 
@@ -163,9 +163,9 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testRemoveAt_removesSingleMessage() {
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
-        sut.appendQueuedMessage(msg("c"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
+        sut.appendQueuedMessage(message("c"), for: 1)
 
         sut.removeQueuedMessage(at: 1, for: 1)
 
@@ -173,13 +173,13 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testRemoveAt_outOfBoundsIsNoOp() {
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         sut.removeQueuedMessage(at: 99, for: 1)
         XCTAssertEqual(sut.queuedMessages(for: 1).count, 1)
     }
 
     func testRemoveAt_lastMessageClearsTaskEntry() {
-        sut.appendQueuedMessage(msg("only"), for: 1)
+        sut.appendQueuedMessage(message("only"), for: 1)
         sut.removeQueuedMessage(at: 0, for: 1)
         XCTAssertFalse(sut.hasQueuedMessage(for: 1))
         XCTAssertTrue(sut.taskIDsWithQueuedMessages.isEmpty)
@@ -196,11 +196,11 @@ final class QuickCaptureQueueTests: XCTestCase {
         // Simulate an arrival-during-await: a message (`newcomer`) has been queued
         // while `consumeQueuedSupervisorMessage` was awaiting persistence. The
         // consumer then fails and re-inserts the popped batch via prepend.
-        let newcomer = msg("arrived during await")
+        let newcomer = message("arrived during await")
         sut.appendQueuedMessage(newcomer, for: 1)
 
-        let batchA = msg("batch A")
-        let batchB = msg("batch B")
+        let batchA = message("batch A")
+        let batchB = message("batch B")
         sut.prependQueuedMessages([batchA, batchB], for: 1)
 
         let result = sut.queuedMessages(for: 1).map(\.text)
@@ -209,12 +209,12 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testPrepend_emptyQueue_createsEntry() {
-        sut.prependQueuedMessages([msg("solo")], for: 5)
+        sut.prependQueuedMessages([message("solo")], for: 5)
         XCTAssertEqual(sut.queuedMessages(for: 5).map(\.text), ["solo"])
     }
 
     func testPrepend_emptyArray_isNoOp() {
-        sut.appendQueuedMessage(msg("existing"), for: 7)
+        sut.appendQueuedMessage(message("existing"), for: 7)
         sut.prependQueuedMessages([], for: 7)
         XCTAssertEqual(sut.queuedMessages(for: 7).count, 1)
         // Also no-op on a nonexistent task id — must not create an empty entry.
@@ -225,9 +225,9 @@ final class QuickCaptureQueueTests: XCTestCase {
     // MARK: - ID-based removal (new API used by the composer's X button)
 
     func testRemoveByID_removesTheTargetedMessage() {
-        let a = msg("a")
-        let b = msg("b")
-        let c = msg("c")
+        let a = message("a")
+        let b = message("b")
+        let c = message("c")
         sut.appendQueuedMessage(a, for: 1)
         sut.appendQueuedMessage(b, for: 1)
         sut.appendQueuedMessage(c, for: 1)
@@ -238,14 +238,14 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testRemoveByID_unknownIDIsNoOp() {
-        sut.appendQueuedMessage(msg("only"), for: 1)
+        sut.appendQueuedMessage(message("only"), for: 1)
         sut.removeQueuedMessage(withID: UUID(), for: 1)
         XCTAssertEqual(sut.queuedMessages(for: 1).count, 1,
                        "Unknown id must not mutate the queue")
     }
 
     func testRemoveByID_lastMessageClearsTaskEntry() {
-        let a = msg("only")
+        let a = message("only")
         sut.appendQueuedMessage(a, for: 1)
         sut.removeQueuedMessage(withID: a.id, for: 1)
         XCTAssertTrue(sut.taskIDsWithQueuedMessages.isEmpty,
@@ -253,9 +253,9 @@ final class QuickCaptureQueueTests: XCTestCase {
     }
 
     func testClearQueuedMessages_wipesTaskQueue() {
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
-        sut.appendQueuedMessage(msg("kept"), for: 2)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
+        sut.appendQueuedMessage(message("kept"), for: 2)
 
         sut.clearQueuedMessages(for: 1)
 
@@ -297,8 +297,8 @@ final class QuickCaptureQueueTests: XCTestCase {
 
     func testController_discardQueuedChatMessage_wipesEntireQueue() async {
         let controller = QuickCaptureController(formState: sut)
-        sut.appendQueuedMessage(msg("a"), for: 42)
-        sut.appendQueuedMessage(msg("b"), for: 42)
+        sut.appendQueuedMessage(message("a"), for: 42)
+        sut.appendQueuedMessage(message("b"), for: 42)
 
         controller.discardQueuedChatMessage(taskID: 42)
 
@@ -311,8 +311,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         let store = TestOrchestrator.make()
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
         store.engineState[1] = .done
 
         controller.tryFlushQueuedMessages()
@@ -333,7 +333,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 7)
+        sut.appendQueuedMessage(message("a"), for: 7)
         store.engineState[7] = .failed
 
         controller.tryFlushQueuedMessages()
@@ -363,7 +363,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("late"), for: taskID)
+        sut.appendQueuedMessage(message("late"), for: taskID)
         store.engineState[taskID] = .failed
 
         controller.tryFlushQueuedMessages()
@@ -384,9 +384,9 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         store.engineState[1] = .failed
-        sut.appendQueuedMessage(msg("b"), for: 2)
+        sut.appendQueuedMessage(message("b"), for: 2)
         store.engineState[2] = .done
 
         controller.tryFlushQueuedMessages()
@@ -405,8 +405,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
         store.engineState[1] = .failed
 
         controller.tryFlushQueuedMessages()
@@ -457,7 +457,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         var resumed: [Int] = []
         controller.startRunForTesting = { started.append($0) }
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -491,7 +491,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -517,7 +517,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("late"), for: taskID)
+        sut.appendQueuedMessage(message("late"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -541,7 +541,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -568,7 +568,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -602,7 +602,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
@@ -629,13 +629,13 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("first"), for: taskID)
+        sut.appendQueuedMessage(message("first"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()
         XCTAssertEqual(started, [taskID])
         controller.clearPendingResumeForQueueFlushForTesting(taskID: taskID)
-        sut.appendQueuedMessage(msg("second"), for: taskID)
+        sut.appendQueuedMessage(message("second"), for: taskID)
 
         controller.tryFlushQueuedMessages()
 
@@ -662,7 +662,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         var resumed: [Int] = []
         controller.startRunForTesting = { started.append($0) }
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
 
         // 1. Failed engine → resume attempt spends the message in the .failed map.
         store.engineState[taskID] = .failed
@@ -700,7 +700,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         let runsBefore = store.loadedTask(taskID)?.runs.count ?? 0
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("late"), for: taskID)
+        sut.appendQueuedMessage(message("late"), for: taskID)
 
         await controller.performStartWake(taskID: taskID, newlyStampedIDs: Set(sut.queuedMessages(for: taskID).map(\.id)))
 
@@ -724,7 +724,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
         let phantomID = 999
-        sut.appendQueuedMessage(msg("hi"), for: phantomID)
+        sut.appendQueuedMessage(message("hi"), for: phantomID)
 
         await controller.performStartWake(taskID: phantomID, newlyStampedIDs: Set(sut.queuedMessages(for: phantomID).map(\.id)))
 
@@ -756,7 +756,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         // Tick 1: stamps the give-up map + dispatches the wake (seam records it).
@@ -794,8 +794,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         let taskID = 42
 
-        let spent = msg("tried on an earlier tick")
-        let fresh = msg("queued since")
+        let spent = message("tried on an earlier tick")
+        let fresh = message("queued since")
         sut.appendQueuedMessage(spent, for: taskID)
         sut.appendQueuedMessage(fresh, for: taskID)
         // An earlier tick already spent `spent`'s one attempt.
@@ -822,7 +822,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
         let taskID = 43
-        let only = msg("the only one")
+        let only = message("the only one")
         sut.appendQueuedMessage(only, for: taskID)
         controller.chatStartAttemptedMessageIDs[taskID] = [only.id]
 
@@ -851,8 +851,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
 
-        let m1 = msg("done wake")
-        let m2 = msg("failed wake")
+        let m1 = message("done wake")
+        let m2 = message("failed wake")
         sut.appendQueuedMessage(m1, for: doneChatID)
         sut.appendQueuedMessage(m2, for: failedChatID)
         store.engineState[doneChatID] = .done
@@ -898,7 +898,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("late"), for: taskID)
+        sut.appendQueuedMessage(message("late"), for: taskID)
 
         await controller.performStartWake(taskID: taskID, newlyStampedIDs: Set(sut.queuedMessages(for: taskID).map(\.id)))
 
@@ -926,7 +926,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var started: [Int] = []
         controller.startRunForTesting = { started.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: taskID)
+        sut.appendQueuedMessage(message("hi"), for: taskID)
         store.engineState[taskID] = .done
 
         controller.tryFlushQueuedMessages()           // tick 1: wake, in-flight set
@@ -1048,7 +1048,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         store.engineState[1] = .failed
 
         // Attempt #1: try to resume.
@@ -1079,7 +1079,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         store.engineState[1] = .failed
 
         // Attempt #1 (direct append) then simulate it completing, still failed.
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         controller.tryFlushQueuedMessages()
         controller.clearPendingResumeForQueueFlushForTesting(taskID: 1)
         resumed.removeAll()
@@ -1105,7 +1105,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         store.engineState[1] = .failed
 
         // Attempt #1.
@@ -1141,7 +1141,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.resumeRunForTesting = { resumed.append($0) }
 
         // Episode 1: a message attempts a resume; simulate it SUCCEEDING (message consumed).
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         store.engineState[1] = .failed
         controller.tryFlushQueuedMessages()
         controller.clearPendingResumeForQueueFlushForTesting(taskID: 1)
@@ -1152,7 +1152,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         // Episode 2: the task re-fails; a brand-new message arrives via a DIRECT append.
         resumed.removeAll()
         store.engineState[1] = .failed
-        sut.appendQueuedMessage(msg("b"), for: 1)  // NOT via queueChatMessage
+        sut.appendQueuedMessage(message("b"), for: 1)  // NOT via queueChatMessage
         controller.tryFlushQueuedMessages()
 
         XCTAssertEqual(resumed, [1],
@@ -1201,7 +1201,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.resumeRunForTesting = { _ in }
 
         // Task 1: a .failed attempt records an entry in the map.
-        sut.appendQueuedMessage(msg("a"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
         store.engineState[1] = .failed
         controller.tryFlushQueuedMessages()
         XCTAssertTrue(controller._testHasFailedResumeAttempted(taskID: 1),
@@ -1209,7 +1209,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
         // Task 1's queue empties (deleted / consumed); task 2 gets an unrelated message.
         sut.clearQueuedMessages(for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 2)
+        sut.appendQueuedMessage(message("b"), for: 2)
         store.engineState[2] = .failed
         controller.tryFlushQueuedMessages()
 
@@ -1221,8 +1221,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         let store = TestOrchestrator.make()
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
         store.engineState[1] = .running
 
         controller.tryFlushQueuedMessages()
@@ -1235,8 +1235,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         let store = TestOrchestrator.make()
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("terminal-a"), for: 1)
-        sut.appendQueuedMessage(msg("kept"), for: 2)
+        sut.appendQueuedMessage(message("terminal-a"), for: 1)
+        sut.appendQueuedMessage(message("kept"), for: 2)
         store.engineState[1] = .done
         store.engineState[2] = .running
 
@@ -1260,7 +1260,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: 1)
+        sut.appendQueuedMessage(message("hi"), for: 1)
         store.engineState[1] = .paused
 
         controller.tryFlushQueuedMessages()
@@ -1281,7 +1281,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("hi"), for: 9)
+        sut.appendQueuedMessage(message("hi"), for: 9)
         // engineState[9] not set → nil
 
         controller.tryFlushQueuedMessages()
@@ -1311,7 +1311,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("late"), for: taskID)
+        sut.appendQueuedMessage(message("late"), for: taskID)
         store.engineState[taskID] = .paused
 
         controller.tryFlushQueuedMessages()
@@ -1337,8 +1337,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         // `defer`-style cleanup, so back-to-back tryFlush calls within the same
         // synchronous turn must collapse to one invocation.
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("a"), for: 1)
-        sut.appendQueuedMessage(msg("b"), for: 1)
+        sut.appendQueuedMessage(message("a"), for: 1)
+        sut.appendQueuedMessage(message("b"), for: 1)
         store.engineState[1] = .paused
 
         controller.tryFlushQueuedMessages()
@@ -1407,7 +1407,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         guard let taskID = await store.createTask(title: "t", supervisorTask: "g") else {
             return XCTFail("Could not create task")
         }
-        sut.appendQueuedMessage(msg("orphan"), for: taskID)
+        sut.appendQueuedMessage(message("orphan"), for: taskID)
 
         await store.removeTask(taskID)
 
@@ -1515,9 +1515,9 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("first"), for: taskID)
-        sut.appendQueuedMessage(msg("second"), for: taskID)
-        sut.appendQueuedMessage(msg("third"), for: taskID)
+        sut.appendQueuedMessage(message("first"), for: taskID)
+        sut.appendQueuedMessage(message("second"), for: taskID)
+        sut.appendQueuedMessage(message("third"), for: taskID)
         // Simulate the racy ordering: closeTask removed the engine state, but the
         // `closedAt` onChange hasn't fired yet (so handleActiveTaskClosedAtChanged
         // hasn't dropped the queue). Then a wake-up tick comes in.
@@ -1604,8 +1604,8 @@ final class QuickCaptureQueueTests: XCTestCase {
         controller.store = store
         var resumed: [Int] = []
         controller.resumeRunForTesting = { resumed.append($0) }
-        sut.appendQueuedMessage(msg("for paused"), for: 1)
-        sut.appendQueuedMessage(msg("for running"), for: 2)
+        sut.appendQueuedMessage(message("for paused"), for: 1)
+        sut.appendQueuedMessage(message("for running"), for: 2)
         store.engineState[1] = .paused
         store.engineState[2] = .running
 
@@ -1631,7 +1631,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
     func testHandleActiveTaskClosedAtChanged_dropsQueueWhenClosed() async {
         let controller = QuickCaptureController(formState: sut)
-        sut.appendQueuedMessage(msg("a"), for: 10)
+        sut.appendQueuedMessage(message("a"), for: 10)
 
         controller.handleActiveTaskClosedAtChanged(newValue: Date(), taskID: 10)
 
@@ -1640,7 +1640,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
     func testHandleActiveTaskClosedAtChanged_ignoresNilTransition() async {
         let controller = QuickCaptureController(formState: sut)
-        sut.appendQueuedMessage(msg("a"), for: 10)
+        sut.appendQueuedMessage(message("a"), for: 10)
 
         // closedAt going non-nil→nil (e.g. task re-opened) must NOT drop the queue
         controller.handleActiveTaskClosedAtChanged(newValue: nil, taskID: 10)
@@ -1651,7 +1651,7 @@ final class QuickCaptureQueueTests: XCTestCase {
 
     func testHandleActiveTaskClosedAtChanged_ignoresNilTaskID() async {
         let controller = QuickCaptureController(formState: sut)
-        sut.appendQueuedMessage(msg("a"), for: 10)
+        sut.appendQueuedMessage(message("a"), for: 10)
 
         // Defensive: MainLayoutView may fire onChange with no active task — no-op.
         controller.handleActiveTaskClosedAtChanged(newValue: Date(), taskID: nil)
@@ -1772,7 +1772,7 @@ final class QuickCaptureQueueTests: XCTestCase {
         let store = TestOrchestrator.make()
         let controller = QuickCaptureController(formState: sut)
         controller.store = store
-        sut.appendQueuedMessage(msg("drop-me"), for: 1)
+        sut.appendQueuedMessage(message("drop-me"), for: 1)
         store.engineState[1] = .done
 
         controller.handleEngineStateChanged()

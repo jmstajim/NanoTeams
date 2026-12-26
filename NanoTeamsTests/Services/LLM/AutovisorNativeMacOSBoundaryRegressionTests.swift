@@ -154,12 +154,12 @@ final class AutovisorNativeMacOSBoundaryRegressionTests: XCTestCase {
         XCTAssertTrue(captured.tools.contains { $0.name == ToolNames.macOSCalendar },
                       "precondition: interactive resume unlocks .ask macos_calendar in tools[]")
 
-        let openAIReq = OpenAIChatWire.buildRequest(
+        let openAIRequest = OpenAIChatWire.buildRequest(
             config: LLMConfig(provider: .lmStudio, modelName: "test-model", toolCallingMode: .native),
             messages: captured.messages,
             tools: captured.tools,
             mode: .native)
-        let openAISystem = openAIReq.messages.first?.content
+        let openAISystem = openAIRequest.messages.first?.content
         let openAISystemText: String = {
             if case .text(let s) = openAISystem { return s }
             return ""
@@ -168,12 +168,12 @@ final class AutovisorNativeMacOSBoundaryRegressionTests: XCTestCase {
             openAISystemText.contains(macOSBoundaryNeedle),
             "OpenAIChatWire (.native) must carry macOSResultBoundary when interactive resume unlocks macos_calendar")
 
-        let ollamaReq = OllamaClient.buildRequest(
+        let ollamaRequest = OllamaClient.buildRequest(
             config: LLMConfig(provider: .ollama, modelName: "test-model", toolCallingMode: .native),
             messages: captured.messages,
             tools: captured.tools)
         XCTAssertTrue(
-            (ollamaReq.messages.first?.content ?? "").contains(macOSBoundaryNeedle),
+            (ollamaRequest.messages.first?.content ?? "").contains(macOSBoundaryNeedle),
             "OllamaClient (.native) must carry macOSResultBoundary when interactive resume unlocks macos_calendar")
     }
 
@@ -223,7 +223,7 @@ final class AutovisorNativeMacOSBoundaryRegressionTests: XCTestCase {
                     runs: [Run(id: 0, steps: [step], teamID: team.id)],
                     preferredTeamID: team.id)
                 let tools = service.toolSchemas(for: .autovisor, team: team, humanPresent: true)
-                let ctx = PromptBuilder.Context(
+                let context = PromptBuilder.Context(
                     task: task,
                     step: step,
                     stepIndex: 0,
@@ -236,7 +236,7 @@ final class AutovisorNativeMacOSBoundaryRegressionTests: XCTestCase {
                     toolCallingMode: .promptTaught,
                     autovisorCurrentDate: fixedDate,
                     autovisorTimeZone: tz)
-                let messages = PromptBuilder.buildChatMessages(context: ctx, tools: tools)
+                let messages = PromptBuilder.buildChatMessages(context: context, tools: tools)
                 let system = try XCTUnwrap(messages.first?.content)
                 let userTurn = try XCTUnwrap(messages.dropFirst().first?.content)
 
@@ -250,13 +250,13 @@ final class AutovisorNativeMacOSBoundaryRegressionTests: XCTestCase {
                 XCTAssertFalse(system.contains("### Personal memory"))
 
                 // No orphan `## ` headers (a `## ` header followed immediately by another `## ` header or EOF).
-                for idx in lines.indices where lines[idx].hasPrefix("## ") && !lines[idx].hasPrefix("### ") {
-                    let rest = lines[(idx + 1)...].drop { $0.isEmpty }
+                for index in lines.indices where lines[index].hasPrefix("## ") && !lines[index].hasPrefix("### ") {
+                    let rest = lines[(index + 1)...].drop { $0.isEmpty }
                     let nextNonEmpty = rest.first
-                    XCTAssertNotNil(nextNonEmpty, "trailing orphan H2: \(lines[idx])")
+                    XCTAssertNotNil(nextNonEmpty, "trailing orphan H2: \(lines[index])")
                     if let next = nextNonEmpty {
                         XCTAssertFalse(next.hasPrefix("## ") && !next.hasPrefix("### "),
-                                       "orphan H2 \(lines[idx]) before \(next)")
+                                       "orphan H2 \(lines[index]) before \(next)")
                     }
                 }
 

@@ -407,7 +407,7 @@ final class ToolCallLogRecordTests: XCTestCase {
                 isError: false, signal: .exploratorySearch(okPayload)),
             toolCallID: UUID(), stepID: "swe", taskID: task.id, conversationMessages: &convo)
 
-        let errPayload = try ExploratorySearchPayload(
+        let errorPayload = try ExploratorySearchPayload(
             query: "x", mode: .substring, paths: ["/etc/passwd"], fileGlob: nil,
             contextBefore: 0, contextAfter: 0, maxResults: 10)
         await service.appendExploratorySearchResult(
@@ -415,7 +415,7 @@ final class ToolCallLogRecordTests: XCTestCase {
                 providerID: "c2", toolName: ToolNames.search,
                 argumentsJSON: #"{"query":"x","paths":["/etc/passwd"],"exploratory":true}"#,
                 outputJSON: #"{"ok":true,"data":{"status":"exploring"}}"#,
-                isError: false, signal: .exploratorySearch(errPayload)),
+                isError: false, signal: .exploratorySearch(errorPayload)),
             toolCallID: UUID(), stepID: "swe", taskID: task.id, conversationMessages: &convo)
 
         let resolvedLogURL = paths.toolCallsJSONL(taskID: 7, runID: 2)

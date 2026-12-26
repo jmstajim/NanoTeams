@@ -82,18 +82,18 @@ final class AutovisorActionTests: XCTestCase {
         XCTAssertEqual(try? ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: 90).get(), .setTimeout(seconds: 90))
         XCTAssertEqual(try? ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: 0).get(), .setTimeout(seconds: nil),
                        "0 in timeoutSeconds clears the timeout")
-        guard case .failure(let errNeg) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: -5) else {
+        guard case .failure(let errorNeg) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: -5) else {
             return XCTFail("negative timeoutSeconds must fail")
         }
-        XCTAssertTrue(errNeg.message.contains(">= 0"))
-        guard case .failure(let errRaw) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: "600s") else {
+        XCTAssertTrue(errorNeg.message.contains(">= 0"))
+        guard case .failure(let errorRaw) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: "600s") else {
             return XCTFail("unparseable rawTimeout must fail")
         }
-        XCTAssertTrue(errRaw.message.contains("600s"))
-        guard case .failure(let errAction) = ControlVerb.parse(action: "pause", arg: nil, timeoutSeconds: nil, rawTimeout: "600s") else {
+        XCTAssertTrue(errorRaw.message.contains("600s"))
+        guard case .failure(let errorAction) = ControlVerb.parse(action: "pause", arg: nil, timeoutSeconds: nil, rawTimeout: "600s") else {
             return XCTFail("rawTimeout on non-set_timeout action must fail")
         }
-        XCTAssertTrue(errAction.message.contains("timeout_seconds applies only with action: \"set_timeout\"."))
+        XCTAssertTrue(errorAction.message.contains("timeout_seconds applies only with action: \"set_timeout\"."))
     }
 
     /// Every `set_timeout` refusal `parse` writes is the registry row's text, byte for byte — one
@@ -122,22 +122,22 @@ final class AutovisorActionTests: XCTestCase {
 
     func testControlVerb_parse_externalMCP_strictTypingAndArgRejection() {
         // 1. Rejection of stray `arg` on .externalMCP
-        guard case .failure(let errArg) = ControlVerb.parse(action: "set_timeout", arg: "90", surface: .externalMCP) else {
+        guard case .failure(let errorArg) = ControlVerb.parse(action: "set_timeout", arg: "90", surface: .externalMCP) else {
             return XCTFail("set_timeout with `arg` on .externalMCP must be rejected")
         }
-        XCTAssertTrue(errArg.message.contains("`arg` applies only with `action: \"rename\"`"), errArg.message)
+        XCTAssertTrue(errorArg.message.contains("`arg` applies only with `action: \"rename\"`"), errorArg.message)
 
         // 2. Rejection of missing timeout_seconds on .externalMCP
-        guard case .failure(let errMissing) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: nil, surface: .externalMCP) else {
+        guard case .failure(let errorMissing) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: nil, surface: .externalMCP) else {
             return XCTFail("set_timeout with missing timeout_seconds on .externalMCP must be rejected")
         }
-        XCTAssertTrue(errMissing.message.contains("set_timeout requires integer `timeout_seconds` (0 to clear)."), errMissing.message)
+        XCTAssertTrue(errorMissing.message.contains("set_timeout requires integer `timeout_seconds` (0 to clear)."), errorMissing.message)
 
         // 3. Rejection of non-integer/fractional floats on .externalMCP
-        guard case .failure(let errFloat) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: 600.5, surface: .externalMCP) else {
+        guard case .failure(let errorFloat) = ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: nil, rawTimeout: 600.5, surface: .externalMCP) else {
             return XCTFail("set_timeout with float on .externalMCP must be rejected")
         }
-        XCTAssertTrue(errFloat.message.contains("set_timeout accepts integer `timeout_seconds` (0 to clear)"), errFloat.message)
+        XCTAssertTrue(errorFloat.message.contains("set_timeout accepts integer `timeout_seconds` (0 to clear)"), errorFloat.message)
 
         // 4. Valid positive integer
         XCTAssertEqual(try? ControlVerb.parse(action: "set_timeout", arg: nil, timeoutSeconds: 300, surface: .externalMCP).get(),
@@ -334,17 +334,17 @@ final class AutovisorActionTests: XCTestCase {
                 for ready in [false, true] {
                     guard let a = adviceValue(status, chat: chat, ready: ready) else { continue }
                     checked += 1
-                    let ctx = "\(status) chat=\(chat) ready=\(ready)"
+                    let context = "\(status) chat=\(chat) ready=\(ready)"
                     let cmd = a.next.suggested_cmd
-                    XCTAssertNotNil(cmd, "\(ctx): next hint names no command")
+                    XCTAssertNotNil(cmd, "\(context): next hint names no command")
                     // Through the house lint, not a hand-written list — same reason the
                     // prose pin above uses it: a tool renamed tomorrow is covered today.
                     XCTAssertTrue(
                         AutovisorGoalLint.scanStrict(cmd ?? "").isEmpty,
-                        "\(ctx): next hint names '\(cmd ?? "")', which the manager's schema does not carry")
+                        "\(context): next hint names '\(cmd ?? "")', which the manager's schema does not carry")
                     XCTAssertEqual(a.next.suggested_args?["task_id"], .int(7),
-                                   "\(ctx): the hint must carry the task it applies to")
-                    XCTAssertFalse(a.next.reason?.isEmpty ?? true, "\(ctx): hint has no reason")
+                                   "\(context): the hint must carry the task it applies to")
+                    XCTAssertFalse(a.next.reason?.isEmpty ?? true, "\(context): hint has no reason")
                 }
             }
         }

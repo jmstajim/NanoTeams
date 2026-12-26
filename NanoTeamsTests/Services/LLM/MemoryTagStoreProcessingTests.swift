@@ -154,8 +154,8 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
         XCTAssertEqual(firstTag, "<§B1§>")
         XCTAssertEqual(secondTag, "<§B2§>")
         for content in [first, second] {
-            let obj = try jsonObject(content)
-            let summary = try XCTUnwrap(obj["summary"] as? String)
+            let object = try jsonObject(content)
+            let summary = try XCTUnwrap(object["summary"] as? String)
             XCTAssertTrue(summary.contains("[E] cannot find 'foo' in scope"), summary)
         }
     }
@@ -516,9 +516,9 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
                                 outputJSON: body, isError: false)))
 
         XCTAssertFalse(content.contains("\\\""), "no escape pairs — the body is nested, not stringified: \(content)")
-        let obj = try jsonObject(content)
-        XCTAssertEqual(obj["tag"] as? String, tag)
-        let nested = try XCTUnwrap(obj["content"] as? [String: Any],
+        let object = try jsonObject(content)
+        XCTAssertEqual(object["tag"] as? String, tag)
+        let nested = try XCTUnwrap(object["content"] as? [String: Any],
                                    "a valid-JSON body must arrive as a nested object")
         let data = try XCTUnwrap(nested["data"] as? [String: Any])
         XCTAssertEqual(data["branch"] as? String, "feature/a-b")
@@ -532,8 +532,8 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
             ToolExecutionResult(toolName: ToolNames.gitDiff, argumentsJSON: "{}",
                                 outputJSON: body, isError: false)))
 
-        let obj = try jsonObject(content)
-        XCTAssertEqual(obj["content"] as? String, body, "a non-JSON body must round-trip verbatim as a string")
+        let object = try jsonObject(content)
+        XCTAssertEqual(object["content"] as? String, body, "a non-JSON body must round-trip verbatim as a string")
     }
 
     // MARK: - File-processing guard arms
@@ -615,9 +615,9 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
             isError: false)
         let (content, _) = try tagged(sut.processToolResult(result))
 
-        let obj = try jsonObject(content)
-        XCTAssertEqual(obj["lines"] as? Int, 0)
-        XCTAssertEqual(obj["status"] as? String, "success")
+        let object = try jsonObject(content)
+        XCTAssertEqual(object["lines"] as? Int, 0)
+        XCTAssertEqual(object["status"] as? String, "success")
     }
 
     /// The 2026-11-30 Splash run (pt1): `"alpha\nbeta\ngamma\n"` answered `"lines":4`, and the
@@ -653,10 +653,10 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
             editResult(path: "src/app/Main.swift")))
 
         XCTAssertFalse(content.contains("\\/"), "edit envelope must keep slashes literal: \(content)")
-        let obj = try jsonObject(content)
-        XCTAssertEqual(obj["tag"] as? String, tag)
-        XCTAssertEqual(obj["path"] as? String, "src/app/Main.swift")
-        XCTAssertEqual(obj["status"] as? String, "success")
+        let object = try jsonObject(content)
+        XCTAssertEqual(object["tag"] as? String, tag)
+        XCTAssertEqual(object["path"] as? String, "src/app/Main.swift")
+        XCTAssertEqual(object["status"] as? String, "success")
     }
 
     // MARK: - JSON helpers
@@ -724,8 +724,8 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
     /// The DIP seam: a caller-supplied processor claims a tool the production
     /// list has never heard of.
     func testProcessToolResult_injectedProcessor_isDispatched() throws {
-        let procs: [any ToolResultProcessor] = [MTSPStubProcessor()]
-        let store = MemoryTagStore(processors: procs)
+        let processors: [any ToolResultProcessor] = [MTSPStubProcessor()]
+        let store = MemoryTagStore(processors: processors)
         let call = ToolExecutionResult(
             toolName: "mtsp_stub_tool", argumentsJSON: "{}", outputJSON: "{}", isError: false)
 
@@ -876,10 +876,10 @@ final class MemoryTagStoreProcessingTests: XCTestCase {
     private func jsonObject(
         _ json: String, file: StaticString = #filePath, line: UInt = #line
     ) throws -> [String: Any] {
-        guard let obj = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+        guard let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             XCTFail("not a JSON object: \(json)", file: file, line: line)
             throw MTSPFailure.unexpectedResult
         }
-        return obj
+        return object
     }
 }

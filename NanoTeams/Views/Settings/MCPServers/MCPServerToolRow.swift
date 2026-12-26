@@ -17,13 +17,13 @@ struct MCPServerToolRowLayout<Badge: View, Name: View, Controls: View>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 badge
                 name
                 controls
             }
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     badge
                     Spacer(minLength: 0)
                     controls
@@ -45,7 +45,7 @@ struct MCPServerToolControls: View {
     let onReview: @MainActor () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             if offersAlwaysAllow {
                 Toggle("Always allow", isOn: Binding(
                     get: { alwaysAllowed },

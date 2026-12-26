@@ -37,13 +37,13 @@ struct ExternalAgentCallDetailBody: View {
     private var content: some View {
         switch phase {
         case .loading:
-            HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.small) {
                 NTMSLoader(.small)
                 Text("Loading…")
                     .font(Typography.termBase)
                     .foregroundStyle(Colors.textSecondary)
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loaded(let call):
             ToolCallDetailBody(
@@ -59,7 +59,7 @@ struct ExternalAgentCallDetailBody: View {
                 message: Self.unavailableMessage,
                 systemImage: "exclamationmark.triangle"
             )
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

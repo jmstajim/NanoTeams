@@ -25,6 +25,34 @@ import Foundation
 /// truncated the ENTIRE file to `[]` on one bad byte.
 nonisolated enum JSONLFileLog {
 
+    /// Value-type binding of one JSONL file, its encoder, file manager, and optional
+    /// directory attributes so append-only loggers compose it instead of duplicating
+    /// those fields and the forwarding `JSONLFileLog.append(...)` call.
+    struct Writer: @unchecked Sendable {
+        let url: URL
+        private let encoder: JSONEncoder
+        private let fileManager: FileManager
+        private let directoryAttributes: [FileAttributeKey: Any]?
+
+        init(
+            url: URL,
+            encoder: JSONEncoder = JSONCoderFactory.makeJSONLEncoder(),
+            fileManager: FileManager = .default,
+            directoryAttributes: [FileAttributeKey: Any]? = nil
+        ) {
+            self.url = url
+            self.encoder = encoder
+            self.fileManager = fileManager
+            self.directoryAttributes = directoryAttributes
+        }
+
+        func append<T: Encodable>(_ record: T) {
+            JSONLFileLog.append(
+                record, to: url, encoder: encoder, fileManager: fileManager,
+                directoryAttributes: directoryAttributes)
+        }
+    }
+
     private static let registryLock = NSLock()
     nonisolated(unsafe) private static var queues: [String: DispatchQueue] = [:]
     /// Paths whose torn tail (if any) has been repaired this process — the
@@ -64,8 +92,8 @@ nonisolated enum JSONLFileLog {
             let start = searchEnd > chunkSize ? searchEnd - chunkSize : 0
             try handle.seek(toOffset: start)
             let data = try handle.read(upToCount: Int(searchEnd - start)) ?? Data()
-            if let idx = data.lastIndex(of: 0x0A) {
-                return start + UInt64(idx) + 1
+            if let index = data.lastIndex(of: 0x0A) {
+                return start + UInt64(index) + 1
             }
             searchEnd = start
         }

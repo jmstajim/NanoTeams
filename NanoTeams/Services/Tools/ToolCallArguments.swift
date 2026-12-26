@@ -102,30 +102,48 @@ nonisolated enum ToolCallArguments {
         } catch {
             return .unreadable(error)
         }
+        let (toolName, routeNotes) = routeToolName(resolved: resolved, args: args, canRoute: canRoute)
+        switch applyVocabularyAndDeclaredText(toolName: toolName, args: args, initialNotes: routeNotes) {
+        case .invalid(let result):
+            return result
+        case .ready(let dispatchedArgs, let notes):
+            return validateAndNormalize(
+                toolName: toolName, dispatchedArgs: dispatchedArgs, notes: notes, schema: schema)
+        }
+    }
 
-        // The two supervisor-ask tools are told apart by their arguments when the name and the
-        // payload disagree — re-resolved BEFORE the type check, or the payload would be checked
-        // against the shape it was misnamed as.
-        var toolName = resolved
-        var notes: [String] = []
+    private static func routeToolName(
+        resolved: String, args: [String: Any], canRoute: (String) -> Bool
+    ) -> (name: String, notes: [String]) {
         if let corrected = SupervisorAskRouting.correctedName(for: resolved, argumentKeys: Set(args.keys)),
            canRoute(corrected) {
-            toolName = corrected
-        } else if Self.shouldRouteReadFileToReadLines(resolved: resolved, args: args),
-                  canRoute(ToolNames.readLines) {
-            toolName = ToolNames.readLines
-            notes.append(Self.routedToReadLinesNote)
+            return (corrected, [])
         }
+        if shouldRouteReadFileToReadLines(resolved: resolved, args: args),
+           canRoute(ToolNames.readLines) {
+            return (ToolNames.readLines, [routedToReadLinesNote])
+        }
+        return (resolved, [])
+    }
 
+    private enum VocabularyOutcome {
+        case ready([String: Any], [String])
+        case invalid(Prepared)
+    }
+
+    private static func applyVocabularyAndDeclaredText(
+        toolName: String, args: [String: Any], initialNotes: [String]
+    ) -> VocabularyOutcome {
         var dispatchedArgs = args
+        var notes = initialNotes
         switch ToolArgumentVocabulary.apply(toolName: toolName, args: args) {
         case .applied(let applied, let appliedNotes)?:
             dispatchedArgs = applied
             notes += appliedNotes
         case .refused(let message)?:
-            return .invalid(toolName: toolName, args: args, message: message)
+            return .invalid(.invalid(toolName: toolName, args: args, message: message))
         case nil:
-            break  // not a built-in tool — an MCP server judges its own arguments
+            break
         }
         if let properties = ToolHandlerRegistry.schema(named: toolName)?.parameters.properties {
             switch ToolArgumentVocabulary.readingDeclaredText(args: dispatchedArgs, properties: properties) {
@@ -133,38 +151,36 @@ nonisolated enum ToolCallArguments {
                 dispatchedArgs = read
                 notes += textNotes
             case .refused(let message):
-                return .invalid(toolName: toolName, args: dispatchedArgs, message: message)
+                return .invalid(.invalid(toolName: toolName, args: dispatchedArgs, message: message))
             }
         }
+        return .ready(dispatchedArgs, notes)
+    }
 
-        // A provided argument the shared coercion cannot honour is answered as the argument
-        // fault it is, instead of reaching the handler as "absent" and running the wrong branch
-        // under a success envelope (`search {"paths": 5}` walked the whole tree, 2026-09-07;
-        // playbook REC.5).
-        if let parameters = schema(toolName)?.parameters {
-            // Bare prose wrapped as `__raw_input__` can only be recovered by a tool declaring at
-            // least one required string parameter; refuse unread prose on zero-required-string tools.
-            if dispatchedArgs[ToolRuntime.rawInputKey] != nil, !Self.hasRequiredStringParameter(parameters) {
-                return .unreadable(ToolRuntimeError.argumentsNotObject)
-            }
-            var argsForTypeCheck = dispatchedArgs
-            // `create_artifact` accepts the `"md"` alias and produces its own custom steering for
-            // unsupported formats (`CreateArtifactFormatValidationTests`), so leave `format` to it.
-            if toolName == ToolNames.createArtifact {
-                argsForTypeCheck.removeValue(forKey: "format")
-            }
-            let violations = argumentTypeViolations(args: argsForTypeCheck, schema: parameters)
-            if !violations.isEmpty {
-                // The violations name the tool's own argument; when the model sent it under
-                // another name, the rename is said too — or the refusal names a key it never wrote.
-                return .invalid(
-                    toolName: toolName, args: dispatchedArgs,
-                    message: ([violations.joined(separator: " ") + " Fix the value, or omit the argument."] + notes)
-                        .joined(separator: " "))
-            }
-            dispatchedArgs = normalizingEnumArguments(dispatchedArgs, schema: parameters)
+    private static func validateAndNormalize(
+        toolName: String,
+        dispatchedArgs: [String: Any],
+        notes: [String],
+        schema: (String) -> ToolSchema?
+    ) -> Prepared {
+        guard let parameters = schema(toolName)?.parameters else {
+            return .dispatch(Dispatch(toolName: toolName, args: dispatchedArgs, notes: notes))
         }
-        return .dispatch(Dispatch(toolName: toolName, args: dispatchedArgs, notes: notes))
+        if dispatchedArgs[ToolRuntime.rawInputKey] != nil, !hasRequiredStringParameter(parameters) {
+            return .unreadable(ToolRuntimeError.argumentsNotObject)
+        }
+        var argsForTypeCheck = dispatchedArgs
+        if toolName == ToolNames.createArtifact {
+            argsForTypeCheck.removeValue(forKey: "format")
+        }
+        let violations = argumentTypeViolations(args: argsForTypeCheck, schema: parameters)
+        guard violations.isEmpty else {
+            let message = ([violations.joined(separator: " ") + " Fix the value, or omit the argument."] + notes)
+                .joined(separator: " ")
+            return .invalid(toolName: toolName, args: dispatchedArgs, message: message)
+        }
+        let normalized = normalizingEnumArguments(dispatchedArgs, schema: parameters)
+        return .dispatch(Dispatch(toolName: toolName, args: normalized, notes: notes))
     }
 
     // MARK: - Routing & Recovery Helpers

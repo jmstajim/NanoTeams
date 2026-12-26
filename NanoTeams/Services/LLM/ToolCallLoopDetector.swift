@@ -204,16 +204,22 @@ nonisolated enum ToolCallLoopDetector {
         // precisely when the model did the prescribed thing.
         let visible = Self.visibleCalls(in: recentCalls)
         guard let lastCall = visible.last else { return nil }
+        let trailingRun = trailingIdenticalVisibleRun(in: visible, matching: lastCall)
+        guard trailingRun >= DelegationConstants.repetitionMinIdenticalToolCalls else { return nil }
+        return .repetitiveTool(tool: lastCall.toolName, count: trailingRun)
+    }
+
+    private static func trailingIdenticalVisibleRun(
+        in visible: [ToolCallTracker.TrackedCall], matching lastCall: ToolCallTracker.TrackedCall
+    ) -> Int {
         let lastIdentity = CallIdentity(tool: lastCall.toolName, arguments: lastCall.argumentsIdentity)
         var trailingRun = 0
         for call in visible.reversed() {
-            guard CallIdentity(tool: call.toolName, arguments: call.argumentsIdentity)
-                == lastIdentity else { break }
-            guard call.informationEpoch == lastCall.informationEpoch else { break }
+            guard CallIdentity(tool: call.toolName, arguments: call.argumentsIdentity) == lastIdentity,
+                  call.informationEpoch == lastCall.informationEpoch else { break }
             trailingRun += 1
         }
-        guard trailingRun >= DelegationConstants.repetitionMinIdenticalToolCalls else { return nil }
-        return .repetitiveTool(tool: lastCall.toolName, count: trailingRun)
+        return trailingRun
     }
 
     /// Which information epoch the run `detectLoopPattern` would report lives in — the
@@ -301,20 +307,29 @@ nonisolated enum ToolCallLoopDetector {
         var messagesIdentical = true
         let lastMessage = Self.errorMessage(in: last)
         for call in recentCalls.reversed() {
-            guard !call.wasSuccessful else { break }
-            guard call.toolName == last.toolName else { break }
-            guard Self.errorCode(in: call)?.lowercased() == normalizedCode else { break }
-            guard call.informationEpoch == last.informationEpoch else { break }
+            guard matchesPersistentErrorTail(call, last: last, normalizedCode: normalizedCode) else {
+                break
+            }
             if call.argumentsIdentity != last.argumentsIdentity { sawDifferingArguments = true }
             if Self.errorMessage(in: call) != lastMessage { messagesIdentical = false }
             trailingRun += 1
         }
-        guard trailingRun >= DelegationConstants.repetitionMinIdenticalToolCalls else { return nil }
-        guard sawDifferingArguments else { return nil }
-
+        guard trailingRun >= DelegationConstants.repetitionMinIdenticalToolCalls,
+              sawDifferingArguments else { return nil }
         return .persistentToolError(
             tool: last.toolName, count: trailingRun, errorCode: code,
             messagesIdentical: messagesIdentical)
+    }
+
+    private static func matchesPersistentErrorTail(
+        _ call: ToolCallTracker.TrackedCall,
+        last: ToolCallTracker.TrackedCall,
+        normalizedCode: String
+    ) -> Bool {
+        !call.wasSuccessful
+            && call.toolName == last.toolName
+            && Self.errorCode(in: call)?.lowercased() == normalizedCode
+            && call.informationEpoch == last.informationEpoch
     }
 
     /// The error message beside the code — the runtime's own description of the fault,

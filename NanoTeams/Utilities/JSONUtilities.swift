@@ -110,51 +110,63 @@ nonisolated enum JSONUtilities {
         result.reserveCapacity(jsonText.count + 64)
         var inString = false
         var escape = false
-
         for ch in jsonText {
             if inString {
-                if escape {
-                    escape = false
-                    if validJSONEscapeCharacters.contains(ch) {
-                        // Valid escape sequence (\" \\ \/ \b \f \n \r \t \u…) — keep as-is.
-                        result.append(ch)
-                    } else if Self.isControlCharacter(ch) {
-                        // `\` directly before a RAW control char (the observed line-
-                        // continuation-before-newline defect). The stray `\` was emitted on
-                        // the previous iteration (the `ch == "\\"` branch); emit a second to
-                        // make a literal escaped backslash `\\`, then escape the control char.
-                        result.append("\\")
-                        Self.appendEscapingControlCharacter(ch, into: &result)
-                    } else if ch == ">" || ch == "<" {
-                        // `\` directly before an HTML angle bracket (`\>` / `\<`) — the
-                        // gemma-4-26b-a4b markup over-escape defect (e.g. `</div\>`). Drop the
-                        // stray `\` (appended on the prior `ch == "\\"` iteration) and keep the
-                        // literal bracket. Parity-safe: a real `\\>` consumes its second `\` via
-                        // the valid-escape branch above with `escape` reset to false, so this
-                        // branch only ever sees a single stray backslash.
-                        result.removeLast()
-                        result.append(ch)
-                    } else {
-                        // `\` before any other ordinary non-escape char (e.g. `\U`, `\d`).
-                        // Ambiguous and corruption-prone (see doc) — leave it for strict parse
-                        // to reject so the model retries. Fail closed.
-                        result.append(ch)
-                    }
-                } else if ch == "\\" {
-                    escape = true
-                    result.append(ch)
-                } else if ch == "\"" {
-                    inString = false
-                    result.append(ch)
-                } else {
-                    Self.appendEscapingControlCharacter(ch, into: &result)
-                }
+                sanitizeStringCharacter(ch, inString: &inString, escape: &escape, into: &result)
             } else {
                 if ch == "\"" { inString = true }
                 result.append(ch)
             }
         }
         return result
+    }
+
+    private static func sanitizeStringCharacter(
+        _ ch: Character,
+        inString: inout Bool,
+        escape: inout Bool,
+        into result: inout String
+    ) {
+        if escape {
+            escape = false
+            appendEscapedCharacter(ch, into: &result)
+        } else if ch == "\\" {
+            escape = true
+            result.append(ch)
+        } else if ch == "\"" {
+            inString = false
+            result.append(ch)
+        } else {
+            appendEscapingControlCharacter(ch, into: &result)
+        }
+    }
+
+    private static func appendEscapedCharacter(_ ch: Character, into result: inout String) {
+        if validJSONEscapeCharacters.contains(ch) {
+            // Valid escape sequence (\" \\ \/ \b \f \n \r \t \u…) — keep as-is.
+            result.append(ch)
+        } else if isControlCharacter(ch) {
+            // `\` directly before a RAW control char (the observed line-
+            // continuation-before-newline defect). The stray `\` was emitted on
+            // the previous iteration (the `ch == "\\"` branch); emit a second to
+            // make a literal escaped backslash `\\`, then escape the control char.
+            result.append("\\")
+            appendEscapingControlCharacter(ch, into: &result)
+        } else if ch == ">" || ch == "<" {
+            // `\` directly before an HTML angle bracket (`\>` / `\<`) — the
+            // gemma-4-26b-a4b markup over-escape defect (e.g. `</div\>`). Drop the
+            // stray `\` (appended on the prior `ch == "\\"` iteration) and keep the
+            // literal bracket. Parity-safe: a real `\\>` consumes its second `\` via
+            // the valid-escape branch above with `escape` reset to false, so this
+            // branch only ever sees a single stray backslash.
+            result.removeLast()
+            result.append(ch)
+        } else {
+            // `\` before any other ordinary non-escape char (e.g. `\U`, `\d`).
+            // Ambiguous and corruption-prone (see doc) — leave it for strict parse
+            // to reject so the model retries. Fail closed.
+            result.append(ch)
+        }
     }
 
     /// Extracts a nested value from a JSON dictionary using a key path.

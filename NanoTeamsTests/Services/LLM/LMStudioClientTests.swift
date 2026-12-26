@@ -95,12 +95,12 @@ final class LMStudioClientTests: XCTestCase {
     }
 
     func testChatMessageHashable() {
-        let msg1 = ChatMessage(role: .user, content: "hi")
-        let msg2 = ChatMessage(role: .user, content: "hi")
-        let msg3 = ChatMessage(role: .assistant, content: "hi")
+        let message1 = ChatMessage(role: .user, content: "hi")
+        let message2 = ChatMessage(role: .user, content: "hi")
+        let message3 = ChatMessage(role: .assistant, content: "hi")
 
-        XCTAssertEqual(msg1, msg2)
-        XCTAssertNotEqual(msg1, msg3)
+        XCTAssertEqual(message1, message2)
+        XCTAssertNotEqual(message1, message3)
     }
 
     // MARK: - JSONSchemaLeaf Tests

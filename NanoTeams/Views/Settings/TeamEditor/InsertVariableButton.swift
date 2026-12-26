@@ -19,23 +19,7 @@ struct InsertVariableButton: View {
                 }
             }
         } label: {
-            HStack(spacing: Spacing.xs) {
-                Image(systemName: "plus")
-                    .font(Typography.caption)
-                Text("Insert Variable")
-                    .font(Typography.caption)
-                Image(systemName: "chevron.down")
-                    .font(Typography.term2xs)
-                    .foregroundStyle(Colors.textSecondary)
-            }
-            .foregroundStyle(Colors.textPrimary)
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xxs)
-            .background(Colors.surfaceElevated)
-            .overlay(
-                Rectangle()
-                    .strokeBorder(Colors.borderSubtle, lineWidth: 1)
-            )
+            TerminalMenuTriggerLabel(title: "Insert Variable")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

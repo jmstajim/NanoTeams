@@ -120,153 +120,127 @@ enum MeetingToolExecutor {
             && iteration < meetingContext.limits.maxMeetingToolIterationsPerTurn
         {
             if Task.isCancelled { throw CancellationError() }
-
-            // Partition into valid vs rejected, using the shared resolver so
-            // provider prefixes and aliases are handled uniformly with the main
-            // executor / runtime. Rejected calls get an error envelope fed back to the
-            // follow-up turn — silently dropping them (the prior behavior) stalled
-            // meetings when a participant emitted only disallowed tools. The envelope is
-            // the executor's name-shaped split (`nameShapedReason`): a name that is not a
-            // tool at all (`unknown_tool` — `submit_vote`, `cast_vote`) and a real tool this
-            // speaker does not hold (`tool_not_authorized`) have different remedies, and
-            // until 2026-09-11 both read "did not run and returned nothing;
-            // name the fact as unverified", which is meaningless for a name that names
-            // nothing. Meeting turns append no `ToolErrorNotePolicy` direction, so the
-            // envelope is the whole of what a speaker learns.
-            var validCalls: [StepToolCall] = []
-            var rejectedResults: [(result: ToolExecutionResult, reason: String)] = []
-            for call in currentResult.resolvedToolCalls {
-                let canonical = ToolRegistry.resolveToolName(call.name)
-                if allowedToolNames.contains(canonical) {
-                    validCalls.append(call)
-                } else {
-                    let reason = LLMExecutionService.nameShapedReason(canonical: canonical)
-                    rejectedResults.append((
-                        LLMExecutionService.makeUnavailableToolResult(
-                            call: call, canonicalName: canonical, scope: "in this meeting",
-                            reason: reason),
-                        reason == .unknownToolName
-                            ? "unknown tool name in this meeting"
-                            : "tool not authorized in this meeting"))
-                }
-            }
-
-            if validCalls.isEmpty && rejectedResults.isEmpty { break }
-
+            let partitioned = partitionMeetingCalls(
+                currentResult.resolvedToolCalls, allowedToolNames: allowedToolNames)
+            if partitioned.validCalls.isEmpty && partitioned.rejectedResults.isEmpty { break }
             iteration += 1
-
-            // Off-main dispatch. Same Sendable contract as
-            // `LLMExecutionService.executeToolCalls`. The registrar lets the
-            // orchestrator hold the batch handle so `cancelAllExecutions`
-            // reaches in — otherwise pause-during-meeting can't stop the
-            // detached batch.
-            let batchTask = Task.detached(priority: .userInitiated) {
-                [runtime, toolContext, validCalls, rejectedResults] in
-                // Mirror rejected meeting calls into both per-run logs — executed
-                // calls log inside `executeOne`, so without this the wire/jsonl
-                // audit would show meeting executions but silently drop meeting
-                // rejections (the same asymmetry the step path avoids via its own
-                // rejection mirror).
-                for (r, reason) in rejectedResults {
-                    runtime.logNonExecutedCall(
-                        taskID: toolContext.taskID,
-                        runID: toolContext.runID,
-                        roleID: toolContext.roleID,
-                        toolName: r.toolName,
-                        argumentsJSON: r.argumentsJSON,
-                        resultJSON: r.outputJSON,
-                        errorMessage: reason
-                    )
-                }
-                return await runtime.executeAll(context: toolContext, toolCalls: validCalls)
-            }
-            cancellationRegistrar?(batchTask)
-            let freshResults = await batchTask.value
-            cancellationRegistrar?(nil)
-            let toolResults = freshResults + rejectedResults.map(\.result)
-
-            // Record tool summaries for both executed and rejected calls
-            for result in toolResults {
-                collectedToolSummaries.append(MeetingToolSummary(
-                    toolName: result.toolName,
-                    arguments: String(result.argumentsJSON.prefix(500)),
-                    result: String(result.outputJSON.prefix(1000)),
-                    isError: result.isError
-                ))
-            }
-
-            // `conclude_meeting` (coordinator only — anyone else's call was rejected
-            // above as not authorized in this meeting) ends the TURN here and the
-            // MEETING in the caller. No follow-up stream: the decision is the
-            // coordinator's contribution, and asking the model to speak again after
-            // it has concluded would only produce a reply nobody is listening to.
-            // The turn's own text (if any) still lands as its spoken content.
-            var conclusion: TeamMeetingService.MeetingConclusion?
-            for result in freshResults {
-                if case .concludeMeeting(let decision, let rationale, let nextSteps)? = result.signal {
-                    conclusion = .init(decision: decision, rationale: rationale, nextSteps: nextSteps)
-                    break
-                }
-            }
-            if let conclusion {
+            let freshResults = await executeMeetingBatch(
+                runtime: runtime, toolContext: toolContext,
+                validCalls: partitioned.validCalls,
+                rejectedResults: partitioned.rejectedResults,
+                cancellationRegistrar: cancellationRegistrar)
+            let toolResults = freshResults + partitioned.rejectedResults.map(\.result)
+            collectedToolSummaries.append(contentsOf: toolSummaries(from: toolResults))
+            if let conclusion = firstConclusion(in: freshResults) {
                 return (currentResult.content, allThinking, currentResult.ending, collectedToolSummaries, conclusion)
             }
-
-            // Feed back every call the model made — both executed and rejected
-            // — so the LLM sees why a tool was blocked and can self-correct.
-            // Appending to the RUNNING conversation (not a rebuild) keeps
-            // earlier iterations' tool results visible in later iterations.
-            let allCalls = validCalls + currentResult.resolvedToolCalls.filter { call in
-                !allowedToolNames.contains(ToolRegistry.resolveToolName(call.name))
-            }
-            conversation.append(ChatMessage(
-                role: .assistant,
-                content: currentResult.content.isEmpty ? nil : currentResult.content,
-                toolCalls: allCalls.map { call in
-                    ChatToolCall(
-                        id: call.providerID ?? call.id.uuidString,
-                        name: call.name,
-                        argumentsJSON: call.argumentsJSON
-                    )
-                }
-            ))
-
-            // Add tool results — pair by position (allCalls order matches
-            // validCalls + rejectedCalls, and toolResults matches that order).
-            // Apply the shared anti-DoS ceiling on oversized outputs without adding
-            // `<§R1§>` memory tags (meeting system prompts do not carry the tag legend).
-            for (call, result) in zip(allCalls, toolResults) {
-                let wireContent = WireToolOutputGuard.clampIfNeeded(
-                    toolName: result.toolName,
-                    outputJSON: result.outputJSON)
-                conversation.append(ChatMessage(
-                    role: .tool,
-                    content: wireContent,
-                    toolCallID: result.providerID ?? call.providerID ?? call.id.uuidString
-                ))
-            }
-
-            // Re-call the LLM with the tool results appended — the same full
-            // conversation the initial stream was grounded on, plus this
-            // iteration's calls and results. Append-only, so this is exactly the growing prefix
-            // the ledger exists to track.
+            appendMeetingTurnToConversation(
+                result: currentResult, allCalls: partitioned.validCalls + partitioned.rejectedCalls,
+                toolResults: toolResults, into: &conversation)
             await recordPrefixChain?(conversation)
-
             currentResult = try await streamParticipantResponseWithRetry(
-                messages: conversation,
-                client: client,
-                config: config,
-                tools: tools,
-                logger: networkLogger,
-                stepID: stepID,
-                retryDelaySeconds: transientRetryDelaySeconds
-            )
-
+                messages: conversation, client: client, config: config, tools: tools,
+                logger: networkLogger, stepID: stepID, retryDelaySeconds: transientRetryDelaySeconds)
             if !currentResult.thinking.isEmpty {
                 allThinking += (allThinking.isEmpty ? "" : "\n") + currentResult.thinking
             }
         }
-
         return (currentResult.content, allThinking, currentResult.ending, collectedToolSummaries, nil)
+    }
+
+    private struct PartitionedMeetingCalls {
+        var validCalls: [StepToolCall] = []
+        var rejectedCalls: [StepToolCall] = []
+        var rejectedResults: [(result: ToolExecutionResult, reason: String)] = []
+    }
+
+    private static func partitionMeetingCalls(
+        _ calls: [StepToolCall], allowedToolNames: Set<String>
+    ) -> PartitionedMeetingCalls {
+        var partitioned = PartitionedMeetingCalls()
+        for call in calls {
+            let canonical = ToolRegistry.resolveToolName(call.name)
+            if allowedToolNames.contains(canonical) {
+                partitioned.validCalls.append(call)
+            } else {
+                let reason = LLMExecutionService.nameShapedReason(canonical: canonical)
+                partitioned.rejectedCalls.append(call)
+                partitioned.rejectedResults.append((
+                    LLMExecutionService.makeUnavailableToolResult(
+                        call: call, canonicalName: canonical, scope: "in this meeting", reason: reason),
+                    reason == .unknownToolName
+                        ? "unknown tool name in this meeting"
+                        : "tool not authorized in this meeting"))
+            }
+        }
+        return partitioned
+    }
+
+    private static func executeMeetingBatch(
+        runtime: ToolRuntime,
+        toolContext: ToolExecutionContext,
+        validCalls: [StepToolCall],
+        rejectedResults: [(result: ToolExecutionResult, reason: String)],
+        cancellationRegistrar: BatchCancellationRegistrar?
+    ) async -> [ToolExecutionResult] {
+        let batchTask = Task.detached(priority: .userInitiated) {
+            [runtime, toolContext, validCalls, rejectedResults] in
+            for (rejected, reason) in rejectedResults {
+                runtime.logNonExecutedCall(
+                    taskID: toolContext.taskID, runID: toolContext.runID, roleID: toolContext.roleID,
+                    toolName: rejected.toolName, argumentsJSON: rejected.argumentsJSON,
+                    resultJSON: rejected.outputJSON, errorMessage: reason)
+            }
+            return await runtime.executeAll(context: toolContext, toolCalls: validCalls)
+        }
+        cancellationRegistrar?(batchTask)
+        let freshResults = await batchTask.value
+        cancellationRegistrar?(nil)
+        return freshResults
+    }
+
+    private static func toolSummaries(from results: [ToolExecutionResult]) -> [MeetingToolSummary] {
+        results.map { result in
+            MeetingToolSummary(
+                toolName: result.toolName,
+                arguments: String(result.argumentsJSON.prefix(500)),
+                result: String(result.outputJSON.prefix(1000)),
+                isError: result.isError)
+        }
+    }
+
+    private static func firstConclusion(
+        in results: [ToolExecutionResult]
+    ) -> TeamMeetingService.MeetingConclusion? {
+        for result in results {
+            if case .concludeMeeting(let decision, let rationale, let nextSteps)? = result.signal {
+                return .init(decision: decision, rationale: rationale, nextSteps: nextSteps)
+            }
+        }
+        return nil
+    }
+
+    private static func appendMeetingTurnToConversation(
+        result: TeamMeetingService.MeetingStreamResult,
+        allCalls: [StepToolCall],
+        toolResults: [ToolExecutionResult],
+        into conversation: inout [ChatMessage]
+    ) {
+        conversation.append(ChatMessage(
+            role: .assistant,
+            content: result.content.isEmpty ? nil : result.content,
+            toolCalls: allCalls.map { call in
+                ChatToolCall(
+                    id: call.providerID ?? call.id.uuidString,
+                    name: call.name,
+                    argumentsJSON: call.argumentsJSON)
+            }))
+        for (call, toolResult) in zip(allCalls, toolResults) {
+            let wireContent = WireToolOutputGuard.clampIfNeeded(
+                toolName: toolResult.toolName, outputJSON: toolResult.outputJSON)
+            conversation.append(ChatMessage(
+                role: .tool, content: wireContent,
+                toolCallID: toolResult.providerID ?? call.providerID ?? call.id.uuidString))
+        }
     }
 }

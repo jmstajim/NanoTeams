@@ -127,16 +127,16 @@ final class RoleGitInvocationTests: XCTestCase {
         try "строка 1\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let resolver = SandboxPathResolver(workFolderRoot: repo)
-        let ctx = ToolExecutionContext(workFolderRoot: repo, taskID: 1, runID: 0, roleID: "r")
+        let context = ToolExecutionContext(workFolderRoot: repo, taskID: 1, runID: 0, roleID: "r")
 
         let status = await GitStatusTool(workFolderRoot: repo, resolver: resolver)
-            .handle(context: ctx, args: [:])
+            .handle(context: context, args: [:])
         XCTAssertFalse(status.isError, status.outputJSON)
         XCTAssertTrue(status.outputJSON.contains(name), "Cyrillic path must not be octal-escaped: \(status.outputJSON)")
         XCTAssertFalse(status.outputJSON.contains("\\320"), status.outputJSON)
 
         let added = await GitAddTool(workFolderRoot: repo, resolver: resolver)
-            .handle(context: ctx, args: ["paths": [name]])
+            .handle(context: context, args: ["paths": [name]])
         XCTAssertFalse(added.isError, added.outputJSON)
         XCTAssertTrue(added.outputJSON.contains(name), added.outputJSON)
 
@@ -144,7 +144,7 @@ final class RoleGitInvocationTests: XCTestCase {
         try "строка 2\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
         let diff = await GitDiffTool(workFolderRoot: repo, resolver: resolver)
-            .handle(context: ctx, args: [:])
+            .handle(context: context, args: [:])
         XCTAssertFalse(diff.isError, diff.outputJSON)
         XCTAssertTrue(diff.outputJSON.contains(name), "git_diff must print Cyrillic path verbatim: \(diff.outputJSON)")
         XCTAssertFalse(diff.outputJSON.contains("\\320"), diff.outputJSON)

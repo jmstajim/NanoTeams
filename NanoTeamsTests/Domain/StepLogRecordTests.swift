@@ -16,13 +16,13 @@ final class StepLogRecordTests: XCTestCase {
         // Millisecond-aligned createdAt: the shared ISO 8601 strategy carries
         // fractional seconds to ms — the same precision task.json has always
         // had — and an unaligned Date would differ in sub-ms bits after decode.
-        let msg = LLMMessage(
+        let message = LLMMessage(
             createdAt: Date(timeIntervalSince1970: 1_755_814_400.123),
             role: .assistant, content: "hello", thinking: "think")
-        let back = try roundTrip(StepLogEntry(seq: 3, record: .conversation(msg)))
+        let back = try roundTrip(StepLogEntry(seq: 3, record: .conversation(message)))
         XCTAssertEqual(back.seq, 3)
         guard case .conversation(let m) = back.record else { return XCTFail("wrong case") }
-        XCTAssertEqual(m, msg)
+        XCTAssertEqual(m, message)
     }
 
     func testToolCallAndMessageRecords_roundTripByID() throws {

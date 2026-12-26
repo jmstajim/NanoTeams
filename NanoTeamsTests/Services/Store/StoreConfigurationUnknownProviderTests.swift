@@ -157,6 +157,29 @@ final class StoreConfigurationUnknownProviderTests: XCTestCase {
         XCTAssertNil(storage.data(forKey: Keys.llmProviderEndpoints), "nothing was stashed")
     }
 
+    func testCommitUnreadableGlobalSlot_withNilURLAndModel_stashesEmptyStrings() throws {
+        storage.set("warpdrive", forKey: Keys.llmProvider)
+        storage.removeObject(forKey: Keys.llmBaseURL)
+        storage.removeObject(forKey: Keys.llmModel)
+        let config = StoreConfiguration(storage: storage)
+
+        config.llmModelName = "replacement"
+
+        XCTAssertEqual(try rememberedEndpoints()["warpdrive"]?.url, "")
+        XCTAssertEqual(try rememberedEndpoints()["warpdrive"]?.model, "")
+        XCTAssertNil(config.unreadableGlobalSlot)
+    }
+
+    func testUnreadableBenchmarkTargetFields_nonStringBaseURL_decodesAsNil() throws {
+        let json = #"{"provider":"warpdrive","baseURLString":123,"modelName":"m"}"#
+        storage.set(Data(json.utf8), forKey: Keys.benchmarkTarget)
+        let config = StoreConfiguration(storage: storage)
+        let slot = try XCTUnwrap(config.unreadableBenchmarkTarget)
+        XCTAssertEqual(slot.providerRawValue, "warpdrive")
+        XCTAssertNil(slot.baseURLString)
+        XCTAssertEqual(slot.modelName, "m")
+    }
+
     // MARK: - The Vision slot
 
     /// RED: decode the unknown Vision provider as nil and keep its address → Vision speaks the

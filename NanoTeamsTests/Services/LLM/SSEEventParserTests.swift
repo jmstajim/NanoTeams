@@ -59,8 +59,8 @@ final class SSEEventParserTests: XCTestCase {
     func testError_returnsMessage() {
         _ = parser.parse(line: "event: error")
         let result = parser.parse(line: "data: {\"message\": \"Model not loaded\"}").first
-        if case .error(let msg) = result {
-            XCTAssertEqual(msg, "Model not loaded")
+        if case .error(let message) = result {
+            XCTAssertEqual(message, "Model not loaded")
         } else {
             XCTFail("Expected error, got \(String(describing: result))")
         }
@@ -69,8 +69,8 @@ final class SSEEventParserTests: XCTestCase {
     func testError_noMessage_defaultsToStreamError() {
         _ = parser.parse(line: "event: error")
         let result = parser.parse(line: "data: {}").first
-        if case .error(let msg) = result {
-            XCTAssertEqual(msg, "Stream error")
+        if case .error(let message) = result {
+            XCTAssertEqual(message, "Stream error")
         } else {
             XCTFail("Expected error, got \(String(describing: result))")
         }

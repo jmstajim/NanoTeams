@@ -101,7 +101,6 @@ nonisolated enum ContextCompactionSummaryService {
         let lowHeadroom = remainingHeadroomTokens.map { $0 < minimumHeadroomTokens } ?? false
         let preStripped = lowHeadroom && strippedWire != nil
         let initialWire = preStripped ? (strippedWire ?? wire) : wire
-
         let first = await runSingleAttempt(
             wire: initialWire,
             client: client,
@@ -114,29 +113,82 @@ nonisolated enum ContextCompactionSummaryService {
         if first.wasCancelled || first.hadContentLoop {
             return Outcome(summary: nil, wasCancelled: first.wasCancelled)
         }
-
-        // If the summary call hit `ending.wasCut` (e.g. `finish_reason: length`) or an overflow
-        // refusal while carrying replayed reasoning, retry this throwaway one-shot call ONCE
-        // with `reasoning` stripped from its input copy. Never touches the live loop's wire
-        // (R2.3.1 / R5.4.2).
-        if (first.wasCut || first.threwOverflow), !preStripped, let retryWire = strippedWire {
-            if first.emittedDisclosure { await onDelta("\n\n") }
-            let retry = await runSingleAttempt(
-                wire: retryWire,
-                client: client,
-                effectiveConfig: effectiveConfig,
-                tools: tools,
-                logger: logger,
-                stepID: stepID,
-                roleName: roleName,
-                onDelta: onDelta)
-            if retry.wasCancelled || retry.hadContentLoop {
-                return Outcome(summary: nil, wasCancelled: retry.wasCancelled)
-            }
-            return Outcome(summary: retry.summary ?? first.summary, wasCancelled: false)
+        guard shouldRetryWithoutReasoning(first: first, preStripped: preStripped),
+              let retryWire = strippedWire else {
+            return Outcome(summary: first.summary, wasCancelled: false)
         }
+        return await retryAttemptWithoutReasoning(
+            first: first,
+            retryWire: retryWire,
+            client: client,
+            effectiveConfig: effectiveConfig,
+            tools: tools,
+            logger: logger,
+            stepID: stepID,
+            roleName: roleName,
+            onDelta: onDelta)
+    }
 
-        return Outcome(summary: first.summary, wasCancelled: false)
+    private static func shouldRetryWithoutReasoning(first: AttemptResult, preStripped: Bool) -> Bool {
+        (first.wasCut || first.threwOverflow) && !preStripped
+    }
+
+    private static func retryAttemptWithoutReasoning(
+        first: AttemptResult,
+        retryWire: [ChatMessage],
+        client: any LLMClient,
+        effectiveConfig: LLMConfig,
+        tools: [ToolSchema],
+        logger: NetworkLogger?,
+        stepID: String?,
+        roleName: String?,
+        onDelta: @MainActor @Sendable (_ disclosureDelta: String) async -> Void
+    ) async -> Outcome {
+        if first.emittedDisclosure { await onDelta("\n\n") }
+        let retry = await runSingleAttempt(
+            wire: retryWire,
+            client: client,
+            effectiveConfig: effectiveConfig,
+            tools: tools,
+            logger: logger,
+            stepID: stepID,
+            roleName: roleName,
+            onDelta: onDelta)
+        if retry.wasCancelled || retry.hadContentLoop {
+            return Outcome(summary: nil, wasCancelled: retry.wasCancelled)
+        }
+        return Outcome(summary: retry.summary ?? first.summary, wasCancelled: false)
+    }
+
+    private static func absorbStreamEvent(
+        _ event: StreamEvent,
+        collected: inout String,
+        reasoning: inout String,
+        nativeCalls: inout ToolCallAccumulator
+    ) -> String {
+        var disclosure = event.thinkingDelta
+        if !event.contentDelta.isEmpty {
+            if collected.isEmpty && !(reasoning.isEmpty && event.thinkingDelta.isEmpty) {
+                disclosure += "\n\n"
+            }
+            disclosure += event.contentDelta
+            collected += event.contentDelta
+        }
+        if !event.thinkingDelta.isEmpty { reasoning += event.thinkingDelta }
+        if !event.toolCallDeltas.isEmpty { nativeCalls.absorb(event.toolCallDeltas) }
+        return disclosure
+    }
+
+    private static func failedAttemptResult(for error: Error, emittedDisclosure: Bool) -> AttemptResult {
+        if CancellationClassifier.isCancellation(error) {
+            return AttemptResult(
+                summary: nil, wasCancelled: true, wasCut: false,
+                hadContentLoop: false, threwOverflow: false, emittedDisclosure: emittedDisclosure)
+        }
+        return AttemptResult(
+            summary: nil, wasCancelled: false, wasCut: false, hadContentLoop: false,
+            threwOverflow: ContextOverflowClassifier.isContextOverflow(error),
+            emittedDisclosure: emittedDisclosure)
     }
 
     private struct AttemptResult {
@@ -179,44 +231,18 @@ nonisolated enum ContextCompactionSummaryService {
                 logger: logger, stepID: stepID, roleName: roleName)
             {
                 guard ending.note(event), contentLoop.note(event.contentDelta) else { break }
-                var disclosure = event.thinkingDelta
-                if !event.contentDelta.isEmpty {
-                    // One blank line at the channel flip, and only there. The detail window
-                    // renders one flat `Text` and the model does not end its reasoning with a
-                    // paragraph break, so without this the summary runs straight on from the
-                    // last thought. `collected` is still empty on the flip event, and the
-                    // reasoning test spans this event too — a first event carrying BOTH
-                    // channels still needs the separator between them.
-                    if collected.isEmpty && !(reasoning.isEmpty && event.thinkingDelta.isEmpty) {
-                        disclosure += "\n\n"
-                    }
-                    disclosure += event.contentDelta
-                    collected += event.contentDelta
-                }
-                // Reasoning models put the whole summary here and leave `content` empty —
-                // the same channel asymmetry every other one-shot caller recovers from.
-                if !event.thinkingDelta.isEmpty { reasoning += event.thinkingDelta }
-                if !event.toolCallDeltas.isEmpty { nativeCalls.absorb(event.toolCallDeltas) }
+                let disclosure = absorbStreamEvent(
+                    event,
+                    collected: &collected,
+                    reasoning: &reasoning,
+                    nativeCalls: &nativeCalls)
                 if !disclosure.isEmpty {
                     emittedDisclosure = true
                     await onDelta(disclosure)
                 }
             }
         } catch {
-            // A Pause, a work-folder switch or a re-entry cancels this task, and none of
-            // them is a failure: the caller must leave the conversation exactly as it found
-            // it. Distinguished here rather than by the caller inspecting the error, for the
-            // same reason the auto-answerer distinguishes it — returning a "failed" outcome
-            // would let the caller post a banner about a click the user already took back.
-            if CancellationClassifier.isCancellation(error) {
-                return AttemptResult(
-                    summary: nil, wasCancelled: true, wasCut: false,
-                    hadContentLoop: false, threwOverflow: false, emittedDisclosure: emittedDisclosure)
-            }
-            return AttemptResult(
-                summary: nil, wasCancelled: false, wasCut: false, hadContentLoop: false,
-                threwOverflow: ContextOverflowClassifier.isContextOverflow(error),
-                emittedDisclosure: emittedDisclosure)
+            return failedAttemptResult(for: error, emittedDisclosure: emittedDisclosure)
         }
 
         guard !contentLoop.hasLoop else {

@@ -105,10 +105,10 @@ nonisolated extension PromptBuilder {
         }
 
         let expectedArtifactsLine: String
-        if !expectedArtifactNames.isEmpty {
-            expectedArtifactsLine = expectedArtifactNames.sorted().joined(separator: ", ")
-        } else {
+        if expectedArtifactNames.isEmpty {
             expectedArtifactsLine = step.expectedArtifacts.sorted().joined(separator: ", ")
+        } else {
+            expectedArtifactsLine = expectedArtifactNames.sorted().joined(separator: ", ")
         }
 
         // No `Artifact Instructions:` flat-colon label — the block renders

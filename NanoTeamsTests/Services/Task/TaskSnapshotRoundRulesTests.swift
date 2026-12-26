@@ -168,6 +168,17 @@ final class TaskSnapshotRoundRulesTests: XCTestCase {
         XCTAssertEqual(result.files.map(\.path), ["kept.txt"])
     }
 
+    func testDiffChanges_withNilPageSize_usesDefaultLimit() async throws {
+        try write("a\n", "a.txt")
+        try await snapshot(.start)
+        try write("b\n", "a.txt")
+        try await snapshot(.review)
+        let result = try await service.diffChanges(
+            workFolder: tempDir, folderID: "f", taskID: 1, runID: 1, round: 1,
+            page: 1, pageSize: nil, filePath: nil)
+        XCTAssertEqual(result.files.map(\.path), ["a.txt"])
+    }
+
     // MARK: - missed: corner cases
 
     func testHiddenFileThatCannotBeStaged_isReportedNotTrackedWithItsReason() async throws {

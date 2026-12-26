@@ -40,49 +40,67 @@ nonisolated enum HostedMCPNextHintCompletion {
         guard let member = JSONTopLevelMember(named: "next", in: outputJSON),
               case .object(var hint)? = JSONValue(json: member.value),
               let command = hint[suggestedCommandKey]?.stringValue,
-              let tool = tools.first(where: { $0.name == command })
+              let tool = tools.first(where: { $0.name == command }),
+              var arguments = initialArguments(from: hint[suggestedArgumentsKey])
         else { return outputJSON }
 
-        var arguments: [String: JSONValue]
-        switch hint[suggestedArgumentsKey] {
-        case nil, .null?:
-            arguments = [:]
-        case .object(let given)?:
-            arguments = given
-        default:
-            return outputJSON
-        }
-
         let properties = tool.inputSchema.properties ?? [:]
-        var rewritten = false
-        for (name, value) in arguments {
-            guard case .string(let text) = value else { continue }
-            switch properties[name]?.type {
-            case "integer":
-                guard let number = Int(text) else { continue }
-                arguments[name] = .int(number)
-            case "array":
-                guard case .array(let list)? = JSONValue(json: text) else { continue }
-                arguments[name] = .array(list)
-            default:
-                continue
-            }
-            rewritten = true
-        }
-        if let provenFolderID,
-           (tool.inputSchema.required ?? []).contains(folderIDKey),
-           arguments[folderIDKey]?.isNull ?? true {
-            arguments[folderIDKey] = .string(provenFolderID)
+        var rewritten = coerceStringArguments(&arguments, properties: properties)
+        if injectProvenFolderID(provenFolderID, into: &arguments, schema: tool.inputSchema) {
             rewritten = true
         }
         guard rewritten else { return outputJSON }
 
         hint[suggestedArgumentsKey] = .object(arguments)
-        // Keys sorted, slashes unescaped — the bytes the wire encoder writes for every envelope
-        // this server sends and for everything a hint carries — from the one renderer that cannot
-        // fail. Until 2026-11-08 this went through `JSONEncoder`, whose `try?` left a branch no
-        // input reaches: a hint parsed from text holds nothing the encoder refuses.
         return member.replacingValue(with: JSONValue.object(hint).canonicalJSONString())
+    }
+
+    private static func initialArguments(from rawValue: JSONValue?) -> [String: JSONValue]? {
+        switch rawValue {
+        case nil, .null?: return [:]
+        case .object(let given)?: return given
+        default: return nil
+        }
+    }
+
+    private static func coerceStringArguments(
+        _ arguments: inout [String: JSONValue],
+        properties: [String: JSONSchemaProperty]
+    ) -> Bool {
+        var rewritten = false
+        for (name, value) in arguments {
+            guard case .string(let text) = value,
+                  let coerced = coercedArgumentValue(text: text, type: properties[name]?.type)
+            else { continue }
+            arguments[name] = coerced
+            rewritten = true
+        }
+        return rewritten
+    }
+
+    private static func coercedArgumentValue(text: String, type: String?) -> JSONValue? {
+        switch type {
+        case "integer":
+            return Int(text).map(JSONValue.int)
+        case "array":
+            guard case .array(let list)? = JSONValue(json: text) else { return nil }
+            return .array(list)
+        default:
+            return nil
+        }
+    }
+
+    private static func injectProvenFolderID(
+        _ provenFolderID: String?,
+        into arguments: inout [String: JSONValue],
+        schema: JSONSchema
+    ) -> Bool {
+        guard let provenFolderID,
+              (schema.required ?? []).contains(folderIDKey),
+              arguments[folderIDKey]?.isNull ?? true
+        else { return false }
+        arguments[folderIDKey] = .string(provenFolderID)
+        return true
     }
 
     private static let suggestedCommandKey = NextHint.CodingKeys.suggested_cmd.stringValue

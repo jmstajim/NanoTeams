@@ -178,10 +178,10 @@ final class ResolveToolSchemasStaleRegistryTests: XCTestCase {
     func testPersistedDescription_overridesLiveDefault_partialRegistry() {
         let edited = "CUSTOM EDITED DESCRIPTION FOR READ_FILE"
         var records = staleSubset
-        guard let idx = records.firstIndex(where: { $0.name == ToolNames.readFile }) else {
+        guard let index = records.firstIndex(where: { $0.name == ToolNames.readFile }) else {
             return XCTFail("read_file must be in the default definitions")
         }
-        records[idx].prompt = edited
+        records[index].prompt = edited
         ToolDefinitionRegistry.shared.update(records)
 
         let schemas = resolveManager()
@@ -198,10 +198,10 @@ final class ResolveToolSchemasStaleRegistryTests: XCTestCase {
     func testCompleteRegistry_overlaysCustomizations_andDropsNothing() {
         let edited = "CUSTOM EDITED DESCRIPTION (complete registry)"
         var records = ToolDefinitionRecord.defaultDefinitions()
-        guard let idx = records.firstIndex(where: { $0.name == ToolNames.readFile }) else {
+        guard let index = records.firstIndex(where: { $0.name == ToolNames.readFile }) else {
             return XCTFail("read_file must be in the default definitions")
         }
-        records[idx].prompt = edited
+        records[index].prompt = edited
         ToolDefinitionRegistry.shared.update(records)
 
         let schemas = resolveManager()

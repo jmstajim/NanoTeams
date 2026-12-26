@@ -179,7 +179,7 @@ struct TeamEditorView: View {
                             selection: $selectedTab,
                             options: availableTabs.map { ($0, $0.label) }
                         )
-                        .padding(.horizontal, Spacing.m)
+                        .padding(.horizontal, Spacing.medium)
                         .padding(.vertical, Spacing.xs)
 
                         tabContent(for: team)
@@ -383,7 +383,7 @@ struct TeamEditorView: View {
         let hasError = issues.contains(where: \.isError)
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             ForEach(issues) { issue in
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     StatusGlyph(
                         glyph: issue.isError ? TerminalGlyph.failed : TerminalGlyph.review,
                         color: issue.isError ? Colors.error : Colors.warning
@@ -394,7 +394,7 @@ struct TeamEditorView: View {
                 }
             }
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(hasError ? Colors.errorTint : Colors.warningTint)
         .overlay(alignment: .bottom) {

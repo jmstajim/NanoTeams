@@ -63,12 +63,7 @@ extension NTMSOrchestrator {
         // Collect ids in priority order. Tier 1: role-targeted (FIFO within tier).
         // Tier 2: untargeted (Team) — FIFO within tier. Both tiers drain into a
         // single combined LLM turn.
-        let queue = formState.queuedMessages(for: taskID)
-        let ids = queue.compactMap { msg -> UUID? in
-            msg.targetRoleID == roleID ? msg.id : nil
-        } + queue.compactMap { msg -> UUID? in
-            msg.targetRoleID == nil ? msg.id : nil
-        }
+        let ids = prioritizedQueuedMessageIDs(in: formState.queuedMessages(for: taskID), roleID: roleID)
         guard !ids.isEmpty else { return nil }
 
         // ATOMIC RESERVE — pop every eligible entry synchronously before any
@@ -81,56 +76,15 @@ extension NTMSOrchestrator {
         // Finalize attachments for every popped message. On ANY failure: re-queue
         // ALL messages (preserving order) and surface the error so the user can
         // retry. A partial success would leak files / split the batch.
-        var finalPathsByMessage: [[String]] = Array(repeating: [], count: popped.count)
-        if let workFolderRoot = workFolderURL {
-            for (i, msg) in popped.enumerated() where !msg.attachments.isEmpty {
-                do {
-                    finalPathsByMessage[i] = try repository.finalizeAttachments(
-                        at: workFolderRoot,
-                        taskID: taskID,
-                        stagedEntries: msg.attachments.map {
-                            (path: $0.stagedRelativePath, isProjectReference: $0.isProjectReference)
-                        }
-                    )
-                } catch {
-                    requeueAll(popped, formState: formState, taskID: taskID)
-                    lastErrorMessage = "Failed to finalize queued attachments: \(error.localizedDescription). \(popped.count) message(s) kept in queue — retry after resolving."
-                    return nil
-                }
-            }
-        }
+        guard let finalPathsByMessage = finalizeQueuedBatchAttachments(
+            for: popped, taskID: taskID, formState: formState
+        ) else { return nil }
 
         // Build each message's body (text + clips + optional inline embed +
         // finalized attachment paths), then join with a blank line between.
-        var bodies: [String] = []
-        var allFailedFiles: [String] = []
-        for (i, msg) in popped.enumerated() {
-            // Trim ONLY trailing whitespace from the raw user text. Leading
-            // whitespace may be intentional (e.g. indented code paste).
-            var trimmedText = msg.text
-            while let last = trimmedText.last, last.isWhitespace {
-                trimmedText.removeLast()
-            }
-            let built = AnswerTextBuilder.build(
-                text: trimmedText,
-                clips: msg.clippedTexts,
-                attachments: msg.attachments,
-                embedFiles: configuration.embedFilesInPrompt
-            )
-            allFailedFiles.append(contentsOf: built.failedFiles)
-
-            var body = built.answer
-            let nonEmbeddedPaths = zip(msg.attachments, finalPathsByMessage[i]).compactMap {
-                (staged, finalPath) -> String? in
-                built.embeddedAttachmentIDs.contains(staged.id) ? nil : finalPath
-            }
-            if !nonEmbeddedPaths.isEmpty {
-                let pathList = nonEmbeddedPaths.map { "- \($0)" }.joined(separator: "\n")
-                let section = "## Attached Files\n\(pathList)"
-                body = body.isEmpty ? section : body + "\n\n" + section
-            }
-            bodies.append(body)
-        }
+        let (bodies, allFailedFiles) = buildQueuedMessageBodies(
+            for: popped, finalPathsByMessage: finalPathsByMessage
+        )
 
         // Group into consecutive same-kind runs and compose each by its own rules. The
         // redelivery split lives inside: the FEED shows only what the user has not already
@@ -211,6 +165,89 @@ extension NTMSOrchestrator {
         }
 
         return delivery.wirePrompt
+    }
+
+    private func prioritizedQueuedMessageIDs(
+        in queue: [QuickCaptureFormState.QueuedChatMessage],
+        roleID: String
+    ) -> [UUID] {
+        let targetedIDs = queue.compactMap { message -> UUID? in
+            message.targetRoleID == roleID ? message.id : nil
+        }
+        let untargetedIDs = queue.compactMap { message -> UUID? in
+            message.targetRoleID == nil ? message.id : nil
+        }
+        return targetedIDs + untargetedIDs
+    }
+
+    private func finalizeQueuedBatchAttachments(
+        for popped: [QuickCaptureFormState.QueuedChatMessage],
+        taskID: Int,
+        formState: QuickCaptureFormState
+    ) -> [[String]]? {
+        var finalPathsByMessage: [[String]] = Array(repeating: [], count: popped.count)
+        guard let workFolderRoot = workFolderURL else { return finalPathsByMessage }
+        for (position, message) in popped.enumerated() where !message.attachments.isEmpty {
+            do {
+                finalPathsByMessage[position] = try repository.finalizeAttachments(
+                    at: workFolderRoot,
+                    taskID: taskID,
+                    stagedEntries: message.attachments.map {
+                        (path: $0.stagedRelativePath, isProjectReference: $0.isProjectReference)
+                    }
+                )
+            } catch {
+                requeueAll(popped, formState: formState, taskID: taskID)
+                lastErrorMessage = "Failed to finalize queued attachments: \(error.localizedDescription). \(popped.count) message(s) kept in queue — retry after resolving."
+                return nil
+            }
+        }
+        return finalPathsByMessage
+    }
+
+    private func buildQueuedMessageBodies(
+        for popped: [QuickCaptureFormState.QueuedChatMessage],
+        finalPathsByMessage: [[String]]
+    ) -> (bodies: [String], failedFiles: [String]) {
+        var bodies: [String] = []
+        var allFailedFiles: [String] = []
+        for (position, message) in popped.enumerated() {
+            let built = composeSingleQueuedMessageBody(
+                message, finalPaths: finalPathsByMessage[position]
+            )
+            bodies.append(built.body)
+            allFailedFiles.append(contentsOf: built.failedFiles)
+        }
+        return (bodies, allFailedFiles)
+    }
+
+    private func composeSingleQueuedMessageBody(
+        _ message: QuickCaptureFormState.QueuedChatMessage,
+        finalPaths: [String]
+    ) -> (body: String, failedFiles: [String]) {
+        // Trim ONLY trailing whitespace from the raw user text. Leading
+        // whitespace may be intentional (e.g. indented code paste).
+        var trimmedText = message.text
+        while let last = trimmedText.last, last.isWhitespace {
+            trimmedText.removeLast()
+        }
+        let built = AnswerTextBuilder.build(
+            text: trimmedText,
+            clips: message.clippedTexts,
+            attachments: message.attachments,
+            embedFiles: configuration.embedFilesInPrompt
+        )
+        var body = built.answer
+        let nonEmbeddedPaths = zip(message.attachments, finalPaths).compactMap {
+            (staged, finalPath) -> String? in
+            built.embeddedAttachmentIDs.contains(staged.id) ? nil : finalPath
+        }
+        if !nonEmbeddedPaths.isEmpty {
+            let pathList = nonEmbeddedPaths.map { "- \($0)" }.joined(separator: "\n")
+            let section = "## Attached Files\n\(pathList)"
+            body = body.isEmpty ? section : body + "\n\n" + section
+        }
+        return (body, built.failedFiles)
     }
 
     // MARK: - Composition
@@ -300,65 +337,11 @@ extension NTMSOrchestrator {
             while runEnd < entries.endIndex, entries[runEnd].kind == kind { runEnd += 1 }
             let run = entries[runStart..<runEnd]
             runStart = runEnd
-
-            // ONE pass over the run rather than map + filter + contains. The three-pass
-            // form was linear overall too (the slices partition `entries`), but it reads as
-            // a scan inside a loop — which is the shape the complexity gate ranks and the
-            // shape a later edit turns quadratic by accident.
-            var allParts: [String] = []
-            var freshParts: [String] = []
-            var hasFresh = false
-            // The fresh entries again, as consecutive runs of ONE author — what the feed gets
-            // for Supervisor speech. A turn records who wrote it (DEBTS D-M15), and a turn
-            // holding the person's sentence and the Autovisor's has no one author to record:
-            // until 2026-11-07 such a turn dropped the label and read as the person's. The
-            // WIRE keeps the whole run as one section; only the record splits.
-            var authorRuns: [(label: String?, automated: Bool, bodies: [String])] = []
-            for entry in run {
-                allParts.append(entry.body)
-                guard !entry.isRedelivery else { continue }
-                freshParts.append(entry.body)
-                if let last = authorRuns.indices.last,
-                   authorRuns[last].label == entry.authorLabel,
-                   authorRuns[last].automated == entry.isFromAutomatedSupervisor {
-                    authorRuns[last].bodies.append(entry.body)
-                } else {
-                    authorRuns.append((entry.authorLabel, entry.isFromAutomatedSupervisor, [entry.body]))
-                }
-                // Tracked separately from `freshParts.isEmpty`: an entry carrying only an
-                // attachment can compose an empty body, and it is still something the user
-                // has not seen.
-                hasFresh = true
-            }
-            let allBodies = allParts.joined(separator: "\n")
-            let freshBodies = freshParts.joined(separator: "\n")
-
-            switch kind {
-            case .supervisorSpeech:
-                let prefix = MessageSourceContext.supervisorMessagePrefix
-                wireSections.append(prefix + allBodies)
-                for authorRun in authorRuns {
-                    displayTurns.append(QueuedDeliveryTurn(
-                        content: prefix + authorRun.bodies.joined(separator: "\n"),
-                        sourceContext: .supervisorMessage,
-                        sourceRole: .supervisor,
-                        authorLabel: authorRun.label,
-                        isFromAutomatedSupervisor: authorRun.automated
-                    ))
-                }
-            case .autovisorEventNotice:
-                // No attribution marker: the app is not the Supervisor, and every other
-                // system notice ships bare. `sourceRole: nil` for the same reason — the feed
-                // then files the collapsed row under the working role.
-                wireSections.append(allBodies)
-                if hasFresh {
-                    displayTurns.append(QueuedDeliveryTurn(
-                        content: freshBodies,
-                        sourceContext: .autovisorEvent,
-                        sourceRole: nil
-                    ))
-                }
-            }
+            let partitioned = partitionQueuedDeliveryRun(run)
+            appendQueuedDeliveryRun(
+                partitioned, kind: kind,
+                wireSections: &wireSections, displayTurns: &displayTurns
+            )
         }
 
         // A blank line between runs — the only separation a mixed batch gets, since the
@@ -368,6 +351,72 @@ extension NTMSOrchestrator {
             wirePrompt: wireSections.joined(separator: "\n\n"),
             displayTurns: displayTurns
         )
+    }
+
+    private nonisolated struct PartitionedDeliveryRun {
+        let allBodies: String
+        let freshBodies: String
+        let hasFresh: Bool
+        let authorRuns: [(label: String?, automated: Bool, bodies: [String])]
+    }
+
+    private nonisolated static func partitionQueuedDeliveryRun(
+        _ run: ArraySlice<QueuedDeliveryEntry>
+    ) -> PartitionedDeliveryRun {
+        var allParts: [String] = []
+        var freshParts: [String] = []
+        var hasFresh = false
+        var authorRuns: [(label: String?, automated: Bool, bodies: [String])] = []
+        for entry in run {
+            allParts.append(entry.body)
+            guard !entry.isRedelivery else { continue }
+            freshParts.append(entry.body)
+            if let last = authorRuns.indices.last,
+               authorRuns[last].label == entry.authorLabel,
+               authorRuns[last].automated == entry.isFromAutomatedSupervisor {
+                authorRuns[last].bodies.append(entry.body)
+            } else {
+                authorRuns.append((entry.authorLabel, entry.isFromAutomatedSupervisor, [entry.body]))
+            }
+            hasFresh = true
+        }
+        return PartitionedDeliveryRun(
+            allBodies: allParts.joined(separator: "\n"),
+            freshBodies: freshParts.joined(separator: "\n"),
+            hasFresh: hasFresh,
+            authorRuns: authorRuns
+        )
+    }
+
+    private nonisolated static func appendQueuedDeliveryRun(
+        _ partitioned: PartitionedDeliveryRun,
+        kind: QuickCaptureFormState.QueuedChatMessage.Kind,
+        wireSections: inout [String],
+        displayTurns: inout [QueuedDeliveryTurn]
+    ) {
+        switch kind {
+        case .supervisorSpeech:
+            let prefix = MessageSourceContext.supervisorMessagePrefix
+            wireSections.append(prefix + partitioned.allBodies)
+            for authorRun in partitioned.authorRuns {
+                displayTurns.append(QueuedDeliveryTurn(
+                    content: prefix + authorRun.bodies.joined(separator: "\n"),
+                    sourceContext: .supervisorMessage,
+                    sourceRole: .supervisor,
+                    authorLabel: authorRun.label,
+                    isFromAutomatedSupervisor: authorRun.automated
+                ))
+            }
+        case .autovisorEventNotice:
+            wireSections.append(partitioned.allBodies)
+            if partitioned.hasFresh {
+                displayTurns.append(QueuedDeliveryTurn(
+                    content: partitioned.freshBodies,
+                    sourceContext: .autovisorEvent,
+                    sourceRole: nil
+                ))
+            }
+        }
     }
 
     /// Re-inserts a batch of popped messages at the **head** of the queue,

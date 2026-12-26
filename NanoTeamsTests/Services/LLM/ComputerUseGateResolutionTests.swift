@@ -360,7 +360,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
             appName: "ZZZPhantomSafari",
             windowTitle: "Feed | Somewhere",
             elements: [AXElementInfo(role: "AXButton", label: "Post",
-                                     x: 90, y: 90, w: 20, h: 20, cx: 100, cy: 100, web: true)],
+                                     x: 90, y: 90, width: 20, height: 20, cx: 100, cy: 100, web: true)],
             actionsSinceCapture: 3)
 
         let results = await gate(
@@ -394,7 +394,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
         seedCapture(
             appName: "ZZZPhantomSafari",
             elements: [AXElementInfo(role: "AXButton", label: "Post",
-                                     x: 90, y: 90, w: 20, h: 20, cx: 100, cy: 100, web: true)],
+                                     x: 90, y: 90, width: 20, height: 20, cx: 100, cy: 100, web: true)],
             actionsSinceCapture: 0)
 
         _ = await gate(
@@ -416,7 +416,7 @@ final class ComputerUseGateResolutionTests: XCTestCase {
         seedCapture(
             appName: "ZZZPhantomSafari",
             elements: [AXElementInfo(role: "AXButton", label: "Post",
-                                     x: 0, y: 0, w: 10, h: 10, cx: 5, cy: 5, web: false)])
+                                     x: 0, y: 0, width: 10, height: 10, cx: 5, cy: 5, web: false)])
 
         _ = await gate(
             [call(ToolNames.uiClick, #"{"x":500,"y":500}"#)],

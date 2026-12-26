@@ -18,169 +18,105 @@ extension NTMSOrchestrator {
     /// comment's step message, which is all that is left of it after the reset (`task_log`
     /// lists it from there — DEBTS D-M15).
     func restartRole(taskID: Int, roleID: String, comment: String?, by actor: AutovisorActor? = nil) async {
-        // The synthetic `team_generation_*` step is not a role: it belongs to no roster and
-        // the engine cannot execute it. Restarting it is not a no-op but destructive —
-        // `StepExecution.reset()` erases the `create_team` error envelope (the only record
-        // of WHY generation failed), writes a phantom `roleStatuses` entry for an id no
-        // roster contains, clears the recovery latch, and this method's own post-mutation
-        // verification PASSES on the result, so it reports success. Observed in production
-        // 2026-08-07; the task then derived `.running` forever with a dead engine.
-        //
-        // The Autovisor layer routes `manage_role restart` on this prefix to
-        // `retryTeamGenerationReportingResult` before it ever reaches here, and the UI
-        // resolves `selectedRoleID` from roster ids — so this is the structural backstop
-        // that makes the primitive total for callers that don't exist yet.
+        let lifecycle = currentFolderLifecycle
+        guard let (team, waitsForThePersonsResume) = await prepareRestartTarget(
+            taskID: taskID, roleID: roleID, by: actor, within: lifecycle
+        ) else { return }
+        let roles = team.roles
+        let roleName = roles.first(where: { $0.id == roleID })?.name ?? roleID
+        let rolesToReset = Set([roleID]).union(ArtifactDependencyResolver.getDownstreamRoles(of: roleID, roles: roles))
+        let engine = engineForTask(taskID)
+        engine.cancelRoleTasks(for: rolesToReset)
+        await cancelStepsForReset(taskID: taskID, rolesToReset: rolesToReset)
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        await resetRolesAndSteps(
+            taskID: taskID, primaryRoleID: roleID, rolesToReset: rolesToReset, comment: comment, by: actor
+        )
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        retireRoleBannerDismissals(taskID: taskID, roleIDs: rolesToReset)
+        guard let resetRun = loadedTask(taskID)?.runs.last,
+              resetRun.roleStatuses[roleID] == .idle,
+              resetRun.steps.first(where: { $0.effectiveRoleID == roleID })?.status == .pending else {
+            lastErrorMessage = "Couldn't restart '\(roleName)' — its task state changed during the reset. Please try again."
+            return
+        }
+        await captureTaskSnapshots(
+            Self.roundBoundarySnapshots(newRound: resetRun.round, ending: .restart),
+            taskID: taskID, runID: resetRun.id, within: lifecycle, waitBudget: taskSnapshotWaitBudget
+        )
+        guard isCurrentFolderLifecycle(lifecycle), !waitsForThePersonsResume else { return }
+        if engine.state == .pending {
+            engine.start()
+        } else {
+            engine.notifyExternalEvent()
+        }
+    }
+
+    private func prepareRestartTarget(
+        taskID: Int, roleID: String, by actor: AutovisorActor?, within lifecycle: WorkFolderLifecycle
+    ) async -> (team: Team, waitsForThePersonsResume: Bool)? {
         guard !roleID.hasPrefix(StepExecution.teamGenerationIDPrefix) else {
             lastErrorMessage = "Team generation isn't a role — restart doesn't apply. "
                 + "Use Retry in the team panel to re-run generation."
-            return
+            return nil
         }
-        let lifecycle = currentFolderLifecycle
         guard isCurrentFolderLifecycle(lifecycle) else {
             lastErrorMessage = "Cannot restart role while switching work folders."
-            return
+            return nil
         }
-        guard !isDormantAutovisorManagerTask(taskID) else { return }
-
+        guard !isDormantAutovisorManagerTask(taskID) else { return nil }
         await ensureTaskLoaded(taskID)
-        guard !isDormantAutovisorManagerTask(taskID) else { return }
-
-        // A restart with no active run can't reset anything. Surface it instead of
-        // silently no-op'ing: the reset closure's `guard ... runs.indices.last` would
-        // otherwise return quietly while `mutateTask` still reports success (CLAUDE.md §7),
-        // and the woken engine would just transition to `.failed` with no banner.
+        guard !isDormantAutovisorManagerTask(taskID) else { return nil }
         guard let task = loadedTask(taskID), task.runs.last != nil else {
             lastErrorMessage = "Couldn't restart the role — the task has no active run."
-            return
+            return nil
         }
-        let team = resolvedTeam(for: task)
-        // Read before the reset: resetting the role whose step the Pause parked can leave no
-        // step paused, and the run would then not read as the person's Pause any more.
-        let waitsForThePersonsResume = decisionWaitsForThePersonsResume(taskID: taskID, by: actor)
-
-        // Roster membership, checked BEFORE anything is reset. This is the destructive half of
-        // D-13: `reset()` below destroys the step's conversation, tool calls and artifacts, and
-        // without this guard it did so for a role deleted from the roster — then reported
-        // success for a role the engine can never start again. The post-mutation verification
-        // further down catches a HALLUCINATED id, but a role that still has a STEP sails past
-        // it, and a Team Editor deletion against a live task produces exactly that shape.
-        //
-        // Resolved STRICTLY, not through `resolvedTeam(for:)`. That one coalesces to
-        // `activeTeam ?? Team.default` for display, so on a task whose pinned team was deleted
-        // it hands back a completely unrelated roster — and a refusal built on it would reject
-        // EVERY role of that task. `TeamResolution.team(for:in:)` returns nil there instead, and
-        // nil means "could not determine", which is not "not on the roster" (#97).
         if let snapshot,
            let strictTeam = TeamResolution.team(for: task, in: snapshot.projection),
            let refusal = RoleRosterGuard.refusal(roleID: roleID, team: strictTeam) {
             lastErrorMessage = refusal
-            return
+            return nil
         }
+        return (resolvedTeam(for: task), decisionWaitsForThePersonsResume(taskID: taskID, by: actor))
+    }
 
-        let roles = team.roles
-        let roleName = roles.first(where: { $0.id == roleID })?.name ?? roleID
-
-        let downstreamRoles = ArtifactDependencyResolver.getDownstreamRoles(
-            of: roleID,
-            roles: roles
-        )
-        var rolesToReset = Set([roleID])
-        rolesToReset.formUnion(downstreamRoles)
-
-        // Tear down the engine's stale per-role tasks for the roles we're resetting so the
-        // run loop re-spawns them. A normally-returned Task is NOT `.isCancelled`, so a
-        // lingering entry (a prior completion, or a `.working` role whose LLM we cancel
-        // below) makes `startRoles`' skip-guard skip the role forever and the restart
-        // silently does nothing. Done before the reset so the still-running loop (`.running`
-        // state) can't waste an iteration on the stale entry.
-        let engine = engineForTask(taskID)
-        engine.cancelRoleTasks(for: rolesToReset)
-
-        // Cancel LLM for steps being reset. `cancelRoleTasks` above only cancels the
-        // engine's role-wrapper task (unblocking `waitForStepCompletion`); the in-flight
-        // LLM stream and its execution state are torn down here — both are required, don't
-        // collapse them. `clearStreamingPreview` is explicit (not relied on transitively
-        // through `cancelStepExecution`) so a stale "Thinking…" bubble can't linger, matching
-        // the advisory-finish path.
-        if let run = loadedTask(taskID)?.runs.last {
-            for step in run.steps where rolesToReset.contains(step.effectiveRoleID) {
-                await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
-                clearStreamingPreview(stepID: step.id, taskID: taskID)
-                // `reset()` destroys the transcript the fill was measured against, so the
-                // indicator must not keep showing that conversation's occupancy.
-                contextFill.removeStep(stepID: step.id, taskID: taskID)
-            }
+    private func cancelStepsForReset(taskID: Int, rolesToReset: Set<String>) async {
+        guard let run = loadedTask(taskID)?.runs.last else { return }
+        for step in run.steps where rolesToReset.contains(step.effectiveRoleID) {
+            await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
+            clearStreamingPreview(stepID: step.id, taskID: taskID)
+            contextFill.removeStep(stepID: step.id, taskID: taskID)
         }
-        // Each cancellation awaited its step's handler.
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
+    }
 
-        // Reset roles and steps
+    private func resetRolesAndSteps(
+        taskID: Int, primaryRoleID: String, rolesToReset: Set<String>,
+        comment: String?, by actor: AutovisorActor?
+    ) async {
         await mutateTask(taskID: taskID) { task in
             guard let runIndex = task.runs.indices.last else { return }
             let now = MonotonicClock.shared.now()
-
-            // Clear closedAt so derived status won't stay .done
             task.closedAt = nil
-            // The reset leaves the restarted steps `.pending`, so a recovery latch left
-            // armed by an earlier launch would render "Paused" over a role that is about
-            // to work. Restarting is a transition back to live — drop the latch.
             task.clearRecoveryPauseLatch()
-
             for resetRoleID in rolesToReset {
                 if let stepIndex = task.runs[runIndex].steps.firstIndex(
                     where: { $0.effectiveRoleID == resetRoleID }
                 ) {
-                    // Primary role gets the Supervisor comment; downstream roles reset clean
                     let supervisorComment: String? =
-                        (resetRoleID == roleID && !(comment ?? "").isEmpty)
+                        (resetRoleID == primaryRoleID && !(comment ?? "").isEmpty)
                             ? MessageSourceContext.supervisorMessagePrefix + comment!
                             : nil
                     task.runs[runIndex].steps[stepIndex].reset(
                         supervisorComment: supervisorComment,
                         commentAuthorLabel: actor?.agentLabel,
-                        commentIsFromAutomatedSupervisor: actor != nil)
+                        commentIsFromAutomatedSupervisor: actor != nil
+                    )
                 }
-
                 task.runs[runIndex].roleStatuses[resetRoleID] = .idle
             }
             task.runs[runIndex].round += 1
             task.runs[runIndex].roundStartedAt = now
             task.runs[runIndex].updatedAt = now
-        }
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // A restart births fresh instances of whatever banners these steps produce
-        // next — stored dismissals from the previous failure/acceptance round must
-        // not pre-dismiss them.
-        retireRoleBannerDismissals(taskID: taskID, roleIDs: rolesToReset)
-
-        // Verify the reset actually landed before waking the engine. `mutateTask`
-        // returning true means "persisted", not "the closure mutated anything"
-        // (CLAUDE.md §7) — a missing primary step or a concurrent state change would
-        // otherwise leave the role un-reset and the restart silently ineffective.
-        guard let resetRun = loadedTask(taskID)?.runs.last,
-              resetRun.roleStatuses[roleID] == .idle,
-              resetRun.steps.first(where: { $0.effectiveRoleID == roleID })?.status == .pending
-        else {
-            lastErrorMessage = "Couldn't restart '\(roleName)' — its task state changed during the reset. Please try again."
-            return
-        }
-
-        // The end of the round the restart closed, then the start of the one it opened — one
-        // sequence, so they land in this order, waited for at most the budget (N2, N5).
-        await captureTaskSnapshots(
-            Self.roundBoundarySnapshots(newRound: resetRun.round, ending: .restart),
-            taskID: taskID, runID: resetRun.id, within: lifecycle,
-            waitBudget: taskSnapshotWaitBudget)
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
-
-        // Wake the engine (its stale per-role tasks are now gone). The engine was created
-        // above if missing (e.g. after app restart). Not on a task the person paused: the reset
-        // stands, and their Resume starts the role afresh.
-        guard !waitsForThePersonsResume else { return }
-        if engine.state == .pending {
-            engine.start()
-        } else {
-            engine.notifyExternalEvent()
         }
     }
 
@@ -234,25 +170,31 @@ extension NTMSOrchestrator {
     ) async {
         guard !runningRoleIDs.isEmpty,
               isCurrentFolderLifecycle(lifecycle),
-              !isDormantAutovisorManagerTask(taskID)
-        else { return }
+              !isDormantAutovisorManagerTask(taskID) else { return }
         let engine = engineForTask(taskID)
         let peers = runningRoleIDs.filter { $0 != requesterRoleID }
-
-        // PEER running downstream roles: cancel the engine role-wrapper task +
-        // in-flight LLM stream so the run loop re-spawns them after the upstream
-        // revision. (Not the requester — see the doc comment.)
-        if !peers.isEmpty {
-            engine.cancelRoleTasks(for: Set(peers))
-            if let run = loadedTask(taskID)?.runs.last {
-                for step in run.steps where peers.contains(step.effectiveRoleID) {
-                    await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
-                    clearStreamingPreview(stepID: step.id, taskID: taskID)
-                }
-            }
-        }
+        await cancelPeerRoleTasks(engine: engine, taskID: taskID, peers: peers)
         guard isCurrentFolderLifecycle(lifecycle) else { return }
+        await queueRolesForRevision(taskID: taskID, runningRoleIDs: runningRoleIDs, requesterRoleID: requesterRoleID)
+        guard isCurrentFolderLifecycle(lifecycle) else { return }
+        reportStrandedRevisionPeers(taskID: taskID, peers: peers)
+        retireRoleBannerDismissals(taskID: taskID, roleIDs: runningRoleIDs)
+        if engine.state != .running && engine.state != .pending {
+            engine.notifyExternalEvent()
+        }
+    }
 
+    private func cancelPeerRoleTasks(engine: TeamEngine, taskID: Int, peers: [String]) async {
+        guard !peers.isEmpty else { return }
+        engine.cancelRoleTasks(for: Set(peers))
+        guard let run = loadedTask(taskID)?.runs.last else { return }
+        for step in run.steps where peers.contains(step.effectiveRoleID) {
+            await llmExecutionService.cancelStepExecution(stepID: step.id, taskID: taskID)
+            clearStreamingPreview(stepID: step.id, taskID: taskID)
+        }
+    }
+
+    private func queueRolesForRevision(taskID: Int, runningRoleIDs: [String], requesterRoleID: String) async {
         await mutateTask(taskID: taskID) { task in
             guard let runIndex = task.runs.indices.last else { return }
             let now = MonotonicClock.shared.now()
@@ -261,43 +203,24 @@ extension NTMSOrchestrator {
                     where: { $0.effectiveRoleID == roleID }
                 ) else { continue }
                 if roleID != requesterRoleID {
-                    // Peer: force the step terminal so `resetStepForRevision` resets it
-                    // (preserving conversation/artifacts — NOT a full `step.reset()`).
                     task.runs[runIndex].steps[stepIndex].status = .done
                     task.runs[runIndex].steps[stepIndex].completedAt = now
                 }
-                // Both peers and the requester get queued for revision. The requester's
-                // step is left `.running`; it completes naturally (the `.working`
-                // completion guard protects this flag) and is gated behind the target.
                 task.runs[runIndex].roleStatuses[roleID] = .revisionRequested
                 task.runs[runIndex].steps[stepIndex].updatedAt = now
             }
             task.runs[runIndex].updatedAt = now
         }
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
+    }
 
-        // §7 (CLAUDE.md): `mutateTask == true` means "persisted", not "the closure
-        // mutated". A peer that was cancelled above but (on a run-shape race) not
-        // flipped would be stranded non-terminal with no signal — it would never
-        // re-run and never error. Verify every cancelled peer that still has a step
-        // reached `.revisionRequested`; surface any miss loudly. (Phantom peers with
-        // no step are intentionally skipped above and are not strandings.)
-        if let run = loadedTask(taskID)?.runs.last {
-            let stranded = peers.filter { peer in
-                run.steps.contains(where: { $0.effectiveRoleID == peer })
-                    && run.roleStatuses[peer] != .revisionRequested
-            }
-            if !stranded.isEmpty {
-                lastErrorMessage = "Revision hold incomplete — downstream role(s) \(stranded.joined(separator: ", ")) were cancelled but not queued for revision. Please restart the affected role(s)."
-            }
+    private func reportStrandedRevisionPeers(taskID: Int, peers: [String]) {
+        guard let run = loadedTask(taskID)?.runs.last else { return }
+        let stranded = peers.filter { peer in
+            run.steps.contains(where: { $0.effectiveRoleID == peer })
+                && run.roleStatuses[peer] != .revisionRequested
         }
-
-        // Queuing a role for revision consumes its acceptance state — the next
-        // acceptance round is a fresh banner instance.
-        retireRoleBannerDismissals(taskID: taskID, roleIDs: runningRoleIDs)
-
-        if engine.state != .running && engine.state != .pending {
-            engine.notifyExternalEvent()
+        if !stranded.isEmpty {
+            lastErrorMessage = "Revision hold incomplete — downstream role(s) \(stranded.joined(separator: ", ")) were cancelled but not queued for revision. Please restart the affected role(s)."
         }
     }
 
@@ -455,103 +378,137 @@ extension NTMSOrchestrator {
     /// the person's answer.
     func correctRole(taskID: Int, roleID: String, comment: String, by actor: AutovisorActor?) async {
         let lifecycle = currentFolderLifecycle
+        let trimmed = MessageSourceContext.rawFeedback(comment)
+        guard let step = validateCorrectRoleTarget(
+            taskID: taskID, roleID: roleID, trimmed: trimmed, within: lifecycle
+        ) else { return }
+        let effectiveAuthor = Self.normalizedActorAuthor(actor)
+        if step.needsSupervisorInput {
+            await applyParkedQuestionCorrection(
+                step: step, taskID: taskID, trimmed: trimmed,
+                actor: actor, author: effectiveAuthor, within: lifecycle
+            )
+            return
+        }
+        await applyMidStreamCorrection(
+            stepID: step.id, taskID: taskID, trimmed: trimmed,
+            actor: actor, author: effectiveAuthor, within: lifecycle
+        )
+    }
+
+    private func validateCorrectRoleTarget(
+        taskID: Int,
+        roleID: String,
+        trimmed: String,
+        within lifecycle: WorkFolderLifecycle
+    ) -> StepExecution? {
         guard isCurrentFolderLifecycle(lifecycle) else {
             lastErrorMessage = "Cannot correct role while switching work folders."
-            return
+            return nil
         }
-        guard let state = taskEngineStates[taskID], state == .paused else {
+        guard taskEngineStates[taskID] == .paused else {
             lastErrorMessage = "Correct Role requires the task to be paused."
-            return
+            return nil
         }
-        // Normalize to raw — same trim + caller-supplied-prefix strip as requestRevision.
-        let trimmed = MessageSourceContext.rawFeedback(comment)
         guard !trimmed.isEmpty else {
             lastErrorMessage = "Correction text cannot be empty."
-            return
+            return nil
         }
-
-        guard let task = loadedTask(taskID),
-              let run = task.runs.last,
-              let step = run.steps.first(where: {
-                  $0.effectiveRoleID == roleID && $0.status == .paused
-              })
+        guard let run = loadedTask(taskID)?.runs.last,
+              let step = run.steps.first(where: { $0.effectiveRoleID == roleID && $0.status == .paused })
         else {
             lastErrorMessage = "Could not apply correction — role is no longer paused or step is missing."
-            return
+            return nil
         }
+        return step
+    }
 
-        // Branch A: was waiting for Supervisor input. answerSupervisorQuestion handles
-        // the stateful supervisor-continuation path and auto-resumes the run.
-        // We pass no attachments here (the CorrectRoleSheet is text-only), and
-        // `answerSupervisorQuestion` only returns `false` on attachment-finalize
-        // failure — so delivery is effectively infallible on this path. If the
-        // sheet ever grows attachment support, the `@discardableResult` return is
-        // already surfaced via `lastErrorMessage` by `answerSupervisorQuestion`
-        // itself — don't clobber that specific error with a generic message here.
-        let trimmedAuthor = actor?.agentLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveAuthor = (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
-        if step.needsSupervisorInput {
-            // Minted whenever the step is parked on a questionnaire, and with an EMPTY answer:
-            // the Correct Role sheet is text-only, so nobody chose anything here. Its presence
-            // is what says a person authored the text — without it
-            // `SupervisorInquiryReply.compose` falls to `parse`, the grammar written for a
-            // model's `Q2: 1, 3` reply, and a correction opening "1. Use Release instead" is
-            // read as CHOOSING option 1 of question 1 — a decision the person never made.
-            // (Until 2026-09-12 it cost the rest of the form too: every other question filled
-            // from `options[0]` marked assumed. Nothing fills now, and the submission is still
-            // load-bearing for the one reason above — it routes `compose` away from `parse`.)
-            let submission = step.supervisorInquiry.map { _ in
-                SupervisorInquirySubmission(answer: SupervisorInquiryAnswer(), note: trimmed)
-            }
-            let corrector = actor?.controlActor ?? .person
-            let answered = await answerSupervisorQuestion(
-                stepID: step.id, taskID: taskID,
-                answer: MessageSourceContext.supervisorFeedbackPrefix + trimmed,
-                origin: actor != nil ? .automated : .supervisor,
-                submission: submission,
-                author: effectiveAuthor,
-                by: corrector,
-                within: lifecycle,
-                isFeedback: true
-            )
-            guard answered, isCurrentFolderLifecycle(lifecycle), taskEngineStates[taskID] == .paused else { return }
-            await resumeRun(taskID: taskID, by: corrector)
-            return
+    private static func normalizedActorAuthor(_ actor: AutovisorActor?) -> String? {
+        guard let trimmed = actor?.agentLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private func applyParkedQuestionCorrection(
+        step: StepExecution,
+        taskID: Int,
+        trimmed: String,
+        actor: AutovisorActor?,
+        author: String?,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
+        let submission = step.supervisorInquiry.map { _ in
+            SupervisorInquirySubmission(answer: SupervisorInquiryAnswer(), note: trimmed)
         }
+        let corrector = actor?.controlActor ?? .person
+        let answered = await answerSupervisorQuestion(
+            stepID: step.id, taskID: taskID,
+            answer: MessageSourceContext.supervisorFeedbackPrefix + trimmed,
+            origin: actor != nil ? .automated : .supervisor,
+            submission: submission,
+            author: author,
+            by: corrector,
+            within: lifecycle,
+            isFeedback: true
+        )
+        guard answered, isCurrentFolderLifecycle(lifecycle), taskEngineStates[taskID] == .paused else { return }
+        await resumeRun(taskID: taskID, by: corrector)
+    }
 
-        // Branch B: mid-stream before pause. Append feedback message + set revisionComment gate.
-        // Re-verify status inside the closure — mutateTask runs async and the step could
-        // have transitioned out of `.paused` between the outer guard and this mutation
-        // (e.g. if resumeRun fired concurrently). `mutateTask` returning true means
-        // "persisted" — NOT "mutation did something" — so we pre-check and fail loudly.
-        let stepIDToMutate = step.id
+    private func applyMidStreamCorrection(
+        stepID: String,
+        taskID: Int,
+        trimmed: String,
+        actor: AutovisorActor?,
+        author: String?,
+        within lifecycle: WorkFolderLifecycle
+    ) async {
         let applied = await mutateTask(taskID: taskID) { task in
             guard let runIndex = task.runs.indices.last,
                   let stepIndex = task.runs[runIndex].steps.firstIndex(
-                      where: { $0.id == stepIDToMutate && $0.status == .paused }
+                      where: { $0.id == stepID && $0.status == .paused }
                   )
             else { return }
-            task.runs[runIndex].steps[stepIndex].messages.append(StepMessage(
-                role: .supervisor,
-                content: MessageSourceContext.supervisorFeedbackPrefix + trimmed,
-                authorLabel: effectiveAuthor,
-                isFromAutomatedSupervisor: actor != nil
-            ))
-            task.runs[runIndex].steps[stepIndex].revisionComment = trimmed
-            task.runs[runIndex].steps[stepIndex].revisionCommentAuthor = effectiveAuthor
-            task.runs[runIndex].steps[stepIndex].revisionCommentIsFromAutomatedSupervisor = actor != nil
-            task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
-            task.runs[runIndex].updatedAt = MonotonicClock.shared.now()
+            Self.recordSupervisorRevisionComment(
+                trimmed,
+                author: author,
+                isAutomated: actor != nil,
+                runIndex: runIndex,
+                stepIndex: stepIndex,
+                in: &task
+            )
         }
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // Verify the mutation actually landed — re-read and look for the appended message.
         if applied,
-           let updated = loadedTask(taskID)?.runs.last?.steps.first(where: { $0.id == stepIDToMutate }),
+           let updated = loadedTask(taskID)?.runs.last?.steps.first(where: { $0.id == stepID }),
            updated.revisionComment == trimmed {
             await resumeRun(taskID: taskID, by: actor?.controlActor ?? .person)
         } else {
             lastErrorMessage = "Correction could not be applied — step state changed."
         }
+    }
+
+    private static func recordSupervisorRevisionComment(
+        _ comment: String,
+        author: String?,
+        isAutomated: Bool,
+        runIndex: Int,
+        stepIndex: Int,
+        in task: inout NTMSTask
+    ) {
+        task.runs[runIndex].steps[stepIndex].messages.append(StepMessage(
+            role: .supervisor,
+            content: MessageSourceContext.supervisorFeedbackPrefix + comment,
+            authorLabel: author,
+            isFromAutomatedSupervisor: isAutomated
+        ))
+        // Raw comment — see MessageSourceContext.supervisorFeedbackPrefix for the
+        // single-application contract (prefix attached once where it reaches the LLM).
+        task.runs[runIndex].steps[stepIndex].revisionComment = comment
+        task.runs[runIndex].steps[stepIndex].revisionCommentAuthor = author
+        task.runs[runIndex].steps[stepIndex].revisionCommentIsFromAutomatedSupervisor = isAutomated
+        task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
+        task.runs[runIndex].updatedAt = MonotonicClock.shared.now()
     }
 
     /// Supervisor requests changes for a role, appending feedback and transitioning to `.revisionRequested`.
@@ -572,127 +529,82 @@ extension NTMSOrchestrator {
     func requestRevision(taskID: Int, roleID: String, comment: String, by actor: AutovisorActor?) async {
         let lifecycle = currentFolderLifecycle
         let waitsForThePersonsResume = decisionWaitsForThePersonsResume(taskID: taskID, by: actor)
-        // Normalize to raw: trims, and strips a caller-supplied prefix (the Autovisor's
-        // LLM sees prefixed feedback in history and can echo it inside `comment`).
         let raw = MessageSourceContext.rawFeedback(comment)
-        guard !raw.isEmpty else {
-            lastErrorMessage = "Revision comment cannot be empty."
-            return
-        }
-
-        // The synthetic `team_generation_*` step is not a role — same structural backstop
-        // `restartRole` carries. It belongs to no roster, so flipping it `.revisionRequested`
-        // writes a phantom `roleStatuses` entry the engine can never execute.
-        guard !roleID.hasPrefix(StepExecution.teamGenerationIDPrefix) else {
-            lastErrorMessage = "Team generation isn't a role — request changes doesn't apply. "
-                + "Use Retry in the team panel to re-run generation."
-            return
-        }
-
-        // A closed task is terminal here. `closeTask` finalizes every non-terminal role to
-        // `.done` — which SATISFIES the step gate below — so without this the Autovisor's
-        // `request_changes` (whose arm, unlike `accept` / `finish_advisory`, carries no
-        // closed-task pre-check) would flip a role on a finished task. Reviving it is not the
-        // remedy: close also finalized every DOWNSTREAM role `.done`, and `findReadyRoles`
-        // excludes `.done`, so the revised artifact would have no consumer and nothing would
-        // re-close the task. `restartRole` is the primitive that both reopens and cascades.
-        guard loadedTask(taskID)?.closedAt == nil else {
-            lastErrorMessage = "Task #\(taskID) is closed — use restart to reopen the task and "
-                + "re-run the role (it also resets the roles downstream of it)."
-            return
-        }
-
-        // Roster membership. Placed here deliberately — AFTER the two guards above and BEFORE
-        // the step lookup. A role deleted from the roster can still HAVE a step, so the step
-        // guard below would pass it through; and its message ("no completed work to revise") is
-        // right for a hallucinated id and wrong for a deleted role. Ordering the two this way
-        // means each refusal says the true thing (CLAUDE.md #58 — list what precedes a guard, or
-        // it never executes for the case you wrote it for).
-        //
-        // Without this, `roleStatuses[roleID] = .revisionRequested` was written for a role no
-        // roster contains, and the two completion readers then DISAGREED: the engine retired the
-        // run (`activeWorkRoleIDs` iterates definitions, so the orphan is invisible) while the
-        // task read "Working" forever (`derivedStatusFromActiveRun`'s `.done` arm reads
-        // `roleStatuses` raw). Supervisor and Autovisor were both told `ok: true`.
-        // Resolved STRICTLY — see `restartRole`'s sibling guard for why `resolvedTeam(for:)`
-        // (which coalesces to the active team for display) cannot be the basis of a refusal.
-        if let task = loadedTask(taskID), let snapshot,
-           let strictTeam = TeamResolution.team(for: task, in: snapshot.projection),
-           let refusal = RoleRosterGuard.refusal(roleID: roleID, team: strictTeam) {
-            lastErrorMessage = refusal
-            return
-        }
-
-        guard let step = loadedTask(taskID)?.runs.last?.steps
-            .first(where: { $0.effectiveRoleID == roleID }),
-            step.status == .done || step.status == .failed
-        else {
-            lastErrorMessage =
-                "Cannot request changes from '\(roleID)' — the role has no completed work to revise."
-            return
-        }
-
-        let stepID = step.id
-        let trimmedAuthor = actor?.agentLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveAuthor = (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
-        let persisted = await mutateTask(taskID: taskID) { task in
-            guard let runIndex = task.runs.indices.last,
-                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: {
-                      // Re-verify status inside the closure — the step could transition
-                      // between the outer guard and this mutation (engine runs async).
-                      $0.id == stepID && ($0.status == .done || $0.status == .failed)
-                  })
-            else { return }
-            // roleStatuses flips together with the step mutation — a partial write
-            // (.revisionRequested with no recorded feedback) would make the engine
-            // re-run the role blind on the generic default comment.
-            task.runs[runIndex].roleStatuses[roleID] = .revisionRequested
-            task.runs[runIndex].steps[stepIndex].messages.append(StepMessage(
-                role: .supervisor,
-                content: MessageSourceContext.supervisorFeedbackPrefix + raw,
-                authorLabel: effectiveAuthor,
-                isFromAutomatedSupervisor: actor != nil
-            ))
-            // Raw comment — see MessageSourceContext.supervisorFeedbackPrefix for the
-            // single-application contract (prefix attached once where it reaches the LLM).
-            task.runs[runIndex].steps[stepIndex].revisionComment = raw
-            task.runs[runIndex].steps[stepIndex].revisionCommentAuthor = effectiveAuthor
-            task.runs[runIndex].steps[stepIndex].revisionCommentIsFromAutomatedSupervisor = actor != nil
-            task.runs[runIndex].round += 1
-            task.runs[runIndex].roundStartedAt = MonotonicClock.shared.now()
-            task.runs[runIndex].steps[stepIndex].updatedAt = MonotonicClock.shared.now()
-            task.runs[runIndex].updatedAt = MonotonicClock.shared.now()
-        }
+        guard let step = validateRevisionRequest(taskID: taskID, roleID: roleID, rawComment: raw) else { return }
+        let applied = await applyRevisionMutation(
+            taskID: taskID, roleID: roleID, stepID: step.id, raw: raw, actor: actor
+        )
         guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // `mutateTask` returning true means "persisted", not "the closure did something"
-        // (CLAUDE.md §7) — re-read to confirm the revision actually landed.
-        guard persisted,
-              loadedTask(taskID)?.runs.last?.steps
-                  .first(where: { $0.id == stepID })?.revisionComment == raw
-        else {
-            lastErrorMessage =
-                "Could not request changes from '\(roleID)' — step state changed."
+        guard applied else {
+            lastErrorMessage = "Could not request changes from '\(roleID)' — step state changed."
             return
         }
         retireRoleBannerDismissals(taskID: taskID, roleIDs: [roleID])
         if let currentRun = loadedTask(taskID)?.runs.last {
             await captureTaskSnapshots(
                 Self.roundBoundarySnapshots(newRound: currentRun.round, ending: .revision),
-                taskID: taskID, runID: currentRun.id, within: lifecycle,
-                waitBudget: taskSnapshotWaitBudget)
+                taskID: taskID, runID: currentRun.id, within: lifecycle, waitBudget: taskSnapshotWaitBudget
+            )
         }
-        guard isCurrentFolderLifecycle(lifecycle) else { return }
-        // On a task the person paused the request stands, and their Resume re-runs the role: a
-        // wake withheld on purpose is no stall to report.
-        guard !waitsForThePersonsResume else { return }
-        // Report a refused wake instead of trading an invisible stall for a different one: the
-        // flag is on disk, so silence here is exactly the bug this method was fixed for. Must
-        // stay the last statement with no `await` after it — the Autovisor's `reportingError`
-        // reads the action's error scope immediately on return.
+        guard isCurrentFolderLifecycle(lifecycle), !waitsForThePersonsResume else { return }
         if !wakeEngine(taskID: taskID) {
             lastErrorMessage = "Changes were requested from '\(roleID)', but the run couldn't be "
                 + "resumed right now — press Resume on the task."
         }
+    }
+
+    private func applyRevisionMutation(
+        taskID: Int,
+        roleID: String,
+        stepID: String,
+        raw: String,
+        actor: AutovisorActor?
+    ) async -> Bool {
+        let effectiveAuthor = Self.normalizedActorAuthor(actor)
+        let persisted = await mutateTask(taskID: taskID) { task in
+            guard let runIndex = task.runs.indices.last,
+                  let stepIndex = task.runs[runIndex].steps.firstIndex(where: {
+                      $0.id == stepID && ($0.status == .done || $0.status == .failed)
+                  }) else { return }
+            task.runs[runIndex].roleStatuses[roleID] = .revisionRequested
+            task.runs[runIndex].round += 1
+            task.runs[runIndex].roundStartedAt = MonotonicClock.shared.now()
+            Self.recordSupervisorRevisionComment(
+                raw, author: effectiveAuthor, isAutomated: actor != nil,
+                runIndex: runIndex, stepIndex: stepIndex, in: &task
+            )
+        }
+        return persisted
+            && loadedTask(taskID)?.runs.last?.steps.first(where: { $0.id == stepID })?.revisionComment == raw
+    }
+
+    private func validateRevisionRequest(taskID: Int, roleID: String, rawComment: String) -> StepExecution? {
+        guard !rawComment.isEmpty else {
+            lastErrorMessage = "Revision comment cannot be empty."
+            return nil
+        }
+        guard !roleID.hasPrefix(StepExecution.teamGenerationIDPrefix) else {
+            lastErrorMessage = "Team generation isn't a role — request changes doesn't apply. "
+                + "Use Retry in the team panel to re-run generation."
+            return nil
+        }
+        guard loadedTask(taskID)?.closedAt == nil else {
+            lastErrorMessage = "Task #\(taskID) is closed — use restart to reopen the task and "
+                + "re-run the role (it also resets the roles downstream of it)."
+            return nil
+        }
+        if let task = loadedTask(taskID), let snapshot,
+           let strictTeam = TeamResolution.team(for: task, in: snapshot.projection),
+           let refusal = RoleRosterGuard.refusal(roleID: roleID, team: strictTeam) {
+            lastErrorMessage = refusal
+            return nil
+        }
+        guard let step = loadedTask(taskID)?.runs.last?.steps.first(where: { $0.effectiveRoleID == roleID }),
+              step.status == .done || step.status == .failed else {
+            lastErrorMessage = "Cannot request changes from '\(roleID)' — the role has no completed work to revise."
+            return nil
+        }
+        return step
     }
     // MARK: - Watchtower dismissal retirement
 

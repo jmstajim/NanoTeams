@@ -10,27 +10,39 @@ struct AutovisorPowerToggle: View {
     private let size: CGFloat = 46
     @State private var isHovered = false
 
+    private struct Chrome {
+        let fill: Color
+        let border: Color
+        let icon: Color
+    }
+
+    private var chrome: Chrome {
+        if isOn {
+            return Chrome(fill: Colors.success, border: Colors.success, icon: Colors.textOnAccent)
+        }
+        if isHovered {
+            return Chrome(fill: Colors.surfaceHover, border: Colors.borderStrong, icon: Colors.textPrimary)
+        }
+        return Chrome(
+            fill: Colors.surfaceElevated,
+            border: Colors.borderSubtle.opacity(0.55),
+            icon: Colors.textSecondary
+        )
+    }
+
     var body: some View {
+        let palette = chrome
         Button(action: action) {
             ZStack {
                 RoundedRectangle.squircle(CornerRadius.small)
-                    .fill(isOn ? Colors.success : (isHovered ? Colors.surfaceHover : Colors.surfaceElevated))
+                    .fill(palette.fill)
                     .overlay(
                         RoundedRectangle.squircle(CornerRadius.small)
-                            .strokeBorder(
-                                isOn
-                                    ? Colors.success
-                                    : (isHovered ? Colors.borderStrong : Colors.borderSubtle.opacity(0.55)),
-                                lineWidth: Spacing.hairline
-                            )
+                            .strokeBorder(palette.border, lineWidth: Spacing.hairline)
                     )
                 Image(systemName: "power")
                     .font(Typography.termXl.weight(.bold))
-                    .foregroundStyle(
-                        isOn
-                            ? Colors.textOnAccent
-                            : (isHovered ? Colors.textPrimary : Colors.textSecondary)
-                    )
+                    .foregroundStyle(palette.icon)
             }
             .frame(width: size, height: size)
             .opacity(isOn && isHovered ? 0.90 : 1)

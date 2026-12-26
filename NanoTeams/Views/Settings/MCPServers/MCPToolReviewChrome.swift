@@ -286,23 +286,17 @@ nonisolated enum MCPToolRowStatus: Hashable, Sendable {
         }
     }
 
-    var glyph: String {
+    private var badgeStyle: (glyph: String, color: Color) {
         switch self {
-        case .approved: TerminalGlyph.done
-        case .new: TerminalGlyph.queued
-        case .changed: TerminalGlyph.review
-        case .rejected: TerminalGlyph.failed
+        case .approved: (TerminalGlyph.done, Colors.success)
+        case .new: (TerminalGlyph.queued, Colors.info)
+        case .changed: (TerminalGlyph.review, Colors.warning)
+        case .rejected: (TerminalGlyph.failed, Colors.textTertiary)
         }
     }
 
-    var color: Color {
-        switch self {
-        case .approved: Colors.success
-        case .new: Colors.info
-        case .changed: Colors.warning
-        case .rejected: Colors.textTertiary
-        }
-    }
+    var glyph: String { badgeStyle.glyph }
+    var color: Color { badgeStyle.color }
 }
 
 /// The words around a bulk approval. The pill says what it does — approve — and how many; the

@@ -261,6 +261,29 @@ nonisolated struct MCPServerTrustRecord: Codable, Hashable, Sendable {
 
 // MARK: - Files on disk
 
+nonisolated private protocol SchemaVersionedCodingKey: CodingKey {
+    static var schemaVersion: Self { get }
+}
+
+nonisolated private struct VersionedFilePayload<Payload: Decodable> {
+    let schemaVersion: Int
+    let payload: Payload
+}
+
+/// Shared decoder for versioned MCP JSON envelopes so every file bumps its stored
+/// `schemaVersion` on read without dropping a newer build's version (CLAUDE.md #48).
+nonisolated private func decodeVersionedFile<Key: SchemaVersionedCodingKey, Payload: Decodable>(
+    from decoder: Decoder,
+    payloadKey: Key,
+    currentSchemaVersion: Int,
+    defaultPayload: Payload
+) throws -> VersionedFilePayload<Payload> {
+    let container = try decoder.container(keyedBy: Key.self)
+    let stored = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? currentSchemaVersion
+    let payload = try container.decodeIfPresent(Payload.self, forKey: payloadKey) ?? defaultPayload
+    return VersionedFilePayload(schemaVersion: max(stored, currentSchemaVersion), payload: payload)
+}
+
 /// `~/Library/Application Support/NanoTeams/mcp/trust.json`. Keyed by the server's UUID
 /// string — not by slug, so renaming a server keeps its approvals, and not by URL, so
 /// re-pointing one does NOT: an edit that points a server at another scheme, host or port
@@ -272,19 +295,20 @@ nonisolated struct MCPTrustFile: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var records: [String: MCPServerTrustRecord]
 
+    private enum CodingKeys: String, SchemaVersionedCodingKey { case schemaVersion, records }
+
     init(schemaVersion: Int = MCPTrustFile.currentSchemaVersion, records: [String: MCPServerTrustRecord] = [:]) {
         self.schemaVersion = schemaVersion
         self.records = records
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let stored = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
-        self.init(
-            // Bumped on read so a legacy decode cannot re-persist the old version forever
-            // (CLAUDE.md #48).
-            schemaVersion: max(stored, Self.currentSchemaVersion),
-            records: try c.decodeIfPresent([String: MCPServerTrustRecord].self, forKey: .records) ?? [:])
+        let fields = try decodeVersionedFile(
+            from: decoder,
+            payloadKey: CodingKeys.records,
+            currentSchemaVersion: Self.currentSchemaVersion,
+            defaultPayload: [String: MCPServerTrustRecord]())
+        self.init(schemaVersion: fields.schemaVersion, records: fields.payload)
     }
 
     static let empty = MCPTrustFile()
@@ -299,17 +323,20 @@ nonisolated struct MCPServerCatalogueFile: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var servers: [MCPServerConfig]
 
+    private enum CodingKeys: String, SchemaVersionedCodingKey { case schemaVersion, servers }
+
     init(schemaVersion: Int = MCPServerCatalogueFile.currentSchemaVersion, servers: [MCPServerConfig] = []) {
         self.schemaVersion = schemaVersion
         self.servers = servers
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let stored = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
-        self.init(
-            schemaVersion: max(stored, Self.currentSchemaVersion),
-            servers: try c.decodeIfPresent([MCPServerConfig].self, forKey: .servers) ?? [])
+        let fields = try decodeVersionedFile(
+            from: decoder,
+            payloadKey: CodingKeys.servers,
+            currentSchemaVersion: Self.currentSchemaVersion,
+            defaultPayload: [MCPServerConfig]())
+        self.init(schemaVersion: fields.schemaVersion, servers: fields.payload)
     }
 
     static let empty = MCPServerCatalogueFile()
@@ -327,17 +354,20 @@ nonisolated struct MCPFolderOverrides: Codable, Hashable, Sendable {
     var schemaVersion: Int
     var disabledServerIDs: Set<UUID>
 
+    private enum CodingKeys: String, SchemaVersionedCodingKey { case schemaVersion, disabledServerIDs }
+
     init(schemaVersion: Int = MCPFolderOverrides.currentSchemaVersion, disabledServerIDs: Set<UUID> = []) {
         self.schemaVersion = schemaVersion
         self.disabledServerIDs = disabledServerIDs
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let stored = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
-        self.init(
-            schemaVersion: max(stored, Self.currentSchemaVersion),
-            disabledServerIDs: try c.decodeIfPresent(Set<UUID>.self, forKey: .disabledServerIDs) ?? [])
+        let fields = try decodeVersionedFile(
+            from: decoder,
+            payloadKey: CodingKeys.disabledServerIDs,
+            currentSchemaVersion: Self.currentSchemaVersion,
+            defaultPayload: Set<UUID>())
+        self.init(schemaVersion: fields.schemaVersion, disabledServerIDs: fields.payload)
     }
 
     static let empty = MCPFolderOverrides()

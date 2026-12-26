@@ -6,12 +6,12 @@ import XCTest
 /// `ApplyPlanningPhaseWiringTests`.
 final class PlanningPhasePolicyTests: XCTestCase {
 
-    private func msg(_ role: MessageRole, _ content: String) -> ChatMessage {
+    private func message(_ role: MessageRole, _ content: String) -> ChatMessage {
         ChatMessage(role: role, content: content)
     }
 
     private func brief() -> ChatMessage {
-        msg(.user, PlanningPhasePolicy.planningBrief(
+        message(.user, PlanningPhasePolicy.planningBrief(
             exploreToolNames: [ToolNames.search], expectedArtifacts: []))
     }
 
@@ -85,20 +85,20 @@ final class PlanningPhasePolicyTests: XCTestCase {
 
     func testBriefIndex_findsTheUserTurnOnly() {
         // A system message quoting the marker must not be mistaken for the brief.
-        let wire = [msg(.system, "context: \(PlanningPhasePolicy.briefMarker) is a thing"),
-                    msg(.user, "go"), brief()]
+        let wire = [message(.system, "context: \(PlanningPhasePolicy.briefMarker) is a thing"),
+                    message(.user, "go"), brief()]
         XCTAssertEqual(PlanningPhasePolicy.briefIndex(in: wire), 2)
     }
 
     func testBriefIndex_nilWhenAbsent() {
-        XCTAssertNil(PlanningPhasePolicy.briefIndex(in: [msg(.system, "s"), msg(.user, "u")]))
+        XCTAssertNil(PlanningPhasePolicy.briefIndex(in: [message(.system, "s"), message(.user, "u")]))
         XCTAssertNil(PlanningPhasePolicy.briefIndex(in: []))
     }
 
     /// A wire that somehow carries two briefs cuts at the FIRST, so the array can
     /// only ever shrink — never grow into an oscillation.
     func testBriefIndex_returnsTheFirstOccurrence() {
-        let wire = [msg(.system, "s"), brief(), msg(.assistant, "…"), brief()]
+        let wire = [message(.system, "s"), brief(), message(.assistant, "…"), brief()]
         XCTAssertEqual(PlanningPhasePolicy.briefIndex(in: wire), 1)
     }
 
@@ -107,23 +107,23 @@ final class PlanningPhasePolicyTests: XCTestCase {
     /// and mid-line prose quotes must never trigger planning-phase detection.
     func testMarkers_requireLineStartExactH2_andIgnoreH4OrInlineQuotes() {
         let nonMatching = [
-            msg(.user, "#### Planning phase\nNested inside a compaction summary."),
-            msg(.user, "### Planning phase\nAlso not an h2 brief."),
-            msg(.user, "# Planning phase\nNot an h2 brief."),
-            msg(.user, "I completed the ## Planning phase earlier."),
-            msg(.user, "#### Research phase\nNested legacy heading."),
-            msg(.user, "#### Planning phase closed\nNested closed heading."),
-            msg(.user, "I saw ## Planning phase closed in the logs."),
-            msg(.user, "#### Research phase closed\nNested legacy closed heading."),
+            message(.user, "#### Planning phase\nNested inside a compaction summary."),
+            message(.user, "### Planning phase\nAlso not an h2 brief."),
+            message(.user, "# Planning phase\nNot an h2 brief."),
+            message(.user, "I completed the ## Planning phase earlier."),
+            message(.user, "#### Research phase\nNested legacy heading."),
+            message(.user, "#### Planning phase closed\nNested closed heading."),
+            message(.user, "I saw ## Planning phase closed in the logs."),
+            message(.user, "#### Research phase closed\nNested legacy closed heading."),
         ]
         XCTAssertNil(PlanningPhasePolicy.briefIndex(in: nonMatching))
         XCTAssertFalse(PlanningPhasePolicy.wireCarriesBrief(nonMatching))
         XCTAssertFalse(PlanningPhasePolicy.wireCarriesClosedMarker(nonMatching))
 
-        let newlineAnchoredBrief = [msg(.user, "header\n## Planning phase\nbody")]
+        let newlineAnchoredBrief = [message(.user, "header\n## Planning phase\nbody")]
         XCTAssertEqual(PlanningPhasePolicy.briefIndex(in: newlineAnchoredBrief), 0)
 
-        let newlineAnchoredClosed = [msg(.user, "header\n## Planning phase closed — done")]
+        let newlineAnchoredClosed = [message(.user, "header\n## Planning phase closed — done")]
         XCTAssertTrue(PlanningPhasePolicy.wireCarriesClosedMarker(newlineAnchoredClosed))
     }
 
@@ -132,8 +132,8 @@ final class PlanningPhasePolicyTests: XCTestCase {
     /// Byte-exact prefix: this is what makes the boundary cheap instead of a
     /// cold prefill. Element equality covers `imageContent` and `toolCalls` too.
     func testImplementationWire_prefixIsByteIdentical() {
-        let head = [msg(.system, "s"), msg(.user, "task")]
-        let wire = head + [brief(), msg(.assistant, "read"), msg(.tool, "{}")]
+        let head = [message(.system, "s"), message(.user, "task")]
+        let wire = head + [brief(), message(.assistant, "read"), message(.tool, "{}")]
 
         let rebuilt = PlanningPhasePolicy.implementationWire(from: wire, seedTurn: "seed")
         XCTAssertEqual(Array(rebuilt.dropLast()), head)
@@ -143,12 +143,12 @@ final class PlanningPhasePolicyTests: XCTestCase {
     }
 
     func testImplementationWire_withoutBrief_returnsInputUnchanged() {
-        let wire = [msg(.system, "s"), msg(.user, "u")]
+        let wire = [message(.system, "s"), message(.user, "u")]
         XCTAssertEqual(PlanningPhasePolicy.implementationWire(from: wire, seedTurn: "seed"), wire)
     }
 
     func testImplementationWire_briefFirst_leavesOnlyTheSeed() {
-        let wire = [brief(), msg(.assistant, "…")]
+        let wire = [brief(), message(.assistant, "…")]
         let rebuilt = PlanningPhasePolicy.implementationWire(from: wire, seedTurn: "seed")
         XCTAssertEqual(rebuilt.count, 1)
         XCTAssertEqual(rebuilt.first?.content, "seed")
@@ -454,7 +454,7 @@ final class PlanningPhasePolicyTests: XCTestCase {
     /// `wireCarriesBrief` would strand the step in the planning phase forever.
     func testMarkersRoundTripThroughTheirOwnBuilders() {
         XCTAssertTrue(PlanningPhasePolicy.wireCarriesBrief([brief()]))
-        let seed = msg(.user, PlanningPhasePolicy.implementationSeedTurn(
+        let seed = message(.user, PlanningPhasePolicy.implementationSeedTurn(
             notes: "n", expectedArtifacts: []))
         XCTAssertFalse(PlanningPhasePolicy.wireCarriesBrief([seed]),
                        "the seed must NOT read as a brief, or the boundary would re-fire")

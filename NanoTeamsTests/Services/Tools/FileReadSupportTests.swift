@@ -51,10 +51,10 @@ final class FileReadSupportTests: XCTestCase {
             resolver: resolver, fileManager: fm,
             notFoundNext: NextHint(suggested_cmd: ToolNames.listFiles, suggested_args: ["path": ""], reason: "x")
         )
-        guard case .rejected(let err) = result else { return XCTFail("Expected rejection") }
-        XCTAssertTrue(err.isError)
-        XCTAssertTrue(err.outputJSON.contains("FILE_NOT_FOUND"))
-        XCTAssertTrue(err.outputJSON.contains(ToolNames.listFiles), "Caller-supplied not-found hint must be emitted")
+        guard case .rejected(let error) = result else { return XCTFail("Expected rejection") }
+        XCTAssertTrue(error.isError)
+        XCTAssertTrue(error.outputJSON.contains("FILE_NOT_FOUND"))
+        XCTAssertTrue(error.outputJSON.contains(ToolNames.listFiles), "Caller-supplied not-found hint must be emitted")
     }
 
     func testResolve_missingFile_noHint_omitsHint() throws {
@@ -62,9 +62,9 @@ final class FileReadSupportTests: XCTestCase {
             toolName: "read_lines", args: [:], path: "nope.txt",
             resolver: resolver, fileManager: fm, notFoundNext: nil
         )
-        guard case .rejected(let err) = result else { return XCTFail("Expected rejection") }
-        XCTAssertTrue(err.outputJSON.contains("FILE_NOT_FOUND"))
-        XCTAssertFalse(err.outputJSON.contains(ToolNames.listFiles), "nil hint must not emit a next/list_files hint")
+        guard case .rejected(let error) = result else { return XCTFail("Expected rejection") }
+        XCTAssertTrue(error.outputJSON.contains("FILE_NOT_FOUND"))
+        XCTAssertFalse(error.outputJSON.contains(ToolNames.listFiles), "nil hint must not emit a next/list_files hint")
     }
 
     func testResolve_plainDirectory_failureNotAFile() throws {
@@ -73,9 +73,9 @@ final class FileReadSupportTests: XCTestCase {
             toolName: "read_file", args: [:], path: "subdir",
             resolver: resolver, fileManager: fm, notFoundNext: nil
         )
-        guard case .rejected(let err) = result else { return XCTFail("Expected rejection") }
-        XCTAssertTrue(err.outputJSON.contains("NOT_A_FILE"))
-        XCTAssertTrue(err.outputJSON.contains(ToolNames.listFiles), "Directory rejection always hints list_files")
+        guard case .rejected(let error) = result else { return XCTFail("Expected rejection") }
+        XCTAssertTrue(error.outputJSON.contains("NOT_A_FILE"))
+        XCTAssertTrue(error.outputJSON.contains(ToolNames.listFiles), "Directory rejection always hints list_files")
     }
 
     /// Load-bearing: an `.rtfd` package is a directory, but must be treated as a
@@ -139,10 +139,10 @@ final class FileReadSupportTests: XCTestCase {
             toolName: "read_lines", args: [:], path: "blob.bin", fileURL: url,
             resolver: SandboxPathResolver(workFolderRoot: tempDir)
         )
-        guard case .failure(let err) = outcome else { return XCTFail("Binary must fail, not return empty text") }
-        XCTAssertTrue(err.isError)
-        XCTAssertTrue(err.outputJSON.contains("COMMAND_FAILED"))
-        XCTAssertTrue(err.outputJSON.contains("not valid UTF-8"))
+        guard case .failure(let error) = outcome else { return XCTFail("Binary must fail, not return empty text") }
+        XCTAssertTrue(error.isError)
+        XCTAssertTrue(error.outputJSON.contains("COMMAND_FAILED"))
+        XCTAssertTrue(error.outputJSON.contains("not valid UTF-8"))
     }
 
     func testExtract_emptyFile_returnsEmptyTextNotFailure() throws {

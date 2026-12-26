@@ -22,8 +22,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     /// simulating a team persisted by an older build.
     private func staleManagerTeam() -> Team {
         var team = TeamTemplateFactory.autovisor()
-        let idx = team.roles.firstIndex { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
-        if let idx { team.roles[idx].icon = "slider.horizontal.3" }
+        let index = team.roles.firstIndex { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
+        if let index { team.roles[index].icon = "slider.horizontal.3" }
         return team
     }
 
@@ -60,8 +60,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
 
     func testFactory_managerToolset_includesAnalyzeImage() {
         let team = TeamTemplateFactory.autovisor()
-        let mgr = team.roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
-        XCTAssertTrue(mgr?.toolIDs.contains(ToolNames.analyzeImage) ?? false,
+        let manager = team.roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
+        XCTAssertTrue(manager?.toolIDs.contains(ToolNames.analyzeImage) ?? false,
                       "the Autovisor role's default toolset includes analyze_image")
     }
 
@@ -91,31 +91,31 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     func testSync_unionEnforcesMissingMandatoryTool() {
         var team = TeamTemplateFactory.autovisor()
         // Simulate a team persisted by an older build missing a mandatory management tool.
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.removeAll { $0 == ToolNames.listTasks }
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.removeAll { $0 == ToolNames.listTasks }
         }
         var teams = [team]
 
         let changed = TeamManagementService.syncAutovisorTeamToTemplate(teams: &teams)
 
         XCTAssertTrue(changed, "a missing mandatory tool must report a change so the persist fires")
-        let mgr = teams[0].roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
-        XCTAssertTrue(mgr?.toolIDs.contains(ToolNames.listTasks) ?? false,
+        let manager = teams[0].roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
+        XCTAssertTrue(manager?.toolIDs.contains(ToolNames.listTasks) ?? false,
                       "mandatory management tools are union-enforced")
     }
 
     func testSync_doesNotRevertRemovedOptionalTool() {
         var team = TeamTemplateFactory.autovisor()
         // The user toggled off analyze_image (optional, default-on) — must NOT be re-added.
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.removeAll { $0 == ToolNames.analyzeImage }
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.removeAll { $0 == ToolNames.analyzeImage }
         }
         var teams = [team]
 
         _ = TeamManagementService.syncAutovisorTeamToTemplate(teams: &teams)
 
-        let mgr = teams[0].roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
-        XCTAssertFalse(mgr?.toolIDs.contains(ToolNames.analyzeImage) ?? true,
+        let manager = teams[0].roles.first { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }
+        XCTAssertFalse(manager?.toolIDs.contains(ToolNames.analyzeImage) ?? true,
                        "optional tools the user switched off are preserved (additive sync is mandatory-only)")
     }
 
@@ -130,8 +130,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
         let writeTools = [ToolNames.writeFile, ToolNames.editFile, ToolNames.deleteFile,
                           ToolNames.gitAdd, ToolNames.gitCommit, ToolNames.gitPull,
                           ToolNames.gitCheckout, ToolNames.gitMerge, ToolNames.gitStash, ToolNames.gitBranch]
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.append(contentsOf: writeTools)
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.append(contentsOf: writeTools)
         }
         var teams = [team]
 
@@ -156,9 +156,9 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     /// `Order-safe` comment on the strip block so a future reorder can't silently break it.
     func testSync_stripsDisallowed_andUnionEnforcesMissing_inOneCall() {
         var team = TeamTemplateFactory.autovisor()
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.removeAll { $0 == ToolNames.listTasks }   // missing mandatory
-            team.roles[idx].toolIDs.append(ToolNames.gitCommit)               // disallowed write
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.removeAll { $0 == ToolNames.listTasks }   // missing mandatory
+            team.roles[index].toolIDs.append(ToolNames.gitCommit)               // disallowed write
         }
         var teams = [team]
 
@@ -177,8 +177,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     /// resolver enforces at request time (`AutovisorAskSupervisorGateTests`).
     func testSync_stripsPlantedAskSupervisorFromManagerToolIDs() {
         var team = TeamTemplateFactory.autovisor()
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.append(ToolNames.askSupervisor)
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.append(ToolNames.askSupervisor)
         }
         var teams = [team]
 
@@ -207,8 +207,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     func testSync_stripsDisallowedNonWriteTools_delegationAndTeamCreation() {
         var team = TeamTemplateFactory.autovisor()
         let disallowed = [ToolNames.delegateToTeam, ToolNames.createTeam]
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs.append(contentsOf: disallowed)
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs.append(contentsOf: disallowed)
         }
         var teams = [team]
 
@@ -227,8 +227,8 @@ final class TeamManagementServiceAutovisorIconTests: XCTestCase {
     /// the union is mandatory-only).
     func testSync_emptyToolset_recoversMandatory_andStaysInSet() {
         var team = TeamTemplateFactory.autovisor()
-        if let idx = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
-            team.roles[idx].toolIDs = []
+        if let index = team.roles.firstIndex(where: { $0.systemRoleID == AutovisorConstants.managerRoleSystemID }) {
+            team.roles[index].toolIDs = []
         }
         var teams = [team]
 

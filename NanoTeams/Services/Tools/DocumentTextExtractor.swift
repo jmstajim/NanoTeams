@@ -172,16 +172,16 @@ nonisolated enum DocumentTextExtractor {
     /// mid-grapheme cut can produce a `String` that re-encodes longer than
     /// the cap (`String(Substring)` reinstates the cluster) — defeating the
     /// whole point of the byte budget.
-    static func truncateToUTF8Bytes(_ s: String, maxBytes: Int) -> String {
-        if s.utf8.count <= maxBytes { return s }
+    static func truncateToUTF8Bytes(_ text: String, maxBytes: Int) -> String {
+        if text.utf8.count <= maxBytes { return text }
         guard maxBytes > 0 else { return "" }
-        var end = s.utf8.index(s.utf8.startIndex, offsetBy: maxBytes)
-        while end > s.utf8.startIndex,
-              String.Index(end, within: s) == nil
+        var end = text.utf8.index(text.utf8.startIndex, offsetBy: maxBytes)
+        while end > text.utf8.startIndex,
+              String.Index(end, within: text) == nil
         {
-            end = s.utf8.index(before: end)
+            end = text.utf8.index(before: end)
         }
-        return String(s.utf8[..<end]) ?? ""
+        return String(text.utf8[..<end]) ?? ""
     }
 
     // MARK: - Export

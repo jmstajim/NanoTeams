@@ -47,7 +47,7 @@ struct ExternalAgentsSettingsContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 intro
                 if let warning = presentation.environmentTokenWarning {
                     environmentTokenCard(warning)
@@ -62,7 +62,7 @@ struct ExternalAgentsSettingsContent: View {
                     agentsCard
                 }
             }
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
         }
         .onAppear {
             portDraft = String(storedPort)
@@ -107,7 +107,7 @@ struct ExternalAgentsSettingsContent: View {
 
     private var serverCard: some View {
         SettingsCard(header: "Server", footer: presentation.listenerStatusDetail) {
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
                 SettingsToggleRow(
                     title: "Allow external agents to use NanoTeams",
                     icon: HostedMCPConstants.symbolName,
@@ -116,7 +116,7 @@ struct ExternalAgentsSettingsContent: View {
 
                 // The state as a badge, the address beside it as text: an address belongs in
                 // type that can be read and selected, not in 10pt capitals.
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     TerminalStatusBadge(
                         glyph: Self.glyph(for: presentation.listenerStatus),
                         label: presentation.listenerStatusTitle,
@@ -144,7 +144,7 @@ struct ExternalAgentsSettingsContent: View {
                 }
 
                 if presentation.recommendsTokenRotation {
-                    HStack(alignment: .top, spacing: Spacing.s) {
+                    HStack(alignment: .top, spacing: Spacing.small) {
                         StatusGlyph(glyph: TerminalGlyph.failed, color: Colors.error)
                         VStack(alignment: .leading, spacing: Spacing.xs) {
                             Text("Another app holds this port")
@@ -163,7 +163,7 @@ struct ExternalAgentsSettingsContent: View {
                             }
                         }
                     }
-                    .padding(Spacing.s)
+                    .padding(Spacing.small)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Colors.errorTint)
                 }
@@ -191,7 +191,7 @@ struct ExternalAgentsSettingsContent: View {
     /// is the field's placeholder. Apply is there only while the draft is not the stored port
     /// (`ExternalAgentsSettingsPresentation.showsApply`).
     private var portRow: some View {
-        HStack(spacing: Spacing.m) {
+        HStack(spacing: Spacing.medium) {
             Text("Port")
                 .font(Typography.subheadlineMedium)
                 .foregroundStyle(Colors.textPrimary)
@@ -217,29 +217,30 @@ struct ExternalAgentsSettingsContent: View {
 
     /// The listener's glyph and ink, in the same vocabulary as an MCP server's status: a server
     /// still coming up is `info` (as "connecting" is there), a refusal is `error`, off is dim.
-    static func glyph(for status: ExternalAgentsSettingsPresentation.ListenerStatus) -> String {
+    private static func statusStyle(
+        for status: ExternalAgentsSettingsPresentation.ListenerStatus
+    ) -> (glyph: String, color: Color) {
         switch status {
-        case .listening: TerminalGlyph.done
-        case .starting: TerminalGlyph.working
-        case .portInUse, .failed: TerminalGlyph.failed
-        case .disabled, .stopped: TerminalGlyph.paused
+        case .listening: (TerminalGlyph.done, Colors.success)
+        case .starting: (TerminalGlyph.working, Colors.info)
+        case .portInUse, .failed: (TerminalGlyph.failed, Colors.error)
+        case .disabled, .stopped: (TerminalGlyph.paused, Colors.textTertiary)
         }
     }
 
+    static func glyph(for status: ExternalAgentsSettingsPresentation.ListenerStatus) -> String {
+        statusStyle(for: status).glyph
+    }
+
     static func color(for status: ExternalAgentsSettingsPresentation.ListenerStatus) -> Color {
-        switch status {
-        case .listening: Colors.success
-        case .starting: Colors.info
-        case .portInUse, .failed: Colors.error
-        case .disabled, .stopped: Colors.textTertiary
-        }
+        statusStyle(for: status).color
     }
 
     // MARK: - A8 Bash Security Warnings Card
 
     /// `NANOTEAMS_TOKEN` in the environment the app started with (#375).
     private func environmentTokenCard(_ warning: String) -> some View {
-        HStack(alignment: .top, spacing: Spacing.s) {
+        HStack(alignment: .top, spacing: Spacing.small) {
             StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
             Text(warning)
                 .font(Typography.caption)
@@ -247,7 +248,7 @@ struct ExternalAgentsSettingsContent: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .background(Colors.warningTint)
         .overlay(
             Rectangle()
@@ -257,26 +258,13 @@ struct ExternalAgentsSettingsContent: View {
 
     private func bashWarningsCard(_ warnings: [BashSecurityWarning]) -> some View {
         SettingsCard(header: "Bash sandbox warnings") {
-            VStack(alignment: .leading, spacing: Spacing.s) {
-                ForEach(warnings, id: \.self) { warning in
-                    if warning != warnings.first {
-                        TerminalDivider()
-                    }
-                    HStack(alignment: .top, spacing: Spacing.s) {
-                        StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
-                        VStack(alignment: .leading, spacing: Spacing.xxs) {
-                            Text(warning.title)
-                                .font(Typography.subheadlineSemibold)
-                                .foregroundStyle(Colors.textPrimary)
-                            Text(warning.message)
-                                .font(Typography.caption)
-                                .foregroundStyle(Colors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Spacing.s)
-                    .background(Colors.warningTint)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                BashSecurityWarningsList(
+                    warnings: warnings,
+                    titleFont: Typography.subheadlineSemibold,
+                    showsDividers: true
+                ) {
+                    StatusGlyph(glyph: TerminalGlyph.review, color: Colors.warning)
                 }
                 SettingsPillButton(title: "Open Bash settings", icon: "terminal") {
                     actions.openBashSettings()
@@ -323,7 +311,7 @@ struct ExternalAgentsSettingsContent: View {
     private func agentRowView(_ row: ExternalAgentRow) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Spacing.s) {
+                HStack(spacing: Spacing.small) {
                     agentIdentity(row)
                     Spacer(minLength: 0)
                     agentActions(row)
@@ -349,13 +337,13 @@ struct ExternalAgentsSettingsContent: View {
 
             contextPermissionToggle(row)
         }
-        .padding(Spacing.s)
+        .padding(Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Colors.surfaceElevatedSubtle)
     }
 
     private func agentIdentity(_ row: ExternalAgentRow) -> some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: Spacing.small) {
             TerminalStatusBadge(
                 glyph: row.isPresent ? TerminalGlyph.done : TerminalGlyph.paused,
                 label: row.presenceLabel,

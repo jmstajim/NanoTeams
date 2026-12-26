@@ -114,10 +114,10 @@ enum PixelDiff {
         } else {
             for y in 0..<height {
                 for x in 0..<width {
-                    guard let ca = a.colorAt(x: x, y: y), let cb = b.colorAt(x: x, y: y) else { continue }
-                    if abs(ca.redComponent - cb.redComponent) > 0.01
-                        || abs(ca.greenComponent - cb.greenComponent) > 0.01
-                        || abs(ca.blueComponent - cb.blueComponent) > 0.01 {
+                    guard let colorA = a.colorAt(x: x, y: y), let colorB = b.colorAt(x: x, y: y) else { continue }
+                    if abs(colorA.redComponent - colorB.redComponent) > 0.01
+                        || abs(colorA.greenComponent - colorB.greenComponent) > 0.01
+                        || abs(colorA.blueComponent - colorB.blueComponent) > 0.01 {
                         mark(x, y)
                     }
                 }

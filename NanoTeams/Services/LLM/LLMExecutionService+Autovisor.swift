@@ -112,6 +112,134 @@ extension LLMExecutionService {
         return Self.renderListTasksEnvelope(tasks: tasks, now: now)
     }
 
+    private struct StatusStuckRow: Codable {
+        var kind: String
+        var detail: String?
+    }
+
+    private struct StatusStepRow: Codable {
+        var role_id: String
+        var status: String
+        var resumable: Bool?
+        var role_kind: String?
+        var elapsed_seconds: Int
+        var idle_seconds: Int?
+        var message_count: Int
+        var tool_call_count: Int
+        var running_tool: String?
+        var stuck: StatusStuckRow?
+    }
+
+    private struct StatusArtifactRow: Codable {
+        var name: String
+        var path: String?
+    }
+
+    private struct StatusPendingQuestionRow: Codable, Equatable {
+        var role_id: String
+        var question: String
+    }
+
+    private struct StatusEnvelopeData: Codable {
+        var task_id: Int
+        var title: String
+        var status: String
+        var chat_mode: Bool
+        var elapsed_seconds: Int?
+        var run_timeout_seconds: Int?
+        var timed_out: Bool
+        var pause_reason: String?
+        var steps: [StatusStepRow]
+        var artifacts: [StatusArtifactRow]
+        var pending_question: String?
+        var pending_questions: [StatusPendingQuestionRow]?
+        var last_error: String?
+        var roles_needing_acceptance: [String]?
+        var stuck: StatusStuckRow?
+    }
+
+    private struct StatusRowsResult {
+        var steps: [StatusStepRow] = []
+        var artifacts: [StatusArtifactRow] = []
+        var taskStuck: StatusStuckRow?
+    }
+
+    private static func buildStatusRows(
+        task: NTMSTask,
+        run: Run?,
+        team: Team?,
+        now: Date,
+        tuning: AutovisorTuning,
+        liveIterationLimitPause: Bool,
+        streamLastActivityAt: (String) -> Date?,
+        streamLiveText: (String) -> String?,
+        streamProcessingStatus: (String) -> PromptProcessingStatus?
+    ) -> StatusRowsResult {
+        guard let run else { return StatusRowsResult() }
+        let pausedByThePerson = AutovisorPauseReason.isThePersons(
+            task: task, enginePaused: false, liveIterationLimitPause: liveIterationLimitPause)
+        let roleKindByID: [String: String] = team.map { resolvedTeam in
+            Dictionary(
+                resolvedTeam.roles.map { ($0.id, $0.completionType.rawValue) },
+                uniquingKeysWith: { first, _ in first })
+        } ?? [:]
+        var result = StatusRowsResult()
+        for step in run.steps {
+            let live = streamLastActivityAt(step.id)
+            let verdict = AutovisorStuckEvaluator.evaluate(
+                step: step, now: now, lastStreamActivityAt: live,
+                liveStreamText: streamLiveText(step.id),
+                processingStatus: streamProcessingStatus(step.id),
+                hangSeconds: tuning.stuckHangSeconds,
+                prefillHangSeconds: tuning.stuckPrefillHangSeconds,
+                loopRecencySeconds: tuning.stuckLoopRecencySeconds
+            )
+            let stuckRow = verdict.wireRow.map { StatusStuckRow(kind: $0.kind, detail: $0.detail) }
+            if result.taskStuck == nil, let stuckRow { result.taskStuck = stuckRow }
+            result.steps.append(makeStatusStepRow(
+                step: step, run: run, taskIsClosed: task.closedAt != nil,
+                pausedByThePerson: pausedByThePerson, roleKindByID: roleKindByID,
+                now: now, lastActivityAt: live, stuckRow: stuckRow))
+            for artifact in step.artifacts {
+                result.artifacts.append(StatusArtifactRow(name: artifact.name, path: artifact.llmReadablePath))
+            }
+        }
+        return result
+    }
+
+    private static func makeStatusStepRow(
+        step: StepExecution,
+        run: Run,
+        taskIsClosed: Bool,
+        pausedByThePerson: Bool,
+        roleKindByID: [String: String],
+        now: Date,
+        lastActivityAt: Date?,
+        stuckRow: StatusStuckRow?
+    ) -> StatusStepRow {
+        let runningTool = (step.status == .running && AutovisorStatus.hasToolInFlight(step: step))
+            ? step.toolCalls.last?.name : nil
+        let isResumable = AutovisorStatus.isResumable(
+            step: step,
+            roleStatus: run.roleStatuses[step.effectiveRoleID],
+            taskIsClosed: taskIsClosed,
+            pausedByThePerson: pausedByThePerson)
+        return StatusStepRow(
+            role_id: step.effectiveRoleID,
+            status: step.status.rawValue,
+            resumable: isResumable ? true : nil,
+            role_kind: roleKindByID[step.effectiveRoleID],
+            elapsed_seconds: AutovisorStatus.roleElapsedSeconds(step: step, now: now),
+            idle_seconds: step.status == .running
+                ? AutovisorStatus.idleSeconds(step: step, now: now, lastStreamActivityAt: lastActivityAt)
+                : nil,
+            message_count: step.messages.count,
+            tool_call_count: step.toolCalls.count,
+            running_tool: runningTool,
+            stuck: stuckRow
+        )
+    }
+
     /// runtime-prompt
     static func renderTaskStatusEnvelope(
         task: NTMSTask,
@@ -124,161 +252,21 @@ extension LLMExecutionService {
         streamLiveText: (String) -> String? = { _ in nil },
         streamProcessingStatus: (String) -> PromptProcessingStatus? = { _ in nil }
     ) -> String {
-        /// A `{kind, detail}` row when a role is looping or hung; absent otherwise.
-        struct StuckRow: Codable { var kind: String; var detail: String? }
-        struct StepRow: Codable {
-            var role_id: String
-            var status: String
-            /// Present (and `true`) only when `control_task resume` will actually
-            /// continue this step — never `false`, so its absence cannot promise a
-            /// resume the runtime would drop. Exists because a `paused` step is the
-            /// one state with no `stuck` verdict, no `idle_seconds` and no
-            /// `running_tool`, and an `elapsed_seconds` that counts app downtime:
-            /// without this the manager infers "dead for hours" and restarts,
-            /// discarding the conversation resume would have replayed.
-            var resumable: Bool?
-            /// `producing` | `advisory` | `observer` — how the role ends. `advisory` is
-            /// the verb token (`finish_advisory`; the UI labels it "Chat"). Omitted when
-            /// the team can't be resolved, so an absent value never asserts a kind the
-            /// payload can't prove.
-            var role_kind: String?
-            /// Seconds the role has been executing (to completion if finished).
-            var elapsed_seconds: Int
-            /// Seconds since the role last produced a token / message / tool call
-            /// (or since it started, if it hasn't produced anything yet). Only present
-            /// while `running`. Large + running may mean a long single response OR a
-            /// hang — check `stuck`.
-            var idle_seconds: Int?
-            var message_count: Int
-            var tool_call_count: Int
-            /// Name of the tool currently executing (result not yet in), if any —
-            /// a role mid-tool is working, not stuck.
-            var running_tool: String?
-            var stuck: StuckRow?
-        }
-        struct ArtifactRow: Codable { var name: String; var path: String? }
-        struct PendingQuestionRow: Codable, Equatable {
-            var role_id: String
-            var question: String
-        }
-        struct StatusData: Codable {
-            var task_id: Int
-            var title: String
-            var status: String
-            /// True when the task runs a chat-mode team (no supervisor deliverables). A
-            /// chat task never reaches Review and never derives `.done` on its own — it
-            /// ends only via `control_task close`. On such a task `manage_role accept` /
-            /// `finish_advisory` on an `advisory` role finishes the role and closes the
-            /// task once no other role is active; neither applies to a producing role.
-            var chat_mode: Bool
-            /// Seconds since the current run started.
-            var elapsed_seconds: Int?
-            var run_timeout_seconds: Int?
-            var timed_out: Bool
-            /// Why the task stands paused (`timed_out` | `by_person` | `by_agent` | `recovered` |
-            /// `iteration_limit`). Omitted whenever the task is not paused.
-            var pause_reason: String?
-            var steps: [StepRow]
-            var artifacts: [ArtifactRow]
-            var pending_question: String?
-            var pending_questions: [PendingQuestionRow]?
-            var last_error: String?
-            /// Role ids genuinely awaiting acceptance (`.needsAcceptance`). Omitted when none —
-            /// a finished task whose roles are all `.done` needs `control_task close` (which
-            /// accepts everything), NOT a per-role `manage_role accept`. Ids match `steps[].role_id`.
-            /// Can be non-empty even on a `chat_mode` task — a chat team may still hold a
-            /// producing role at a mid-pipeline acceptance gate (accept those normally).
-            var roles_needing_acceptance: [String]?
-            /// Task-level verdict — the first looping/hung running role, if any.
-            var stuck: StuckRow?
-        }
-
-        var steps: [StepRow] = []
-        var artifacts: [ArtifactRow] = []
-        var taskStuck: StuckRow?
         let run = task.runs.last
-        // `resumable` promises a resume that runs, and the person's Pause refuses the manager's
-        // (D-M18). Pass the live iteration-limit pause flag through so pause classification matches
-        // External Autovisor's `autovisorPauseReason(of:)`.
-        let pausedByThePerson = AutovisorPauseReason.isThePersons(
-            task: task, enginePaused: false, liveIterationLimitPause: liveIterationLimitPause)
-        // Role kind per role id, from the resolved team's definitions. Empty when the
-        // team can't be resolved (nil snapshot / unpinnable team) → `role_kind` is then
-        // omitted per row rather than asserting a kind the payload can't prove.
-        // `uniquingKeysWith` (not `uniqueKeysWithValues:`) — role ids are name-derived, so a
-        // team with two same-named roles has duplicate ids; the trapping initializer would
-        // crash this hot read path. Last-wins matches `Run.stepsByRoleBaseID()`.
-        let roleKindByID: [String: String] = team.map { resolvedTeam in
-            Dictionary(resolvedTeam.roles.map { ($0.id, $0.completionType.rawValue) }, uniquingKeysWith: { first, _ in first })
-        } ?? [:]
-        if let run {
-            for step in run.steps {
-                let live = streamLastActivityAt(step.id)
-                let verdict = AutovisorStuckEvaluator.evaluate(
-                    step: step, now: now, lastStreamActivityAt: live,
-                    liveStreamText: streamLiveText(step.id),
-                    processingStatus: streamProcessingStatus(step.id),
-                    hangSeconds: tuning.stuckHangSeconds,
-                    prefillHangSeconds: tuning.stuckPrefillHangSeconds,
-                    loopRecencySeconds: tuning.stuckLoopRecencySeconds
-                )
-                let stuckRow = verdict.wireRow.map { StuckRow(kind: $0.kind, detail: $0.detail) }
-                if taskStuck == nil, let stuckRow { taskStuck = stuckRow }
-                let runningTool = (step.status == .running && AutovisorStatus.hasToolInFlight(step: step))
-                    ? step.toolCalls.last?.name : nil
-
-                steps.append(StepRow(
-                    role_id: step.effectiveRoleID,
-                    status: step.status.rawValue,
-                    // `true` or omitted — see `resumable`'s doc comment.
-                    resumable: AutovisorStatus.isResumable(
-                        step: step,
-                        roleStatus: run.roleStatuses[step.effectiveRoleID],
-                        taskIsClosed: task.closedAt != nil,
-                        pausedByThePerson: pausedByThePerson
-                    ) ? true : nil,
-                    role_kind: roleKindByID[step.effectiveRoleID],
-                    elapsed_seconds: AutovisorStatus.roleElapsedSeconds(step: step, now: now),
-                    idle_seconds: step.status == .running
-                        ? AutovisorStatus.idleSeconds(step: step, now: now, lastStreamActivityAt: live)
-                        : nil,
-                    message_count: step.messages.count,
-                    tool_call_count: step.toolCalls.count,
-                    running_tool: runningTool,
-                    stuck: stuckRow
-                ))
-                for art in step.artifacts {
-                    // `task_status` hands back a `read_file`-able path (not inlined content)
-                    // so the manager pulls the FULL artifact on demand — no snippet cap, no
-                    // re-read that can fail with `[unreadable]`. nil → row omits `path`.
-                    artifacts.append(ArtifactRow(name: art.name, path: art.llmReadablePath))
-                }
-            }
-        }
-
-        // Single deterministic selector shared with `answer_task_question`: `pending_question`
-        // shows the FIRST answerable step (where an untargeted `answer_task_question` lands),
-        // and `pending_questions` lists every answerable step in run order. Closed tasks
-        // always evaluate to empty via `task.answerableSupervisorSteps`.
-        let answerableQuestionRows: [PendingQuestionRow] = task.answerableSupervisorSteps.compactMap { step in
+        let rows = buildStatusRows(
+            task: task, run: run, team: team, now: now, tuning: tuning,
+            liveIterationLimitPause: liveIterationLimitPause,
+            streamLastActivityAt: streamLastActivityAt,
+            streamLiveText: streamLiveText,
+            streamProcessingStatus: streamProcessingStatus)
+        let answerableQuestionRows: [StatusPendingQuestionRow] = task.answerableSupervisorSteps.compactMap { step in
             guard let question = step.formattedSupervisorQuestion else { return nil }
-            return PendingQuestionRow(role_id: step.effectiveRoleID, question: question)
+            return StatusPendingQuestionRow(role_id: step.effectiveRoleID, question: question)
         }
-        let pendingQuestion = answerableQuestionRows.first?.question
-        let pendingQuestions: [PendingQuestionRow]? = answerableQuestionRows.isEmpty ? nil : answerableQuestionRows
-
-        // Surface which roles actually await acceptance — RoleExecutionStatus is otherwise
-        // invisible to the manager (steps only expose StepStatus). Sorted for a deterministic
-        // wire payload; omitted entirely when none. Intersected with the step ids so every
-        // listed id is actionable via `manage_role accept` (which resolves a step) — an orphan
-        // `.needsAcceptance` status with no step row would be un-actionable and would break the
-        // "ids match steps[].role_id" contract this field promises.
-        var rolesNeedingAcceptance: [String]?
-        if let run {
-            let ids = AcceptanceService.actionableAcceptanceGates(run: run)
-            if !ids.isEmpty { rolesNeedingAcceptance = ids }
+        let rolesNeedingAcceptance: [String]? = run.flatMap { currentRun in
+            let ids = AcceptanceService.actionableAcceptanceGates(run: currentRun)
+            return ids.isEmpty ? nil : ids
         }
-
         let derivedStatus = task.derivedStatusFromActiveRun()
         let pauseReason = AutovisorPauseReason.resolve(
             run: run,
@@ -286,7 +274,7 @@ extension LLMExecutionService {
             isPaused: derivedStatus == .paused,
             liveIterationLimitPause: liveIterationLimitPause
         )
-        let data = StatusData(
+        let data = StatusEnvelopeData(
             task_id: task.id,
             title: task.title,
             status: derivedStatus.rawValue,
@@ -295,33 +283,16 @@ extension LLMExecutionService {
             run_timeout_seconds: task.runTimeoutSeconds.map { Int($0) },
             timed_out: pauseReason == .timedOut,
             pause_reason: pauseReason?.rawValue,
-            steps: steps,
-            artifacts: artifacts,
-            pending_question: pendingQuestion,
-            pending_questions: pendingQuestions,
+            steps: rows.steps,
+            artifacts: rows.artifacts,
+            pending_question: answerableQuestionRows.first?.question,
+            pending_questions: answerableQuestionRows.isEmpty ? nil : answerableQuestionRows,
             last_error: lastError,
             roles_needing_acceptance: rolesNeedingAcceptance,
-            stuck: taskStuck
+            stuck: rows.taskStuck
         )
-        // Review with NOTHING at a per-role gate: the one state whose remedy the payload
-        // otherwise never names — `roles_needing_acceptance` is (deliberately) omitted when
-        // empty, so the manager saw `status: "needsSupervisorAcceptance"` and nothing else,
-        // then reached for `manage_role accept` and dead-ended (observed 2026-08-11). The
-        // machine-copyable hint rides the envelope's `next` slot at the decision point,
-        // mirroring `read_file`'s cap hint.
-        // Gated on `isReadyForFinalAcceptance` — the canonical predicate the human UI's
-        // review affordances key on — NOT on `rolesNeedingAcceptance == nil`: that wire
-        // field is step-INTERSECTED, so an orphan `.needsAcceptance` status with no step
-        // row (roster edited mid-run) reads as "no gates" there while a gate still
-        // exists; the canonical predicate reads the raw role set and stays silent. The
-        // same predicate gates the accept-rejection advice (`applyAcceptRole`), so the
-        // two surfaces cannot disagree. No hint while a listed gate awaits (accept those
-        // first — prompt §Review), for chat tasks (excluded by the predicate), or for
-        // closed ones (they derive `.done`).
         let next: NextHint? = task.isReadyForFinalAcceptance
-            ? AutovisorStatus.closeTaskHint(
-                taskID: task.id,
-                reason: Self.reviewReadyCloseReason)
+            ? AutovisorStatus.closeTaskHint(taskID: task.id, reason: Self.reviewReadyCloseReason)
             : nil
         return makeSuccessEnvelope(data: data, next: next)
     }

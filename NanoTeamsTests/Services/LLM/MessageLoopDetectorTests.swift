@@ -401,7 +401,7 @@ final class MessageLoopDetectorTests: XCTestCase {
         let ref2 = "I\u{2019}m ready to create the files, but this sandbox doesn\u{2019}t allow writing or patching source code."
         let ref3 = "I\u{2019}m ready to add the files, but I don\u{2019}t have write access in this environment."
 
-        let msgs: [ChatMessage] = [
+        let messages: [ChatMessage] = [
             .init(role: .assistant, content: codeDump),
             .init(role: .user, content: "submit the review"),
             .init(role: .assistant, content: ref1),
@@ -410,7 +410,7 @@ final class MessageLoopDetectorTests: XCTestCase {
             .init(role: .user, content: "try again"),
             .init(role: .assistant, content: ref3),
         ]
-        let outcome = ConversationRepairService.detectMessageLoop(conversationMessages: msgs)
+        let outcome = ConversationRepairService.detectMessageLoop(conversationMessages: messages)
         if case .refusalLoop(let count, _) = outcome {
             XCTAssertEqual(count, 3, "Three consecutive sandbox/permission refusals must trigger")
         } else {

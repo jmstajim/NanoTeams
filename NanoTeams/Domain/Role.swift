@@ -94,7 +94,7 @@ nonisolated enum Role: Hashable, Codable, Identifiable {
 
     static func builtInID(_ role: Role) -> String {
         if case .custom(let id) = role { return id }
-        return metadata[role]?.builtInID ?? ""
+        return metadata[role]!.builtInID
     }
 
     static func isBuiltInID(_ id: String) -> Bool {
@@ -142,7 +142,7 @@ nonisolated enum Role: Hashable, Codable, Identifiable {
         if case .custom(let id) = self {
             return Self.formatCustomID(id)
         }
-        return Self.metadata[self]?.displayName ?? ""
+        return Self.metadata[self]!.displayName
     }
 
     /// Format a custom role id ("codingAssistant", "my_role", "Mixed_camelCase") into a
@@ -160,12 +160,12 @@ nonisolated enum Role: Hashable, Codable, Identifiable {
             .joined(separator: " ")
     }
 
-    private static func splitCamelCase(_ s: String) -> [String] {
-        guard !s.isEmpty else { return [] }
+    private static func splitCamelCase(_ input: String) -> [String] {
+        guard !input.isEmpty else { return [] }
         var words: [String] = []
         var current = ""
         var previousWasLower = false
-        for ch in s {
+        for ch in input {
             if ch.isUppercase, previousWasLower, !current.isEmpty {
                 words.append(current)
                 current = ""

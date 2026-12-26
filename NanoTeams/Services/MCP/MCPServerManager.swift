@@ -148,68 +148,38 @@ final class MCPServerManager {
 
     private func performReload(askedIn epoch: Int) async {
         guard epoch == self.epoch else { return }
-        // Shut down and no folder served since: the list is read — the rows show what an edit
-        // wrote — and nothing is built. The edit applies when the next folder opens.
         guard !isShutDown else {
             readCatalogue()
             rebuildSnapshot()
             return
         }
-        // Every await of the reload is here, before the decision: what the catalogue no longer
-        // runs as it is — switched off, removed, its terms edited, or failed and edited (see
-        // `MCPServerConnection.adopt(_:)`) — is stopped first, and its close awaited, so a
-        // replacement never runs beside the connection it replaces. All at once: each stop's
-        // synchronous half — the route withdrawn, the status set — happens in this turn, and
-        // the closes run side by side, so N legacy `DELETE`s cost one budget, not N (until the
-        // second review of group C, 2026-09-23, they were awaited one after another, and every
-        // later edit queued behind all of them).
-        //
-        // Then read again, and stop again whatever THAT reading no longer runs, until a reading
-        // finds nothing to stop and nothing is still closing: an edit that lands while the
-        // closes are awaited writes its file and stops what it retires at once
-        // (`applyWrittenEdit`), and only its own reload waits its turn. Until the review of
-        // 2026-09-23 the decision stopped such a connection AFTER starting its replacement, so
-        // the two sessions overlapped.
+        guard await stopRetiredConnections(askedIn: epoch) else { return }
+        applyReloadedConnections()
+        rebuildSnapshot()
+        startStaleSweepIfNeeded()
+    }
+
+    private func stopRetiredConnections(askedIn epoch: Int) async -> Bool {
         while true {
             readCatalogue()
             beginStopping(connectionsToStop())
-            guard !closing.isEmpty else { break }
+            guard !closing.isEmpty else { return true }
             await awaitClosing()
-            guard epoch == self.epoch else { return }
+            guard epoch == self.epoch else { return false }
         }
+    }
 
-        // The decision, from the reading that found nothing to stop, with no await after it:
-        // every running connection is runnable as it is — the last pass took each one's policy
-        // edit in place — and each server gets exactly one connection.
+    private func applyReloadedConnections() {
         var runningByID: [UUID: MCPServerConnection] = [:]
         for connection in connections where !connection.isStopped && runningByID[connection.config.id] == nil {
             runningByID[connection.config.id] = connection
         }
-        var kept: [MCPServerConnection] = []
-        for config in runnableConfigs() {
-            if let existing = runningByID[config.id] {
-                kept.append(existing)
-            } else {
-                // An edit to what the session was BUILT from is a new connection, not a
-                // mutated one: the URL, the credentials, the timeouts and the slug are all baked
-                // into the transport, the client or the tool names
-                // (`MCPServerConfig.ConnectionTerms`). So is any edit to a connection that has
-                // failed.
-                kept.append(makeConnection(config))
-            }
-        }
+        let kept = runnableConfigs().map { runningByID[$0.id] ?? makeConnection($0) }
         connections = kept
-        // What is about to dial for the first time — a server added, switched on, re-pointed or
-        // rebuilt — may be on this machine, and a role's background command launched before its
-        // port was reserved could be listening there and take the bearer of the first request:
-        // stopped first, and the port reserved for every later command
-        // (`LoopbackPortReservations.reserve`). Synchronous, before `start()`.
         let dialling = kept.filter(\.isStopped)
         LoopbackPortReservations.shared.reserve(
             Set(SeatbeltSandbox.mcpServerPorts(of: dialling.map(\.config))))
         for connection in dialling { connection.start() }
-        rebuildSnapshot()
-        startStaleSweepIfNeeded()
     }
 
     /// Stops each connection now — its route withdrawn and its status set in this turn — and

@@ -11,9 +11,9 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     /// the manager, without enabling the feature (no engine/LLM started).
     private func openAndPinManager() async -> Int {
         await sut.openWorkFolder(tempDir)
-        let mgrID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await sut.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
-        return mgrID
+        let managerID = await sut.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await sut.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
+        return managerID
     }
 
     /// A readable text file OUTSIDE the work folder → gets copied into the store.
@@ -31,9 +31,9 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
 
     func testStage_externalFile_copiesIntoStore_notAReference() async throws {
         _ = await openAndPinManager()
-        let src = makeExternalFile(name: "notes.txt", content: "hello")
+        let source = makeExternalFile(name: "notes.txt", content: "hello")
 
-        let staged = sut.stageAutovisorGoalAttachment(url: src)
+        let staged = sut.stageAutovisorGoalAttachment(url: source)
         let card = try XCTUnwrap(staged)
 
         XCTAssertFalse(card.isProjectReference, "an external file is copied, not referenced")
@@ -68,8 +68,8 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
         let liar = PathLyingFileManager(claimingExists: missing.standardizedFileURL.path)
         let store = TestOrchestrator.make(fileManager: liar)
         await store.openWorkFolder(tempDir)
-        let mgrID = await store.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
-        await store.mutateWorkFolder { $0.state.autovisorTaskID = mgrID }
+        let managerID = await store.createTask(title: "Manager", supervisorTask: "oversee", makeActive: false)!
+        await store.mutateWorkFolder { $0.state.autovisorTaskID = managerID }
         store.lastErrorMessage = nil
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path),
@@ -97,7 +97,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     // MARK: - Persist + mirror (embed OFF, the default)
 
     func testSetAttachmentPaths_embedOff_mirrorsPathsToManagerBrief() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = false
         await sut.updateAutovisorGoal("Ship the docs")
 
@@ -106,7 +106,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
 
         XCTAssertEqual(settings()?.autovisorGoalAttachmentPaths, [staged.stagedRelativePath],
                        "the path list persists to settings")
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.supervisorTask, "Ship the docs",
                        "embed OFF keeps the brief == the raw goal")
         XCTAssertEqual(task.attachmentPaths, [staged.stagedRelativePath],
@@ -116,14 +116,14 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     }
 
     func testSetClips_mirrorsToManagerBrief() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = false
         await sut.updateAutovisorGoal("Goal text")
 
         await sut.setAutovisorGoalClips(["remember this"])
 
         XCTAssertEqual(settings()?.autovisorGoalClips, ["remember this"])
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.clippedTexts.texts, ["remember this"])
         XCTAssertTrue(task.effectiveSupervisorBrief.contains("remember this"),
                       "the clip renders in the brief via clipSections")
@@ -132,7 +132,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     // MARK: - Embed ON (gear toggle)
 
     func testEmbedOn_bakesFileTextIntoBrief_imageStaysAsPath() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = true
         await sut.updateAutovisorGoal("Base goal")
 
@@ -140,7 +140,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
         let image = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "pic.png", content: "fakepng")))
         await sut.setAutovisorGoalAttachmentPaths([text.stagedRelativePath, image.stagedRelativePath])
 
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertTrue(task.supervisorTask.contains("## Attached File: spec.txt"),
                       "embed ON inlines readable file text into the brief")
         XCTAssertTrue(task.supervisorTask.contains("SPEC BODY"))
@@ -185,7 +185,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     // MARK: - Self-heal + no-manager no-op
 
     func testMirror_selfHealsDanglingPath() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         await sut.updateAutovisorGoal("Goal")
         let staged = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "c.txt", content: "gamma")))
         await sut.setAutovisorGoalAttachmentPaths([staged.stagedRelativePath])
@@ -196,7 +196,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
 
         XCTAssertEqual(settings()?.autovisorGoalAttachmentPaths, [],
                        "the dangling path is dropped from settings on re-mirror")
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.attachmentPaths, [], "and no longer rides on the manager brief")
     }
 
@@ -225,10 +225,10 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     /// copy throws, is caught, and no card is returned.
     func testStage_missingSourceFile_returnsNil() async {
         _ = await openAndPinManager()
-        let src = makeExternalFile(name: "vanishing.txt", content: "x")
-        try! FileManager.default.removeItem(at: src)
+        let source = makeExternalFile(name: "vanishing.txt", content: "x")
+        try! FileManager.default.removeItem(at: source)
         sut.lastErrorMessage = nil
-        XCTAssertNil(sut.stageAutovisorGoalAttachment(url: src))
+        XCTAssertNil(sut.stageAutovisorGoalAttachment(url: source))
         XCTAssertNotNil(sut.lastErrorMessage)
     }
 
@@ -236,7 +236,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     /// attachments are present must not drop them. The old inline `supervisorTask =
     /// goal` clobbered clips/paths; the seam re-reads them from settings every time.
     func testEditGoalText_withAttachmentsAndClipsPresent_keepsThemInBrief() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = false
         await sut.updateAutovisorGoal("First goal")
         let staged = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "keep.txt", content: "k")))
@@ -246,7 +246,7 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
         // Edit ONLY the goal text.
         await sut.updateAutovisorGoal("Second goal")
 
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.supervisorTask, "Second goal")
         XCTAssertEqual(task.attachmentPaths, [staged.stagedRelativePath],
                        "attachments survive a goal-text edit")
@@ -255,27 +255,27 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
 
     /// Clearing the attachment list re-mirrors to an empty path list on the manager.
     func testClearAttachments_removesFromBrief() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         await sut.updateAutovisorGoal("Goal")
         let staged = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "d.txt", content: "d")))
         await sut.setAutovisorGoalAttachmentPaths([staged.stagedRelativePath])
-        XCTAssertEqual(try XCTUnwrap(sut.loadedTask(mgrID)).attachmentPaths, [staged.stagedRelativePath])
+        XCTAssertEqual(try XCTUnwrap(sut.loadedTask(managerID)).attachmentPaths, [staged.stagedRelativePath])
 
         await sut.setAutovisorGoalAttachmentPaths([])
-        XCTAssertEqual(try XCTUnwrap(sut.loadedTask(mgrID)).attachmentPaths, [])
+        XCTAssertEqual(try XCTUnwrap(sut.loadedTask(managerID)).attachmentPaths, [])
         XCTAssertEqual(settings()?.autovisorGoalAttachmentPaths, [])
     }
 
     /// Multiple attachments keep user order in both settings and the rendered brief.
     func testMultipleAttachments_orderPreservedInBrief() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = false
         await sut.updateAutovisorGoal("Goal")
         let a = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "one.txt", content: "1")))
         let b = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "two.txt", content: "2")))
         await sut.setAutovisorGoalAttachmentPaths([a.stagedRelativePath, b.stagedRelativePath])
 
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.attachmentPaths, [a.stagedRelativePath, b.stagedRelativePath])
         // The rendered path list keeps that order.
         let brief = task.effectiveSupervisorBrief
@@ -287,13 +287,13 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     /// Empty goal + a single attachment (embed OFF): the brief is just the path
     /// list — the manager still receives the reference with no goal prose.
     func testEmptyGoal_onlyAttachment_briefIsPathListOnly() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         sut.configuration.embedFilesInPrompt = false
         await sut.updateAutovisorGoal("")
         let staged = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "e.txt", content: "e")))
         await sut.setAutovisorGoalAttachmentPaths([staged.stagedRelativePath])
 
-        let task = try XCTUnwrap(sut.loadedTask(mgrID))
+        let task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.supervisorTask, "", "empty goal stays empty")
         let brief = task.effectiveSupervisorBrief
         XCTAssertTrue(brief.contains("## Attached Files"))
@@ -303,19 +303,19 @@ final class AutovisorGoalAttachmentTests: NTMSOrchestratorTestBase, @unchecked S
     /// Flipping the gear's embed toggle and re-mirroring reflects the new state:
     /// the seam reads the LIVE `embedFilesInPrompt`, not a value captured at attach time.
     func testEmbedToggleFlip_reMirrorReflectsNewState() async throws {
-        let mgrID = await openAndPinManager()
+        let managerID = await openAndPinManager()
         await sut.updateAutovisorGoal("Goal")
         let staged = try XCTUnwrap(sut.stageAutovisorGoalAttachment(url: makeExternalFile(name: "spec.txt", content: "BODY")))
 
         sut.configuration.embedFilesInPrompt = false
         await sut.setAutovisorGoalAttachmentPaths([staged.stagedRelativePath])
-        var task = try XCTUnwrap(sut.loadedTask(mgrID))
+        var task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertEqual(task.supervisorTask, "Goal", "embed OFF: brief is the raw goal")
         XCTAssertEqual(task.attachmentPaths, [staged.stagedRelativePath])
 
         sut.configuration.embedFilesInPrompt = true
         await sut.syncAutovisorGoalToManagerBrief(lifecycle: sut.currentFolderLifecycle)
-        task = try XCTUnwrap(sut.loadedTask(mgrID))
+        task = try XCTUnwrap(sut.loadedTask(managerID))
         XCTAssertTrue(task.supervisorTask.contains("BODY"), "embed ON: file text now inlined")
         XCTAssertEqual(task.attachmentPaths, [], "embedded text file no longer path-listed")
     }

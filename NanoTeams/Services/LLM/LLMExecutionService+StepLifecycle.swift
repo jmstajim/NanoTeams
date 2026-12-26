@@ -31,14 +31,6 @@ extension LLMExecutionService {
         let stepRuntime = resolveStepRuntime(
             step: step, task: task, runID: task.runs[runIndex].id,
             workFolderRoot: workFolderRoot, delegate: delegate)
-        let globalConfig = stepRuntime.globalConfig
-        let effectiveConfig = stepRuntime.effectiveConfig
-        let client = stepRuntime.client
-        var tools = stepRuntime.tools
-        let runtime = stepRuntime.runtime
-        let networkLogger = stepRuntime.networkLogger
-        let supervisorMode = stepRuntime.supervisorMode
-        let roleForMessage = stepRuntime.roleForMessage
         let isAutovisor = stepRuntime.resolvedTeam?.templateID == AutovisorConstants.teamTemplateID
         if isAutovisor {
             executionStates[stepKey]?.autovisorToolsSnapshot = .init(
@@ -71,524 +63,535 @@ extension LLMExecutionService {
 
         let taskHandle = Task { [weak self] in
             guard let self else { return }
-
-            // A conversation built from scratch shares nothing with what this step sent in a
-            // previous run, so the ledger's chain for this owner is not a baseline — it is a
-            // different conversation that happens to carry the same owner key. Dropping it is
-            // what makes `.firstRequestForOwner`, and its exemption, reachable at all.
-            //
-            // Runs BEFORE the config block below on purpose: `preflightCheck` can replace
-            // `effectiveConfig` with `globalConfig`, and a role override can be edited between
-            // runs, so a `(server, model)`-keyed drop would clear one slot and leave the stale
-            // chain live under the other. Owner-scoped makes that trap unrepresentable.
-            await self.forgetPrefixChainForFreshConversation(stepID: stepID, taskID: taskID)
-
-            // Resolve effective config with provider-aware pre-flight check. The slot travels
-            // with whichever config won, so a refusal names the place the person fixes it.
-            var config: LLMConfig
-            let slot: ModelNotServed.Slot
-            if effectiveConfig.provider != globalConfig.provider
-                || effectiveConfig.baseURLString != globalConfig.baseURLString
-            {
-                // Different provider or server — pre-flight check needed
-                let preflight = await Self.preflightCheck(
-                    effectiveConfig: effectiveConfig,
-                    globalConfig: globalConfig,
-                    stepID: stepID,
-                    taskID: taskID,
-                    service: self
-                )
-                config = preflight.config
-                slot = preflight.slot
-            } else {
-                config = effectiveConfig
-                slot = stepRuntime.effectiveSlot
-            }
-
-            // The served model, AFTER the config is final and BEFORE the mode is resolved and
-            // pinned. On a server that chooses its own model (Splash), automatically select the
-            // model it currently serves when the configured name is blank or stale, so the
-            // tool-calling probe checks the actual served model instead of answering `nil` and
-            // pinning prompt-taught for the life of the step. Another server answering on the
-            // address still fails here before anything is sent. Re-entries resolve too, keeping
-            // their pinned transcript mode.
-            switch await self.resolveServedModel(config: config, client: client) {
-            case .resolved(let resolvedConfig):
-                config = resolvedConfig
-            case .foreignServer(let message):
-                await self.completeStepFailure(
-                    stepID: stepID, taskID: taskID, errorMessage: message)
-                return
-            }
-
-            // Re-evaluate vision availability AFTER `preflightCheck` and `resolveServedModel` so
-            // `analyze_image` stays advertised when the step's own model reports `vision: true`
-            // (even with `Settings → Vision` off) and is withheld if preflight fell back from a
-            // vision override onto a text-only global model. On Splash, `resolveServedModel` has
-            // already populated `mainModelVisionCache` via `noteServedModel` (zero extra probes).
-            var resolvedVisionAvailable = stepRuntime.resolvedVisionAvailable
-            if stepRuntime.roleHoldsAnalyzeImage {
-                let visionAvailable = await self.isVisionAvailable(
-                    for: config, client: client, stepKey: stepKey)
-                if visionAvailable != resolvedVisionAvailable {
-                    resolvedVisionAvailable = visionAvailable
-                    let liveMacOSPolicy = delegate.macOSIntegrationsPolicy
-                    tools = self.resolveStepTools(
-                        roleDefinition: stepRuntime.roleDefinition,
-                        roleForMessage: roleForMessage,
-                        team: stepRuntime.resolvedTeam,
-                        humanPresent: stepRuntime.humanPresent,
-                        workSuperseded: stepRuntime.workSuperseded,
-                        mcpTools: stepRuntime.mcpTools,
-                        storage: stepRuntime.storage,
-                        mainModelSupportsVision: visionAvailable)
-                    if isAutovisor {
-                        executionStates[stepKey]?.autovisorToolsSnapshot = .init(
-                            humanPresent: stepRuntime.humanPresent,
-                            macOSPolicy: liveMacOSPolicy)
-                    }
-                }
-            }
-
-            // The tool-calling mode, AFTER the config is final: the probe is keyed by
-            // (server, model), and `preflightCheck` above can have swapped the override's for
-            // the global's. A re-entry continues under the mode its transcript was written in
-            // (`replayToolCallingMode`); only a genuinely fresh step asks the provider, and
-            // pins the answer on the step so every later entry of this conversation agrees.
-            // "Re-entry" is the replay's own answer (`resumeConversation`), not the record's
-            // emptiness: a record holding only notes to the person replays nothing, and is fresh.
-            let toolCallingMode: ToolCallingMode
-            if resumeConversation != nil, let pinned = step.replayToolCallingMode {
-                toolCallingMode = pinned
-            } else {
-                toolCallingMode = await self.resolveToolCallingMode(config: config, stepKey: stepKey)
-                await self.pinToolCallingMode(stepID: stepID, taskID: taskID, mode: toolCallingMode)
-            }
-            config.toolCallingMode = toolCallingMode
-
-            // Rendered HERE, after the mode is known, because the `{toolCalling}` chip is a
-            // function of it. It used to be rendered before this task opened — before
-            // `preflightCheck` could even change the config — which was harmless only while
-            // the prompt depended on nothing the config decided.
-            let fullConversation = self.buildChatMessages(
-                for: task, stepID: stepID, tools: tools, supervisorMode: supervisorMode,
-                toolCallingMode: toolCallingMode)
-
-            // Pin the resolved (base, model) as in-use for this step so a
-            // residency reconcile fired by another engine's transition can't
-            // unload the model this step will reuse across tool-execution gaps.
-            self.recordActiveModel(stepID: stepID, taskID: taskID, config: config)
-
-            var cumulativeUsage = TokenUsage()
-            // Declared outside the `do` so the cancellation arm can persist it: a pause
-            // must leave behind the conversation the step was mid-way through, or resume
-            // re-synthesizes and loses the working history.
-            var conversation: [ChatMessage] = []
-
-            do {
-                // LLM run with tool loop, capped to prevent infinite cycling.
-                var safetyIterations = 0
-                // The write guard names files as the file tools resolve them, so two spellings
-                // of one path are one file (`ToolCallTracker.fileKey`).
-                let tracker = ToolCallTracker(fileResolver: .fileTools(workFolderRoot: workFolderRoot))
-                let memoryStore = MemoryTagStore(workFolderRoot: workFolderRoot)
-                var llmErrorCount = 0
-
-                // Re-entry replays the transcript this step actually sent and appends
-                // the new turn — an append-only, byte-identical prefix, so the server's
-                // prompt cache re-evaluates only what's new.
-                //
-                // The fall-through is `ConversationReplay`, NOT a `PromptBuilder` rebuild.
-                // `buildChatMessages` never reads `step.llmConversation` or
-                // `step.toolCalls`; it reads `step.messages`, which in a Harmony tool loop
-                // receives nothing for envelope-only assistant turns and never receives
-                // tool results at all. Rebuilding there silently dropped the entire
-                // working history — every read, every write, every denied command — so the
-                // model re-did the work it had already done.
-                if let resume = resumeConversation, hasSupervisorAnswer {
-                    // Append-only continuation: everything already processed, plus the
-                    // answer as the tool result resolving the pending `ask_supervisor`.
-                    // The `.supervisorAnswer` LLMMessage was appended to
-                    // `step.llmConversation` atomically by
-                    // `StepMessagingService.answerSupervisorQuestion`, so no
-                    // duplicate append here. (Auto-answer path appends from
-                    // `handleAutoSupervisorAnswer` within the same iteration
-                    // and doesn't re-enter through here.)
-                    //
-                    // ONE-SHOT. `persistWireTranscript` clears
-                    // `supervisorAnswerPendingDelivery` in the same mutation that stores
-                    // the transcript containing this envelope, so the next re-entry of
-                    // this step takes the plain-replay branch below instead of appending
-                    // the answer a second time.
-                    let rawAnswer = step.effectiveSupervisorAnswer ?? ""
-                    let answer = isAutovisor ? AutovisorClockContext.prepending(to: rawAnswer) : rawAnswer
-                    let answerJSON = self.buildCollaborationToolResult(
-                        toolName: ToolNames.askSupervisor,
-                        response: answer)
-                    // The answer REPLACES the `{"status":"pending"}` placeholder the park left
-                    // under the ask's id (`SupervisorAskWireResolution` — the auto-answer path's
-                    // producer too). Only a transcript persisted before ids rode the wire has no
-                    // placeholder to resolve; there the answer is appended and pairs with the
-                    // preceding turn's ask positionally (`NativeToolTurnPairing`).
-                    var resumed = resume.messages
-                    if !SupervisorAskWireResolution.resolve(
-                        ids: SupervisorAskWireResolution.pendingAskCallIDs(in: resumed),
-                        with: answerJSON, in: &resumed)
-                    {
-                        resumed.append(ChatMessage(role: .tool, content: answerJSON))
-                    }
-                    conversation = resumed
-                } else if let resume = resumeConversation, hasRevisionFeedback,
-                          let feedback = step.revisionComment {
-                    // `revisionComment` is raw by contract, but tasks persisted by older
-                    // builds stored the already-prefixed message content in it —
-                    // `rawFeedback` strips before prefixing so legacy data can't resurrect
-                    // the doubled "Supervisor Feedback: Supervisor Feedback:" output.
-                    let outbound = MessageSourceContext.supervisorFeedbackPrefix
-                        + MessageSourceContext.rawFeedback(feedback)
-                    conversation = resume.messages
-                        + [ChatMessage(role: .user, content: outbound)]
-                    // Persist to llmConversation for activity feed display.
-                    // `.supervisorFeedback` renders it as the Supervisor's own utterance —
-                    // crowned bubble, no secondary label, and the `Supervisor Feedback: `
-                    // marker above stripped for display only (it stays on the wire, where
-                    // it is what separates this turn from the tool result before it).
-                    // A `sourceContext` of some kind is mandatory, not decorative: without
-                    // one, `sourceContextDisplayLabel` falls back to the generic
-                    // "(consultation)" for any message carrying a `sourceRole`.
-                    await self.appendLLMMessage(
-                        stepID: stepID, taskID: taskID, role: .user,
-                        content: outbound,
-                        sourceRole: .supervisor,
-                        sourceContext: .supervisorFeedback,
-                        authorLabel: step.revisionCommentAuthor,
-                        isFromAutomatedSupervisor: step.revisionCommentIsFromAutomatedSupervisor)
-                } else if let resume = resumeConversation {
-                    // A step that suspended WITHOUT a Supervisor answer or a
-                    // revision — an ordinary pause, or a stop/resume — still has
-                    // a transcript, and it is still the byte-identical prefix the
-                    // server holds. Before this branch it fell through to
-                    // `fullConversation`, discarding every read, write and denial
-                    // the step had accumulated: the same history loss the
-                    // stateless work fixed for the other two re-entry doors, just
-                    // through a third one. Nothing is appended — resuming a pause
-                    // adds no new turn.
-                    conversation = resume.messages
-                } else {
-                    conversation = fullConversation
-                    if hasRevisionFeedback, let feedback = step.revisionComment {
-                        // No transcript to replay, so the branch above could not fire and
-                        // the correction had no feed bubble at all — the case is a step
-                        // corrected before it ever completed a request (`correctRole`
-                        // Branch B on a step paused that early), where the cancellation
-                        // arm stored an empty transcript and `llmConversation` is still
-                        // empty.
-                        //
-                        // DISPLAY ONLY — `conversation` is deliberately untouched. On this
-                        // path the wire copy is already in `fullConversation`: the trigger
-                        // site appended a `StepMessage`, and `PromptBuilder` relays every
-                        // `.supervisor` step message as a `user` turn. Appending here too
-                        // would send the correction twice.
-                        await self.appendLLMMessage(
-                            stepID: stepID, taskID: taskID, role: .user,
-                            content: MessageSourceContext.supervisorFeedbackPrefix
-                                + MessageSourceContext.rawFeedback(feedback),
-                            sourceRole: .supervisor,
-                            sourceContext: .supervisorFeedback,
-                            authorLabel: step.revisionCommentAuthor,
-                            isFromAutomatedSupervisor: step.revisionCommentIsFromAutomatedSupervisor)
-                    }
-                }
-
-                // In `.promptTaught` mode the tool catalog lives inside `conversation[0]`. In
-                // `.native` mode the `tools` array rides the request separately, while the
-                // untrusted-data boundaries (`macOSResultBoundary`, `mcpResultBoundary`) still
-                // live inside `conversation[0]`. When a parked Autovisor step resumes with an
-                // expanded toolset — e.g. a background `wait_for_events` pass woken by a
-                // Supervisor message (`humanPresent`: false → true, adding `ask_supervisor_form`
-                // and `.ask` macOS tools/actions) or a new macOS/MCP integration toggled on
-                // while parked — refresh ONLY the inline tool-calling body. Ordinary
-                // continuations where no catalog entry or boundary is missing keep
-                // `conversation[0]` byte-identical for the append-only prefix cache.
-                if resumeConversation != nil, isAutovisor {
-                    let promptChanged = Self.refreshAutovisorSystemPromptTools(
-                        in: &conversation, tools: tools, mode: toolCallingMode)
-                    let nativeToolsChanged: Bool
-                    if toolCallingMode == .native,
-                       let previousHash = self.lastNativeToolsHashByStep[stepKey]
-                    {
-                        let currentText = NativeLMStudioClient.nativeToolsText(tools: tools)
-                        let currentHash = PromptPrefixFingerprint.fold(
-                            PromptPrefixFingerprint.fnvOffsetBasis, currentText)
-                        nativeToolsChanged = currentHash != previousHash
-                    } else {
-                        nativeToolsChanged = false
-                    }
-                    if promptChanged || nativeToolsChanged {
-                        executionStates[stepKey]?.expectedPrefixResetPending = true
-                    }
-                }
-
-                // A replayed transcript still carries the previous entry's tags,
-                // and this store's counters start at zero — seed them past every
-                // tag already on the wire so a resumed step can never mint a
-                // handle the conversation already uses for a different payload.
-                // (A fresh conversation has no tags; the scan is a no-op there.)
-                memoryStore.seedTagCounters(replaying: conversation)
-                // Same shape one field over: a replayed transcript already carries the
-                // assistant turns the message-loop detector counts, and the fresh
-                // `StepExecutionState` starts with an empty ring. Seed it once past everything
-                // on the wire — Θ(Δ) because the walk stops at three qualifying turns, honestly
-                // Θ(N) only on a wire holding fewer, and once per entry either way.
-                self.reseedMessageLoopRing(stepKey: stepKey, from: conversation)
-                // A step that re-enters over its budget must not have to spend a whole
-                // request to rediscover it. The persisted fill is the SERVER's own count from
-                // the request that parked it, so the verdict is derivable now — state that is
-                // derived, not carried, exactly like the planning phase's.
-                self.seedCompactionStateOnEntry(stepID: stepID, taskID: taskID, step: step)
-
-                // No per-role iteration ceiling: the global maxToolIterations is 0
-                // (unbounded) for every step, the Autovisor manager included.
-                let effectiveLimit = LLMConstants.maxToolIterations == 0
-                    ? Int.max : LLMConstants.maxToolIterations
-                while safetyIterations < effectiveLimit {
-                    if Task.isCancelled { throw CancellationError() }
-                    if executionStates[stepKey]?.finishRequested == true {
-                        executionStates[stepKey]?.finishRequested = false
-                        await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                        await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                        await self.finishStepGraceful(stepID: stepID, taskID: taskID)
-                        return
-                    }
-                    // Autovisor idle park (`wait_for_events`): end the pass by parking
-                    // at `.needsSupervisorInput` with the wire transcript persisted, so a
-                    // human message continues the SAME conversation on re-entry.
-                    // Deliberately bypasses the `.supervisorQuestion` machinery — the
-                    // manager team is `.autonomous`, and the in-loop auto-answer would
-                    // answer the park itself (same direct-park pattern as the
-                    // `StepFlowControl` escalation caps). The re-entry appends the
-                    // Supervisor's answer as a single synthesized `ask_supervisor`-shaped
-                    // tool result (the `hasSupervisorAnswer` branch above).
-                    if executionStates[stepKey]?.parkForEventsRequested == true {
-                        executionStates[stepKey]?.parkForEventsRequested = false
-                        // nil = the standard idle park; the thinking-loop terminal
-                        // overrides it so a loop break is distinguishable from idle.
-                        let parkQuestion = executionStates[stepKey]?.parkQuestionOverride
-                        executionStates[stepKey]?.parkQuestionOverride = nil
-                        await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                        await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                        await self.parkStepForEvents(
-                            stepID: stepID, taskID: taskID,
-                            question: parkQuestion ?? AutovisorConstants.idleParkQuestion)
-                        return
-                    }
-                    safetyIterations += 1
-
-                    let stop: LLMStepStop
-                    do {
-                        stop = try await self.runOneLLMToolIteration(
-                            stepID: stepID,
-                            roleForMessage: roleForMessage,
-                            client: client,
-                            config: config,
-                            tools: tools,
-                            runtime: runtime,
-                            mcpTools: stepRuntime.mcpTools,
-                            task: task,
-                            runIndex: runIndex,
-                            stepIndex: stepIndex,
-                            supervisorMode: supervisorMode,
-                            conversationMessages: &conversation,
-                            tracker: tracker,
-                            memoryStore: memoryStore,
-                            cumulativeUsage: &cumulativeUsage,
-                            networkLogger: networkLogger,
-                            onResolvedModel: { resolvedModel in
-                                config.modelName = resolvedModel
-                            },
-                            mainModelSupportsVision: resolvedVisionAvailable,
-                            onToolsUpdated: { updatedTools in
-                                tools = updatedTools
-                            }
-                        )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        // Permanent error (wrong model / 404, auth 401/403, bad URL)
-                        // → fail the step now instead of looping forever. Throwing
-                        // propagates to the outer catch → `completeStepFailure`, which
-                        // produces the error bubble. No "attempt N" retry note is
-                        // appended for these. Transient errors fall through to retry.
-                        // The prompt did not FIT. `isRetryable` reads this first and answers
-                        // false — correctly, because a byte-identical resend cannot change the
-                        // answer. What CAN change it is making the conversation smaller, and
-                        // that is a compaction epoch, so this arm sits ahead of the gate. No
-                        // summary is requested: that request carries the same conversation and
-                        // would be refused for the same reason, so the seed is built from what
-                        // the app already holds. One attempt per response — a second refusal
-                        // means the pinned head does not fit on its own, and falls through.
-                        // The refreshed snapshot at the CAPTURED indices, exactly as
-                        // `runOneLLMToolIteration` reads its own `step` — the seed is built
-                        // from the notes the step recorded most recently, and re-resolving by
-                        // id here would be a second, divergent convention in one file.
-                        let refreshed = Self.refreshedTaskSnapshot(task, delegate: delegate)
-                            .runs[runIndex].steps[stepIndex]
-                        if ContextOverflowClassifier.isContextOverflow(error),
-                           await self.compactAfterServerRefusal(
-                               stepID: stepID, taskID: taskID, step: refreshed,
-                               conversationMessages: &conversation)
-                        {
-                            safetyIterations -= 1
-                            continue
-                        }
-                        if !LLMRetryPolicy.isRetryable(error) { throw error }
-                        // The repair truncates a poisoned tail, which is a DELIBERATE prefix
-                        // reset — necessary, because the alternative is an unrecoverable HTTP
-                        // 400/500 loop. Arm the same one-shot the planning boundary uses so the
-                        // next request is not reported as a cache defect. Only when it actually
-                        // fired: the flag is consumed on the next report, so arming it on a no-op
-                        // would swallow a genuine miss instead. When the error requires repair
-                        // (HTTP 400) and nothing was repaired, throw immediately instead of
-                        // looping forever on an unchanged payload.
-                        if ConversationRepairService.repairConversationIfNeeded(&conversation) {
-                            executionStates[TaskStepKey(taskID: taskID, stepID: stepID)]?
-                                .expectedPrefixResetPending = true
-                            // The repair removed a tail and appended a `.user` turn. The removed
-                            // assistant turn carries `toolCalls != nil`, which almost never
-                            // qualifies for the message-loop ring — but `toolCalls == []` would,
-                            // so re-derive rather than argue.
-                            self.reseedMessageLoopRing(stepKey: stepKey, from: conversation)
-                        } else if LLMRetryPolicy.requiresConversationRepair(error) {
-                            throw error
-                        }
-                        // LLM server error — retry instead of killing the step. The
-                        // conversation is already the whole request, so the retry needs
-                        // no rebuild; repair above only fixes a poisoned tail.
-                        llmErrorCount += 1
-                        safetyIterations -= 1
-                        let configuredMaxRetries = delegate.maxLLMRetries
-                        let maxRetries: Int
-                        if isAutovisor {
-                            maxRetries = configuredMaxRetries > 0
-                                ? min(configuredMaxRetries, AutovisorConstants.maxTransientRetriesPerPass)
-                                : AutovisorConstants.maxTransientRetriesPerPass
-                        } else {
-                            maxRetries = configuredMaxRetries
-                        }
-                        if maxRetries > 0, llmErrorCount > maxRetries { throw error }
-                        let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        // The server's own wait when it named one (`Retry-After`), else
-                        // exponential backoff with bounded jitter.
-                        let retryDelay = LLMRetryPolicy.delaySeconds(
-                            after: error, attempt: llmErrorCount, default: retryDelaySeconds)
-                        let retryNote = LLMRetryNotice.text(
-                            attempt: llmErrorCount, maxRetries: maxRetries,
-                            errorDescription: msg, delaySeconds: retryDelay)
-                        // Collapse a burst of retries into ONE live-updating bubble
-                        // instead of appending a fresh message per attempt.
-                        await appendOrReplaceRetryNotice(stepID: stepID, taskID: taskID, content: retryNote)
-                        try await Task.sleep(for: .seconds(retryDelay))
-                        continue
-                    }
-                    llmErrorCount = 0
-                    // A response arrived, so the refusal arc above starts over: the next
-                    // overflow is a new one and deserves its own single attempt.
-                    executionStates[stepKey]?.overflowCompactionsSinceLastResponse = 0
-
-                    switch stop {
-                    case .completed:
-                        await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                        await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                        await self.completeStepSuccess(stepID: stepID, taskID: taskID)
-                        return
-                    case .needsSupervisorInput(let question, let inquiry):
-                        await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                        await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                        let persisted = await self.setNeedsSupervisorInput(
-                            stepID: stepID, taskID: taskID, question: question, inquiry: inquiry)
-                        // Defense-in-depth: the inner caller (handleNoToolCalls cap branches)
-                        // already handles persistence failures; this outer call is the last
-                        // line of defense for ask_supervisor and other direct paths. Without
-                        // this, a silent no-op leaves the engine pinned to .needsSupervisorInput
-                        // with no question and no recovery.
-                        if !persisted {
-                            await self.completeStepFailure(
-                                stepID: stepID,
-                                taskID: taskID,
-                                errorMessage: "Failed to persist Supervisor question; step aborted.")
-                        }
-                        return
-                    case .continueLoop:
-                        continue
-                    case .toolFailure(let message):
-                        await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                        await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                        await self.completeStepFailure(stepID: stepID, taskID: taskID, errorMessage: message)
-                        return
-                    }
-                }
-
-                await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                await self.completeStepWithWarning(
-                    stepID: stepID, taskID: taskID, warning: "Tool loop iteration limit reached.")
-            } catch is CancellationError {
-                await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: conversation)
-                await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                delegate.clearStreamingPreview(stepID: stepID, taskID: taskID)
-            } catch {
-                // Persist the transcript and the accumulated usage before failing — a
-                // permanent error can arrive after earlier iterations already spent tokens
-                // and did real work. Mirrors every other terminal arm (success / acceptance
-                // / toolFailure / warning).
-                //
-                // The transcript matters even though the step is about to be `.failed`:
-                // `resetStepForRevision` acts on `.failed` as well as `.done` and preserves
-                // the conversation, so a change request against a step that died on a
-                // permanent error re-runs it. Without this the re-run falls back to
-                // `ConversationReplay`'s lossy display-record rebuild for no reason.
-                //
-                // Except where nothing happened: a FRESH entry whose wire is still exactly the
-                // prompt it built — no answer appended, no epoch, no repair, no queued message
-                // moved in — holds no conversation, only a mode resolved before any response
-                // vouched for it. On a server that chooses its model that mode is the fail-closed
-                // one whenever the listing could not be read, and persisting it with the prompt
-                // pinned prompt-taught for the life of the step after the person fixed the name.
-                // So the step is left fresh: the pin taken back, and no transcript (an empty one is
-                // not persisted) — the next entry renders and resolves both again, and its replay
-                // reads the display record, which holds no model turn (`ConversationReplay.resume`).
-                let leftFresh = resumeConversation == nil && conversation == fullConversation
-                if leftFresh { await self.pinToolCallingMode(stepID: stepID, taskID: taskID, mode: nil) }
-                await self.persistWireTranscript(stepID: stepID, taskID: taskID, messages: leftFresh ? [] : conversation)
-                await self.persistTokenUsage(stepID: stepID, taskID: taskID, usage: cumulativeUsage)
-                let serverMessage =
-                    (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                // The two permanent errors whose cause the user can act on name the remedy
-                // beside the server's sentence: the prompt that did not fit (R2.7.4), and a model
-                // the server stopped serving mid-step — the server's own 404, read by its client
-                // as `ModelNotServed` — which names the slot this step's config came from.
-                let message: String
-                if case .modelNotServed(let mismatch)? = error as? LLMClientError {
-                    message = mismatch.userDescription(slot: slot)
-                } else if ContextOverflowClassifier.isContextOverflow(error) {
-                    message = ContextBudgetPolicy.overflowFailureMessage(
-                        modelName: config.modelName,
-                        serverMessage: serverMessage,
-                        provider: config.provider,
-                        compaction: self.compactionOutcomeForFailure(
-                            stepID: stepID, taskID: taskID),
-                        shortening: .of(
-                            messages: conversation,
-                            workFolderContext: delegate.snapshot?.workFolder.settings.context ?? ""),
-                        overflow: ContextOverflowClassifier.typedOverflow(of: error))
-                } else {
-                    message = serverMessage
-                }
-                await self.completeStepFailure(stepID: stepID, taskID: taskID, errorMessage: message)
-            }
+            await self.runStepExecutionTask(
+                stepID: stepID,
+                taskID: taskID,
+                stepKey: stepKey,
+                task: task,
+                runIndex: runIndex,
+                stepIndex: stepIndex,
+                step: step,
+                stepRuntime: stepRuntime,
+                initialTools: stepRuntime.tools,
+                isAutovisor: isAutovisor,
+                resumeConversation: resumeConversation,
+                hasSupervisorAnswer: hasSupervisorAnswer,
+                hasRevisionFeedback: hasRevisionFeedback,
+                workFolderRoot: workFolderRoot,
+                delegate: delegate
+            )
         }
 
         executionStates[stepKey]?.runningTask = taskHandle
+    }
+
+    private struct ResolvedStepConfig {
+        var config: LLMConfig
+        let slot: ModelNotServed.Slot
+    }
+
+    private struct VisionToolRefresh {
+        let tools: [ToolSchema]
+        let visionAvailable: Bool
+    }
+
+    private struct StepLoopContext {
+        let stepID: String
+        let taskID: Int
+        let stepKey: TaskStepKey
+        let task: NTMSTask
+        let runIndex: Int
+        let stepIndex: Int
+        let stepRuntime: StepRuntime
+        let isAutovisor: Bool
+        let resumeConversation: (messages: [ChatMessage], source: ConversationReplay.Source)?
+        let fullConversation: [ChatMessage]
+        let slot: ModelNotServed.Slot
+        let tracker: ToolCallTracker
+        let memoryStore: MemoryTagStore
+        let delegate: LLMExecutionDelegate
+
+        var config: LLMConfig
+        var tools: [ToolSchema]
+        var resolvedVisionAvailable: Bool
+        var conversation: [ChatMessage]
+        var cumulativeUsage = TokenUsage()
+        var safetyIterations = 0
+        var llmErrorCount = 0
+    }
+
+    private func runStepExecutionTask(
+        stepID: String,
+        taskID: Int,
+        stepKey: TaskStepKey,
+        task: NTMSTask,
+        runIndex: Int,
+        stepIndex: Int,
+        step: StepExecution,
+        stepRuntime: StepRuntime,
+        initialTools: [ToolSchema],
+        isAutovisor: Bool,
+        resumeConversation: (messages: [ChatMessage], source: ConversationReplay.Source)?,
+        hasSupervisorAnswer: Bool,
+        hasRevisionFeedback: Bool,
+        workFolderRoot: URL,
+        delegate: LLMExecutionDelegate
+    ) async {
+        // Drop any stale prefix chain before preflight can swap the config's (server, model).
+        await forgetPrefixChainForFreshConversation(stepID: stepID, taskID: taskID)
+
+        var resolved = await resolveStepConfigWithPreflight(
+            stepRuntime: stepRuntime, stepID: stepID, taskID: taskID
+        )
+        switch await resolveServedModel(config: resolved.config, client: stepRuntime.client) {
+        case .resolved(let resolvedConfig):
+            resolved.config = resolvedConfig
+        case .foreignServer(let message):
+            await completeStepFailure(stepID: stepID, taskID: taskID, errorMessage: message)
+            return
+        }
+
+        let visionRefresh = await refreshVisionToolsIfNeeded(
+            stepRuntime: stepRuntime,
+            config: resolved.config,
+            currentTools: initialTools,
+            isAutovisor: isAutovisor,
+            stepKey: stepKey,
+            delegate: delegate
+        )
+        let toolCallingMode = await resolveAndPinToolCallingMode(
+            resumeConversation: resumeConversation,
+            step: step,
+            config: resolved.config,
+            stepKey: stepKey,
+            stepID: stepID,
+            taskID: taskID
+        )
+        resolved.config.toolCallingMode = toolCallingMode
+
+        let fullConversation = buildChatMessages(
+            for: task, stepID: stepID, tools: visionRefresh.tools,
+            supervisorMode: stepRuntime.supervisorMode, toolCallingMode: toolCallingMode)
+        recordActiveModel(stepID: stepID, taskID: taskID, config: resolved.config)
+
+        let conversation = await buildInitialStepConversation(
+            stepID: stepID,
+            taskID: taskID,
+            stepKey: stepKey,
+            step: step,
+            resumeConversation: resumeConversation,
+            fullConversation: fullConversation,
+            hasSupervisorAnswer: hasSupervisorAnswer,
+            hasRevisionFeedback: hasRevisionFeedback,
+            isAutovisor: isAutovisor,
+            tools: visionRefresh.tools,
+            toolCallingMode: toolCallingMode
+        )
+
+        var context = StepLoopContext(
+            stepID: stepID,
+            taskID: taskID,
+            stepKey: stepKey,
+            task: task,
+            runIndex: runIndex,
+            stepIndex: stepIndex,
+            stepRuntime: stepRuntime,
+            isAutovisor: isAutovisor,
+            resumeConversation: resumeConversation,
+            fullConversation: fullConversation,
+            slot: resolved.slot,
+            tracker: ToolCallTracker(fileResolver: .fileTools(workFolderRoot: workFolderRoot)),
+            memoryStore: MemoryTagStore(workFolderRoot: workFolderRoot),
+            delegate: delegate,
+            config: resolved.config,
+            tools: visionRefresh.tools,
+            resolvedVisionAvailable: visionRefresh.visionAvailable,
+            conversation: conversation
+        )
+        context.memoryStore.seedTagCounters(replaying: context.conversation)
+        reseedMessageLoopRing(stepKey: stepKey, from: context.conversation)
+        seedCompactionStateOnEntry(stepID: stepID, taskID: taskID, step: step)
+
+        await executeStepToolLoop(context: &context)
+    }
+
+    private func resolveStepConfigWithPreflight(
+        stepRuntime: StepRuntime,
+        stepID: String,
+        taskID: Int
+    ) async -> ResolvedStepConfig {
+        let effective = stepRuntime.effectiveConfig
+        let global = stepRuntime.globalConfig
+        guard effective.provider != global.provider
+            || effective.baseURLString != global.baseURLString else {
+            return ResolvedStepConfig(config: effective, slot: stepRuntime.effectiveSlot)
+        }
+        let preflight = await Self.preflightCheck(
+            effectiveConfig: effective,
+            globalConfig: global,
+            stepID: stepID,
+            taskID: taskID,
+            service: self
+        )
+        return ResolvedStepConfig(config: preflight.config, slot: preflight.slot)
+    }
+
+    private func refreshVisionToolsIfNeeded(
+        stepRuntime: StepRuntime,
+        config: LLMConfig,
+        currentTools: [ToolSchema],
+        isAutovisor: Bool,
+        stepKey: TaskStepKey,
+        delegate: LLMExecutionDelegate
+    ) async -> VisionToolRefresh {
+        var resolvedVisionAvailable = stepRuntime.resolvedVisionAvailable
+        guard stepRuntime.roleHoldsAnalyzeImage else {
+            return VisionToolRefresh(tools: currentTools, visionAvailable: resolvedVisionAvailable)
+        }
+        let visionAvailable = await isVisionAvailable(
+            for: config, client: stepRuntime.client, stepKey: stepKey)
+        guard visionAvailable != resolvedVisionAvailable else {
+            return VisionToolRefresh(tools: currentTools, visionAvailable: resolvedVisionAvailable)
+        }
+        resolvedVisionAvailable = visionAvailable
+        let liveMacOSPolicy = delegate.macOSIntegrationsPolicy
+        let updatedTools = resolveStepTools(
+            roleDefinition: stepRuntime.roleDefinition,
+            roleForMessage: stepRuntime.roleForMessage,
+            team: stepRuntime.resolvedTeam,
+            humanPresent: stepRuntime.humanPresent,
+            workSuperseded: stepRuntime.workSuperseded,
+            mcpTools: stepRuntime.mcpTools,
+            storage: stepRuntime.storage,
+            mainModelSupportsVision: visionAvailable)
+        if isAutovisor {
+            executionStates[stepKey]?.autovisorToolsSnapshot = .init(
+                humanPresent: stepRuntime.humanPresent,
+                macOSPolicy: liveMacOSPolicy)
+        }
+        return VisionToolRefresh(tools: updatedTools, visionAvailable: resolvedVisionAvailable)
+    }
+
+    private func resolveAndPinToolCallingMode(
+        resumeConversation: (messages: [ChatMessage], source: ConversationReplay.Source)?,
+        step: StepExecution,
+        config: LLMConfig,
+        stepKey: TaskStepKey,
+        stepID: String,
+        taskID: Int
+    ) async -> ToolCallingMode {
+        if resumeConversation != nil, let pinned = step.replayToolCallingMode {
+            return pinned
+        }
+        let mode = await resolveToolCallingMode(config: config, stepKey: stepKey)
+        await pinToolCallingMode(stepID: stepID, taskID: taskID, mode: mode)
+        return mode
+    }
+
+    private func buildInitialStepConversation(
+        stepID: String,
+        taskID: Int,
+        stepKey: TaskStepKey,
+        step: StepExecution,
+        resumeConversation: (messages: [ChatMessage], source: ConversationReplay.Source)?,
+        fullConversation: [ChatMessage],
+        hasSupervisorAnswer: Bool,
+        hasRevisionFeedback: Bool,
+        isAutovisor: Bool,
+        tools: [ToolSchema],
+        toolCallingMode: ToolCallingMode
+    ) async -> [ChatMessage] {
+        var conversation: [ChatMessage]
+        if let resume = resumeConversation, hasSupervisorAnswer {
+            conversation = resumeWithSupervisorAnswer(
+                resumeMessages: resume.messages, step: step, isAutovisor: isAutovisor)
+        } else if let resume = resumeConversation, hasRevisionFeedback,
+                  let feedback = step.revisionComment {
+            let outbound = MessageSourceContext.supervisorFeedbackPrefix
+                + MessageSourceContext.rawFeedback(feedback)
+            conversation = resume.messages + [ChatMessage(role: .user, content: outbound)]
+            await appendSupervisorFeedbackMessage(
+                stepID: stepID, taskID: taskID, step: step, content: outbound)
+        } else if let resume = resumeConversation {
+            conversation = resume.messages
+        } else {
+            conversation = fullConversation
+            if hasRevisionFeedback, let feedback = step.revisionComment {
+                // Display only — wire copy is already inside `fullConversation`.
+                let outbound = MessageSourceContext.supervisorFeedbackPrefix
+                    + MessageSourceContext.rawFeedback(feedback)
+                await appendSupervisorFeedbackMessage(
+                    stepID: stepID, taskID: taskID, step: step, content: outbound)
+            }
+        }
+        if resumeConversation != nil, isAutovisor {
+            refreshAutovisorPromptToolsIfChanged(
+                in: &conversation, stepKey: stepKey, tools: tools, toolCallingMode: toolCallingMode)
+        }
+        return conversation
+    }
+
+    private func resumeWithSupervisorAnswer(
+        resumeMessages: [ChatMessage],
+        step: StepExecution,
+        isAutovisor: Bool
+    ) -> [ChatMessage] {
+        let rawAnswer = step.effectiveSupervisorAnswer ?? ""
+        let answer = isAutovisor ? AutovisorClockContext.prepending(to: rawAnswer) : rawAnswer
+        let answerJSON = buildCollaborationToolResult(
+            toolName: ToolNames.askSupervisor,
+            response: answer)
+        var resumed = resumeMessages
+        if !SupervisorAskWireResolution.resolve(
+            ids: SupervisorAskWireResolution.pendingAskCallIDs(in: resumed),
+            with: answerJSON, in: &resumed)
+        {
+            resumed.append(ChatMessage(role: .tool, content: answerJSON))
+        }
+        return resumed
+    }
+
+    private func appendSupervisorFeedbackMessage(
+        stepID: String,
+        taskID: Int,
+        step: StepExecution,
+        content: String
+    ) async {
+        await appendLLMMessage(
+            stepID: stepID, taskID: taskID, role: .user,
+            content: content,
+            sourceRole: .supervisor,
+            sourceContext: .supervisorFeedback,
+            authorLabel: step.revisionCommentAuthor,
+            isFromAutomatedSupervisor: step.revisionCommentIsFromAutomatedSupervisor)
+    }
+
+    private func refreshAutovisorPromptToolsIfChanged(
+        in conversation: inout [ChatMessage],
+        stepKey: TaskStepKey,
+        tools: [ToolSchema],
+        toolCallingMode: ToolCallingMode
+    ) {
+        let promptChanged = Self.refreshAutovisorSystemPromptTools(
+            in: &conversation, tools: tools, mode: toolCallingMode)
+        let nativeToolsChanged: Bool
+        if toolCallingMode == .native,
+           let previousHash = lastNativeToolsHashByStep[stepKey]
+        {
+            let currentText = NativeLMStudioClient.nativeToolsText(tools: tools)
+            let currentHash = PromptPrefixFingerprint.fold(
+                PromptPrefixFingerprint.fnvOffsetBasis, currentText)
+            nativeToolsChanged = currentHash != previousHash
+        } else {
+            nativeToolsChanged = false
+        }
+        if promptChanged || nativeToolsChanged {
+            executionStates[stepKey]?.expectedPrefixResetPending = true
+        }
+    }
+
+    private func executeStepToolLoop(context: inout StepLoopContext) async {
+        let effectiveLimit = LLMConstants.maxToolIterations == 0
+            ? Int.max : LLMConstants.maxToolIterations
+        do {
+            while context.safetyIterations < effectiveLimit {
+                if try await runSingleStepLoopPass(context: &context) { return }
+            }
+            await persistStepProgress(context: context)
+            await completeStepWithWarning(
+                stepID: context.stepID, taskID: context.taskID,
+                warning: "Tool loop iteration limit reached.")
+        } catch is CancellationError {
+            await persistStepProgress(context: context)
+            context.delegate.clearStreamingPreview(stepID: context.stepID, taskID: context.taskID)
+        } catch {
+            await handlePermanentStepError(error, context: context)
+        }
+    }
+
+    private func runSingleStepLoopPass(context: inout StepLoopContext) async throws -> Bool {
+        if Task.isCancelled { throw CancellationError() }
+        if await handlePendingStepLoopControls(context: &context) { return true }
+        context.safetyIterations += 1
+        let stop: LLMStepStop
+        do {
+            stop = try await runIterationForStep(context: &context)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if try await handleStepIterationError(error, context: &context) { return false }
+            throw error
+        }
+        context.llmErrorCount = 0
+        executionStates[context.stepKey]?.overflowCompactionsSinceLastResponse = 0
+        return await handleStepIterationStop(stop, context: context)
+    }
+
+    private func persistStepProgress(context: StepLoopContext) async {
+        await persistWireTranscript(stepID: context.stepID, taskID: context.taskID, messages: context.conversation)
+        await persistTokenUsage(stepID: context.stepID, taskID: context.taskID, usage: context.cumulativeUsage)
+    }
+
+    private func handlePendingStepLoopControls(context: inout StepLoopContext) async -> Bool {
+        if executionStates[context.stepKey]?.finishRequested == true {
+            executionStates[context.stepKey]?.finishRequested = false
+            await persistStepProgress(context: context)
+            await finishStepGraceful(stepID: context.stepID, taskID: context.taskID)
+            return true
+        }
+        if executionStates[context.stepKey]?.parkForEventsRequested == true {
+            executionStates[context.stepKey]?.parkForEventsRequested = false
+            let parkQuestion = executionStates[context.stepKey]?.parkQuestionOverride
+            executionStates[context.stepKey]?.parkQuestionOverride = nil
+            await persistStepProgress(context: context)
+            await parkStepForEvents(
+                stepID: context.stepID, taskID: context.taskID,
+                question: parkQuestion ?? AutovisorConstants.idleParkQuestion)
+            return true
+        }
+        return false
+    }
+
+    private func runIterationForStep(context: inout StepLoopContext) async throws -> LLMStepStop {
+        var resolvedModelUpdate: String?
+        var updatedTools: [ToolSchema]?
+        defer {
+            // Apply mid-step resolved model updates even when `runOneLLMToolIteration` throws
+            // (overflow/retryable errors) so error banners and retries use the replacement model.
+            if let resolvedModelUpdate { context.config.modelName = resolvedModelUpdate }
+            if let updatedTools { context.tools = updatedTools }
+        }
+        return try await runOneLLMToolIteration(
+            stepID: context.stepID,
+            roleForMessage: context.stepRuntime.roleForMessage,
+            client: context.stepRuntime.client,
+            config: context.config,
+            tools: context.tools,
+            runtime: context.stepRuntime.runtime,
+            mcpTools: context.stepRuntime.mcpTools,
+            task: context.task,
+            runIndex: context.runIndex,
+            stepIndex: context.stepIndex,
+            supervisorMode: context.stepRuntime.supervisorMode,
+            conversationMessages: &context.conversation,
+            tracker: context.tracker,
+            memoryStore: context.memoryStore,
+            cumulativeUsage: &context.cumulativeUsage,
+            networkLogger: context.stepRuntime.networkLogger,
+            onResolvedModel: { resolvedModel in resolvedModelUpdate = resolvedModel },
+            mainModelSupportsVision: context.resolvedVisionAvailable,
+            onToolsUpdated: { nextTools in updatedTools = nextTools }
+        )
+    }
+
+    private func handleStepIterationError(
+        _ error: Error,
+        context: inout StepLoopContext
+    ) async throws -> Bool {
+        let refreshed = Self.refreshedTaskSnapshot(context.task, delegate: context.delegate)
+            .runs[context.runIndex].steps[context.stepIndex]
+        if ContextOverflowClassifier.isContextOverflow(error),
+           await compactAfterServerRefusal(
+               stepID: context.stepID, taskID: context.taskID, step: refreshed,
+               conversationMessages: &context.conversation)
+        {
+            context.safetyIterations -= 1
+            return true
+        }
+        guard LLMRetryPolicy.isRetryable(error) else { return false }
+        try repairConversationOrRethrow(error, context: &context)
+
+        context.llmErrorCount += 1
+        context.safetyIterations -= 1
+        let maxRetries = Self.effectiveMaxRetries(
+            configured: context.delegate.maxLLMRetries, isAutovisor: context.isAutovisor)
+        if maxRetries > 0, context.llmErrorCount > maxRetries { throw error }
+        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let retryDelay = LLMRetryPolicy.delaySeconds(
+            after: error, attempt: context.llmErrorCount, default: retryDelaySeconds)
+        let retryNote = LLMRetryNotice.text(
+            attempt: context.llmErrorCount, maxRetries: maxRetries,
+            errorDescription: message, delaySeconds: retryDelay)
+        await appendOrReplaceRetryNotice(stepID: context.stepID, taskID: context.taskID, content: retryNote)
+        try await Task.sleep(for: .seconds(retryDelay))
+        return true
+    }
+
+    private func repairConversationOrRethrow(_ error: Error, context: inout StepLoopContext) throws {
+        if ConversationRepairService.repairConversationIfNeeded(&context.conversation) {
+            executionStates[context.stepKey]?.expectedPrefixResetPending = true
+            reseedMessageLoopRing(stepKey: context.stepKey, from: context.conversation)
+        } else if LLMRetryPolicy.requiresConversationRepair(error) {
+            throw error
+        }
+    }
+
+    private nonisolated static func effectiveMaxRetries(configured: Int, isAutovisor: Bool) -> Int {
+        guard isAutovisor else { return configured }
+        return configured > 0
+            ? min(configured, AutovisorConstants.maxTransientRetriesPerPass)
+            : AutovisorConstants.maxTransientRetriesPerPass
+    }
+
+    private func handleStepIterationStop(_ stop: LLMStepStop, context: StepLoopContext) async -> Bool {
+        switch stop {
+        case .continueLoop:
+            return false
+        case .completed:
+            await persistStepProgress(context: context)
+            await completeStepSuccess(stepID: context.stepID, taskID: context.taskID)
+            return true
+        case .needsSupervisorInput(let question, let inquiry):
+            await persistStepProgress(context: context)
+            let persisted = await setNeedsSupervisorInput(
+                stepID: context.stepID, taskID: context.taskID, question: question, inquiry: inquiry)
+            if !persisted {
+                await completeStepFailure(
+                    stepID: context.stepID,
+                    taskID: context.taskID,
+                    errorMessage: "Failed to persist Supervisor question; step aborted.")
+            }
+            return true
+        case .toolFailure(let message):
+            await persistStepProgress(context: context)
+            await completeStepFailure(stepID: context.stepID, taskID: context.taskID, errorMessage: message)
+            return true
+        }
+    }
+
+    private func handlePermanentStepError(_ error: Error, context: StepLoopContext) async {
+        // Leave a fresh entry unpinned when its wire is still exactly the prompt it built.
+        let leftFresh = context.resumeConversation == nil && context.conversation == context.fullConversation
+        if leftFresh {
+            await pinToolCallingMode(stepID: context.stepID, taskID: context.taskID, mode: nil)
+        }
+        await persistWireTranscript(stepID: context.stepID, taskID: context.taskID, messages: leftFresh ? [] : context.conversation)
+        await persistTokenUsage(stepID: context.stepID, taskID: context.taskID, usage: context.cumulativeUsage)
+        let serverMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let message = permanentErrorMessage(error, serverMessage: serverMessage, context: context)
+        await completeStepFailure(stepID: context.stepID, taskID: context.taskID, errorMessage: message)
+    }
+
+    private func permanentErrorMessage(
+        _ error: Error,
+        serverMessage: String,
+        context: StepLoopContext
+    ) -> String {
+        if case .modelNotServed(let mismatch)? = error as? LLMClientError {
+            return mismatch.userDescription(slot: context.slot)
+        }
+        if ContextOverflowClassifier.isContextOverflow(error) {
+            return ContextBudgetPolicy.overflowFailureMessage(
+                modelName: context.config.modelName,
+                serverMessage: serverMessage,
+                provider: context.config.provider,
+                compaction: compactionOutcomeForFailure(stepID: context.stepID, taskID: context.taskID),
+                shortening: .of(
+                    messages: context.conversation,
+                    workFolderContext: context.delegate.snapshot?.workFolder.settings.context ?? ""),
+                overflow: ContextOverflowClassifier.typedOverflow(of: error))
+        }
+        return serverMessage
     }
 
     // MARK: - Step runtime resolution

@@ -14,7 +14,7 @@ import XCTest
 /// it was not in the list. It was inert anyway, but only by an accident in another file:
 /// `PromptPrefixLedger.record` prices `appendedTokens` on the `.reused` branch alone, so the
 /// boundary's own first request — a structural miss — reports 0 appended and dies on
-/// `shouldReportTruncation`'s material-append gate before the stale baseline is read. That zero is
+/// `truncationDeltaToReport`'s material-append gate before the stale baseline is read. That zero is
 /// documented in the ledger as an optimization, not as a safety property of the detector two
 /// subsystems away, which is what made it worth pinning from both ends.
 @MainActor
@@ -107,7 +107,7 @@ final class PlanningBoundaryStateResetCoverageTests: XCTestCase {
 
     /// Why nobody ever saw the false banner: the boundary request is a structural MISS, and the
     /// ledger prices `appendedTokens` only on the reuse branch. Zero appended fails
-    /// `shouldReportTruncation`'s material gate before the baseline is consulted.
+    /// `truncationDeltaToReport`'s material gate before the baseline is consulted.
     ///
     /// Pinned here rather than left implicit because it is an optimization detail in a different
     /// subsystem — pricing the tail on a miss too is a reasonable future change, and it would

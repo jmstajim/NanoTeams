@@ -38,7 +38,10 @@ struct AutovisorModelCard: View {
             // global chat LLM — pin its wire format here (`nil` = inherit).
             LLMProviderOverridePicker(selection: managerProviderBinding)
 
-            LLMEndpointEditor(
+            CatalogBackedEndpointEditor(
+                modelCatalog: modelCatalog,
+                fetchURL: effectiveFetchURL,
+                fetchProvider: effectiveFetchProvider,
                 baseURL: baseURLBinding,
                 modelName: modelNameBinding,
                 apiToken: $managerApiToken,
@@ -46,18 +49,7 @@ struct AutovisorModelCard: View {
                 emptyModelLabel: emptyModelLabel,
                 onTokenSaveError: onTokenError,
                 onTokenLoadError: onTokenError,
-                onURLCommit: {
-                    Task { await syncModels(refresh: false) }
-                },
-                availableModels: modelCatalog.models(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                isFetchingModels: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider),
-                status: EndpointStatus.resolve(
-                    fetchError: modelCatalog.error(for: effectiveFetchURL, provider: effectiveFetchProvider),
-                    isFetching: modelCatalog.isFetching(effectiveFetchURL, provider: effectiveFetchProvider)
-                ),
-                onRefreshModels: {
-                    Task { await syncModels(refresh: true) }
-                }
+                onSyncModels: syncModels
             )
         }
         .task(id: effectiveFetchProvider) {
@@ -143,7 +135,7 @@ struct AutovisorModelCard: View {
             configuration: configuration,
             managerOverride: autovisorModelCardPreviewKeptOverride,
             onSetOverride: { _, _, _ in }, onAdoptServedModel: { _, _, _ in }, onTokenError: { _ in })
-            .padding(Spacing.m)
+            .padding(Spacing.medium)
     }
     .environment(catalog)
     .frame(width: 669, height: 420)

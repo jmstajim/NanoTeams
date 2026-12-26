@@ -282,7 +282,7 @@ nonisolated struct StepExecution: Codable, Identifiable, Hashable {
 
     // MARK: - Invariant-enforcing mutators (ancillary)
 
-    mutating func setAncillaryQuestion(_ q: String?) { ancillary.question = q }
+    mutating func setAncillaryQuestion(_ question: String?) { ancillary.question = question }
 
     init(
         id: String,

@@ -31,8 +31,8 @@ final class LLMAuthFailureRoutingTests: XCTestCase {
     // MARK: - LLMClientError 401/403 errorDescription routes through the classifier
 
     func testLLMClientError_401_errorDescription_routesThroughAuthClassifier() {
-        let err: LLMClientError = .badHTTPStatus(401, "{\"error\":\"...\"}")
-        let message = err.errorDescription ?? ""
+        let error: LLMClientError = .badHTTPStatus(401, "{\"error\":\"...\"}")
+        let message = error.errorDescription ?? ""
         XCTAssertTrue(
             message.contains("Authentication required"),
             "401 must produce the auth-required message, got: \(message)"
@@ -44,15 +44,15 @@ final class LLMAuthFailureRoutingTests: XCTestCase {
     }
 
     func testLLMClientError_403_errorDescription_routesThroughAuthClassifier() {
-        let err: LLMClientError = .badHTTPStatus(403, nil)
+        let error: LLMClientError = .badHTTPStatus(403, nil)
         XCTAssertTrue(
-            err.errorDescription?.contains("Authentication required") == true
+            error.errorDescription?.contains("Authentication required") == true
         )
     }
 
     func testLLMClientError_500_errorDescription_includesBodyAndStatus() {
-        let err: LLMClientError = .badHTTPStatus(500, "boom")
-        let message = err.errorDescription ?? ""
+        let error: LLMClientError = .badHTTPStatus(500, "boom")
+        let message = error.errorDescription ?? ""
         XCTAssertTrue(message.contains("500"))
         XCTAssertTrue(message.contains("boom"))
         XCTAssertFalse(
@@ -62,8 +62,8 @@ final class LLMAuthFailureRoutingTests: XCTestCase {
     }
 
     func testLLMClientError_emptyURL_invalidBaseURL_isHelpful() {
-        let err: LLMClientError = .invalidBaseURL("")
-        let message = err.errorDescription ?? ""
+        let error: LLMClientError = .invalidBaseURL("")
+        let message = error.errorDescription ?? ""
         XCTAssertTrue(
             message.contains("empty"),
             "Empty URL should produce a helpful 'enter the URL' hint, not the literal `Invalid LLM base URL: ` with nothing after the colon. Got: \(message)"
